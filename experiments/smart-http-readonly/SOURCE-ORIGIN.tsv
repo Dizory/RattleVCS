@@ -1,3 +1,13 @@
+# SQLite inode/mount witness correction: historical lab input pins below remain unchanged.
+# Current checked source auth_witness.rs	65f482d771632f6efa2e2bfb79f5c60a9606a72eb35369a70585f066ddb16a5b
+# Current checked source host/src/linux.rs	ce42fc058e652a5b634be5cc6442a95b7fd563cbde6fcfcdf05a7a186aa421ab
+# Current checked source pat/src/main.rs	360b2cf9ef96a4d46c1787d9ef5579fa3109ebe7f95163ed64d20664d5368b6f
+# Current checked source scripts/build.sh	f30980a2f8ca80250330ca02ea744b0ac5350906d1009d1a98e163ab332d3d06
+# Current checked source README.md	98c906c32777037c60dbb8e7f901ff46f0f986e6b348e0f1c6b55ce1260d68e7
+# Current checked source README.ru.md	45ef3efd2c68d29e650cc4f6d5ac25229b9f3a6855ab6eeed8166592b8ec6602
+# Current checked source host/qa/smart_stock.py	239acecb1d1acdd7772af63dd430d5aa7adbbacbc473641bf61996148021240e
+# Current checked source pat/qa/differential.py	f9f734db053418703f7233f3968c7cbc1b73e1148d2e685f35f2fe8e394d603f
+# Current checked source host/src/auth.rs	25d50804b58f1a1815578b4ce19473fce810007be5766667062e0e0404c293bf
 # HOST: c8e706d393c2ac06395a393d87ea0dcc604564ce0ff52fdff8a15adbd4b4a030
 # PAT: 0ff7f148ac04ab3cb28a4e9a1d8eeb061402d5696849f33e78f6b3bf80f769cc
 # WIRE-MANIFEST: 9f3d65a7b1047a0b1f89924e694f3f636d9b00821fd8930df060fc3e41c09926

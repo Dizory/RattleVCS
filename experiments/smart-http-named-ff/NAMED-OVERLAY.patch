@@ -471,7 +471,7 @@ index 5efc65ddd591dac18eadf22c93670171c1957138..00b0092bc57529e3c5809757dd700c5d
      }
      pub fn run(self,port:u16,maximum:usize)->io::Result<()> {
 diff --git a/host/src/linux.rs b/host/src/linux.rs
-index 91ae659df3bd3dc77b160781f7646b09551da4f7..c30d3e941733032d9962686e0a694a21a5dd669e 100644
+index 37a523ee7395ac1580e3cb7853456d3dd6b0005f..db6dfa52d082cb56ba443fca3246087b502da655 100644
 --- a/host/src/linux.rs
 +++ b/host/src/linux.rs
 @@ -91,6 +91,30 @@ pub fn absent(parent: &File, name: &str) -> io::Result<()> {
@@ -1310,13 +1310,14 @@ index 21d01bdce5cf397174fab862c1705b92d5c2c1b3..67d8d4bb504ad7f738673e173fad7b58
   let mut in_pack=(nodes.len() as u32).to_be_bytes().to_vec();
   for node in nodes.values(){
 diff --git a/rv-native-reusable-branches/src/ledger.rs b/rv-native-reusable-branches/src/ledger.rs
-index 1be3d9df87246ef2bab8a1d48a19e3affc68ee1a..92ffd93ae9772d57c922487eae489ff7cd91399b 100644
+index 4d26ae722730934db01b81d7b40b05b9ba0cc5e2..92ffd93ae9772d57c922487eae489ff7cd91399b 100644
 --- a/rv-native-reusable-branches/src/ledger.rs
 +++ b/rv-native-reusable-branches/src/ledger.rs
-@@ -1,278 +1,264 @@
+@@ -1,277 +1,264 @@
  // SPDX-License-Identifier: MIT
 -//! Protected, bounded receipt chain. No records are pruned. Inode evidence,
 -//! not tip equality, decides recovery. Not a damaged-disk/root threat model.
+-use crate::auth_witness::AuthWitness;
 -use crate::{core,files::{self,bad,Id},safe_user};
 -use std::fs::File;
 -use std::io::{self,Write};
@@ -1484,13 +1485,11 @@ index 1be3d9df87246ef2bab8a1d48a19e3affc68ee1a..92ffd93ae9772d57c922487eae489ff7
  }
 -
 -impl Fixture{
-- pub fn open(path:&Path,auth:&Path,db:Id)->io::Result<Self>{
+- pub fn open(path:&Path,auth:&AuthWitness,db:Id)->io::Result<Self>{
 -  let root=files::bare_dir(path)?;
 -  let mid=files::mount(&root)?;
--  let auth_dir=files::bare_dir(auth)?;
--  let auth_mid=files::mount(&auth_dir)?;
--  if files::get(&auth_dir,".rv-reusable-writer-auth",128,auth_mid)?.0!=MARK||
--     files::get(&root,".rv-reusable-writer",128,mid)?.0!=MARK||
+-  auth.check_marker(c".rv-reusable-writer-auth",MARK)?;
+-  if files::get(&root,".rv-reusable-writer",128,mid)?.0!=MARK||
 -     files::get(&root,".rv-ref-cas-fixture",128,mid)?.0!=REF_MARK||
 -     files::get(&root,".rv-reusable-bind-v1",128,mid)?.0!=bind(db)||
 -     files::get(&root,"config",128,mid)?.0!=CONFIG||
@@ -1814,10 +1813,10 @@ index 1be3d9df87246ef2bab8a1d48a19e3affc68ee1a..92ffd93ae9772d57c922487eae489ff7
   }
  }
 diff --git a/rv-native-reusable-branches/src/lib.rs b/rv-native-reusable-branches/src/lib.rs
-index 85aa80cd56b89de8573deea3728bbc75fff00609..6fb16c3483c4b15ee0b8fc86a7bb120b165b859d 100644
+index d289b48a5634de6853989b4e4e6d412e740b83a7..cacad2e7e0d0b4058ba44c0b38d9beebd6f87864 100644
 --- a/rv-native-reusable-branches/src/lib.rs
 +++ b/rv-native-reusable-branches/src/lib.rs
-@@ -12,8 +12,10 @@ mod guest;
+@@ -11,8 +11,10 @@ mod guest;
  mod files;
  mod core;
  mod graph;
@@ -1829,7 +1828,7 @@ index 85aa80cd56b89de8573deea3728bbc75fff00609..6fb16c3483c4b15ee0b8fc86a7bb120b
  use guest::{PolicyInput,Worker};
  use std::{env,ptr,slice};
 
-@@ -349,7 +351,7 @@ fn selected(bytes:&Secret<{MAX_INPUT+1}>)->Option<(&[u8],&[u8],&[u8])>{
+@@ -318,7 +320,7 @@ fn selected(bytes:&Secret<{MAX_INPUT+1}>)->Option<(&[u8],&[u8],&[u8])>{
 
  #[derive(Clone,Copy,Debug,PartialEq,Eq)]
  pub enum FixtureOutcome{Permitted,Durable,AlreadyDurable,Denied,Refused,Uncertain}
@@ -1838,7 +1837,7 @@ index 85aa80cd56b89de8573deea3728bbc75fff00609..6fb16c3483c4b15ee0b8fc86a7bb120b
 
  fn auth_id(anchor:&Anchor)->Option<files::Id>{
      anchor.verify()?;
-@@ -374,77 +376,103 @@ pub fn permit_write_fixture(db:&Path,slug:&[u8],user:&[u8],pat:&[u8],deadline:In
+@@ -343,77 +345,103 @@ pub fn permit_write_fixture(db:&Path,slug:&[u8],user:&[u8],pat:&[u8],deadline:In
      match verdict{Some(true)=>FixtureOutcome::Permitted,Some(false)=>FixtureOutcome::Denied,None=>FixtureOutcome::Refused}
  }
 
@@ -1855,13 +1854,13 @@ index 85aa80cd56b89de8573deea3728bbc75fff00609..6fb16c3483c4b15ee0b8fc86a7bb120b
  )->Option<FixtureOutcome>{
 -    if slug!=b"push-demo"||old==new||old==[0;20]||new==[0;20]{return Some(FixtureOutcome::Denied);}
 -    if !ordinary_permit(anchor,slug,user,digest,deadline)?{return Some(FixtureOutcome::Denied);}
--    let target=ledger::Fixture::open(root_path,anchor.path.parent()?,auth_id(anchor)?).ok()?;
+-    let target=ledger::Fixture::open(root_path,&anchor.pin,auth_id(anchor)?).ok()?;
 -    let current=match target.recover(false){
 +    let until=deadline.min(Instant::now()+Duration::from_secs(30));
 +    if slug!=b"push-demo"||branch=="main"||branch.len()>192||old==Some(new)
 +      ||old==Some([0;20])||new==[0;20]{return Some(FixtureOutcome::Refused);}
 +    if !ordinary_permit(anchor,slug,user,digest,until)?{return Some(FixtureOutcome::Denied);}
-+    let target=refs::Fixture::open(root_path,anchor.path.parent()?,auth_id(anchor)?).ok()?;
++    let target=refs::Fixture::open(root_path,&anchor.pin,auth_id(anchor)?).ok()?;
 +    let guest=core::Core::open().ok()?;
 +    let branch_policy=policy::Policy::open().ok()?;
 +    let journal=ledger::Journal{f:&target,guest:&guest,policy:&branch_policy,until};
@@ -1963,8 +1962,8 @@ index 85aa80cd56b89de8573deea3728bbc75fff00609..6fb16c3483c4b15ee0b8fc86a7bb120b
      (||{
 +        let until=deadline.min(Instant::now()+Duration::from_secs(30));
          let anchor=Anchor::open(db.to_owned())?;
--        let target=ledger::Fixture::open(root,anchor.path.parent()?,auth_id(&anchor)?).ok()?;
-+        let target=refs::Fixture::open(root,anchor.path.parent()?,auth_id(&anchor)?).ok()?;
+-        let target=ledger::Fixture::open(root,&anchor.pin,auth_id(&anchor)?).ok()?;
++        let target=refs::Fixture::open(root,&anchor.pin,auth_id(&anchor)?).ok()?;
 +        let guest=core::Core::open().ok()?;
 +        let policy=policy::Policy::open().ok()?;
 +        let j=ledger::Journal{f:&target,guest:&guest,policy:&policy,until};
@@ -1982,7 +1981,7 @@ index 85aa80cd56b89de8573deea3728bbc75fff00609..6fb16c3483c4b15ee0b8fc86a7bb120b
  }
 
  #[cfg(feature="qa-hooks")]
-@@ -474,27 +502,28 @@ fn run()->Option<(String,u8)>{
+@@ -443,27 +471,28 @@ fn run()->Option<(String,u8)>{
      if op=="reconcile-fixture"||op=="abort-prepared-fixture"{
          let root=PathBuf::from(args.next()?);
          if args.next().is_some(){return None;}
@@ -2024,7 +2023,7 @@ index 85aa80cd56b89de8573deea3728bbc75fff00609..6fb16c3483c4b15ee0b8fc86a7bb120b
      };
      if args.next().is_some(){return None;}
      let mut input=io::stdin().lock();
-@@ -502,10 +531,10 @@ fn run()->Option<(String,u8)>{
+@@ -471,10 +500,10 @@ fn run()->Option<(String,u8)>{
      let (slug,user,pat)=match selected(&bytes){Some(x)=>x,None=>return Some(("+deny
  ".to_string(),0))};
      let deadline=Instant::now()+Duration::from_secs(30);
@@ -2094,13 +2093,14 @@ index 0000000000000000000000000000000000000000..5d1094f72d38bc354953789770519f88
 +}
 diff --git a/rv-native-reusable-branches/src/refs.rs b/rv-native-reusable-branches/src/refs.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..3d52cdd972765be633d96e979d9db8d2a05ce5fc
+index 0000000000000000000000000000000000000000..a3a86c8a6ed94227f55db42a8b66c44cc2b071a4
 --- /dev/null
 +++ b/rv-native-reusable-branches/src/refs.rs
 @@ -0,0 +1,189 @@
 +// SPDX-License-Identifier: MIT
 +//! Anchored ordinary branch-only fixture. Rattle owns accepted branch grammar
 +//! and namespace collision policy; path operations still reject unsafe leaves.
++use crate::auth_witness::AuthWitness;
 +use crate::{core::{self,Core},files::{self,bad,Id,Stamp},policy::Policy,Oid};
 +use std::{collections::BTreeMap,fs::File,io,path::{Path,PathBuf},time::Instant};
 +use std::os::unix::fs::MetadataExt;
@@ -2161,11 +2161,10 @@ index 0000000000000000000000000000000000000000..3d52cdd972765be633d96e979d9db8d2
 + pub mid:u64,pub db:Id,
 +}
 +impl Fixture {
-+ pub fn open(path:&Path,auth:&Path,db:Id)->io::Result<Self>{
++ pub fn open(path:&Path,auth:&AuthWitness,db:Id)->io::Result<Self>{
 +  let root=files::bare_dir(path)?;
 +  let mid=files::mount(&root)?;
-+  let auth_dir=files::bare_dir(auth)?;
-+  if files::get(&auth_dir,".rv-reusable-branches-auth",128,files::mount(&auth_dir)?)?.0!=MARK{return Err(bad());}
++  auth.check_marker(c".rv-reusable-branches-auth",MARK)?;
 +  let guard=files::at(&root,".rv-write-repo-lock",files::RD)?;
 +  let meta=files::owned(&guard,false,mid)?;
 +  if meta.mode()&0o7777!=0o600||meta.len()!=0{return Err(bad());}

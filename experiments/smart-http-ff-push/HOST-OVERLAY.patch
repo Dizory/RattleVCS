@@ -360,11 +360,10 @@
  }
  fn denied() -> io::Error { io::Error::new(io::ErrorKind::PermissionDenied, "fixture path refused") }
 
-@@ -145,6 +148,25 @@
- #[cfg(target_arch = "aarch64")]
+@@ -146,6 +149,25 @@
  pub fn trusted_auth_adapter(path:&Path)->io::Result<Executable> {
      exact_executable(path,include_bytes!(env!("RV_ARM_AUTH_ELF")))
-+}
+ }
 +pub fn trusted_receive_wire(path:&Path)->io::Result<Executable> {
 +    exact_executable(path,include_bytes!(env!("RV_RECEIVE_ELF")))
 +}
@@ -383,11 +382,12 @@
 +    let before=held.metadata()?;
 +    if now.st_dev()!=before.st_dev()||now.st_ino()!=before.st_ino(){return Err(denied());}
 +    Ok(())
- }
++}
  fn exact_executable(path:&Path,expected:&[u8])->io::Result<Executable> {
      let mut exe=executable(path,16*1024*1024)?;
-@@ -212,3 +234,81 @@
-         Ok(&self.canonical)
+     if exe.stamp.2!=expected.len() as u64 { return Err(denied()); }
+@@ -207,3 +229,81 @@
+         self.pin.path()
      }
  }
 +

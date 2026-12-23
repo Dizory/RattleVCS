@@ -1,5 +1,7 @@
 # Physical ARM64 read-only Smart Git smoke: r2
 
+> Historical hardware observation. This image predates the [SQLite lock-preservation correction](../sqlite-auth-witness/); its result does not validate the corrected source or any live deployment.
+
 The operator confirmed successful execution on a physical ARM64 Linux
 node through Dokploy, with the isolated one-shot job exiting 0. The
 stage default was inert. The live host became ready before and after the

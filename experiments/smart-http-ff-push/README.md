@@ -1,5 +1,7 @@
 # RattleVCS one-shot fast-forward push experiment
 
+> Rebuild from the corrected source before running this fixture. Older artifacts and hardware observations are historical and do not validate this correction. The O_PATH/statx witness leaves data descriptors to SQLite and requires a Linux kernel/filesystem that provide a trustworthy mount ID via statx or procfs. This remains a synthetic fixture, not a production rollout.
+
 **Local synthetic fixture only.** This is not a Forge release, server upgrade,
 general-purpose write service or production deployment. It uses plain HTTP on
 IPv4 loopback. Use a dedicated, unprivileged test account and disposable

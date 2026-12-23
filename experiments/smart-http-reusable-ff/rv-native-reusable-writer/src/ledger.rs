@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Protected, bounded receipt chain. No records are pruned. Inode evidence,
 //! not tip equality, decides recovery. Not a damaged-disk/root threat model.
+use crate::auth_witness::AuthWitness;
 use crate::{core,files::{self,bad,Id},safe_user};
 use std::fs::File;
 use std::io::{self,Write};
@@ -93,13 +94,11 @@ fn candidate(file:&File,mid:u64)->io::Result<Ref>{
 }
 
 impl Fixture{
- pub fn open(path:&Path,auth:&Path,db:Id)->io::Result<Self>{
+ pub fn open(path:&Path,auth:&AuthWitness,db:Id)->io::Result<Self>{
   let root=files::bare_dir(path)?;
   let mid=files::mount(&root)?;
-  let auth_dir=files::bare_dir(auth)?;
-  let auth_mid=files::mount(&auth_dir)?;
-  if files::get(&auth_dir,".rv-reusable-writer-auth",128,auth_mid)?.0!=MARK||
-     files::get(&root,".rv-reusable-writer",128,mid)?.0!=MARK||
+  auth.check_marker(c".rv-reusable-writer-auth",MARK)?;
+  if files::get(&root,".rv-reusable-writer",128,mid)?.0!=MARK||
      files::get(&root,".rv-ref-cas-fixture",128,mid)?.0!=REF_MARK||
      files::get(&root,".rv-reusable-bind-v1",128,mid)?.0!=bind(db)||
      files::get(&root,"config",128,mid)?.0!=CONFIG||

@@ -29,6 +29,7 @@ def temp_store(root,Store):
     directory=root/"auth"
     store=Store(directory)
     (directory/".rv-smart-auth-fixture").write_text(f"Rattle Rust Smart Git synthetic auth v1 {TAG}\n")
+    (directory/".rv-smart-auth-fixture").chmod(0o600)
     password=secrets.token_urlsafe(27)+" local password"
     store.bootstrap("owner",password)
     store.add_user("reader",password,"reader")

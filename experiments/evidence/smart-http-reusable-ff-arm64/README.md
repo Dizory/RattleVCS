@@ -1,5 +1,7 @@
 # Physical ARM64 smoke: reusable Smart HTTP fast-forwards
 
+> Historical hardware observation. This image predates the [SQLite lock-preservation correction](../sqlite-auth-witness/); its result does not validate the corrected source or any live deployment.
+
 The operator confirmed the one-shot job on a physical ARM64 Linux node
 through Dokploy. The inert image had first reported readiness without
 running the test; the operator stopped it before the isolated one-shot

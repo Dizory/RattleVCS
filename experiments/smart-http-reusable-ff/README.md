@@ -1,5 +1,7 @@
 # Repeated smart HTTP fast-forwards
 
+> Rebuild from the corrected source before running this fixture. Older artifacts and hardware observations are historical and do not validate this correction. The O_PATH/statx witness leaves data descriptors to SQLite and requires a Linux kernel/filesystem that provide a trustworthy mount ID via statx or procfs. This remains a synthetic fixture, not a production rollout.
+
 Unlike the sibling single-pair fixture, this server accepts new commits created after it starts. It uses stock Git clients against a disposable Forge schema-6 account database and one private bare repo with one existing loose `main` reference. The Rattle guests decide authorization, Git object validity and ancestry; a native Rust host mediates HTTP, SQLite locking and durable filesystem publication. No Python or system Git is executed by the candidate. QA uses both.
 
 To build, first obtain the exact detached public 0.29 source tree and the offline Rust 1.85.1 / Rattle inputs described in [the read fixture](../smart-http-readonly/README.md). Keep both previous experiments beside this directory. Use a **new private directory outside the sources**:

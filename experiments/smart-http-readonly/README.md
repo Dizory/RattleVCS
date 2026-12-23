@@ -1,5 +1,7 @@
 # RattleVCS Smart HTTP and repository PAT lab
 
+> Rebuild from the corrected source before running this fixture. Older artifacts and hardware observations are historical and do not validate this correction. The O_PATH/statx witness leaves data descriptors to SQLite and requires a Linux kernel/filesystem that provide a trustworthy mount ID via statx or procfs. This remains a synthetic fixture, not a production rollout.
+
 **Standalone read-only experiment.** It is not a Forge release, server migration,
 production image, or a replacement for its authentication stack. Run only with a
 throwaway bare Git repository, a disposable Forge 0.29 SQLite fixture and a trusted

@@ -1,3 +1,12 @@
+# SQLite inode/mount witness correction: historical lab input pins below remain unchanged.
+# Current checked source auth_witness.rs	65f482d771632f6efa2e2bfb79f5c60a9606a72eb35369a70585f066ddb16a5b
+# Current checked source HOST-OVERLAY.patch	3d0e85fbafcd4a592f7a75fa69a58ed8135ebf3746ca2167a883c3ab62dfea05
+# Current checked source HOST-RESULT.sha256	aedb6359e6259d63a93d1fbcab9084b11ac1e524975fb981fcf9e40502b4669f
+# Current checked source scripts/build.sh	7cbbb7f3c83f3023875494d640656eb0d3c99854aa35dd759ffbc2960384bddf
+# Current checked source scripts/check_read.sh	1ad7e04a694ec430eeaa3eb6d9e78a45598d8d23d297c14bee9137fcab3604fb
+# Current checked source writer/src/lib.rs	037bcbf321da3af86283627f389aed1bd66a30e7d35232b996985af9a359ca32
+# Current checked source qa/smart_push.py	f0e124008d9d48bd4048ddc839eed03ce60b92975df140d2ea67b902f0f438a7
+# Current checked source writer/qa/fence.py	c17140d13612d979caac2a906eafecfaa13fc500c5e59b8c4f6d7ceccef5b886
 # host	39ec70ee8630b4a57ba327a72c40bddbcdb2bcb3aa78b5ed38103ae491301fc9
 # writer	62a0ea868ae416e8ff5a8a4eaac4cebc803756a1712d39bffe6ea7b7bb757f13
 # receive-manifest	bae76ccb5e2165e398c37342c2cda487a6a23a8dafcadce76782618ecdc35b35

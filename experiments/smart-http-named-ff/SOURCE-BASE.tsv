@@ -1,12 +1,13 @@
 public_source	staged_path	sha256
 smart-http-ff-push/writer/native/git_write_policy.rs	guest-src/git_write_policy.rs	698422a8a16e8b244c09db0b363a3670733f86511cf69a9038362c12689ca21a
+smart-http-reusable-ff/auth_witness.rs	auth_witness.rs	65f482d771632f6efa2e2bfb79f5c60a9606a72eb35369a70585f066ddb16a5b
 smart-http-reusable-ff/host/Cargo.lock	host/Cargo.lock	08fff9ab81ad2fb80b14adb6149416a90b85bedbfc1ca17a9b117d4821027b4d
 smart-http-reusable-ff/host/Cargo.toml	host/Cargo.toml	feb2a2b4c5098a12edbc1b709f476e9586bbb52d19ccb82d3b2a53c610d0dc76
-smart-http-reusable-ff/host/src/auth.rs	host/src/auth.rs	c99df47dfba6fac1d4c3c0eaa673f112da517e3d99d1d73cc1c40d3f0f87ac2d
+smart-http-reusable-ff/host/src/auth.rs	host/src/auth.rs	69cd7b8ca7c1c388f384a8595abbb81b223124b21a8edfce906d69466bbe15ec
 smart-http-reusable-ff/host/src/gitread.rs	host/src/gitread.rs	dfbface4025e2c97f650d51882879db7d6d6bf6e2b9355d24047977c260b68bf
 smart-http-reusable-ff/host/src/guest.rs	host/src/guest.rs	118ed4d9c376ff647e7f971cc6da15145215973f1bf8758c8ec0cc1669cf9053
 smart-http-reusable-ff/host/src/http.rs	host/src/http.rs	ddd6ce1f6c433d8a5b29f7ea1c42b7475de3ad062232860c04f5f46499073a40
-smart-http-reusable-ff/host/src/linux.rs	host/src/linux.rs	3836ba544fc118a55664e461e05115be5431593deda4bb68a1391218fac16ac8
+smart-http-reusable-ff/host/src/linux.rs	host/src/linux.rs	a31c49d8e5d8de63fcf0db3fa77c3e58370b9f20fc2039c527bf0921c1919bca
 smart-http-reusable-ff/host/src/main.rs	host/src/main.rs	ac638c5273587b3cbdf62783c66345193fd3db0747ede50b1fe97c39f48cfc7f
 smart-http-reusable-ff/host/src/push.rs	host/src/push.rs	31e496fbc86729c7dd4243fc5c489b90e0c49c01f1e85fae1ae694f4a9582c7e
 smart-http-reusable-ff/host/src/wire.rs	host/src/wire.rs	a5f261af2c913096d6142328223b8926a1f27c7886f6305b48b38ec4a63a4231
@@ -19,7 +20,7 @@ smart-http-reusable-ff/rv-native-reusable-writer/src/core.rs	rv-native-reusable-
 smart-http-reusable-ff/rv-native-reusable-writer/src/files.rs	rv-native-reusable-branches/src/files.rs	fe26ebbd63385262720cb725e3e214d787189b2c582df8e49ec781cb34c64757
 smart-http-reusable-ff/rv-native-reusable-writer/src/graph.rs	rv-native-reusable-branches/src/graph.rs	2475bb29cb78897c6899b53c9b7f411fe2ea4f8de791793ee1d751d270aaf4cd
 smart-http-reusable-ff/rv-native-reusable-writer/src/guest.rs	rv-native-reusable-branches/src/guest.rs	2f9eba451a281edea7182c04603fd9adc307006c3ff4a1a6d5ff7046045a08be
-smart-http-reusable-ff/rv-native-reusable-writer/src/ledger.rs	rv-native-reusable-branches/src/ledger.rs	112be40d90b305c0168085693cf6f7387a51e314f9570bc4462ada51bf68c58b
-smart-http-reusable-ff/rv-native-reusable-writer/src/lib.rs	rv-native-reusable-branches/src/lib.rs	0d401b96d2d952a717c2ed62b591791a03fff35532efff67d541dd3f56057730
+smart-http-reusable-ff/rv-native-reusable-writer/src/ledger.rs	rv-native-reusable-branches/src/ledger.rs	09273a37edbc352459bb4f38de071f7df9e96775cf77ca26b43a0495e4c13016
+smart-http-reusable-ff/rv-native-reusable-writer/src/lib.rs	rv-native-reusable-branches/src/lib.rs	a220df7029fe2dc6eec34109b4959a3adb56f20f263afdccc2facae31f526d07
 smart-http-reusable-ff/rv-native-reusable-writer/src/main.rs	rv-native-reusable-branches/src/main.rs	321e0954c915147015bc1f5351faf71595d69b11ea2e49dd2aeca4ab4f7b232a
 smart-http-reusable-ff/rv-native-reusable-writer/src/schema6-public029.sql	rv-native-reusable-branches/src/schema6-public029.sql	11007bc702a9d11aa6cc18fe7d6d4d29fd2926e66e73dd2bedfd85d652005a34

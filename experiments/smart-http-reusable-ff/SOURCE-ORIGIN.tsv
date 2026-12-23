@@ -1,3 +1,10 @@
+# SQLite inode/mount witness correction: historical lab input pins below remain unchanged.
+# Current checked source auth_witness.rs	65f482d771632f6efa2e2bfb79f5c60a9606a72eb35369a70585f066ddb16a5b
+# Current checked source host/src/linux.rs	a31c49d8e5d8de63fcf0db3fa77c3e58370b9f20fc2039c527bf0921c1919bca
+# Current checked source host/src/auth.rs	69cd7b8ca7c1c388f384a8595abbb81b223124b21a8edfce906d69466bbe15ec
+# Current checked source scripts/build.sh	8a23fe9425d0239481e06a3767e45e56b2f028be7260feb8c391662c0f11d81d
+# Current checked source rv-native-reusable-writer/src/lib.rs	a220df7029fe2dc6eec34109b4959a3adb56f20f263afdccc2facae31f526d07
+# Current checked source rv-native-reusable-writer/src/ledger.rs	09273a37edbc352459bb4f38de071f7df9e96775cf77ca26b43a0495e4c13016
 source	sha256-before-public-build-path-adaptation
 host/Cargo.lock	08fff9ab81ad2fb80b14adb6149416a90b85bedbfc1ca17a9b117d4821027b4d
 host/Cargo.toml	feb2a2b4c5098a12edbc1b709f476e9586bbb52d19ccb82d3b2a53c610d0dc76

@@ -1,5 +1,7 @@
 # Local Smart HTTP FF for named branches
 
+> Rebuild from the corrected source before running this fixture. Older artifacts and hardware observations are historical and do not validate this correction. The O_PATH/statx witness leaves data descriptors to SQLite and requires a Linux kernel/filesystem that provide a trustworthy mount ID via statx or procfs. This remains a synthetic fixture, not a production rollout.
+
 A source-only development experiment. It builds on the existing
 [reusable main FF experiment](../smart-http-reusable-ff): its shared code
 is not vendored again. The checked materializer stages the matching

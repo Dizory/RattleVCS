@@ -10,10 +10,11 @@ readsrc=$(realpath -- "$d/../smart-http-readonly");ff=$(realpath -- "$d/../smart
 case "$out/" in "$base/"*|"$(dirname "$d")/"*) exit 2;; esac
 : "${RATTLE_HOME:?Select pinned Rattle}" "${RV_RUST_HOME:?Select pinned Rust}"
 RV_RUST_HOME=$(realpath -- "$RV_RUST_HOME"); export RV_RUST_HOME
-for pair in "$readsrc|23774dca1a5d42a15b74e6e366c5744164e2e55da43c36a8cee1532d251dbd6a" "$ff|3deb69accb3465618245d43d430388e9e2fa557b95b8da20ccb39a894e994e83"; do
+for pair in "$readsrc|e11878afb193e87ee5c426b0386d1fd144e8f0a766ce6e3b6eeefefcf4f8f756" "$ff|1826ffe0d48e856c31e9003b23290019d5b5399bb622bd33b70aea4bbc1d3935"; do
  src=${pair%|*};pin=${pair##*|};(cd "$src" && printf '%s  SOURCE-FILES.sha256\n' "$pin" |sha256sum --check --status && sha256sum --strict --check --status SOURCE-FILES.sha256)
 done
 (cd "$d" && sha256sum --strict --check --status SOURCE-FILES.sha256)
+cmp -s -- "$d/auth_witness.rs" "$readsrc/auth_witness.rs"
 mkdir -m 0700 "$out"
 "$ff/scripts/build.sh" "$base" "$readsrc" "$out/ff" "$@"
 g="$out/ff/guests";(cd "$g" && sha256sum --strict -c ../INPUT-ELF.sha256)

@@ -128,6 +128,7 @@ def main():
         authdir=root/"auth"
         st=Store(authdir)
         (authdir/".rv-smart-auth-fixture").write_text(f"Rattle Rust Smart Git synthetic auth v1 {TAG}\n")
+        (authdir/".rv-smart-auth-fixture").chmod(0o600)
         password=secrets.token_urlsafe(27)+" local password"
         st.bootstrap("owner",password)
         for name, role in (("reader","reader"),("writer","writer"),("ungranted","reader")):
