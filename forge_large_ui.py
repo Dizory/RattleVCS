@@ -7,7 +7,7 @@ from urllib.parse import urlencode
 from forge_auth import good_slug
 from forge_refs import good_branch
 from forge_ui import (_clone_endpoint, _commits, _csrf, _e, _empty, _error, _icon,
-                      _readme_text, _repo_breadcrumb, _repo_can_admin, _repo_section_url,
+                      _readme_text, _locale_attr, _tr, _repo_breadcrumb, _repo_can_admin, _repo_section_url,
                       repo_document, repo_header)
 
 
@@ -41,8 +41,8 @@ def _tabs(ctx):
                   if page == "code" and branch in ctx.get("_branch_heads", {}) else _repo_section_url(slug, page))
         if page == "search" and good_branch(branch):
             target += "?" + urlencode({"branch": branch})
-        links.append(f'<a href="{_e(target)}"{current}>{_icon(icon)}{label}</a>')
-    return '<nav class="repo-subnav" aria-label="Разделы репозитория">' + "".join(links) + "</nav>"
+        links.append(f'<a href="{_e(target)}"{current}>{_icon(icon)}{_tr("repo." + page)}</a>')
+    return f'<nav class="repo-subnav"{_locale_attr()} aria-label="{_tr("repo.sections")}">' + "".join(links) + "</nav>"
 
 
 def _heading(ctx):
@@ -50,7 +50,7 @@ def _heading(ctx):
     return f'''<header class="page-heading repo-page-heading code">
       <div class="repo-local-identity">
         {_repo_breadcrumb(slug)}
-        <span class="private-mark">{_icon("lock")}Приватный</span>
+        <span class="private-mark">{_icon("lock")}<span{_locale_attr()}>{_tr("repo.private")}</span></span>
       </div>
       {_tabs(ctx)}
       <div class="repo-heading-row"><h1>{_e(slug)}</h1></div>

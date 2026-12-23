@@ -5,6 +5,9 @@ from datetime import datetime, timezone
 from html import escape
 from urllib.parse import quote, urlencode, urlsplit
 
+import forge_i18n as i18n
+from forge_ui_i18n_notes import message_copy, section_copy
+
 from forge_auth import good_slug
 from forge_readme import MAX_SOURCE_BYTES as _README_LIMIT, render_markdown
 
@@ -97,6 +100,31 @@ def _e(value):
     return escape(str(value), quote=True)
 
 
+def _tr(key, **values):
+    """Translate text and escape the final output, including all substitutions."""
+    return _e(i18n.translate(key, **values))
+
+
+def _locale_attr():
+    return f' lang="{i18n.locale()}"' if i18n.enabled() else ""
+
+
+def _language_picker(ctx):
+    if not i18n.enabled():
+        return ""
+    names = {"en": "English", "ru": "Русский"}
+    active = i18n.locale()
+    options = "".join(
+        f'<option value="{tag}" lang="{tag}"{" selected" if active == tag else ""}>{name}</option>'
+        for tag, name in names.items())
+    csrf = _csrf(ctx) if ctx.get("username") and ctx.get("csrf") else ""
+    return f'''<form class="language-picker" method="post" action="/locale">
+      {csrf}<input type="hidden" name="return_to" value="{_e(i18n.return_to())}">
+      <label>{_tr("chrome.language")}<select name="locale">{options}</select></label>
+      <button type="submit" class="button button-neutral" aria-label="{_tr("chrome.apply_language")}">{_tr("chrome.apply")}</button>
+    </form>'''
+
+
 def _icon(name):
     return ('<svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="none"'
             ' stroke="currentColor" stroke-width="1.7" stroke-linecap="round"'
@@ -109,7 +137,7 @@ def _repo_url(slug, *, branch="", path=""):
 
 
 def _role(role):
-    return _ROLES.get(role, "Роль не определена")
+    return _tr({"owner": "chrome.role_owner", "writer": "chrome.role_writer", "reader": "chrome.role_reader"}.get(role, "chrome.role_unknown"))
 
 
 def _brand():
@@ -123,12 +151,14 @@ def _csrf(ctx):
 def _notice(message):
     if not message:
         return ""
-    return f'<p class="notice" role="status">{_icon("info")}<span>{_e(message)}</span></p>'
+    copy, fallback = message_copy(message)
+    language = ' lang="ru"' if fallback else ""
+    return f'<p class="notice" role="status"{language}>{_icon("info")}<span>{_e(copy)}</span></p>'
 
 
 def _document(title, body):
     return f"""<!doctype html>
-<html lang="ru">
+<html lang="{i18n.locale()}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -137,36 +167,36 @@ def _document(title, body):
 <link rel="stylesheet" href="/assets/forge.css">
 </head>
 <body>
-<a class="skip" href="#content">Перейти к содержимому</a>
+<a class="skip" href="#content">{_tr("chrome.skip")}</a>
 {body}
 </body>
 </html>"""
 
 
 def _nav(active, ctx):
-    links = [("repos", "/", "repo", "Репозитории"), ("tokens", "/tokens", "key", "Токены Git")]
+    links = [("repos", "/", "repo", "nav.repos"), ("tokens", "/tokens", "key", "nav.tokens")]
     if ctx.get("role") == "owner":
-        links.append(("settings", "/settings", "users", "Доступ"))
-    out = ['<nav class="navigation" aria-label="Разделы Forge">']
+        links.append(("settings", "/settings", "users", "nav.access"))
+    out = [f'<nav class="navigation" aria-label="{_tr("chrome.nav")}">']
     for page, href, icon, label in links:
         current = ' aria-current="location"' if page == active == "repos" and ctx.get("_in_repo") else (
             ' aria-current="page"' if page == active else "")
-        out.append(f'<a href="{href}"{current}>{_icon(icon)}<span>{label}</span></a>')
+        out.append(f'<a href="{href}"{current}>{_icon(icon)}<span>{_tr(label)}</span></a>')
     out.append("</nav>")
     return "".join(out)
 
 
 def _signout(ctx):
     return (f'<form method="post" action="/logout">{_csrf(ctx)}'
-            f'<button type="submit" class="button button-quiet" aria-label="Выйти из аккаунта">{_icon("logout")}<span>Выйти</span></button></form>')
+            f'<button type="submit" class="button button-quiet" aria-label="{_tr("chrome.signout_label")}">{_icon("logout")}<span>{_tr("chrome.signout")}</span></button></form>')
 
 
 def _global_search(query):
     return f'''<form class="global-search" role="search" method="get" action="/">
-      <label class="sr-only" for="global-q">Поиск репозиториев</label>
-      <input id="global-q" type="search" name="q" value="{_e(query or "")}" placeholder="Поиск репозиториев"
+      <label class="sr-only" for="global-q">{_tr("chrome.global_search")}</label>
+      <input id="global-q" type="search" name="q" value="{_e(query or "")}" placeholder="{_tr("chrome.global_search")}"
         maxlength="64" autocapitalize="none" spellcheck="false">
-      <button class="button button-neutral" type="submit">{_icon("search")}Найти</button>
+      <button class="button button-neutral" type="submit">{_icon("search")}{_tr("chrome.find")}</button>
     </form>'''
 
 
@@ -177,22 +207,29 @@ def _shell(active, section, body, ctx):
         f'<div class="identity"><span class="account-name">{_e(username)}</span>'
         f'<span class="account-role">{_role(ctx.get("role"))}</span></div></div>'
     )
-    nav, logout = _nav(active, ctx), _signout(ctx)
+    nav, logout, picker = _nav(active, ctx), _signout(ctx), _language_picker(ctx)
+    mobile_picker = f'<div class="mobile-language">{picker}</div>' if picker else ""
+    if i18n.locale() == "en" and ctx.get("_ui_localized") is not True:
+        # This notice and the translated chrome stay in the chosen language.
+        # Don't route it through the legacy-message helper (which marks RU).
+        fallback = (f'<p class="notice" role="status" data-ui-partial>{_icon("info")}'
+                    f'<span>{_tr("chrome.partial")}</span></p>')
+        body = fallback + '<div class="language-fallback" lang="ru">' + body + '</div>'
     surface = " repo-content" if ctx.get("_in_repo") else ""
     return f"""<div class="layout">
 <aside class="sidebar">
   <div class="side-brand">{_brand()}</div>
   {nav}
-  <div class="side-bottom">{person}{logout}</div>
+  <div class="side-bottom">{person}{picker}{logout}</div>
 </aside>
 <header class="mobile">
   <div class="mobile-head">{_brand()}</div>
-  <details class="mobile-menu"><summary>{_icon("menu")}<span>Меню</span></summary>
-    <div class="mobile-content">{nav}<div class="mobile-account">{person}{logout}</div></div>
+  <details class="mobile-menu"><summary>{_icon("menu")}<span>{_tr("chrome.menu")}</span></summary>
+    <div class="mobile-content">{nav}{mobile_picker}<div class="mobile-account">{person}{logout}</div></div>
   </details>
 </header>
 <div class="workbench">
-  <div class="topbar"><div class="topbar-trail">{_e(section)}</div>
+  <div class="topbar"><div class="topbar-trail">{_e(section_copy(section))}</div>
     {_global_search(ctx.get("q"))}
   </div>
   <main class="content{surface}" id="content" tabindex="-1">
@@ -218,21 +255,22 @@ def _login(ctx):
       <circle cx="380" cy="124" r="8" class="graph-node"/>
       <circle cx="334" cy="60" r="8" class="graph-node-bright"/>
     </svg>
-    <p class="reel-title">Код под вашим<br>контролем</p>
-    <p class="reel-note">{_icon("lock")}<span>Приватное пространство для Git-репозиториев</span></p>
+    <p class="reel-title">{_tr("login.tagline") if i18n.enabled() else "Код под вашим<br>контролем"}</p>
+    <p class="reel-note">{_icon("lock")}<span>{_tr("login.private")}</span></p>
   </div>
 </section>
 <main id="content" class="auth-content" tabindex="-1">
   <div class="auth-card">
     <div class="auth-mobile-brand">{_brand()}</div>
-    <h1>Вход в Forge</h1>
-    <p class="lede">Войдите, чтобы открыть репозитории.</p>
+    <h1>{_tr("login.heading")}</h1>
+    <p class="lede">{_tr("login.lede")}</p>
     {_notice(ctx.get("message"))}
     <form class="stack" action="/login" method="post">
-      <label>Имя пользователя<input name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
-      <label>Пароль<input name="password" type="password" autocomplete="current-password" required></label>
-      <button class="button button-primary" type="submit">Войти{_icon("arrow")}</button>
+      <label>{_tr("login.username")}<input name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
+      <label>{_tr("login.password")}<input name="password" type="password" autocomplete="current-password" required></label>
+      <button class="button button-primary" type="submit">{_tr("login.submit")}{_icon("arrow")}</button>
     </form>
+    {_language_picker(ctx)}
   </div>
 </main>
 </div>'''
@@ -254,29 +292,29 @@ def _repos(ctx):
     if rows:
         listing = '<ul class="repo-list">' + "".join(rows) + '</ul>'
     elif query:
-        listing = _empty("search", "Ничего не найдено", "Попробуйте другое название репозитория.")
+        listing = _empty("search", i18n.translate("repos.empty_search"), i18n.translate("repos.empty_search_hint"))
     else:
-        listing = _empty("repo", "Репозиториев пока нет",
-                         "Создайте первый репозиторий, чтобы загрузить код." if owner else
-                         "Репозиторий появится здесь, когда владелец выдаст вам доступ.")
+        listing = _empty("repo", i18n.translate("repos.empty"),
+                         i18n.translate("repos.empty_owner_hint") if owner else
+                         i18n.translate("repos.empty_reader_hint"))
     create = f'''<section class="panel create" aria-labelledby="create-title">
-      <div class="create-copy"><h2 id="create-title">Новый репозиторий</h2>
-      <p>Создайте пустой репозиторий для кода.</p></div>
+      <div class="create-copy"><h2 id="create-title">{_tr("repos.new")}</h2>
+      <p>{_tr("repos.create_lede")}</p></div>
       <form class="inline-create" action="/repos" method="post">
         {_csrf(ctx)}
-        <label><span>Имя репозитория</span><input name="slug" required maxlength="63"
-          pattern="[a-z0-9](?:(?:[a-z0-9]|-){{0,61}}[a-z0-9])?" title="Строчные латинские буквы и цифры; дефисы только внутри имени"
+        <label><span>{_tr("repos.create_name")}</span><input name="slug" required maxlength="63"
+          pattern="[a-z0-9](?:(?:[a-z0-9]|-){{0,61}}[a-z0-9])?" title="{_tr("repos.create_tip")}"
           autocapitalize="none" spellcheck="false"></label>
-        <button type="submit" class="button button-primary">{_icon("plus")}Создать</button>
+        <button type="submit" class="button button-primary">{_icon("plus")}{_tr("repos.create")}</button>
       </form>
     </section>''' if owner else ""
-    results = (f'<div class="search-result-note"><p>Поиск: <strong>{_e(query)}</strong></p>'
-               '<a href="/">Сбросить поиск</a></div>' if query else "")
-    heading = "Результаты поиска" if query else "Доступные репозитории"
-    return f'''<header class="page-heading"><h1>Репозитории</h1>
-      <p class="lede">Закрытые репозитории, к которым у вас есть доступ.</p></header>
+    results = (f'<div class="search-result-note"><p>{_tr("repos.query")}: <strong>{_e(query)}</strong></p>'
+               f'<a href="/">{_tr("repos.reset")}</a></div>' if query else "")
+    heading = i18n.translate("repos.results") if query else i18n.translate("repos.available")
+    return f'''<header class="page-heading"><h1>{_tr("nav.repos")}</h1>
+      <p class="lede">{_tr("repos.lede")}</p></header>
       <section class="panel" aria-labelledby="repos-title">
-        <header class="panel-header"><h2 id="repos-title">{heading}</h2><span class="count">{len(rows)}</span></header>
+        <header class="panel-header"><h2 id="repos-title">{_e(heading)}</h2><span class="count">{len(rows)}</span></header>
         {results}{listing}
       </section>
       {create}'''
@@ -676,13 +714,13 @@ def _pull_url(slug, pr_id=None):
 
 
 _REPO_SECTIONS = {
-    "code": ("Код", "file", ""),
-    "search": ("Поиск по коду", "search", "/search"),
-    "issues": ("Задачи", "issue", "/issues"),
-    "discussions": ("Обсуждения", "comment", "/discussions"),
-    "pulls": ("Запросы на слияние", "pull", "/pulls"),
-    "large_tags": ("Теги", "tag", "/large-tags"),
-    "settings": ("Настройки", "settings", "/settings"),
+    "code": ("repo.code", "file", ""),
+    "search": ("repo.search", "search", "/search"),
+    "issues": ("repo.issues", "issue", "/issues"),
+    "discussions": ("repo.discussions", "comment", "/discussions"),
+    "pulls": ("repo.pulls", "pull", "/pulls"),
+    "large_tags": ("repo.large_tags", "tag", "/large-tags"),
+    "settings": ("repo.settings", "settings", "/settings"),
 }
 
 
@@ -695,12 +733,12 @@ def _repo_section_url(slug, section):
 
 
 def _repo_breadcrumb(slug, section="code", item_id=None):
-    items = ['<a href="/">Репозитории</a>']
+    items = [f'<a href="/">{_tr("nav.repos")}</a>']
     if section == "code":
         items.append(f'<span aria-current="page">{_e(slug)}</span>')
     else:
         items.append(f'<a href="{_e(_repo_url(slug))}">{_e(slug)}</a>')
-        name = _REPO_SECTIONS[section][0]
+        name = _tr(_REPO_SECTIONS[section][0])
         if item_id is None:
             items.append(f'<span aria-current="page">{name}</span>')
         else:
@@ -708,7 +746,7 @@ def _repo_breadcrumb(slug, section="code", item_id=None):
             items.append(f'<span aria-current="page">#{_e(item_id)}</span>')
     divider = _icon("chevron")
     trail = "<li>" + items[0] + "</li>" + "".join(f"<li>{divider}{item}</li>" for item in items[1:])
-    return f'<nav class="repo-crumb" aria-label="Расположение в Forge"><ol>{trail}</ol></nav>'
+    return f'<nav class="repo-crumb"{_locale_attr()} aria-label="{_tr("repo.breadcrumb")}"><ol>{trail}</ol></nav>'
 
 
 def _repo_subnav(ctx, active="code", detail=False):
@@ -734,8 +772,8 @@ def _repo_subnav(ctx, active="code", detail=False):
             branch = ctx.get("branch") or (ctx.get("snap") or {}).get("branch")
             if isinstance(branch, str) and branch:
                 href += "?" + urlencode({"branch": branch})
-        links.append(f'<a href="{_e(href)}"{current}>{_icon(icon)}{name}</a>')
-    return '<nav class="repo-subnav" aria-label="Разделы репозитория">' + "".join(links) + "</nav>"
+        links.append(f'<a href="{_e(href)}"{current}>{_icon(icon)}{_tr(name)}</a>')
+    return f'<nav class="repo-subnav"{_locale_attr()} aria-label="{_tr("repo.sections")}">' + "".join(links) + "</nav>"
 
 
 def repo_header(ctx, active, title, *, subtitle="", item_id=None, after_heading="", heading_extra=""):
@@ -745,7 +783,7 @@ def repo_header(ctx, active, title, *, subtitle="", item_id=None, after_heading=
     return f'''<header class="page-heading repo-page-heading {active}">
       <div class="repo-local-identity">
         {_repo_breadcrumb(slug, active, item_id)}
-        <span class="private-mark">{_icon("lock")}Приватный</span>
+        <span class="private-mark">{_icon("lock")}<span{_locale_attr()}>{_tr("repo.private")}</span></span>
       </div>
       {_repo_subnav(ctx, active, item_id is not None)}
       <div class="repo-heading-row"><h1>{_e(title)}</h1>{heading_extra}</div>
@@ -755,6 +793,7 @@ def repo_header(ctx, active, title, *, subtitle="", item_id=None, after_heading=
 
 def repo_document(ctx, section, title, content):
     view_ctx = {**ctx, "_in_repo": True}
+    # Titles can contain untrusted issue/discussion text: neither translate nor interpret it.
     return _document(title, _shell("repos", section, content, view_ctx))
 
 
@@ -1305,14 +1344,14 @@ def _tokens(ctx):
 
 def _error(message, logged_in=True, *, history_paused_settings=None):
     home = (f'<a class="button button-neutral" href="/">{_icon("repo")}'
-            + ('К репозиториям' if logged_in else 'Ко входу') + '</a>')
+            + _tr("error.home" if logged_in else "error.login") + '</a>')
     actions = home
     if logged_in and good_slug(history_paused_settings):
         href = _e(_repo_section_url(history_paused_settings, "settings"))
         settings = (f'<a class="button button-primary" id="history-paused-settings" href="{href}">'
-                    f'{_icon("settings")}Настройки репозитория</a>')
+                    f'{_icon("settings")}{_tr("repo.settings_title")}</a>')
         actions = '<div class="repo-actions">' + settings + home + '</div>'
-    return (f'<header class="page-heading"><h1>Не удалось открыть страницу</h1></header>'
+    return (f'<header class="page-heading"><h1>{_tr("error.heading")}</h1></header>'
             f'{_notice(message)}{actions}')
 
 
@@ -1320,9 +1359,9 @@ def render(page, context):
     """Render one complete page. Mutations and authorization are server-side."""
     ctx = dict(context)
     if page == "login":
-        return _document("Вход", _login(ctx))
+        return _document(i18n.translate("login.title"), _login(ctx))
     if page == "repos":
-        return _document("Репозитории", _shell("repos", "Репозитории", _repos(ctx), ctx))
+        return _document(i18n.translate("nav.repos"), _shell("repos", "Репозитории", _repos(ctx), {**ctx, "_ui_localized": True}))
     if page == "repo":
         ctx["_in_repo"] = True
         title = ctx.get("slug", "Репозиторий")
@@ -1368,5 +1407,5 @@ def render(page, context):
     message = ctx.pop("message", None) or "Вернитесь на главную и попробуйте ещё раз."
     if ctx.get("username"):
         paused = ctx.get("history_paused_settings") if ctx.get("role") == "owner" else None
-        return _document("Ошибка", _shell("", "Ошибка", _error(message, history_paused_settings=paused), ctx))
-    return _document("Ошибка", f'<main class="standalone" id="content" tabindex="-1">{_brand()}{_error(message, False)}</main>')
+        return _document(i18n.translate("error.title"), _shell("", "Ошибка", _error(message, history_paused_settings=paused), {**ctx, "_ui_localized": True}))
+    return _document(i18n.translate("error.title"), f'<main class="standalone" id="content" tabindex="-1">{_brand()}{_error(message, False)}</main>')

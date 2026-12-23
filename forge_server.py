@@ -144,7 +144,11 @@ def _check_delta_guest():
             if result.returncode or output.read(5)!=b"BCD!":
                 raise ValueError("Native delta readiness check failed")
 
-def make_server(root,address,origin,*,lfs=None,stream_enabled=False,delta_enabled=False,branch_enabled=False,thin_enabled=False,history_enabled=False,large_pr_enabled=False,large_tags_enabled=False,import_512_enabled=False,fetch_024_enabled=False,discussions_enabled=False,repo_search_enabled=False,mentions_enabled=False):
+import forge_i18n as i18n
+
+def make_server(root,address,origin,*,lfs=None,stream_enabled=False,delta_enabled=False,branch_enabled=False,thin_enabled=False,history_enabled=False,large_pr_enabled=False,large_tags_enabled=False,import_512_enabled=False,fetch_024_enabled=False,discussions_enabled=False,repo_search_enabled=False,mentions_enabled=False,ui_i18n_enabled=False,ui_default_locale="ru"):
+    if ui_default_locale not in i18n.LANGUAGES:raise ValueError("Unknown UI locale")
+    i18n.catalogs()  # Fail at startup, not during a locale-specific request.
     if fetch_024_enabled and not (branch_enabled and stream_enabled):raise ValueError("Fetch negotiation requires Large Git named branches")
     if import_512_enabled and not (branch_enabled and stream_enabled and history_enabled):raise ValueError("Import profile requires Large Git named branches and extended history")
     if large_tags_enabled and not (branch_enabled and stream_enabled):raise ValueError("Large tags require named Large Git branches")
@@ -160,6 +164,8 @@ def make_server(root,address,origin,*,lfs=None,stream_enabled=False,delta_enable
     private_boot.check_dir(repos)
     server=Server(address,root,origin)
     server.lfs=lfs
+    server.ui_i18n_enabled=ui_i18n_enabled is True
+    server.ui_default_locale=ui_default_locale
     server.stream_enabled=bool(stream_enabled)
     server.delta_enabled=bool(delta_enabled)
     server.branch_enabled=bool(branch_enabled)
@@ -346,6 +352,8 @@ class Handler(BaseHTTPRequestHandler):
             import forge_repo_search_routes as repository_search
             search_match=repository_search.ROUTE.fullmatch(path)
             if search_match:return repository_search.serve(self,search_match[1],arguments(query,2),session,token)
+        if path=="/locale" and not query and self.command=="POST" and getattr(svc,"ui_i18n_enabled",False) is True:
+            return i18n.preference_action(self,session=session,session_token=token)
         if platform and not query:
             import forge_wake_ui
             wm=forge_wake_ui.ROUTE.fullmatch(path)
@@ -530,6 +538,10 @@ class Handler(BaseHTTPRequestHandler):
             else:store.set_role(user,role,actor=(token,session[2]))
         self.redirect("/settings")
     def dispatch(self):
+        with i18n.request(self.headers,active=getattr(self.server,"ui_i18n_enabled",False),
+                          default=getattr(self.server,"ui_default_locale","ru"),path=self.path):
+            return self._dispatch_localized()
+    def _dispatch_localized(self):
         try:self.action()
         except (Busy,auth.AuthBusy):self.reply(429,b"Try again later",extra=[("Retry-After","30")])
         except (pulls.prs.MergeUncertain,pulls.cmp.PublicationUncertain):self.page("error",status=409,message="Не удалось подтвердить слияние. Проверьте ветку; не повторяйте слияние вслепую.")
@@ -557,6 +569,8 @@ def main():
     parser.add_argument("--machine-pr-merge",action="store_true")
     parser.add_argument("--repo-search",action="store_true")
     parser.add_argument("--agent-mentions",action="store_true")
+    parser.add_argument("--ui-i18n",action="store_true")
+    parser.add_argument("--ui-default-locale",choices=i18n.LANGUAGES,default="ru")
     parser.add_argument("--runner026",action="store_true")
     parser.add_argument("--import-large",action="store_true")
     parser.add_argument("--large-tags",action="store_true")
@@ -570,7 +584,7 @@ def main():
         import forge_lfs_store
         lfs=forge_lfs_store.LFSStore(args.lfs_root)
     if args.machine_pr_merge and not args.agent_platform:parser.error("Machine PR merge requires the agent platform")
-    with make_server(args.root,("127.0.0.1",args.port),"https://"+private_boot.HOST,lfs=lfs,stream_enabled=args.stream_large,delta_enabled=args.delta_large,branch_enabled=args.branch_large,thin_enabled=args.thin_large,history_enabled=args.history_large,large_pr_enabled=args.large_pr,large_tags_enabled=args.large_tags,import_512_enabled=args.import_large,fetch_024_enabled=args.fetch_large,discussions_enabled=args.agent_platform,repo_search_enabled=args.repo_search,mentions_enabled=args.agent_mentions) as server:
+    with make_server(args.root,("127.0.0.1",args.port),"https://"+private_boot.HOST,lfs=lfs,stream_enabled=args.stream_large,delta_enabled=args.delta_large,branch_enabled=args.branch_large,thin_enabled=args.thin_large,history_enabled=args.history_large,large_pr_enabled=args.large_pr,large_tags_enabled=args.large_tags,import_512_enabled=args.import_large,fetch_024_enabled=args.fetch_large,discussions_enabled=args.agent_platform,repo_search_enabled=args.repo_search,mentions_enabled=args.agent_mentions,ui_i18n_enabled=args.ui_i18n,ui_default_locale=args.ui_default_locale) as server:
         server.machine_merges_enabled=args.machine_pr_merge
         controller=None
         if args.runner026:

@@ -25,6 +25,7 @@ RUN case "$(apk --print-arch)" in \
     && python3 -c 'import sqlite3, ssl, hashlib; assert sqlite3.sqlite_version and hashlib.pbkdf2_hmac' \
     && openssl list -tls-groups -tls1_3 | grep -qw X25519MLKEM768
 COPY *.py *.css *.conf rv-arm-launch.sh ./
+COPY ui-locales/en.json ui-locales/ru.json ./ui-locales/
 COPY THIRD_PARTY/ /usr/share/doc/rattlevcs/
 COPY --from=builder /out/ ./guest/
 RUN (cd guest && sha256sum -c NATIVE-BUILD.sha256) \

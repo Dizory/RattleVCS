@@ -10,7 +10,7 @@ if sys.version_info < (3, 11):
 for path in sorted(root.rglob("*.py")):
     if not any(part in {".git", ".venv", "__pycache__"} for part in path.relative_to(root).parts):
         ast.parse(path.read_bytes(), filename=str(path.relative_to(root)))
-modules = ("test_forge_events", "test_forge_discussions")
+modules = ("test_forge_events", "test_forge_discussions", "test_forge_i18n028")
 for name in modules:
     if not (root / (name + ".py")).is_file():
         raise SystemExit(f"Missing source smoke test: {name}")

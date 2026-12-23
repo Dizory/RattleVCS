@@ -1,0 +1,22 @@
+# Same schema6, same current volumes. Read-only preflight: no restore or start.
+services:
+  preflight:
+    image: "${RV_FORGE028_IMAGE:?Exact local .28 schema6 image tag}"
+    pull_policy: never
+    user: "65532:65532"
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: "no"
+    environment:
+      RV_ACK_RUNNER028_STOPPED_AND_RECONCILED: "${RV_ACK_RUNNER028_STOPPED_AND_RECONCILED:?Stop and reconcile external runners and webhook workers first}"
+    entrypoint: [python3,-B,/opt/rv/preflight_downgrade028.py,"--with-lfs"]
+    volumes:
+    - {type: volume, source: data, target: /source-data, read_only: true, volume: {nocopy: true}}
+    - {type: volume, source: forge, target: /source-forge, read_only: true, volume: {nocopy: true}}
+    - {type: volume, source: lfs, target: /source-lfs, read_only: true, volume: {nocopy: true}}
+volumes:
+  data: {external: true,name: "${RV_SOURCE_DATA_VOLUME:?Set an explicit dedicated local volume name}"}
+  forge: {external: true,name: "${RV_CONVERTED_FORGE_VOLUME:?Set an explicit dedicated local volume name}"}
+  lfs: {external: true,name: "${RV_SOURCE_LFS_VOLUME:?Set an explicit dedicated local volume name}"}
