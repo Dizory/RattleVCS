@@ -1,0 +1,399 @@
+// SPDX-License-Identifier: MIT
+// Branch-only wire planning from one host-captured snapshot. No FS, ACL or commits.
+mod branch_policy;
+
+use std::env;
+use std::io::{self, Read, Write};
+use std::process::ExitCode;
+use branch_policy::{collision, good_short, good_wire};
+
+const ROOT: &[u8] = b"refs/heads/";
+const MAIN: &[u8] = b"main";
+const SYM: &[u8] = b"symref=HEAD:refs/heads/main";
+const ZERO: &[u8] = b"0000000000000000000000000000000000000000";
+const RECEIVE_CAPS: &[u8] = b"report-status no-thin ofs-delta object-format=sha1";
+const MAX_REFS: usize = 128;
+const MAX_ENTRIES: usize = 1280;
+const MAX_SNAPSHOT: usize = 272 * 1024;
+const MAX_UPLOAD: usize = 256 * 1024;
+const MAX_CONTROL: usize = 2048;
+const MAX_HAVES: usize = 4096;
+const MAX_PACK: usize = 16 * 1024 * 1024 + 20;
+const MAX_OBJECTS: u32 = 2048;
+const BAD: u8 = 2;
+const UNPUBLISHED: u8 = 3;
+const POLICY: u8 = 4;
+
+fn oid(bytes: &[u8], allow_zero: bool) -> bool {
+    if bytes.len() != 40 || (!allow_zero && bytes == ZERO) { return false; }
+    for &b in bytes {
+        if !(b'0' <= b && b <= b'9') && !(b'a' <= b && b <= b'f') { return false; }
+    }
+    true
+}
+
+fn starts(data: &[u8], prefix: &[u8]) -> bool {
+    data.len() >= prefix.len() && &data[..prefix.len()] == prefix
+}
+
+fn hex(b: u8) -> Option<usize> {
+    if b'0' <= b && b <= b'9' { Some((b - b'0') as usize) }
+    else if b'a' <= b && b <= b'f' { Some((b - b'a') as usize + 10) }
+    else if b'A' <= b && b <= b'F' { Some((b - b'A') as usize + 10) }
+    else { None }
+}
+
+fn packet_size(data: &[u8]) -> Option<usize> {
+    if data.len() < 4 { return None; }
+    Some((hex(data[0])? << 12) | (hex(data[1])? << 8) | (hex(data[2])? << 4) | hex(data[3])?)
+}
+
+fn pkt(out: &mut Vec<u8>, line: &[u8]) {
+    // Only bounded, already validated local names and fixed metadata reach here.
+    let n = line.len() + 4;
+    let h = b"0123456789abcdef";
+    out.extend_from_slice(&[h[(n>>12)&15], h[(n>>8)&15], h[(n>>4)&15], h[n&15]]);
+    out.extend_from_slice(line);
+}
+
+struct Frame<'a> { left: &'a [u8] }
+
+impl<'a> Frame<'a> {
+    fn take(&mut self, count: usize) -> Option<&'a [u8]> {
+        if count > self.left.len() { return None; }
+        let data = self.left;
+        self.left = &data[count..];
+        Some(&data[..count])
+    }
+    fn count(&mut self, limit: usize) -> Option<usize> {
+        let raw = self.take(2)?;
+        let n = u16::from_be_bytes([raw[0], raw[1]]) as usize;
+        if n > limit { return None; }
+        Some(n)
+    }
+    fn name(&mut self) -> Option<&'a [u8]> {
+        let n = self.count(192)?;
+        let name = self.take(n)?;
+        if !good_short(name) { return None; }
+        Some(name)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct RefRow<'a> { name: &'a [u8], value: &'a [u8] }
+
+struct Snapshot<'a> {
+    refs: Vec<RefRow<'a>>,
+    dirs: Vec<&'a [u8]>,
+    locks: Vec<&'a [u8]>,
+}
+
+impl<'a> Snapshot<'a> {
+    fn tip(&self, name: &[u8]) -> Option<&'a [u8]> {
+        for row in &self.refs {
+            if row.name == name { return Some(row.value); }
+        }
+        None
+    }
+    fn contains_tip(&self, value: &[u8]) -> bool {
+        self.refs.iter().any(|row| row.value == value)
+    }
+}
+
+fn rows<'a>(frame: &mut Frame<'a>, count: usize, packed: bool) -> Option<Vec<RefRow<'a>>> {
+    let mut result: Vec<RefRow<'a>> = Vec::new();
+    for _ in 0..count {
+        let name = frame.name()?;
+        if packed && name.contains(&b'/') { return None; }
+        let value = frame.take(40)?;
+        if !oid(value, false) { return None; }
+        if let Some(last) = result.last() {
+            if last.name >= name { return None; }
+        }
+        result.push(RefRow { name, value });
+    }
+    Some(result)
+}
+
+fn names<'a>(frame: &mut Frame<'a>, count: usize) -> Option<Vec<&'a [u8]>> {
+    let mut result: Vec<&'a [u8]> = Vec::new();
+    for _ in 0..count {
+        let name = frame.name()?;
+        if let Some(last) = result.last() {
+            if *last >= name { return None; }
+        }
+        result.push(name);
+    }
+    Some(result)
+}
+
+fn listed(names: &[&[u8]], name: &[u8]) -> bool {
+    names.iter().any(|value| *value == name)
+}
+
+fn parents_listed(name: &[u8], dirs: &[&[u8]]) -> bool {
+    for (i, &b) in name.iter().enumerate() {
+        if b == b'/' && !listed(dirs, &name[..i]) { return false; }
+    }
+    true
+}
+
+fn effective<'a>(packed: &[RefRow<'a>], loose: &[RefRow<'a>]) -> Option<Vec<RefRow<'a>>> {
+    let mut refs: Vec<RefRow<'a>> = Vec::new();
+    let mut p = 0;
+    let mut l = 0;
+    while p < packed.len() || l < loose.len() {
+        if refs.len() == MAX_REFS { return None; }
+        let chosen;
+        if l == loose.len() || (p < packed.len() && packed[p].name < loose[l].name) {
+            chosen = packed[p];
+            p += 1;
+        } else {
+            chosen = loose[l];
+            l += 1;
+            if p < packed.len() && packed[p].name == chosen.name { p += 1; }
+        }
+        if refs.iter().any(|prior| collision(prior.name, chosen.name)) { return None; }
+        refs.push(chosen);
+    }
+    Some(refs)
+}
+
+fn snapshot(data: &[u8]) -> Option<Snapshot<'_>> {
+    let mut frame = Frame { left: data };
+    let p = frame.count(MAX_REFS)?;
+    let l = frame.count(MAX_REFS)?;
+    let d = frame.count(MAX_ENTRIES)?;
+    let k = frame.count(MAX_ENTRIES)?;
+    if l + d + k > MAX_ENTRIES { return None; }
+    let packed = rows(&mut frame, p, true)?;
+    let loose = rows(&mut frame, l, false)?;
+    let dirs = names(&mut frame, d)?;
+    let locks = names(&mut frame, k)?;
+    if !frame.left.is_empty() { return None; }
+    for dir in &dirs {
+        if dir.len() + 2 > 192 || dir.iter().filter(|b| **b == b'/').count() >= 7
+            || !parents_listed(dir, &dirs) { return None; }
+    }
+    for row in &loose {
+        if !parents_listed(row.name, &dirs) { return None; }
+    }
+    for lock in &locks {
+        if !parents_listed(lock, &dirs) { return None; }
+    }
+    let refs = effective(&packed, &loose)?;
+    // An actual namespace directory cannot simultaneously be a branch, even
+    // if that branch comes only from packed-refs. Parent closure was checked.
+    if refs.iter().any(|row| listed(&dirs, row.name)) { return None; }
+    let snap = Snapshot { refs, dirs, locks };
+    if !snap.refs.is_empty() && snap.tip(MAIN).is_none() { return None; }
+    Some(snap)
+}
+
+fn one_ref(out: &mut Vec<u8>, value: &[u8], reference: &[u8], caps: Option<&[u8]>) {
+    let mut row = value.to_vec();
+    row.push(b' ');
+    row.extend_from_slice(reference);
+    if let Some(cap) = caps {
+        row.push(0);
+        row.extend_from_slice(cap);
+    }
+    row.push(b'\n');
+    pkt(out, &row);
+}
+
+fn advertise(s: &Snapshot, upload: bool, v1: bool) -> Vec<u8> {
+    let mut out = Vec::new();
+    pkt(&mut out, if upload { b"# service=git-upload-pack\n" } else { b"# service=git-receive-pack\n" });
+    out.extend_from_slice(b"0000");
+    if v1 { pkt(&mut out, b"version 1\n"); }
+    if s.refs.is_empty() {
+        one_ref(&mut out, ZERO, b"capabilities^{}", Some(if upload { b"" } else { RECEIVE_CAPS }));
+    } else {
+        if upload {
+            if let Some(main) = s.tip(MAIN) {
+                one_ref(&mut out, main, b"HEAD", Some(SYM));
+            }
+        }
+        for (i, row) in s.refs.iter().enumerate() {
+            let mut reference = ROOT.to_vec();
+            reference.extend_from_slice(row.name);
+            one_ref(&mut out, row.value, &reference, if !upload && i == 0 { Some(RECEIVE_CAPS) } else { None });
+        }
+    }
+    out.extend_from_slice(b"0000");
+    out
+}
+
+fn no_lf(line: &[u8]) -> &[u8] {
+    if !line.is_empty() && line[line.len()-1] == b'\n' { &line[..line.len()-1] } else { line }
+}
+
+fn upload(input: &[u8], s: &Snapshot) -> Result<Vec<u8>,u8> {
+    if input.is_empty() || input.len() > MAX_UPLOAD { return Err(BAD); }
+    let mut pos = 0;
+    let mut stage = 0;
+    let mut seen = 0;
+    let mut haves = 0;
+    let mut finished = false;
+    let mut allowed = true;
+    let mut unique: Vec<&[u8]> = Vec::new();
+    while pos < input.len() {
+        if stage == 2 { return Err(BAD); }
+        let n = packet_size(&input[pos..]).ok_or(BAD)?;
+        if n == 0 {
+            if stage == 0 && seen > 0 { stage = 1; }
+            else if stage == 1 { stage = 2; }
+            else { return Err(BAD); }
+            pos += 4;
+            continue;
+        }
+        if n <= 4 || n > MAX_CONTROL + 4 || n > input.len() - pos { return Err(BAD); }
+        let line = no_lf(&input[pos + 4..pos + n]);
+        pos += n;
+        if stage == 0 && starts(line, b"want ") {
+            if line.len() < 45 || seen >= MAX_REFS { return Err(BAD); }
+            let value = &line[5..45];
+            if !oid(value, false) { return Err(BAD); }
+            let rest = &line[45..];
+            if !rest.is_empty() && (seen != 0 || s.tip(MAIN).is_none() ||
+                !starts(rest, b" ") || &rest[1..] != SYM) { return Err(BAD); }
+            if !s.contains_tip(value) { allowed = false; }
+            if !listed(&unique, value) { unique.push(value); }
+            seen += 1;
+        } else if stage == 1 && starts(line, b"have ") {
+            if haves >= MAX_HAVES || !oid(&line[5..], false) { return Err(BAD); }
+            haves += 1;
+        } else if stage == 1 && line == b"done" {
+            finished = true;
+            stage = 2;
+        } else { return Err(BAD); }
+    }
+    if stage == 0 || (stage == 1 && haves != 0) { return Err(BAD); }
+    if !allowed { return Err(UNPUBLISHED); }
+    let mut out = b"RNU1".to_vec();
+    out.push(if finished { b'F' } else { b'R' });
+    out.extend_from_slice(&(unique.len() as u16).to_be_bytes());
+    for value in unique { out.extend_from_slice(value); }
+    Ok(out)
+}
+
+fn caps(data: &[u8]) -> Option<u8> {
+    let input = if starts(data, b" ") { &data[1..] } else { data };
+    let mut bits = 0;
+    for field in input.split(|b| *b == b' ') {
+        let bit = if field == b"report-status" { 1 }
+                  else if field == b"object-format=sha1" { 2 }
+                  else if field == b"quiet" { 4 }
+                  else { return None; };
+        if bits & bit != 0 { return None; }
+        bits |= bit;
+    }
+    if bits & 1 == 0 { return None; }
+    Some(bits)
+}
+
+fn command<'a>(raw: &'a [u8], s: &Snapshot)
+    -> Result<(u8,u8,&'a [u8],&'a [u8],&'a [u8]),u8> {
+    let raw = no_lf(raw);
+    if raw.len() < 83 || raw[40] != b' ' || raw[81] != b' ' { return Err(BAD); }
+    let old = &raw[..40];
+    let new = &raw[41..81];
+    if !oid(old, true) || !oid(new, true) { return Err(BAD); }
+    let mut parts = raw[82..].split(|b| *b == 0);
+    let name = parts.next().ok_or(BAD)?;
+    let flags = caps(parts.next().ok_or(BAD)?).ok_or(BAD)?;
+    if parts.next().is_some() { return Err(BAD); }
+    if !good_wire(name) || new == ZERO || old == new { return Err(POLICY); }
+    let short = &name[ROOT.len()..];
+    if s.locks.iter().any(|lock| *lock == short || collision(lock, short)) { return Err(POLICY); }
+    let mode = if let Some(expected) = s.tip(short) {
+        if old != expected { return Err(UNPUBLISHED); }
+        b'U'
+    } else {
+        if old != ZERO { return Err(UNPUBLISHED); }
+        if s.refs.len() >= MAX_REFS || (short != MAIN && s.tip(MAIN).is_none())
+            || listed(&s.dirs, short) || s.refs.iter().any(|row| collision(row.name, short)) { return Err(POLICY); }
+        b'C'
+    };
+    Ok((mode, flags, short, old, new))
+}
+
+fn pack_framing(input: &mut io::Stdin) -> Result<(usize,u32),u8> {
+    let mut header = [0u8;12];
+    let first = input.read(&mut header[..1]).map_err(|_| BAD)?;
+    if first == 0 { return Ok((0,0)); }
+    input.read_exact(&mut header[1..]).map_err(|_| BAD)?;
+    if &header[..8] != b"PACK\0\0\0\x02" { return Err(BAD); }
+    let count = u32::from_be_bytes([header[8],header[9],header[10],header[11]]);
+    if count > MAX_OBJECTS { return Err(BAD); }
+    let mut total = header.len();
+    let mut block = [0u8;32768];
+    loop {
+        let take = (MAX_PACK + 1 - total).min(block.len());
+        let got = input.read(&mut block[..take]).map_err(|_| BAD)?;
+        if got == 0 { break; }
+        total += got;
+        if total > MAX_PACK { return Err(BAD); }
+    }
+    if total < 32 + count as usize || (count == 0 && total != 32) { return Err(BAD); }
+    Ok((total,count))
+}
+
+fn receive(input: &mut io::Stdin, s: &Snapshot) -> Result<Vec<u8>,u8> {
+    let mut size = [0u8;4];
+    input.read_exact(&mut size).map_err(|_| BAD)?;
+    let n = packet_size(&size).ok_or(BAD)?;
+    if n <= 4 || n > MAX_CONTROL { return Err(BAD); }
+    let mut raw = [0u8;MAX_CONTROL - 4];
+    input.read_exact(&mut raw[..n-4]).map_err(|_| BAD)?;
+    input.read_exact(&mut size).map_err(|_| BAD)?;
+    if &size != b"0000" { return Err(BAD); }
+    let (mode, flags, name, old, new) = command(&raw[..n-4], s)?;
+    let (total, count) = pack_framing(input)?;
+    let mut out = b"RNW1".to_vec();
+    out.extend_from_slice(&[mode,flags]);
+    out.extend_from_slice(&(name.len() as u16).to_be_bytes());
+    out.extend_from_slice(name);
+    out.extend_from_slice(old);
+    out.extend_from_slice(new);
+    out.extend_from_slice(&((n+4) as u32).to_be_bytes());
+    out.extend_from_slice(&(total as u32).to_be_bytes());
+    out.extend_from_slice(&count.to_be_bytes());
+    Ok(out)
+}
+
+fn run(op: &str) -> Result<Vec<u8>,u8> {
+    let mut stdin = io::stdin();
+    let mut header = [0u8;8];
+    stdin.read_exact(&mut header).map_err(|_| BAD)?;
+    if &header[..4] != b"RNR1" { return Err(BAD); }
+    let size = u32::from_be_bytes([header[4],header[5],header[6],header[7]]) as usize;
+    if size < 8 || size > MAX_SNAPSHOT { return Err(BAD); }
+    let mut raw = vec![0u8;size];
+    stdin.read_exact(&mut raw).map_err(|_| BAD)?;
+    let s = snapshot(&raw).ok_or(BAD)?;
+    if op == "plan-upload" {
+        let mut wire = Vec::new();
+        stdin.take((MAX_UPLOAD+1) as u64).read_to_end(&mut wire).map_err(|_| BAD)?;
+        upload(&wire, &s)
+    } else if op == "plan-receive" {
+        receive(&mut stdin, &s)
+    } else {
+        let mut trailing = [0u8;1];
+        if stdin.read(&mut trailing).map_err(|_| BAD)? != 0 { return Err(BAD); }
+        if op == "advertise-upload-v0" { Ok(advertise(&s,true,false)) }
+        else if op == "advertise-upload-v1" { Ok(advertise(&s,true,true)) }
+        else if op == "advertise-receive" { Ok(advertise(&s,false,false)) }
+        else { Err(BAD) }
+    }
+}
+
+fn main() -> io::Result<ExitCode> {
+    let args: Vec<String> = env::args().collect();
+    if args.len() != 2 { return Ok(ExitCode::from(BAD)); }
+    match run(&args[1]) {
+        Ok(data) => { io::stdout().write_all(&data)?; Ok(ExitCode::SUCCESS) }
+        Err(code) => Ok(ExitCode::from(code)),
+    }
+}

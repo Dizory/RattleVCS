@@ -1,0 +1,2289 @@
+diff --git a/host/Cargo.lock b/host/Cargo.lock
+index 28eaad5987123a265df4a6abdc78f2a5d7b3fcb5..96c1cc7a98b64fa3dd311e3e55d296d8e516a305 100644
+--- a/host/Cargo.lock
++++ b/host/Cargo.lock
+@@ -3,12 +3,12 @@
+ version = 4
+
+ [[package]]
+-name = "rattle-smart-reusable-fixture-host"
++name = "rattle-smart-named-ff-fixture-host"
+ version = "0.1.0"
+ dependencies = [
+- "rv-native-reusable-writer",
++ "rv-native-reusable-branches",
+ ]
+
+ [[package]]
+-name = "rv-native-reusable-writer"
++name = "rv-native-reusable-branches"
+ version = "0.1.0"
+diff --git a/host/Cargo.toml b/host/Cargo.toml
+index da18df6ce1ed097254a927393495173776430d27..961acffea811dd224247f2a89030e44c22f7a8dd 100644
+--- a/host/Cargo.toml
++++ b/host/Cargo.toml
+@@ -1,11 +1,11 @@
+ [package]
+-name = "rattle-smart-reusable-fixture-host"
++name = "rattle-smart-named-ff-fixture-host"
+ version = "0.1.0"
+ edition = "2021"
+ publish = false
+
+ [dependencies]
+-rv-native-reusable-writer = { path = "../rv-native-reusable-writer" }
++rv-native-reusable-branches = { path = "../rv-native-reusable-branches" }
+
+ [profile.release]
+ panic = "abort"
+diff --git a/host/src/gitread.rs b/host/src/gitread.rs
+index 4ceb3c291155220a9c649f6156ae7711ca624f7c..79549b249517b656ec6a3f5ccde2cc927598f879 100644
+--- a/host/src/gitread.rs
++++ b/host/src/gitread.rs
+@@ -1,12 +1,11 @@
+-use crate::{guest::Guest, linux};
++use crate::{guest::Guest, linux, refs::{self,Snapshot}};
+ use std::collections::{BTreeMap, BTreeSet};
+ use std::fs::File;
+ use std::io;
++use std::path::PathBuf;
+ use std::time::Instant;
+
+-const FIXTURE: &str = "Rattle Rust Smart Git synthetic fixture v1 ";
+-const CONFIG: &[u8] = b"[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = true\n";
+-const STD_HEAD: &[u8] = b"ref: refs/heads/main\n";
++const FIXTURE: &str = "Rattle Rust Smart Git synthetic named fixture v2 ";
+ pub(crate) const COMPRESSED: usize = 65_536;
+ pub(crate) const OBJECT: usize = 65_536;
+ const TREE_ROWS: usize = 64;
+@@ -36,64 +35,48 @@ pub fn hex(bytes: &[u8]) -> String {
+
+ pub(crate) struct TreeRow { pub(crate) mode: &'static str, pub(crate) oid: [u8; 20] }
+
+-pub struct Source { root: File, dev: u64, expected: [u8; 20], marker: Vec<u8> }
++pub struct Source { root:File, path:PathBuf, dev:u64, marker:Vec<u8> }
+ impl Source {
+-    pub fn new(root: File, slug:&str) -> io::Result<Self> {
++    pub fn new(path:PathBuf,slug:&str)->io::Result<Self> {
++        if path.file_name().and_then(|n|n.to_str())!=Some(&format!("{slug}.git")) { return Err(bad()); }
++        let root=linux::repo_root(&path)?;
+         let dev=linux::device(&root)?;
+-        let mut source=Self{root,dev,expected:[0;20],marker:format!("{FIXTURE}{slug}\n").into_bytes()};
+-        source.profile()?;
+-        source.expected=source.tip()?;
+-        Ok(source)
++        Ok(Self{root,path,dev,marker:format!("{FIXTURE}{slug}\n").into_bytes()})
+     }
+-    pub fn snapshot(&self)->io::Result<Self>{
+-        Ok(Self{root:self.root.try_clone()?,dev:self.dev,expected:self.expected,marker:self.marker.clone()})
++    pub fn capture(&self,guest:&Guest,stop:Instant)->Result<Snapshot,Failure> {
++        self.anchored().map_err(|_|Failure::Stale)?;
++        refs::snapshot(&self.root,self.dev,&self.marker,guest,stop).map_err(|e|
++            if e.kind()==io::ErrorKind::WouldBlock { Failure::Stale } else { Failure::Unavailable })
+     }
+-    pub fn expected(&self)->[u8;20] { self.expected }
+-
+-    fn profile(&self) -> io::Result<()> {
+-        let r = &self.root;
+-        let d = self.dev;
+-        if linux::read_file(r,".rv-rust-host-fixture",d,self.marker.len())? != self.marker
+-            || linux::read_file(r,"config",d,CONFIG.len())? != CONFIG
+-            || linux::read_file(r,"HEAD",d,STD_HEAD.len())? != STD_HEAD
+-        { return Err(bad()); }
+-        linux::absent(r,"packed-refs")?;
+-        linux::absent(r,"shallow")?;
+-        let mid=linux::mount(r)?;
+-        let objects = linux::child_dir(r,"objects",d)?;
+-        linux::private_directory(&objects,mid)?;
+-        let info = linux::child_dir(&objects,"info",d)?;
+-        linux::private_directory(&info,mid)?;
+-        if !linux::bounded_names(&info,1)?.is_empty(){return Err(bad());}
+-        let pack = linux::child_dir(&objects,"pack",d)?;
+-        linux::private_directory(&pack,mid)?;
+-        if !linux::bounded_names(&pack,1)?.is_empty() {
+-            return Err(bad());
+-        }
+-        Ok(())
++    pub fn acquire_host(&self)->io::Result<File> {
++        linux::acquire_host_lease(&self.root,self.dev)
+     }
+-    fn tip(&self) -> io::Result<[u8;20]> {
+-        let mid=linux::mount(&self.root)?;
+-        let refs = linux::child_dir(&self.root,"refs",self.dev)?;
+-        linux::private_directory(&refs,mid)?;
+-        let heads = linux::child_dir(&refs,"heads",self.dev)?;
+-        linux::private_directory(&heads,mid)?;
+-        if linux::bounded_names(&heads,1)? != ["main"]{return Err(bad());}
+-        let raw = linux::read_file(&heads,"main",self.dev,41)?;
+-        if raw.len() != 41 || raw[40] != b'\n' { return Err(bad()); }
+-        oid(&raw[..40])
++    pub fn anchored(&self)->io::Result<()>{
++        linux::same_directory(&self.root,&self.path)
++    }
++    pub fn objects(&self)->io::Result<(File,u64)>{
++        self.anchored()?;
++        Ok((linux::child_dir(&self.root,"objects",self.dev)?,self.dev))
+     }
+-    pub fn check_pin(&self) -> Result<[u8;20],Failure> {
+-        self.profile().map_err(|_| Failure::Unavailable)?;
+-        if self.tip().map_err(|_| Failure::Unavailable)? != self.expected { return Err(Failure::Stale); }
+-        Ok(self.expected)
++    pub fn verify_tips(&self,snap:&Snapshot,g:&Guest,stop:Instant)->Result<(),Failure> {
++        // Advertisement omits no validated branch. Refuse the entire response
++        // if one effective head isn't a verified loose commit of this repo.
++        for tip in &snap.tips {
++            let body=self.object(tip,b"commit",g,stop).map_err(|_|Failure::Unavailable)?;
++            commit_links(&body,g,stop).map_err(|_|Failure::Unavailable)?;
++        }
++        Ok(())
+     }
+     pub(crate) fn object(&self, wanted: &[u8;20], typ: &[u8], g: &Guest, stop: Instant) -> io::Result<Vec<u8>> {
+         let name = hex(wanted);
+-        let objects = linux::child_dir(&self.root,"objects",self.dev)?;
+-        let fan = linux::child_dir(&objects,&name[..2],self.dev)?;
+-        linux::private_directory(&fan,linux::mount(&self.root)?)?;
+-        let compressed = linux::read_file(&fan,&name[2..],self.dev,COMPRESSED)?;
++        let (objects,_)=self.objects()?;
++        let mid=linux::mount(&self.root)?;
++        linux::private_directory(&objects,mid)?;
++        let fan=linux::child_dir(&objects,&name[..2],self.dev)?;
++        linux::private_directory(&fan,mid)?;
++        let f=linux::observed_leaf(&fan,&name[2..],self.dev)?;
++        if linux::mount(&f)?!=mid{return Err(bad());}
++        let (compressed,_)=linux::read_observed(&f,COMPRESSED)?;
+         if compressed.is_empty() { return Err(bad()); }
+         let raw = g.call(b"D",&compressed,OBJECT,stop)?;
+         if g.call(b"H",&raw,20,stop)? != *wanted { return Err(bad()); }
+@@ -107,37 +90,16 @@ impl Source {
+         Ok(raw[nul+1..].to_vec())
+     }
+
+-    pub(crate) fn objects(&self)->io::Result<(File,u64)> {
+-        Ok((linux::child_dir(&self.root,"objects",self.dev)?,self.dev))
+-    }
+-    pub fn anchored(&self,path:&std::path::Path)->io::Result<()> {
+-        linux::same_directory(&self.root,path)
+-    }
+-    pub fn acquire_host(&self)->io::Result<File> {
+-        linux::acquire_host_lease(&self.root,self.dev)
+-    }
+-    pub(crate) fn move_pin(&mut self,old:[u8;20],new:[u8;20])->io::Result<()> {
+-        if self.expected!=old { return Err(bad()); }
+-        // Only called after the attributed writer has confirmed its own
+-        // guard and durable publication; do not follow arbitrary movement.
+-        self.profile()?;
+-        if self.tip()?!=new { return Err(bad()); }
+-        self.expected=new;
+-        Ok(())
+-    }
+-
+-    pub fn pack(&self, guest:&Guest, stop:Instant)->Result<Vec<u8>,Failure> {
+-        let tip=self.check_pin()?;
+-        let payload=self.collect_pack(tip,guest,stop).map_err(|_| Failure::Unavailable)?;
+-        self.check_pin()?;
+-        Ok(payload)
++    pub fn pack(&self,wants:&[[u8;20]],guest:&Guest,stop:Instant)->Result<Vec<u8>,Failure> {
++        if wants.is_empty() || wants.len()>128 { return Err(Failure::Unavailable); }
++        self.collect_pack(wants,guest,stop).map_err(|_|Failure::Unavailable)
+     }
+-    fn collect_pack(&self,tip:[u8;20],guest:&Guest,stop:Instant)->io::Result<Vec<u8>> {
++    fn collect_pack(&self,wants:&[[u8;20]],guest:&Guest,stop:Instant)->io::Result<Vec<u8>> {
+         const LIMIT: usize=128;
+         const TOTAL: usize=1024*1024;
+         const MAX_PACK: usize=2*1024*1024;
+         let mut seen=BTreeMap::<[u8;20],Kind>::new();
+-        let mut plan=vec![(tip,Kind::Commit)];
++        let mut plan:Vec<_>=wants.iter().map(|id|(*id,Kind::Commit)).collect();
+         let mut payload=vec![0u8;4];
+         while let Some((id,kind))=plan.pop() {
+             if Instant::now()>=stop { return Err(bad()); }
+@@ -151,8 +113,8 @@ impl Source {
+             match kind {
+                 Kind::Commit=>{
+                     let (tree,parents)=commit_links(&body,guest,stop)?;
+-                    for parent in parents { plan.push((parent,Kind::Commit)); }
+                     plan.push((tree,Kind::Tree));
++                    for parent in parents { plan.push((parent,Kind::Commit)); }
+                 }
+                 Kind::Tree=>{
+                     for row in parse_tree(guest.call(b"LT",&body,OBJECT,stop)?)? {
+diff --git a/host/src/guest.rs b/host/src/guest.rs
+index 37712c2f029b0b7700b89ab5477b54ba9aaf8760..806f35dbdca167449ba734df0b57234445b20528 100644
+--- a/host/src/guest.rs
++++ b/host/src/guest.rs
+@@ -63,10 +63,18 @@ impl Guest {
+
+ /// Run an operator-opened ELF with bounded I/O. The caller clears the
+ /// environment and configures only its explicitly approved variables.
+-pub fn run_exact(mut command: Command, input: &[u8], limit: usize, stop: Instant) -> io::Result<Vec<u8>> {
++pub fn run_exact(command: Command, input: &[u8], limit: usize, stop: Instant) -> io::Result<Vec<u8>> {
++    match run_status(command,input,limit,stop)? {
++        (0, bytes)=>Ok(bytes),
++        _=>Err(failed()),
++    }
++}
++/// Nonzero exit codes are used only by the named wire guest, and accepted
++/// only with empty output. A structural early refusal may close stdin.
++pub fn run_status(mut command:Command,input:&[u8],limit:usize,stop:Instant)->io::Result<(i32,Vec<u8>)> {
+         let stop = stop.min(Instant::now() + Duration::from_secs(2));
+         if Instant::now() >= stop { return Err(deadline()); }
+-        if input.len()>1_100_002 || limit==0 || limit>2_097_153 { return Err(failed()); }
++        if input.len()>1_400_000 || limit==0 || limit>2_097_153 { return Err(failed()); }
+         let mut p = Reap(command.current_dir("/").stdin(Stdio::piped()).stdout(Stdio::piped())
+             .stderr(Stdio::null()).spawn()?);
+         let mut writer = p.0.stdin.take();
+@@ -90,6 +98,7 @@ pub fn run_exact(mut command: Command, input: &[u8], limit: usize, stop: Instant
+                         if pos == input.len() { writer = None; } // signal input EOF immediately
+                     }
+                     Err(e) if matches!(e.kind(),io::ErrorKind::WouldBlock|io::ErrorKind::Interrupted) => {}
++                    Err(e) if e.kind()==io::ErrorKind::BrokenPipe=>{ writer=None; advanced=true; },
+                     Err(e) => return Err(e),
+                 }
+             }
+@@ -107,8 +116,11 @@ pub fn run_exact(mut command: Command, input: &[u8], limit: usize, stop: Instant
+             }
+             if eof {
+                 if let Some(status) = p.0.try_wait()? {
+-                    if !status.success() || pos != input.len() { return Err(failed()); }
+-                    return Ok(out);
++                    return match status.code() {
++                        Some(0) if pos==input.len()=>Ok((0,out)),
++                        Some(code) if code!=0 && out.is_empty()=>Ok((code,out)),
++                        _=>Err(failed()),
++                    };
+                 }
+             }
+             if !advanced { thread::sleep(Duration::from_millis(2)); }
+diff --git a/host/src/http.rs b/host/src/http.rs
+index 5efc65ddd591dac18eadf22c93670171c1957138..00b0092bc57529e3c5809757dd700c5d38f0f8ce 100644
+--- a/host/src/http.rs
++++ b/host/src/http.rs
+@@ -1,5 +1,5 @@
+-use crate::{auth::{self, Authorizer},gitread::{Source,Failure}, guest::Guest,wire::{Plan,UploadWire},linux,push};
+-use rv_native_reusable_writer::{self as fence,FixtureOutcome};
++use crate::{auth::{self, Authorizer},gitread::{Source,Failure}, guest::Guest,wire::{Plan,PlanError,NamedWire},linux,push,refs::{Snapshot,BranchMap}};
++use rv_native_reusable_branches::{self as fence,FixtureOutcome};
+ use std::{path::PathBuf,sync::{Mutex,atomic::{AtomicBool,AtomicUsize,Ordering}}};
+ use std::fs::File;
+ use std::{io::{self,Read,Write},net::{TcpListener,TcpStream},thread,time::{Duration,Instant}};
+@@ -102,10 +102,11 @@ impl Reply {
+         msg.extra="WWW-Authenticate: Basic realm=\"RattleVCS Fixture\"\r\n";
+         msg
+     }
+-    fn receive(ok:bool)->Self {
++    fn receive(branch:&str,ok:bool)->Self {
+         const MIME:&str="application/x-git-receive-pack-result";
+-        let lines:[&[u8];2]=if ok {[b"unpack ok\n",b"ok refs/heads/main\n"]}
+-                                   else{[b"unpack error\n",b"ng refs/heads/main update refused\n"]};
++        let line=if ok {format!("ok refs/heads/{branch}\n")}
++                 else {format!("ng refs/heads/{branch} update refused\n")};
++        let lines:[&[u8];2]=[if ok{b"unpack ok\n"}else{b"unpack error\n"},line.as_bytes()];
+         let mut body=Vec::new();
+         for line in lines {
+             body.extend_from_slice(format!("{:04x}",line.len()+4).as_bytes());
+@@ -114,6 +115,13 @@ impl Reply {
+         body.extend_from_slice(b"0000");
+         Self::success(MIME,body)
+     }
++    fn wire(e:PlanError)->Self{
++        match e {
++            PlanError::Unpublished=>Self::tip(Failure::Stale),
++            PlanError::Malformed=>Self::parse(Bad::Invalid),
++            PlanError::Unavailable=>Self::unavailable(),
++        }
++    }
+     fn uncertain()->Self {
+         Self::error("503 Service Unavailable",b"{\"error\":\"publication uncertain; stop and reconcile offline\"}\n")
+     }
+@@ -157,26 +165,29 @@ pub struct Writer {
+     pub root:PathBuf,
+     pub policy:(linux::Executable,PathBuf),
+     pub core:(linux::Executable,PathBuf),
++    pub branch_policy:(linux::Executable,PathBuf),
+     pub policy_emu:Option<(linux::Executable,PathBuf)>,
+ }
+ impl Writer {
+     fn check(&self)->io::Result<()> {
+         self.policy.0.checked_path(&self.policy.1)?;
+         self.core.0.checked_path(&self.core.1)?;
++        self.branch_policy.0.checked_path(&self.branch_policy.1)?;
+         if let Some((exec,path))=&self.policy_emu{exec.checked_path(path)?;}
+         Ok(())
+     }
+ }
+ pub struct Smart {
+     pub slug:String,
+-    pub repo:Mutex<Source>,
++    pub repo:Source,
++    pub expected:Mutex<BranchMap>,
+     pub lease:File,
+     pub publish_gate:Mutex<()>,
+     pub rv:Guest,
+-    pub wire:UploadWire,
++    pub wire:NamedWire,
+     pub auth:Authorizer,
+     pub writer:Writer,
+-    pub receive:push::ReceiveWire,
++    pub incoming:push::Incoming,
+     pub write_halted:AtomicBool,
+ }
+ impl Smart {
+@@ -193,38 +204,46 @@ impl Smart {
+             _=>Err(Reply::unavailable()),
+         }
+     }
+-    fn view(&self)->Result<Source,Reply>{
+-        self.repo.lock().map_err(|_|Reply::unavailable())?.snapshot().map_err(|_|Reply::unavailable())
++    fn view(&self,stop:Instant)->Result<Snapshot,Reply>{
++        let snap=self.repo.capture(&self.rv,stop).map_err(Reply::tip)?;
++        let current=self.expected.lock().map_err(|_|Reply::unavailable())?;
++        if snap.effective!=*current{return Err(Reply::tip(Failure::Stale));}
++        Ok(snap)
+     }
+-    fn receive_request(&self,who:&auth::Credentials,view:&Source,pin:[u8;20],body:&[u8],stop:Instant)->Reply {
+-        let plan=match self.receive.plan(pin,body,stop){Ok(p)=>p,Err(_)=>return Reply::receive(false)};
+-        if view.anchored(&self.writer.root).is_err(){return Reply::receive(false);}
+-        // Expensive PACK/closure verification can overlap other requests.
+-        // None of it holds the short SQLite write fence or publishes files.
+-        let prepared=match self.receive.prepare(view,&self.rv,&plan,stop){
+-            Ok(q)=>q,Err(_)=>return Reply::receive(false),
++    fn receive_request(&self,who:&auth::Credentials,view:&Snapshot,body:&[u8],stop:Instant)->Reply {
++        let plan=match self.wire.receive(view,body,stop){Ok(p)=>p,Err(e)=>return Reply::wire(e)};
++        let prepared=match self.incoming.prepare(&self.repo,view,&self.rv,&plan,stop){
++            Ok(q)=>q,Err(_)=>return Reply::receive(&plan.branch,false),
+         };
+         let Ok(_publishing)=self.publish_gate.try_lock() else {
+-            return Reply::error("409 Conflict",b"{\"error\":\"competing update; refresh the branch\"}\n");
++            return Reply::error("409 Conflict",b"{\"error\":\"competing named update; refresh refs\"}\n");
+         };
+         if let Err(e)=self.permit_write(who,stop){return e;}
+-        let fresh=match self.view(){Ok(s)=>s,Err(e)=>return e};
+-        match fresh.check_pin(){
+-            Ok(pin) if pin==plan.old=>{},
+-            Ok(_)=>return Reply::tip(Failure::Stale),
+-            Err(e)=>return Reply::tip(e),
++        let fresh=match self.view(stop){Ok(v)=>v,Err(e)=>return e};
++        if !view.same_ref_namespace(&fresh){return Reply::tip(Failure::Stale);}
++        if self.repo.anchored().is_err()||prepared.install(&self.repo,&self.rv,stop).is_err(){
++            return Reply::receive(&plan.branch,false);
+         }
+-        if fresh.anchored(&self.writer.root).is_err()||
+-            prepared.install(&fresh,&self.rv,stop).is_err(){return Reply::receive(false);}
+-        if fresh.anchored(&self.writer.root).is_err()||self.writer.check().is_err(){return Reply::unavailable();}
++        let ready=match self.view(stop){Ok(v)=>v,Err(e)=>return e};
++        // Our immutable object install modifies only objects/ directory
++        // metadata. Preserve all ref file/inode and namespace witnesses.
++        if !fresh.same_ref_namespace(&ready){return Reply::tip(Failure::Stale);}
++        if self.writer.check().is_err(){return Reply::unavailable();}
+         let path=match self.auth.fixture_path(){Ok(v)=>v,Err(_)=>return Reply::unavailable()};
+-        let result=fence::publish_fixture(path,&self.writer.root,self.slug.as_bytes(),&who.username,&who.pat,
+-                                          plan.old,plan.new,stop);
++        let result=fence::publish_branch_fixture(path,&self.writer.root,self.slug.as_bytes(),&who.username,&who.pat,
++                                          &plan.branch,plan.old,plan.new,stop);
+         match result {
+             FixtureOutcome::Durable|FixtureOutcome::AlreadyDurable=>{
+-                let ready=self.writer.check().is_ok()&&self.auth.fixture_path().is_ok()&&
+-                    self.repo.lock().ok().is_some_and(|mut s|s.move_pin(plan.old,plan.new).is_ok());
+-                if ready {Reply::receive(true)} else {
++                let mut projected=ready.effective.clone();
++                projected.insert(plan.branch.clone(),plan.new);
++                let matched=self.repo.capture(&self.rv,stop).ok().is_some_and(|after|after.effective==projected);
++                let confirmed=matched&&self.writer.check().is_ok()&&self.auth.fixture_path().is_ok()&&
++                  self.expected.lock().ok().is_some_and(|mut tip|{
++                     if *tip!=ready.effective{return false;}
++                     *tip=projected;
++                     true
++                  });
++                if confirmed{Reply::receive(&plan.branch,true)}else{
+                     self.write_halted.store(true,Ordering::Release);
+                     Reply::uncertain()
+                 }
+@@ -234,7 +253,7 @@ impl Smart {
+                 Reply::uncertain()
+             }
+             FixtureOutcome::Denied=>Reply::unauthorized(),
+-            _=>Reply::receive(false),
++            _=>Reply::receive(&plan.branch,false),
+         }
+     }
+     fn request(&self,socket:&mut TcpStream,host:&str)->Reply {
+@@ -250,8 +269,7 @@ impl Smart {
+                 Ok(true)=>{},Ok(false)=>return Reply::unauthorized(),Err(_)=>return Reply::unavailable(),
+             }
+         }
+-        let view=match self.view(){Ok(s)=>s,Err(e)=>return e};
+-        let pin=match view.check_pin() {Ok(t)=>t,Err(e)=>return Reply::tip(e)};
++        let view=match self.view(start){Ok(s)=>s,Err(e)=>return e};
+         let answer=if req.post {
+             let want=req.length.unwrap_or(0);
+             let mut bytes=[0u8;4096];
+@@ -263,35 +281,41 @@ impl Smart {
+                 req.initial_body.extend_from_slice(&bytes[..n]);
+             }
+             if req.receive{
+-                return self.receive_request(&who,&view,pin,&req.initial_body,start);
++                return self.receive_request(&who,&view,&req.initial_body,start);
+             }
+-            match self.wire.plan(&pin,&req.initial_body,start) {
++            match self.wire.plan(&view,&req.initial_body,start) {
+                 Ok(Plan::Continue)=>Reply::success(UPLOAD,NAK.to_vec()),
+-                Ok(Plan::Final)=>{
+-                    let pack=match view.pack(&self.rv,start) {Ok(p)=>p,Err(e)=>return Reply::tip(e)};
++                Ok(Plan::Final(wants))=>{
++                    let pack=match self.repo.pack(&wants,&self.rv,start) {Ok(p)=>p,Err(e)=>return Reply::tip(e)};
+                     let mut body=Vec::with_capacity(pack.len()+NAK.len());
+                     body.extend_from_slice(NAK);
+                     body.extend_from_slice(&pack);
+                     Reply::success(UPLOAD,body)
+                 },
+-                Err(_)=>return Reply::parse(Bad::Invalid),
++                Err(e)=>return Reply::wire(e),
+             }
+         } else if req.receive {
+-            match self.receive.advertisement(pin,start) {
++            match self.wire.advertise_receive(&view,start) {
+                 Ok(body)=>Reply::success("application/x-git-receive-pack-advertisement",body),
+                 Err(_)=>return Reply::unavailable(),
+             }
+         } else {
+-            match self.wire.advertise(&pin,req.v1,start) {
++            if let Err(e)=self.repo.verify_tips(&view,&self.rv,start){return Reply::tip(e);}
++            match self.wire.advertise(&view,req.v1,start) {
+                 Ok(body)=>Reply::success(ADVERT,body),Err(_)=>return Reply::unavailable(),
+             }
+         };
+-        if let Err(e)=view.check_pin() { return Reply::tip(e); }
+         if req.receive {
+-            return match self.permit_write(&who,start) {Ok(())=>answer,Err(reply)=>reply};
++            if let Err(e)=self.permit_write(&who,start){return e;}
++        } else {
++            match self.auth.permit(&self.slug,&who,start) {
++                Ok(true)=>{},Ok(false)=>return Reply::unauthorized(),Err(_)=>return Reply::unavailable(),
++            }
+         }
+-        match self.auth.permit(&self.slug,&who,start) {
+-            Ok(true)=>answer,Ok(false)=>Reply::unauthorized(),Err(_)=>Reply::unavailable(),
++        match self.view(start){
++            Ok(latest) if view.same_ref_namespace(&latest)=>answer,
++            Ok(_)=>Reply::tip(Failure::Stale),
++            Err(e)=>e,
+         }
+     }
+     pub fn run(self,port:u16,maximum:usize)->io::Result<()> {
+diff --git a/host/src/linux.rs b/host/src/linux.rs
+index 91ae659df3bd3dc77b160781f7646b09551da4f7..c30d3e941733032d9962686e0a694a21a5dd669e 100644
+--- a/host/src/linux.rs
++++ b/host/src/linux.rs
+@@ -91,6 +91,30 @@ pub fn absent(parent: &File, name: &str) -> io::Result<()> {
+         _ => Err(denied()),
+     }
+ }
++#[derive(Clone,Copy,Debug,PartialEq,Eq)]
++pub struct Witness(u64,u64,u64,u32,u32,u64,i64,i64,i64,i64);
++pub fn witness(f:&File)->io::Result<Witness> {
++    let m=f.metadata()?;
++    Ok(Witness(m.st_dev(),m.st_ino(),m.st_size(),m.st_mode(),m.st_uid(),m.st_nlink(),
++               m.st_mtime(),m.st_mtime_nsec(),m.st_ctime(),m.st_ctime_nsec()))
++}
++pub fn observed_leaf(parent:&File,name:&str,dev:u64)->io::Result<File> {
++    let f=leaf(parent.as_raw_fd(),OsStr::new(name),O_CLOEXEC)?;
++    let m=f.metadata()?;
++    if !owned(&m) || m.st_dev()!=dev || (!(m.is_file() || m.is_dir()))
++        || (m.is_file() && m.st_nlink()!=1)
++    { return Err(denied()); }
++    Ok(f)
++}
++pub fn read_observed(mut f:&File,maximum:usize)->io::Result<(Vec<u8>,Witness)> {
++    let before=witness(f)?;
++    let m=f.metadata()?;
++    if !m.is_file() || m.st_nlink()!=1 || m.st_size()>maximum as u64 { return Err(denied()); }
++    let mut body=Vec::new();
++    (&mut f).take(maximum as u64 + 1).read_to_end(&mut body)?;
++    if body.len() as u64!=before.2 || witness(f)?!=before { return Err(denied()); }
++    Ok((body,before))
++}
+ pub fn read_file(parent: &File, name: &str, device: u64, maximum: usize) -> io::Result<Vec<u8>> {
+     let mut f = leaf(parent.as_raw_fd(), OsStr::new(name), O_CLOEXEC)?;
+     let before = f.metadata()?;
+@@ -146,9 +170,6 @@ fn executable(path: &Path, max: u64) -> io::Result<Executable> {
+ pub fn trusted_guest(path:&Path)->io::Result<Executable> {
+     exact_executable(path,include_bytes!(concat!(env!("RV_REBUILT_GUEST_DIRECTORY"),"/rv-core.x86_64.verified")))
+ }
+-pub fn trusted_upload_wire(path:&Path)->io::Result<Executable> {
+-    exact_executable(path,include_bytes!(concat!(env!("RV_REBUILT_GUEST_DIRECTORY"),"/rv-upload-read.x86_64.verified")))
+-}
+ pub fn trusted_pat_policy(path:&Path)->io::Result<Executable> {
+     exact_executable(path,include_bytes!(concat!(env!("RV_REBUILT_GUEST_DIRECTORY"),"/rv-forge-pat-policy.x86_64.verified")))
+ }
+@@ -160,9 +181,6 @@ pub fn trusted_auth_adapter(path:&Path)->io::Result<Executable> {
+ pub fn trusted_auth_adapter(path:&Path)->io::Result<Executable> {
+     exact_executable(path,include_bytes!(concat!(env!("RV_REBUILT_GUEST_DIRECTORY"),"/rv-forge-check-pat.aarch64.verified")))
+ }
+-pub fn trusted_receive_wire(path:&Path)->io::Result<Executable> {
+-    exact_executable(path,include_bytes!(concat!(env!("RV_REBUILT_GUEST_DIRECTORY"),"/rv-receive-plan.x86_64.verified")))
+-}
+ pub fn trusted_indexpack(path:&Path)->io::Result<Executable> {
+     exact_executable(path,include_bytes!(concat!(env!("RV_REBUILT_GUEST_DIRECTORY"),"/rv-indexpack.x86_64.verified")))
+ }
+@@ -179,6 +197,12 @@ pub fn same_directory(held:&File,path:&Path)->io::Result<()> {
+     if now.st_dev()!=before.st_dev()||now.st_ino()!=before.st_ino(){return Err(denied());}
+     Ok(())
+ }
++pub fn trusted_named_wire(path:&Path)->io::Result<Executable> {
++    exact_executable(path,include_bytes!(concat!(env!("RV_REBUILT_GUEST_DIRECTORY"),"/rv-named-refs.x86_64.verified")))
++}
++pub fn trusted_branch_policy(path:&Path)->io::Result<Executable> {
++    exact_executable(path,include_bytes!(concat!(env!("RV_REBUILT_GUEST_DIRECTORY"),"/rv-branch-policy.x86_64.verified")))
++}
+ fn exact_executable(path:&Path,expected:&[u8])->io::Result<Executable> {
+     let mut exe=executable(path,16*1024*1024)?;
+     if exe.stamp.2!=expected.len() as u64 { return Err(denied()); }
+diff --git a/host/src/main.rs b/host/src/main.rs
+index 5b3c0170d486282aae10baa9bfde25f6ba115d7c..44df802f6bfd823e48f1a5258338db7f43f14923 100644
+--- a/host/src/main.rs
++++ b/host/src/main.rs
+@@ -6,9 +6,10 @@ mod gitread;
+ mod http;
+ mod wire;
+ mod push;
++mod refs;
+
+ use std::{io,path::{Path,PathBuf},sync::{Mutex,atomic::AtomicBool}};
+-use rv_native_reusable_writer::{self as fence,Recovery};
++use rv_native_reusable_branches::{self as fence,NamedRecovery};
+
+ fn bad()->io::Error {io::Error::new(io::ErrorKind::InvalidInput,"invalid git fixture configuration")}
+ fn valid_slug(s:&str)->bool {
+@@ -22,21 +23,21 @@ fn opt_elf(path:&Option<PathBuf>,arch:u16)->io::Result<Option<linux::Executable>
+ fn required(path:&Option<PathBuf>)->io::Result<&Path> {path.as_deref().ok_or_else(bad)}
+
+ fn run()->io::Result<()> {
+-    let (mut fixture,mut core,mut wire,mut tip,mut port,mut count)=(None,None,None,None,None,None);
++    let (mut fixture,mut core,mut wire,mut port,mut count)=(None,None,None,None,None);
+     let (mut emulator,mut wrapper,mut adapter,mut dbpath,mut slug,mut policy)=(None,None,None,None,None,None);
+     let (mut qa_policy_emulator,mut qa_sysroot)=(None,None);
+-    let (mut receive,mut index,mut pack,mut write_policy)=(None,None,None,None);
++    let (mut branch_policy,mut index,mut pack,mut write_policy)=(None,None,None,None);
+     let mut args=std::env::args_os().skip(1);
+     while let Some(k)=args.next() {
+         let v=args.next().ok_or_else(bad)?;
+         match k.to_str() {
+             Some("--fixture") if fixture.is_none()=>fixture=Some(PathBuf::from(v)),
+             Some("--guest") if core.is_none()=>core=Some(PathBuf::from(v)),
+-            Some("--upload-wire") if wire.is_none()=>wire=Some(PathBuf::from(v)),
++            Some("--named-wire") if wire.is_none()=>wire=Some(PathBuf::from(v)),
+             Some("--acl-adapter") if adapter.is_none()=>adapter=Some(PathBuf::from(v)),
+             Some("--pat-policy") if policy.is_none()=>policy=Some(PathBuf::from(v)),
+             Some("--write-policy") if write_policy.is_none()=>write_policy=Some(PathBuf::from(v)),
+-            Some("--receive-wire") if receive.is_none()=>receive=Some(PathBuf::from(v)),
++            Some("--branch-policy") if branch_policy.is_none()=>branch_policy=Some(PathBuf::from(v)),
+             Some("--indexpack") if index.is_none()=>index=Some(PathBuf::from(v)),
+             Some("--packed-read") if pack.is_none()=>pack=Some(PathBuf::from(v)),
+             Some("--auth-db") if dbpath.is_none()=>dbpath=Some(PathBuf::from(v)),
+@@ -45,7 +46,6 @@ fn run()->io::Result<()> {
+             Some("--qa-aarch64-wrapper") if wrapper.is_none()=>wrapper=Some(PathBuf::from(v)),
+             Some("--qa-sysroot") if qa_sysroot.is_none()=>qa_sysroot=Some(PathBuf::from(v)),
+             Some("--qa-policy-emulator") if qa_policy_emulator.is_none()=>qa_policy_emulator=Some(PathBuf::from(v)),
+-            Some("--expected-tip") if tip.is_none()=>tip=Some(gitread::oid(v.to_str().ok_or_else(bad)?.as_bytes())?),
+             Some("--port") if port.is_none()=>port=Some(v.to_str().ok_or_else(bad)?.parse::<u16>().map_err(|_|bad())?),
+             Some("--requests") if count.is_none()=>count=Some(v.to_str().ok_or_else(bad)?.parse::<usize>().map_err(|_|bad())?),
+             _=>return Err(bad()),
+@@ -64,13 +64,13 @@ fn run()->io::Result<()> {
+     let arch=if arm {183}else{62};
+     let root=fixture.ok_or_else(bad)?;
+     if root.canonicalize()?!=root{return Err(bad());}
+-    let repo=gitread::Source::new(linux::repo_root(&root)?,&slug)?;
++    let repo=gitread::Source::new(root.clone(),&slug)?;
+     let lease=repo.acquire_host()?;
+-    if tip.is_some_and(|pin|pin!=repo.expected()){return Err(bad());}
+     let core_path=core.ok_or_else(bad)?;
+     let core_fd=linux::trusted_guest(&core_path)?;
+     let rv=guest::Guest::new(linux::trusted_guest(&core_path)?,opt_elf(&emulator,arch)?,opt_elf(&wrapper,62)?);
+-    let wire=wire::UploadWire::new(linux::trusted_upload_wire(required(&wire)?)?,opt_elf(&emulator,arch)?,opt_elf(&wrapper,62)?);
++    let wire=wire::NamedWire::new(guest::Guest::new(linux::trusted_named_wire(required(&wire)?)?,
++                                      opt_elf(&emulator,arch)?,opt_elf(&wrapper,62)?));
+     let policy=policy.ok_or_else(bad)?;
+     let policy_emulator=if let Some(p)=&qa_policy_emulator {
+         Some((linux::operator_emulator(p,62)?,p.clone()))
+@@ -84,34 +84,41 @@ fn run()->io::Result<()> {
+     let native = |executable|->io::Result<guest::Guest> {
+         Ok(guest::Guest::new(executable,opt_elf(&emulator,arch)?,opt_elf(&wrapper,62)?))
+     };
+-    let receive=push::ReceiveWire{
+-        wire:native(linux::trusted_receive_wire(required(&receive)?)?)?,
++    let incoming=push::Incoming{
+         index:native(linux::trusted_indexpack(required(&index)?)?)?,
+         reader:native(linux::trusted_packed_read(required(&pack)?)?)?,
+     };
+     let wp=write_policy.ok_or_else(bad)?;
+     let wp_fd=linux::trusted_write_policy(&wp)?;
++    let bp=branch_policy.ok_or_else(bad)?;
++    let bp_fd=linux::trusted_branch_policy(&bp)?;
+     let wp_emu=qa_policy_emulator.as_ref().or(emulator.as_ref()).map(|v|
+         linux::operator_emulator(v,if qa_policy_emulator.is_some(){62}else{arch}).map(|fd|(fd,v.clone()))).transpose()?;
+     // Separate policy transport used by trusted same-process writer crate.
+     // Single process startup, no request data, before any socket work.
+     std::env::set_var("RV_WRITE_POLICY",wp_fd.checked_path(&wp)?);
+     std::env::set_var("RV_REUSABLE_CORE",core_fd.checked_path(&core_path)?);
++    std::env::set_var("RV_BRANCH_POLICY",bp_fd.checked_path(&bp)?);
+     if let Some((x,p))=&wp_emu {
+         std::env::set_var("RV_WRITE_POLICY_QEMU",x.checked_path(p)?);
+         std::env::set_var("RV_REUSABLE_CORE_QEMU",x.checked_path(p)?);
++        std::env::set_var("RV_BRANCH_POLICY_QEMU",x.checked_path(p)?);
+     } else {
+         std::env::remove_var("RV_WRITE_POLICY_QEMU");
+         std::env::remove_var("RV_REUSABLE_CORE_QEMU");
++        std::env::remove_var("RV_BRANCH_POLICY_QEMU");
+     }
+-    let recovered=fence::reconcile_fixture(auth.fixture_path()?,&root);
+-    let pin=match recovered {Recovery::Clear(oid)|Recovery::Durable(oid)=>oid,_=>return Err(bad())};
+-    if repo.check_pin().map_err(|_|bad())?!=pin{return Err(bad());}
+-    // Independently reject startup if canonical current closure cannot be
+-    // read/exported. No network listener is opened in a recovery failure.
+-    repo.pack(&rv,std::time::Instant::now()+std::time::Duration::from_secs(15)).map_err(|_|bad())?;
+-    let writer=http::Writer{root,policy:(wp_fd,wp),core:(core_fd,core_path),policy_emu:wp_emu};
+-    http::Smart{slug,repo:Mutex::new(repo),rv,wire,auth,writer,receive,lease,publish_gate:Mutex::new(()),
++    let stop=std::time::Instant::now()+std::time::Duration::from_secs(28);
++    let known=match fence::reconcile_branch_fixture(auth.fixture_path()?,&root,stop){
++        NamedRecovery::Ready(map)=>map,_=>return Err(bad()),
++    };
++    let snap=repo.capture(&rv,stop).map_err(|_|bad())?;
++    if snap.effective!=known{return Err(bad());}
++    wire.advertise(&snap,false,stop)?;
++    let all=snap.tips.iter().copied().collect::<Vec<_>>();
++    repo.pack(&all,&rv,stop).map_err(|_|bad())?;
++    let writer=http::Writer{root,policy:(wp_fd,wp),core:(core_fd,core_path),branch_policy:(bp_fd,bp),policy_emu:wp_emu};
++    http::Smart{slug,repo,expected:Mutex::new(known),rv,wire,auth,writer,incoming,lease,publish_gate:Mutex::new(()),
+                 write_halted:AtomicBool::new(false)}.run(port.unwrap_or(0),count)
+ }
+ fn main() {
+diff --git a/host/src/push.rs b/host/src/push.rs
+index 44c89319e2164b73cb18f105445a2f3cb9b4e46c..1700b7156203b2859634b6525e7f71e16bf66995 100644
+--- a/host/src/push.rs
++++ b/host/src/push.rs
+@@ -2,8 +2,8 @@
+ //! filename. Only current-main closure or members of this verified pack may
+ //! supply candidate objects.
+ use crate::{
+-    gitread::{self,hex,oid,commit_links,parse_tree,Kind,Source,COMPRESSED,OBJECT},
+-    guest::{run_exact,Guest},linux,
++    gitread::{self,hex,commit_links,parse_tree,Kind,Source,COMPRESSED,OBJECT},
++    guest::{run_exact,Guest},linux,refs::Snapshot,wire::Receive,
+ };
+ use std::{
+     collections::{BTreeMap,BTreeSet},fs::{self,File,OpenOptions},io::{self,Read,Write},
+@@ -130,9 +130,10 @@ fn canonical(kind:Kind,body:&[u8])->io::Result<Vec<u8>>{
+     Ok(raw)
+ }
+ struct Node { kind:Kind, body:Vec<u8>, parents:Vec<Id> }
+-fn walk(tip:Id,core:&Guest,stop:Instant,
++fn walk(roots:impl Iterator<Item=Id>,core:&Guest,stop:Instant,
+         mut load:impl FnMut(Id,Kind)->io::Result<Vec<u8>>)->io::Result<Graph> {
+-    let mut todo=vec![(tip,Kind::Commit)];
++    let mut todo=roots.map(|tip|(tip,Kind::Commit)).collect::<Vec<_>>();
++    if todo.is_empty()||todo.len()>COUNT{return Err(refused());}
+     let mut nodes=Graph::new();
+     let mut bytes=4;
+     while let Some((id,kind))=todo.pop() {
+@@ -213,53 +214,44 @@ fn verify_export(nodes:&Graph,core:&Guest,stop:Instant)->io::Result<()> {
+     Ok(())
+ }
+
+-pub struct ReceiveWire {
+-    pub wire:Guest, pub index:Guest,pub reader:Guest,
+-}
+-pub struct Plan<'a> {pub old:Id,pub new:Id,body:&'a [u8],count:usize}
+-impl ReceiveWire {
+-    pub fn advertisement(&self,tip:Id,stop:Instant)->io::Result<Vec<u8>>{
+-        let pin=hex(&tip);
+-        let mut cmd=self.wire.command()?;
+-        cmd.env_clear().arg("advertise").arg(&pin);
+-        let body=run_exact(cmd,&[],512,stop)?;
+-        if !body.starts_with(b"001f# service=git-receive-pack\n0000")||
+-            !body.ends_with(b"0000")||!body.windows(40).any(|s|s==pin.as_bytes()){return Err(refused());}
+-        Ok(body)
+-    }
+-    pub fn plan<'a>(&self,old:Id,body:&'a [u8],stop:Instant)->io::Result<Plan<'a>>{
+-        let mut cmd=self.wire.command()?;
+-        cmd.env_clear().arg("plan").arg(hex(&old));
+-        let plan=run_exact(cmd,body,97,stop)?;
+-        if plan.len()!=97||&plan[..4]!=b"RVP1"||!matches!(plan[4],1|3)||oid(&plan[5..45])?!=old {
+-            return Err(refused());
+-        }
+-        let new=oid(&plan[45..85])?;
+-        let (offset,len,count)=(number(&plan,85)?,number(&plan,89)?,number(&plan,93)?);
+-        if new==old||!(8..=2052).contains(&offset)||!(MIN..=MAX_PACK).contains(&len)
+-            ||!(1..=COUNT).contains(&count)||body.len()!=offset+len {return Err(refused());}
+-        Ok(Plan{old,new,body:&body[offset..],count})
+-    }
+-    pub fn prepare(&self,repo:&Source,core:&Guest,plan:&Plan,stop:Instant)->io::Result<Quarantine>{
+-        if repo.check_pin().map_err(|_|refused())?!=plan.old {return Err(refused());}
+-        let incoming=NativePack::decode(plan.body,plan.count,&self.index,&self.reader,stop)?;
+-        let old=walk(plan.old,core,stop,|id,kind|repo.object(&id,kind.wire(),core,stop))?;
+-        let new=walk(plan.new,core,stop,|id,kind|{
++pub struct Incoming {pub index:Guest,pub reader:Guest}
++impl Incoming {
++    pub fn prepare(&self,repo:&Source,snapshot:&Snapshot,core:&Guest,plan:&Receive<'_>,stop:Instant)->io::Result<Quarantine>{
++        repo.anchored()?;
++        if snapshot.effective.get(&plan.branch).copied()!=plan.old||plan.branch=="main" {return Err(refused());}
++        let incoming=if plan.count>0 {
++            if plan.old.is_none(){return Err(refused());}
++            Some(NativePack::decode(plan.pack,plan.count,&self.index,&self.reader,stop)?)
++        } else {
++            if !plan.pack.is_empty() {
++                let empty=b"PACK\0\0\0\x02\0\0\0\0";
++                if plan.pack.len()!=32||&plan.pack[..12]!=empty||
++                    core.call(b"H",empty,20,stop)?!=plan.pack[12..]{return Err(refused());}
++            }
++            None
++        };
++        let old=walk(snapshot.tips.iter().copied(),core,stop,|id,kind|repo.object(&id,kind.wire(),core,stop))?;
++        if plan.old.is_none()&&old.get(&plan.new).is_none_or(|n|n.kind!=Kind::Commit){return Err(refused());}
++        let mut projected=snapshot.effective.clone();
++        projected.insert(plan.branch.clone(),plan.new);
++        if projected.len()>COUNT{return Err(refused());}
++        let heads=projected.values().copied().collect::<BTreeSet<_>>();
++        let new=walk(heads.into_iter(),core,stop,|id,kind|{
+             if let Some(known)=old.get(&id){
+                 if known.kind!=kind{return Err(refused());}
+-                if incoming.names.contains(&id) &&
+-                    incoming.object(id,kind,&self.reader,core,stop)?!=known.body{return Err(refused());}
+-                Ok(known.body.clone())
+-            } else {
+-                incoming.object(id,kind,&self.reader,core,stop)
++                if let Some(incoming)=incoming.as_ref().filter(|p|p.names.contains(&id)) {
++                    if incoming.object(id,kind,&self.reader,core,stop)?!=known.body{return Err(refused());}
++                }
++                return Ok(known.body.clone());
+             }
++            incoming.as_ref().ok_or_else(refused)?.object(id,kind,&self.reader,core,stop)
+         })?;
+-        if incoming.names.iter().any(|id|!new.contains_key(id)){return Err(refused());}
+-        verify_ancestry(plan.old,plan.new,&new,core,stop)?;
++        if incoming.as_ref().is_some_and(|p|p.names.iter().any(|id|!new.contains_key(id))){return Err(refused());}
++        if let Some(expected)=plan.old{verify_ancestry(expected,plan.new,&new,core,stop)?;}
+         verify_export(&new,core,stop)?;
+         let mut stage=Vec::new();
+         let mut total=0;
+-        for id in incoming.names.iter().filter(|id|!old.contains_key(*id)){
++        for id in incoming.iter().flat_map(|p|p.names.iter()).filter(|id|!old.contains_key(*id)){
+             let node=new.get(id).ok_or_else(refused)?;
+             let raw=canonical(node.kind,&node.body)?;
+             let bytes=core.call(b"E",&raw,COMPRESSED,stop)?;
+@@ -268,13 +260,11 @@ impl ReceiveWire {
+             if total>EXPORT{return Err(refused());}
+             stage.push(Loose{id:*id,raw,bytes});
+         }
+-        if repo.check_pin().map_err(|_|refused())?!=plan.old{return Err(refused());}
+-        Ok(Quarantine{old:plan.old,objects:stage,total})
++        Ok(Quarantine{objects:stage,total})
+     }
+ }
+-
+-struct Loose {id:Id,raw:Vec<u8>,bytes:Vec<u8>}
+-pub struct Quarantine {old:Id,objects:Vec<Loose>,total:usize}
++struct Loose{id:Id,raw:Vec<u8>,bytes:Vec<u8>}
++pub struct Quarantine{objects:Vec<Loose>,total:usize}
+ fn hex_name(s:&str,n:usize)->bool {
+     s.len()==n&&s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))
+ }
+@@ -306,7 +296,7 @@ fn inventory(dir:&File,dev:u64,stop:Instant)->io::Result<(usize,u64)> {
+ }
+ impl Quarantine{
+     pub fn install(self,repo:&Source,core:&Guest,stop:Instant)->io::Result<()> {
+-        if repo.check_pin().map_err(|_|refused())?!=self.old {return Err(refused());}
++        repo.anchored()?;
+         let (objects,dev)=repo.objects()?;
+         let (retained,used)=inventory(&objects,dev,stop)?;
+         if retained+self.objects.len()>RETAINED_COUNT||used+self.total as u64>RETAINED_BYTES{return Err(refused());}
+@@ -326,7 +316,7 @@ impl Quarantine{
+             }
+         }
+         objects.sync_all()?;
+-        if repo.check_pin().map_err(|_|refused())?!=self.old{return Err(refused());}
++        repo.anchored()?;
+         Ok(())
+     }
+ }
+diff --git a/host/src/refs.rs b/host/src/refs.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..e95f56bdd47742318d8e32f51a2132167300bd81
+--- /dev/null
++++ b/host/src/refs.rs
+@@ -0,0 +1,211 @@
++// SPDX-License-Identifier: MIT
++//! Descriptor-anchored filesystem capture. Branch grammar, namespace-safety
++//! policy and Git pkt-lines are checked by the pinned Rattle RNR1 guest.
++use crate::{gitread::{hex,oid},guest::Guest,linux::{self,Witness}};
++use std::{collections::{BTreeMap,BTreeSet},fs::File,io,os::fd::AsRawFd,time::Instant};
++
++pub const ADVERT_LIMIT:usize=32*1024;
++const SNAPSHOT_LIMIT:usize=272*1024;
++const REF_LIMIT:usize=128;
++const ENTRY_LIMIT:usize=1280;
++const PACKED_BYTES:usize=128*1024;
++const PATH_MAX:usize=192;
++
++fn invalid()->io::Error {io::Error::new(io::ErrorKind::InvalidData,"fixture refs refused")}
++
++type Id=[u8;20];
++pub type BranchMap=BTreeMap<String,Id>;
++#[derive(Debug,PartialEq,Eq)]
++pub struct Snapshot {
++    pub frame:Vec<u8>,
++    pub tips:BTreeSet<Id>,
++    pub effective:BranchMap,
++    // Same frame alone wouldn't see e.g. an atomic replacement by the same
++    // text. Keep inode/directory witnesses as well.
++    witnesses:BTreeMap<String,Witness>,
++}
++impl Snapshot {
++    pub fn same_ref_namespace(&self, other:&Self)->bool {
++        self.frame==other.frame&&self.witnesses.iter().filter(|(k,_)|k.as_str()!="objects")
++           .eq(other.witnesses.iter().filter(|(k,_)|k.as_str()!="objects"))
++    }
++}
++struct Capture {
++    packed:BranchMap, loose:BranchMap, directories:BTreeSet<String>, locks:BTreeSet<String>,
++    witnesses:BTreeMap<String,Witness>, entries:usize
++}
++impl Capture {
++    fn new()->Self {
++        Self{packed:BranchMap::new(),loose:BranchMap::new(),directories:BTreeSet::new(),
++             locks:BTreeSet::new(),witnesses:BTreeMap::new(),entries:0}
++    }
++    fn remember(&mut self,label:&str,stamp:Witness)->io::Result<()> {
++        if self.witnesses.insert(label.to_owned(),stamp).is_some() { Err(invalid()) } else { Ok(()) }
++    }
++    fn regular(&mut self, parent:&File, name:&str, label:&str, dev:u64, cap:usize)
++        -> io::Result<Vec<u8>>
++    {
++        let f=linux::observed_leaf(parent,name,dev)?;
++        let (data,stamp)=linux::read_observed(&f,cap)?;
++        self.remember(label,stamp)?;
++        Ok(data)
++    }
++    fn walk(&mut self, dir:&File, prefix:&str, depth:usize, dev:u64, mid:u64, stop:Instant)->io::Result<()> {
++        linux::private_directory(dir,mid)?;
++        let before=linux::witness(dir)?;
++        self.remember(&format!("refs/heads/{prefix}"),before)?;
++        for child in dir_entries(dir)? {
++            if self.entries>=ENTRY_LIMIT || depth>=8 || Instant::now()>=stop { return Err(invalid()); }
++            self.entries+=1;
++            let name=child?.file_name().into_string().map_err(|_|invalid())?;
++            // This is only an I/O bound/single-component gate. Branch
++            // grammar and canonical normalization are solely in Rattle.
++            if name.len()>69 || !name.bytes().all(|b|b.is_ascii_graphic()) { return Err(invalid()); }
++            let full=if prefix.is_empty(){name.clone()} else {format!("{prefix}/{name}")};
++            let f=linux::observed_leaf(dir,&name,dev)?;
++            if linux::mount(&f)?!=mid{return Err(invalid());}
++            if f.metadata()?.is_dir() {
++                if full.len()>PATH_MAX || !self.directories.insert(full.clone()) { return Err(invalid()); }
++                self.walk(&f,&full,depth+1,dev,mid,stop)?;
++            } else if let Some(stem)=full.strip_suffix(".lock") {
++                if stem.is_empty() || stem.len()>PATH_MAX || !self.locks.insert(stem.to_owned()) { return Err(invalid()); }
++                self.remember(&format!("refs/heads/{full}"),linux::witness(&f)?)?;
++            } else {
++                if full.len()>PATH_MAX || self.loose.len()>=REF_LIMIT { return Err(invalid()); }
++                let (value,stamp)=linux::read_observed(&f,41)?;
++                if value.len()!=41 || value[40]!=b'\n' { return Err(invalid()); }
++                if self.loose.insert(full.clone(),oid(&value[..40])?).is_some() { return Err(invalid()); }
++                self.remember(&format!("refs/heads/{full}"),stamp)?;
++            }
++        }
++        settled(dir,before)
++    }
++    fn finish(self)->io::Result<Snapshot> {
++        let mut body=Vec::new();
++        for n in [self.packed.len(),self.loose.len(),self.directories.len(),self.locks.len()] {
++            body.extend_from_slice(&(n as u16).to_be_bytes());
++        }
++        let mut all=self.packed.clone();
++        all.extend(self.loose.iter().map(|(name,id)|(name.clone(),*id)));
++        let tips=all.values().copied().collect();
++        if !all.contains_key("main") {return Err(invalid());}
++        for map in [&self.packed,&self.loose] {
++            for (name,id) in map {
++                field(&mut body,name);
++                body.extend_from_slice(hex(id).as_bytes());
++            }
++        }
++        for names in [&self.directories,&self.locks] {
++            for name in names { field(&mut body,name); }
++        }
++        if body.len()>SNAPSHOT_LIMIT { return Err(invalid()); }
++        let mut frame=b"RNR1".to_vec();
++        frame.extend_from_slice(&(body.len() as u32).to_be_bytes());
++        frame.extend_from_slice(&body);
++        Ok(Snapshot{frame,tips,effective:all,witnesses:self.witnesses})
++    }
++}
++fn field(out:&mut Vec<u8>,s:&str) {
++    out.extend_from_slice(&(s.len() as u16).to_be_bytes());
++    out.extend_from_slice(s.as_bytes());
++}
++fn dir_entries(d:&File)->io::Result<std::fs::ReadDir> {
++    std::fs::read_dir(format!("/proc/self/fd/{}",d.as_raw_fd()))
++}
++fn settled(file:&File,w:Witness)->io::Result<()> {
++    if linux::witness(file)?==w {Ok(())} else {Err(io::ErrorKind::WouldBlock.into())}
++}
++fn empty(dir:&File)->io::Result<Witness> {
++    let before=linux::witness(dir)?;
++    if dir_entries(dir)?.next().is_some() { return Err(invalid()); }
++    settled(dir,before)?;
++    Ok(before)
++}
++
++pub fn snapshot(root:&File,dev:u64,marker:&[u8],guest:&Guest,stop:Instant)->io::Result<Snapshot> {
++    let mut c=Capture::new();
++    let mid=linux::mount(root)?;
++    let root_stamp=linux::witness(root)?;
++    c.remember("",root_stamp)?;
++    for (name,expected) in [
++        (".rv-rust-host-fixture",marker),
++        ("config",b"[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = true\n"),
++        ("HEAD",b"ref: refs/heads/main\n"),
++    ] {
++        if c.regular(root,name,name,dev,expected.len())?!=expected { return Err(invalid()); }
++    }
++    for name in ["shallow","commondir"] { linux::absent(root,name)?; }
++    match linux::observed_leaf(root,"info",dev) {
++        Err(e) if e.kind()==io::ErrorKind::NotFound=>{},
++        Err(e)=>return Err(e),
++        Ok(info)=>{
++            if !info.metadata()?.is_dir() { return Err(invalid()); }
++            linux::absent(&info,"grafts")?;
++            c.remember("info",linux::witness(&info)?)?;
++        },
++    }
++    for lock in ["packed-refs.lock","HEAD.lock","config.lock"] {
++        match linux::observed_leaf(root,lock,dev) {
++            Err(e) if e.kind()==io::ErrorKind::NotFound=>{},
++            Ok(_)=>return Err(io::ErrorKind::WouldBlock.into()),
++            Err(e)=>return Err(e),
++        }
++    }
++    let objects=linux::child_dir(root,"objects",dev)?;
++    linux::private_directory(&objects,mid)?;
++    let obj_info=linux::child_dir(&objects,"info",dev)?;
++    linux::private_directory(&obj_info,mid)?;
++    c.remember("objects/info",empty(&obj_info)?)?;
++    let pack=linux::child_dir(&objects,"pack",dev)?;
++    linux::private_directory(&pack,mid)?;
++    c.remember("objects/pack",empty(&pack)?)?;
++    c.remember("objects",linux::witness(&objects)?)?;
++    match linux::observed_leaf(root,"packed-refs",dev) {
++        Err(e) if e.kind()==io::ErrorKind::NotFound=>{},
++        Err(e)=>return Err(e),
++        Ok(file)=>{
++            if linux::mount(&file)?!=mid{return Err(invalid());}
++            let (raw,stamp)=linux::read_observed(&file,PACKED_BYTES)?;
++            // F intentionally does not emit non-local refs. Reject that input
++            // profile before F rather than silently hiding non-branch refs.
++            for line in raw.split_inclusive(|x|*x==b'\n').map(|row|row.strip_suffix(b"\n").unwrap_or(row)) {
++                if !line.starts_with(b"#") && !line.get(40..).is_some_and(|r|r.starts_with(b" refs/heads/")) {
++                    return Err(invalid());
++                }
++            }
++            let parsed=guest.call(b"F",&raw,PACKED_BYTES,stop)?;
++            for row in parsed.split_inclusive(|x|*x==b'\n').map(|row|row.strip_suffix(b"\n").unwrap_or(row)) {
++                if c.packed.len()>=REF_LIMIT || row.get(40)!=Some(&b' ') { return Err(invalid()); }
++                let name=std::str::from_utf8(&row[41..]).map_err(|_|invalid())?;
++                if c.packed.insert(name.to_owned(),oid(&row[..40])?).is_some() { return Err(invalid()); }
++            }
++            c.remember("packed-refs",stamp)?;
++        }
++    }
++    let refs=linux::child_dir(root,"refs",dev)?;
++    linux::private_directory(&refs,mid)?;
++    let refs_stamp=linux::witness(&refs)?;
++    c.remember("refs",refs_stamp)?;
++    let mut tags=false;
++    for entry in dir_entries(&refs)? {
++        match entry?.file_name().to_str() {
++            Some("heads")=>{},
++            Some("tags")=>tags=true,
++            _=>return Err(invalid()),
++        }
++    }
++    if tags {
++        let tags=linux::child_dir(&refs,"tags",dev)?;
++        linux::private_directory(&tags,mid)?;
++        c.remember("refs/tags",empty(&tags)?)?;
++    }
++    let heads=linux::child_dir(&refs,"heads",dev)?;
++    linux::private_directory(&heads,mid)?;
++    c.walk(&heads,"",0,dev,mid,stop)?;
++    settled(&refs,refs_stamp)?;
++    settled(root,root_stamp)?;
++    // RNR1 can encode witnessed locks for a write planner. This host has
++    // no write path: don't publish a snapshot during any visible ref write.
++    if !c.locks.is_empty() { return Err(io::ErrorKind::WouldBlock.into()); }
++    c.finish()
++}
+diff --git a/host/src/wire.rs b/host/src/wire.rs
+index a4b8899f7ca821c4f5cddba9cf73277a26b25e5b..65f3282814b2ca354bf8e8f1fbbb644b16a533a8 100644
+--- a/host/src/wire.rs
++++ b/host/src/wire.rs
+@@ -1,41 +1,111 @@
+-use crate::{gitread::hex,guest::run_exact,linux};
+-use std::{io,process::Command,time::Instant};
++// SPDX-License-Identifier: MIT
++use crate::{push,gitread::oid, guest::{Guest,run_status}, refs::{ADVERT_LIMIT,Snapshot}};
++use std::{collections::BTreeSet,io,time::Instant};
+
+-pub enum Plan { Continue, Final }
+-pub struct UploadWire {
+-    core:linux::Executable, emulator:Option<linux::Executable>, wrapper:Option<linux::Executable>,
++pub enum Plan { Continue, Final(Vec<[u8;20]>) }
++pub enum PlanError { Unpublished,Malformed,Unavailable }
++pub struct Receive<'a>{
++    pub branch:String,pub old:Option<[u8;20]>,pub new:[u8;20],pub pack:&'a [u8],pub count:usize,
+ }
+-fn invalid()->io::Error {io::Error::new(io::ErrorKind::InvalidData,"native wire verifier refused")}
+-impl UploadWire {
+-    pub fn new(core:linux::Executable,emulator:Option<linux::Executable>,wrapper:Option<linux::Executable>)->Self {
+-        Self{core,emulator,wrapper}
++pub struct NamedWire(Guest);
++
++fn invalid()->io::Error {io::Error::new(io::ErrorKind::InvalidData,"native named wire verifier refused")}
++impl NamedWire {
++    pub fn new(guest:Guest)->Self { Self(guest) }
++    fn call(&self,verb:&str,frame:&[u8],limit:usize,stop:Instant)->io::Result<(i32,Vec<u8>)> {
++        let mut cmd=self.0.command()?;
++        cmd.env_clear().arg(verb);
++        run_status(cmd,frame,limit,stop)
++    }
++    pub fn advertise(&self,snapshot:&Snapshot,v1:bool,stop:Instant)->io::Result<Vec<u8>> {
++        let verb=if v1 {"advertise-upload-v1"} else {"advertise-upload-v0"};
++        let (exit,bytes)=self.call(verb,&snapshot.frame,ADVERT_LIMIT,stop)?;
++        let prefix=b"001e# service=git-upload-pack\n0000";
++        if exit!=0 || !bytes.starts_with(prefix) || !bytes.ends_with(b"0000")
++           || bytes.len()<=prefix.len()+4
++           || (v1!=bytes[prefix.len()..].starts_with(b"000eversion 1\n"))
++        { return Err(invalid()); }
++        Ok(bytes)
+     }
+-    fn command(&self)->io::Result<Command> {
+-        let core=self.core.fd_path()?;
+-        match (&self.emulator,&self.wrapper) {
+-            (None,None)=>Ok(Command::new(core)),
+-            (Some(emu),None)=>{let mut c=Command::new(emu.fd_path()?);c.arg(core);Ok(c)},
+-            (Some(emu),Some(wrapper))=>{let mut c=Command::new(wrapper.fd_path()?);c.arg(emu.fd_path()?).arg(core);Ok(c)},
+-            _=>Err(invalid()),
++    pub fn plan(&self,snap:&Snapshot,body:&[u8],stop:Instant)->Result<Plan,PlanError> {
++        let mut input=snap.frame.clone();
++        input.extend_from_slice(body);
++        let (status,result)=self.call("plan-upload",&input,7+40*128,stop)
++            .map_err(|_|PlanError::Unavailable)?;
++        match status {
++            3=>return Err(PlanError::Unpublished),
++            2=>{
++                // Exit 2 covers an invalid *snapshot* as well as an invalid
++                // request. Independently validate the same exact snapshot.
++                self.advertise(snap,false,stop).map_err(|_|PlanError::Unavailable)?;
++                return Err(PlanError::Malformed);
++            },
++            0=>{},
++            _=>return Err(PlanError::Unavailable),
++        }
++        if result.len()<7 || result.get(..4)!=Some(b"RNU1") { return Err(PlanError::Unavailable); }
++        let count=u16::from_be_bytes([result[5],result[6]]) as usize;
++        if !(1..=128).contains(&count) || result.len()!=7+40*count { return Err(PlanError::Unavailable); }
++        let mut verified=Vec::with_capacity(count);
++        let mut unique=BTreeSet::new();
++        for row in result[7..].chunks_exact(40) {
++            let id=oid(row).map_err(|_|PlanError::Unavailable)?;
++            if !snap.tips.contains(&id) || !unique.insert(id) { return Err(PlanError::Unavailable); }
++            verified.push(id);
++        }
++        match result[4] {
++            b'R'=>Ok(Plan::Continue),
++            b'F'=>Ok(Plan::Final(verified)),
++            _=>Err(PlanError::Unavailable),
+         }
+     }
+-    pub fn advertise(&self,tip:&[u8;20],v1:bool,stop:Instant)->io::Result<Vec<u8>> {
+-        let mut cmd=self.command()?;
+-        let tip=hex(tip);
+-        cmd.env_clear().arg("advertise").arg(if v1 {"1"} else {"0"}).arg(&tip);
+-        let bytes=run_exact(cmd,b"",512,stop)?;
+-        if !bytes.starts_with(b"001e# service=git-upload-pack\n0000") || !bytes.ends_with(b"0000")
+-            || !bytes.windows(40).any(|x|x==tip.as_bytes()) { return Err(invalid()); }
++}
++
++impl NamedWire {
++    pub fn advertise_receive(&self,snapshot:&Snapshot,stop:Instant)->io::Result<Vec<u8>>{
++        let (code,bytes)=self.call("advertise-receive",&snapshot.frame,ADVERT_LIMIT,stop)?;
++        let prefix=b"001f# service=git-receive-pack\n0000";
++        if code!=0||!bytes.starts_with(prefix)||!bytes.ends_with(b"0000")||bytes.len()<=prefix.len()+4 {
++            return Err(invalid());
++        }
+         Ok(bytes)
+     }
+-    pub fn plan(&self,tip:&[u8;20],body:&[u8],stop:Instant)->io::Result<Plan> {
+-        let mut cmd=self.command()?;
+-        cmd.env_clear().arg("plan").arg(hex(tip));
+-        let result=run_exact(cmd,body,9,stop)?;
+-        match result.as_slice() {
+-            b"R0008NAK\n"=>Ok(Plan::Continue),
+-            b"F0008NAK\n"=>Ok(Plan::Final),
+-            _=>Err(invalid()),
++    pub fn receive<'a>(&self,snap:&Snapshot,body:&'a [u8],stop:Instant)->Result<Receive<'a>,PlanError>{
++        let mut input=snap.frame.clone();
++        input.extend_from_slice(body);
++        let (code,out)=self.call("plan-receive",&input,100+192,stop).map_err(|_|PlanError::Unavailable)?;
++        match code{
++            0=>{},
++            3=>return Err(PlanError::Unpublished),
++            2|4=>return Err(PlanError::Malformed),
++            _=>return Err(PlanError::Unavailable),
++        }
++        if out.len()<101||!out.starts_with(b"RNW1")||
++            out[5]&1==0||out[5]&!7!=0{return Err(PlanError::Unavailable);}
++        let n=u16::from_be_bytes([out[6],out[7]]) as usize;
++        if !(1..=192).contains(&n)||out.len()!=100+n{return Err(PlanError::Unavailable);}
++        let name=&out[8..8+n];
++        // Rattle's grammar is authoritative; this independent check bounds
++        // the branch before displaying it in fixed Git report-status bytes.
++        if !name.split(|x|*x==b'/').all(|part|!part.is_empty()&&part.len()<=64&&part[0].is_ascii_alphanumeric()&&
++                part.iter().all(|c|c.is_ascii_alphanumeric()||matches!(*c,b'-'|b'_'))){
++            return Err(PlanError::Unavailable);
++        }
++        let branch=std::str::from_utf8(name).map_err(|_|PlanError::Unavailable)?.to_owned();
++        if branch=="main"||branch=="HEAD"{return Err(PlanError::Malformed);}
++        let at=8+n;
++        let old=if out[4]==b'C'&&out[at..at+40]==[b'0';40] {None}
++                else if out[4]==b'U'{Some(oid(&out[at..at+40]).map_err(|_|PlanError::Unavailable)?)}
++                else{return Err(PlanError::Unavailable)};
++        if snap.effective.get(&branch).copied()!=old{return Err(PlanError::Unpublished);}
++        let new=oid(&out[at+40..at+80]).map_err(|_|PlanError::Unavailable)?;
++        if Some(new)==old{return Err(PlanError::Malformed);}
++        let val=|i:usize|->usize{u32::from_be_bytes(out[i..i+4].try_into().expect("fixed RNR1 envelope")) as usize};
++        let (offset,len,count)=(val(at+80),val(at+84),val(at+88));
++        if !(8..=2052).contains(&offset)||len>push::MAX_PACK||body.len()!=offset+len||count>128||
++            (old.is_none()&&count>0)||(count==0&&!matches!(len,0|32))||(count>0&&len<32) {
++            return Err(PlanError::Malformed);
+         }
++        Ok(Receive{branch,old,new,pack:&body[offset..],count})
+     }
+ }
+diff --git a/rv-native-reusable-branches/Cargo.lock b/rv-native-reusable-branches/Cargo.lock
+index dfcbf96ca081df68f8b7dfbc8c8a1c45dd1d9421..46ce593ed778f2da5b7aabaa95d61c6a3f09b2a6 100644
+--- a/rv-native-reusable-branches/Cargo.lock
++++ b/rv-native-reusable-branches/Cargo.lock
+@@ -3,5 +3,5 @@
+ version = 4
+
+ [[package]]
+-name = "rv-native-reusable-writer"
++name = "rv-native-reusable-branches"
+ version = "0.1.0"
+diff --git a/rv-native-reusable-branches/Cargo.toml b/rv-native-reusable-branches/Cargo.toml
+index 02d9f129ff18be275cff26e0d6d0a3262cd314c9..b7031f1455cd96eac06f18408513ab4f32d81bfc 100644
+--- a/rv-native-reusable-branches/Cargo.toml
++++ b/rv-native-reusable-branches/Cargo.toml
+@@ -1,5 +1,5 @@
+ [package]
+-name="rv-native-reusable-writer"
++name="rv-native-reusable-branches"
+ version="0.1.0"
+ edition="2021"
+ rust-version="1.85"
+diff --git a/rv-native-reusable-branches/src/core.rs b/rv-native-reusable-branches/src/core.rs
+index 7e5779511e58d24c470c27e32b585e523d3dc52f..531d31d24e2fbe758f7db17145143de34c544dca 100644
+--- a/rv-native-reusable-branches/src/core.rs
++++ b/rv-native-reusable-branches/src/core.rs
+@@ -25,9 +25,9 @@ pub fn oid(raw:&[u8])->Option<[u8;20]>{
+  let mut id=[0;20];for i in 0..20{id[i]=n(raw[2*i])?*16+n(raw[2*i+1])?;}
+  (id!=[0;20]).then_some(id)
+ }
+-struct GuestFile{held:File,witness:Stamp}
++pub struct GuestFile{held:File,witness:Stamp}
+ impl GuestFile{
+- fn open(path:&Path,checked:bool)->io::Result<Self>{
++ pub fn open(path:&Path,checked:bool)->io::Result<Self>{
+   if !path.is_absolute()||path.canonicalize()?!=path{return Err(bad());}
+   let mut f=OpenOptions::new().read(true).custom_flags(files::NOFOLLOW|files::NONBLOCK).open(path)?;
+   let m=f.metadata()?;let x=Stamp::of(&m);
+@@ -41,7 +41,7 @@ impl GuestFile{
+   if Stamp::of(&f.metadata()?)!=x{return Err(bad());}
+   Ok(Self{held:f,witness:x})
+  }
+- fn alias(&self)->io::Result<String>{
++ pub fn alias(&self)->io::Result<String>{
+   if Stamp::of(&self.held.metadata()?)!=self.witness{return Err(bad());}
+   Ok(format!("/proc/self/fd/{}",self.held.as_raw_fd()))
+  }
+@@ -69,7 +69,7 @@ struct Process(Child);
+ impl Drop for Process{
+  fn drop(&mut self){if !matches!(self.0.try_wait(),Ok(Some(_))){let _=self.0.kill();let _=self.0.wait();}}
+ }
+-fn run(mut cmd:Command,input:&[u8],limit:usize,until:Instant)->io::Result<Vec<u8>>{
++pub fn run(mut cmd:Command,input:&[u8],limit:usize,until:Instant)->io::Result<Vec<u8>>{
+  let stop=until.min(Instant::now()+Duration::from_secs(2));time(stop)?;
+  let mut child=Process(cmd.current_dir("/").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?);
+  let mut w=child.0.stdin.take();
+diff --git a/rv-native-reusable-branches/src/files.rs b/rv-native-reusable-branches/src/files.rs
+index 678892adad95c3f012b67c5da62014160538f81a..1a08c72e3d98156f4a120825a0e76cd398c961e2 100644
+--- a/rv-native-reusable-branches/src/files.rs
++++ b/rv-native-reusable-branches/src/files.rs
+@@ -1,7 +1,7 @@
+ // SPDX-License-Identifier: MIT
+ //! Linux host glue: bounded same-mount opens of fixed or independently
+ //! validated leaves. Original Rattle guests have no authority to publish.
+-use std::ffi::{c_char,CStr,CString};
++use std::ffi::{c_char,CString};
+ use std::fs::{File,Metadata,OpenOptions};
+ use std::io::{self,Read,Write};
+ use std::os::fd::{AsRawFd,FromRawFd};
+@@ -22,6 +22,8 @@ extern "C"{
+  fn openat(dir:i32,p:*const c_char,flags:i32,...)->i32;
+  fn unlinkat(dir:i32,p:*const c_char,flags:i32)->i32;
+  fn renameat(dir:i32,old:*const c_char,to:i32,new:*const c_char)->i32;
++ fn renameat2(dir:i32,old:*const c_char,to:i32,new:*const c_char,flags:u32)->i32;
++ fn mkdirat(dir:i32,p:*const c_char,mode:u32)->i32;
+  fn flock(fd:i32,op:i32)->i32;
+  fn geteuid()->u32;
+  fn fcntl(fd:i32,mode:i32,...)->i32;
+@@ -87,10 +89,22 @@ pub fn lock(file:&File)->io::Result<()>{
+  if unsafe{flock(file.as_raw_fd(),2|4)}!=0{return Err(io::Error::last_os_error());}
+  Ok(())
+ }
+-pub fn rename(dir:&File,src:&CStr,dst:&CStr)->io::Result<()>{
+- if unsafe{renameat(dir.as_raw_fd(),src.as_ptr(),dir.as_raw_fd(),dst.as_ptr())}!=0{
+-  return Err(io::Error::last_os_error());
+- }
++pub fn mkdir(dir:&File,name:&str,mid:u64)->io::Result<File>{
++ if name.is_empty()||name=="."||name==".."||name.contains('/')||name.len()>64{return Err(bad());}
++ let c=CString::new(name).map_err(|_|bad())?;
++ if unsafe{mkdirat(dir.as_raw_fd(),c.as_ptr(),0o700)}!=0{return Err(io::Error::last_os_error());}
++ let next=directory(dir,name,mid)?;
++ next.sync_all()?;
++ dir.sync_all()?;
++ Ok(next)
++}
++pub fn rename(dir:&File,src:&str,dst:&str,no_replace:bool)->io::Result<()>{
++ if [src,dst].iter().any(|s|s.is_empty()||s.contains('/')||*s=="."||*s==".."||s.len()>69){return Err(bad());}
++ let src=CString::new(src).map_err(|_|bad())?;let dst=CString::new(dst).map_err(|_|bad())?;
++ let fd=dir.as_raw_fd();
++ let rc=unsafe{if no_replace{renameat2(fd,src.as_ptr(),fd,dst.as_ptr(),1)}
++    else{renameat(fd,src.as_ptr(),fd,dst.as_ptr())}};
++ if rc!=0{return Err(io::Error::last_os_error());}
+  Ok(())
+ }
+ pub fn unlink_same(dir:&File,name:&str,mid:u64,id:Id)->io::Result<()>{
+diff --git a/rv-native-reusable-branches/src/graph.rs b/rv-native-reusable-branches/src/graph.rs
+index 21d01bdce5cf397174fab862c1705b92d5c2c1b3..67d8d4bb504ad7f738673e173fad7b580391ee30 100644
+--- a/rv-native-reusable-branches/src/graph.rs
++++ b/rv-native-reusable-branches/src/graph.rs
+@@ -107,10 +107,12 @@ fn graph(rows:&BTreeMap<Id,Node>,old:Id,new:Id,guest:&Core,until:Instant)->io::R
+  Ok(())
+ }
+
+-pub fn check(objects:&File,mid:u64,old:Id,new:Id,guest:&Core,until:Instant)->io::Result<Proof>{
+- if old==new||old==[0;20]||new==[0;20]{return Err(bad());}
++pub fn check(objects:&File,mid:u64,roots:impl Iterator<Item=Id>,old:Id,new:Id,guest:&Core,until:Instant)->io::Result<Proof>{
++ if old==new||new==[0;20]{return Err(bad());}
+  inventory(objects,mid,until)?;
+- let mut stack=vec![(new,Kind::Commit)];
++ let mut stack=roots.map(|tip|(tip,Kind::Commit)).collect::<Vec<_>>();
++ if stack.is_empty()||stack.len()>COUNT{return Err(bad());}
++ if old!=[0;20]{stack.push((new,Kind::Commit));}
+  let mut nodes=BTreeMap::<Id,Node>::new();
+  let mut size=4;
+  while let Some((id,kind))=stack.pop(){
+@@ -153,7 +155,13 @@ pub fn check(objects:&File,mid:u64,old:Id,new:Id,guest:&Core,until:Instant)->io:
+   if stack.len()>COUNT*16{return Err(bad());}
+   nodes.insert(id,Node{raw,stamp,parents,kind});
+  }
+- graph(&nodes,old,new,guest,until)?;
++ if old==[0;20]{
++  // Creation imports nothing: the target must already be a commit in
++  // the verified ancestry of an advertised local branch.
++  if nodes.get(&new).map(|n|n.kind)!=Some(Kind::Commit){return Err(bad());}
++ }else{
++  graph(&nodes,old,new,guest,until)?;
++ }
+  // Keep the admitted closure within the already supported clone wire.
+  let mut in_pack=(nodes.len() as u32).to_be_bytes().to_vec();
+  for node in nodes.values(){
+diff --git a/rv-native-reusable-branches/src/ledger.rs b/rv-native-reusable-branches/src/ledger.rs
+index 1be3d9df87246ef2bab8a1d48a19e3affc68ee1a..92ffd93ae9772d57c922487eae489ff7cd91399b 100644
+--- a/rv-native-reusable-branches/src/ledger.rs
++++ b/rv-native-reusable-branches/src/ledger.rs
+@@ -1,278 +1,264 @@
+ // SPDX-License-Identifier: MIT
+-//! Protected, bounded receipt chain. No records are pruned. Inode evidence,
+-//! not tip equality, decides recovery. Not a damaged-disk/root threat model.
+-use crate::{core,files::{self,bad,Id},safe_user};
+-use std::fs::File;
+-use std::io::{self,Write};
+-use std::path::{Path,PathBuf};
+-use std::os::unix::fs::MetadataExt;
++//! Repo/DB/full-branch/parent-inode bound append-only journal. No valid
++//! terminal state inferred from tip equality; only a physical inode witness.
++use crate::{core::{self,Core},files::{self,bad,Id},policy::Policy,refs::{self,Fixture,Ref,Snapshot},safe_user,Oid};
++use std::{collections::BTreeMap,fs::File,io::{self,Write},time::Instant};
+
+-const LIMIT:u32=32;
+-const RECORD:usize=177;
+-const LOCK:&str="main.lock";
+-const MARK:&[u8]=b"Rattle reusable Git writer fixture v1\npush-demo\n";
+-const REF_MARK:&[u8]=b"Rattle synthetic branch publication v1\n";
+-const CONFIG:&[u8]=b"[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = true\n";
+-
+-pub type Oid=[u8;20];
+-#[derive(Clone,Copy,PartialEq,Eq)]
+-pub struct Ref{pub value:Oid,pub inode:Id,mtime:(i64,i64)}
+-
+-struct Intent{n:u32,root:Id,db:Id,old:Ref,new:Ref,actor:Vec<u8>}
++pub const LIMIT:u32=32;
++const RECORD:usize=389;
++const REF:usize=53;
++#[derive(Clone,Debug,PartialEq,Eq)]
++pub enum NamedRecovery{
++ Ready(BTreeMap<String,Oid>), PreparedNeedsCleanup, Ambiguous, Refused,
++}
++#[derive(Clone)]
++struct Intent{n:u32,root:Id,db:Id,parent:Id,branch:String,old:Option<Ref>,new:Ref,actor:Vec<u8>}
+ impl Intent{
+- fn encoded(&self)->Vec<u8>{
+-  let mut out=b"RWR2".to_vec();
+-  out.extend_from_slice(&self.n.to_be_bytes());
+-  for id in [self.root,self.db,self.old.inode,self.new.inode]{
+-   out.extend_from_slice(&id.0.to_be_bytes());out.extend_from_slice(&id.1.to_be_bytes());
+-  }
+-  for time in [self.old.mtime,self.new.mtime]{
+-   out.extend_from_slice(&time.0.to_be_bytes());out.extend_from_slice(&time.1.to_be_bytes());
+-  }
+-  out.extend_from_slice(&self.old.value);
+-  out.extend_from_slice(&self.new.value);
+-  out.push(self.actor.len() as u8);
+-  out.extend_from_slice(&self.actor);
+-  out.resize(RECORD,0);
+-  out
++ fn bytes(&self)->Vec<u8>{
++  let mut body=b"RNB1".to_vec();
++  body.extend_from_slice(&self.n.to_be_bytes());
++  for i in [self.root,self.db,self.parent]{body.extend_from_slice(&i.0.to_be_bytes());body.extend_from_slice(&i.1.to_be_bytes());}
++  encode_ref(&mut body,self.old);
++  encode_ref(&mut body,Some(self.new));
++  body.push(self.actor.len() as u8);body.extend_from_slice(&self.actor);body.resize(195,0);
++  body.extend_from_slice(&(self.branch.len() as u16).to_be_bytes());
++  body.extend_from_slice(self.branch.as_bytes());body.resize(RECORD,0);
++  body
+  }
+- fn decode(raw:&[u8])->io::Result<Self>{
+-  if raw.len()!=RECORD||!raw.starts_with(b"RWR2"){return Err(bad());}
+-  let n=u32::from_be_bytes(raw[4..8].try_into().map_err(|_|bad())?);
+-  let mut p=8;
+-  let mut next=||{
+-   let a=u64::from_be_bytes(raw[p..p+8].try_into().unwrap());p+=8;
+-   let b=u64::from_be_bytes(raw[p..p+8].try_into().unwrap());p+=8;Id(a,b)
+-  };
+-  let root=next();let db=next();let old_inode=next();let new_inode=next();
+-  let t=|i|i64::from_be_bytes(raw[i..i+8].try_into().unwrap());
+-  let old_time=(t(72),t(80));let new_time=(t(88),t(96));
+-  let old:Oid=raw[104..124].try_into().map_err(|_|bad())?;
+-  let new:Oid=raw[124..144].try_into().map_err(|_|bad())?;
+-  let len=raw[144] as usize;
+-  if n==0||n>LIMIT||len==0||len>32||old==new||old==[0;20]||new==[0;20]
+-   ||old_inode==new_inode||root.0!=old_inode.0||root.0!=new_inode.0
+-   ||[root.1,db.1,old_inode.1,new_inode.1].contains(&0)
+-   || !(0..1_000_000_000).contains(&old_time.1) || !(0..1_000_000_000).contains(&new_time.1)
+-   ||raw[145+len..].iter().any(|&b|b!=0)||!safe_user(&raw[145..145+len]){return Err(bad());}
+-  Ok(Self{n,root,db,old:Ref{value:old,inode:old_inode,mtime:old_time},new:Ref{value:new,inode:new_inode,mtime:new_time},
+-   actor:raw[145..145+len].to_vec()})
++ fn read(bytes:&[u8])->io::Result<Self>{
++  if bytes.len()!=RECORD||!bytes.starts_with(b"RNB1"){return Err(bad());}
++  let n=u32::from_be_bytes(bytes[4..8].try_into().unwrap());
++  let root=id(&bytes[8..24]);let db=id(&bytes[24..40]);let parent=id(&bytes[40..56]);
++  let old=decode_ref(&bytes[56..109])?;
++  let new=decode_ref(&bytes[109..162])?.filter(|r|r.loose).ok_or_else(bad)?;
++  let a_len=bytes[162] as usize;
++  let n_len=u16::from_be_bytes(bytes[195..197].try_into().unwrap()) as usize;
++  if !(1..=LIMIT).contains(&n)||!(1..=32).contains(&a_len)||!(1..=192).contains(&n_len)
++   ||bytes[163+a_len..195].iter().any(|&v|v!=0)||!safe_user(&bytes[163..163+a_len])
++   ||bytes[197+n_len..].iter().any(|&v|v!=0)
++   ||new.inode.0!=root.0||parent.0!=root.0||[root.1,db.1,parent.1,new.inode.1].contains(&0)
++   ||old.is_some_and(|r|r.inode.0!=root.0||r.value==new.value||r.inode==new.inode){return Err(bad());}
++  let branch=std::str::from_utf8(&bytes[197..197+n_len]).map_err(|_|bad())?.to_owned();
++  if branch=="main"{return Err(bad());}
++  Ok(Self{n,root,db,parent,old,new,branch,actor:bytes[163..163+a_len].to_vec()})
+  }
+- fn done(&self,flag:u8)->Vec<u8>{
+-  let mut out=vec![flag];out.extend_from_slice(&self.encoded());out
++ fn terminal(&self,phase:u8)->Vec<u8>{
++  let mut out=vec![phase];out.extend_from_slice(&self.bytes());out
+  }
+ }
+-fn filename(n:u32,mark:u8)->String{format!("{n:04}.{}",mark as char)}
+-fn entry(name:&str)->io::Result<(u32,u8)>{
+- let b=name.as_bytes();
+- if b.len()!=6||b[4]!=b'.'||!b[..4].iter().all(|x|x.is_ascii_digit())||!matches!(b[5],b'i'|b'p'|b'a'){return Err(bad());}
+- let n=name[..4].parse::<u32>().map_err(|_|bad())?;
+- if n==0||n>LIMIT{return Err(bad());}Ok((n,b[5]))
++fn id(raw:&[u8])->Id{
++ Id(u64::from_be_bytes(raw[..8].try_into().unwrap()),u64::from_be_bytes(raw[8..16].try_into().unwrap()))
+ }
+-
+-pub enum Recovery{Clear(Oid),Durable(Oid),PreparedNeedsCleanup,Ambiguous,Refused}
+-pub struct Current{pub tip:Ref,pub consumed:u32,last:Option<(Ref,Ref)>}
+-impl Current{
+- pub fn replay(&self,old:Oid,new:Oid)->bool{
+-  self.last.is_some_and(|(a,b)|a.value==old&&b.value==new&&b==self.tip)
++fn encode_ref(out:&mut Vec<u8>,value:Option<Ref>){
++ if let Some(r)=value{
++  out.push(if r.loose{2}else{1});
++  out.extend_from_slice(&r.value);
++  for n in [r.inode.0,r.inode.1]{out.extend_from_slice(&n.to_be_bytes());}
++  for n in [r.mtime.0,r.mtime.1]{out.extend_from_slice(&n.to_be_bytes());}
++ }else{out.resize(out.len()+REF,0);}
++}
++fn decode_ref(bytes:&[u8])->io::Result<Option<Ref>>{
++ if bytes.len()!=REF{return Err(bad());}
++ if bytes[0]==0{
++  return if bytes.iter().all(|&v|v==0){Ok(None)}else{Err(bad())};
+  }
++ if !matches!(bytes[0],1|2){return Err(bad());}
++ let value:Oid=bytes[1..21].try_into().unwrap();
++ let inode=id(&bytes[21..37]);
++ let t=|i|i64::from_be_bytes(bytes[i..i+8].try_into().unwrap());
++ let mtime=(t(37),t(45));
++ if value==[0;20]||inode.1==0||!(0..1_000_000_000).contains(&mtime.1){return Err(bad());}
++ Ok(Some(Ref{value,inode,mtime,loose:bytes[0]==2}))
+ }
+-
+-pub struct Fixture {
+- path:PathBuf,root:File,refs:File,heads:File,objects:File,ledger:File,guard:File,
+- pub mid:u64,db:Id,
++fn filename(n:u32,phase:u8)->String{format!("{n:04}.{}",phase as char)}
++fn entry(name:&str)->io::Result<u32>{
++ let b=name.as_bytes();
++ if b.len()!=6||b[4]!=b'.'||!b[..4].iter().all(u8::is_ascii_digit)||!matches!(b[5],b'i'|b'p'|b'a'){return Err(bad());}
++ name[..4].parse::<u32>().ok().filter(|n|(1..=LIMIT).contains(n)).ok_or_else(bad)
+ }
+-fn bind(db:Id)->Vec<u8>{format!("push-demo\n{}\n{}\n",db.0,db.1).into_bytes()}
+-fn row(oid:Oid)->Vec<u8>{
+- let mut out=core::hex(&oid).into_bytes();out.push(b'\n');out
++pub struct Current{pub snap:Snapshot,pub consumed:u32,last:BTreeMap<String,Intent>}
++impl Current{
++ pub fn replay(&self,branch:&str,old:Option<Oid>,new:Oid,actor:&[u8])->bool{
++  self.last.get(branch).is_some_and(|r|r.old.map(|old|old.value)==old&&r.new.value==new&&
++      self.snap.tip(branch)==Some(r.new)&&r.actor==actor)
++ }
+ }
+-fn candidate(file:&File,mid:u64)->io::Result<Ref>{
+- let (raw,x)=files::content(file,41,mid)?;
+- if raw.len()!=41||raw[40]!=b'\n'{return Err(bad());}
+- Ok(Ref{value:core::oid(&raw[..40]).ok_or_else(bad)?,inode:x.0,mtime:(x.4,x.5)})
++pub struct Journal<'a>{
++ pub f:&'a Fixture,pub guest:&'a Core,pub policy:&'a Policy,pub until:Instant,
+ }
+-
+-impl Fixture{
+- pub fn open(path:&Path,auth:&Path,db:Id)->io::Result<Self>{
+-  let root=files::bare_dir(path)?;
+-  let mid=files::mount(&root)?;
+-  let auth_dir=files::bare_dir(auth)?;
+-  let auth_mid=files::mount(&auth_dir)?;
+-  if files::get(&auth_dir,".rv-reusable-writer-auth",128,auth_mid)?.0!=MARK||
+-     files::get(&root,".rv-reusable-writer",128,mid)?.0!=MARK||
+-     files::get(&root,".rv-ref-cas-fixture",128,mid)?.0!=REF_MARK||
+-     files::get(&root,".rv-reusable-bind-v1",128,mid)?.0!=bind(db)||
+-     files::get(&root,"config",128,mid)?.0!=CONFIG||
+-     files::get(&root,"HEAD",64,mid)?.0!=b"ref: refs/heads/main\n"{return Err(bad());}
+-  let guard=files::at(&root,".rv-write-repo-lock",files::RD)?;
+-  let data=files::owned(&guard,false,mid)?;
+-  if data.mode()&0o7777!=0o600||data.len()!=0{return Err(bad());}
+-  files::lock(&guard)?;
+-  let refs=files::directory(&root,"refs",mid)?;
+-  let heads=files::directory(&refs,"heads",mid)?;
+-  let objects=files::directory(&root,"objects",mid)?;
+-  let ledger=files::directory(&root,".rv-writer-ledger",mid)?;
+-  let f=Self{path:path.to_owned(),root,refs,heads,objects,ledger,guard,mid,db};
+-  f.verify()?;
+-  Ok(f)
+- }
+- pub fn objects(&self)->&File{&self.objects}
+- pub fn live(&self)->io::Result<Ref>{candidate(&files::at(&self.heads,"main",files::RD)?,self.mid)}
+- fn locked(&self)->io::Result<Option<Ref>>{
+-  files::optional(&self.heads,LOCK)?.map(|f|candidate(&f,self.mid)).transpose()
+- }
+- pub fn verify(&self)->io::Result<()>{
+-  let root=files::bare_dir(&self.path)?;
+-  let refs=files::directory(&root,"refs",self.mid)?;
+-  let heads=files::directory(&refs,"heads",self.mid)?;
+-  let objects=files::directory(&root,"objects",self.mid)?;
+-  let ledger=files::directory(&root,".rv-writer-ledger",self.mid)?;
+-  let guard=files::at(&root,".rv-write-repo-lock",files::RD)?;
+-  for (a,b,dir) in [(&root,&self.root,true),(&refs,&self.refs,true),(&heads,&self.heads,true),
+-       (&objects,&self.objects,true),(&ledger,&self.ledger,true),(&guard,&self.guard,false)]{
+-   if files::inode(a,dir,self.mid)?!=files::inode(b,dir,self.mid)?{return Err(bad());}
+-  }
+-  if files::get(&root,".rv-reusable-bind-v1",128,self.mid)?.0!=bind(self.db)
+-     || files::get(&root,".rv-reusable-writer",128,self.mid)?.0!=MARK
+-     || files::get(&root,"HEAD",64,self.mid)?.0!=b"ref: refs/heads/main\n"
+-     || files::get(&root,"config",128,self.mid)?.0!=CONFIG {return Err(bad());}
+-  Ok(())
+- }
++impl Journal<'_>{
++ pub fn snapshot(&self)->io::Result<Snapshot>{self.f.snapshot(self.guest,self.policy,self.until)}
+  fn select(&self,n:u32)->io::Result<(Intent,Option<u8>)>{
+-  let file=files::at(&self.ledger,&filename(n,b'i'),files::RD)?;
+-  if files::owned(&file,false,self.mid)?.mode()&0o7777!=0o400{return Err(bad());}
+-  let intent=Intent::decode(&files::content(&file,RECORD,self.mid)?.0)?;
+-  file.sync_all()?; // an interrupted writer may have left valid bytes before its fsync
+-  if intent.n!=n||intent.root!=files::inode(&self.root,true,self.mid)?||intent.db!=self.db{return Err(bad());}
+-  let mut disposition=None;
+-  for mark in [b'p',b'a']{
+-   if let Some(f)=files::optional(&self.ledger,&filename(n,mark))?{
+-    if disposition.is_some()||files::owned(&f,false,self.mid)?.mode()&0o7777!=0o400
+-       ||files::content(&f,RECORD+1,self.mid)?.0!=intent.done(mark){return Err(bad());}
++  let base=&self.f.ledger;let mid=self.f.mid;
++  let file=files::at(base,&filename(n,b'i'),files::RD)?;
++  use std::os::unix::fs::MetadataExt;
++  if files::owned(&file,false,mid)?.mode()&0o7777!=0o400{return Err(bad());}
++  let r=Intent::read(&files::content(&file,RECORD,mid)?.0)?;
++  if r.n!=n||r.root!=self.f.root_id()?||r.db!=self.f.db||!self.policy.good(&r.branch,self.until)?{return Err(bad());}
++  file.sync_all()?;
++  let mut pending=None;
++  for phase in [b'p',b'a']{
++   if let Some(f)=files::optional(base,&filename(n,phase))?{
++    if pending.is_some()||files::owned(&f,false,mid)?.mode()&0o7777!=0o400
++     ||files::content(&f,RECORD+1,mid)?.0!=r.terminal(phase){return Err(bad());}
+     f.sync_all()?;
+-    disposition=Some(mark);
++    pending=Some(phase);
+    }
+   }
+-  Ok((intent,disposition))
++  Ok((r,pending))
+  }
+- fn terminal(&self,intent:&Intent,mark:u8)->io::Result<()>{
+-  if !matches!(mark,b'p'|b'a'){return Err(bad());}
+-  let (again,known)=self.select(intent.n)?;
+-  if again.encoded()!=intent.encoded()||known.is_some(){return Err(bad());}
+-  files::write_once(&self.ledger,&filename(intent.n,mark),self.mid,&intent.done(mark))?;
++ fn terminal(&self,r:&Intent,phase:u8)->io::Result<()>{
++  let (again,status)=self.select(r.n)?;
++  if status.is_some()||again.bytes()!=r.bytes(){return Err(bad());}
++  files::write_once(&self.f.ledger,&filename(r.n,phase),self.f.mid,&r.terminal(phase))?;
+   Ok(())
+  }
+-
+- /// Finish an unambiguous *landed* receipt after syncing. No auto-abort,
+- /// no main rename, and no repair of unexplained locks on startup.
+- pub fn recover(&self,offline_abort:bool)->io::Result<Result<Current,Recovery>>{
+-  self.verify()?;
+-  let listed=files::list(&self.ledger,(LIMIT*2) as usize)?;
++ fn sync_parent(&self,r:&Intent)->io::Result<()>{self.f.sync_parent(&r.branch,r.parent)}
++ fn abort_lock(&self,r:&Intent)->io::Result<()>{
++  let (dir,leaf)=self.f.parent(&r.branch,false)?;
++  if files::inode(&dir,true,self.f.mid)?!=r.parent{return Err(bad());}
++  files::unlink_same(&dir,&format!("{leaf}.lock"),self.f.mid,r.new.inode)
++ }
++ pub fn recover(&self,offline_abort:bool)->io::Result<Result<Current,NamedRecovery>>{
++  enum Plan{Finish(Intent),Abort(Intent,bool),Wait}
++  let mut snap=self.snapshot()?;
++  let listed=files::list(&self.f.ledger,2*LIMIT as usize)?;
+   let mut high=0;
+-  for item in &listed{high=high.max(entry(item)?.0);}
+-  let mut tip=None;
+-  let mut last=None;
++  for item in &listed{high=high.max(entry(item)?);}
++  let mut tips=BTreeMap::<String,(Option<Ref>,Id)>::new();
++  let mut last=BTreeMap::new();
+   let mut records=0;
++  let mut plan=None;
+   for n in 1..=high{
+-   let (intent,status)=self.select(n)?;
+-   if tip.is_some_and(|at|at!=intent.old){return Ok(Err(Recovery::Ambiguous));}
+-   tip=Some(intent.old);
++   core::time(self.until)?;
++   let (r,state)=self.select(n)?;
++   if tips.get(&r.branch).is_some_and(|(old,parent)|*old!=r.old||*parent!=r.parent){return Err(bad());}
++   let known=r.branch.clone();
++   tips.insert(known.clone(),(r.old,r.parent));
+    records+=1;
+-   match status{
+-    Some(b'p')=>{records+=1;tip=Some(intent.new);last=Some((intent.old,intent.new));},
+-    Some(b'a')=>{
+-     records+=1;
+-     if n==high&&files::optional(&self.heads,LOCK)?.is_some(){
+-      if self.live()?!=intent.old||self.locked()?!=Some(intent.new){return Ok(Err(Recovery::Ambiguous));}
+-      if !offline_abort{return Ok(Err(Recovery::PreparedNeedsCleanup));}
+-      files::unlink_same(&self.heads,LOCK,self.mid,intent.new.inode)?;
+-     }
+-    },
+-    Some(_)=>return Err(bad()),
+-    None if n!=high=>return Ok(Err(Recovery::Ambiguous)),
+-    None=>{
+-     if self.live()?==intent.new&&files::optional(&self.heads,LOCK)?.is_none(){
+-      if offline_abort{return Ok(Err(Recovery::Ambiguous));}
+-      self.heads.sync_all()?;
+-      self.verify()?;
+-      if self.live()?!=intent.new{return Ok(Err(Recovery::Ambiguous));}
+-      self.terminal(&intent,b'p')?;
+-      tip=Some(intent.new);last=Some((intent.old,intent.new));
+-     }else if self.live()?==intent.old&&self.locked()?==Some(intent.new){
+-      if !offline_abort{return Ok(Err(Recovery::PreparedNeedsCleanup));}
+-      // Terminal precedes unlink: a killed cleanup leaves an attributable
+-      // lock, not an anonymous missing prepared file.
+-      self.terminal(&intent,b'a')?;
+-      files::unlink_same(&self.heads,LOCK,self.mid,intent.new.inode)?;
+-     }else{return Ok(Err(Recovery::Ambiguous));}
++   if state.is_some(){records+=1;}
++   match state{
++    Some(b'p')=>{tips.insert(known.clone(),(Some(r.new),r.parent));last.insert(known,r);},
++    Some(b'a') if n!=high||snap.locks.is_empty()=>{},
++    Some(b'a')|None if n==high=>{
++     let locked=snap.locks.get(&r.branch).copied();
++     if state.is_none()&&snap.tip(&r.branch)==Some(r.new)&&snap.locks.is_empty()&&!offline_abort{
++      tips.insert(known.clone(),(Some(r.new),r.parent));
++      last.insert(known,r.clone());
++      plan=Some(Plan::Finish(r));
++     }else if snap.tip(&r.branch)==r.old&&locked==Some(r.new)&&snap.locks.len()==1{
++      plan=Some(if offline_abort{Plan::Abort(r,state.is_none())}else{Plan::Wait});
++     }else{return Err(bad());}
+     },
++    _=>return Err(bad()),
+    }
+   }
+-  // Original directory snapshot, not counting a terminal we created here.
+-  if records!=listed.len()||files::optional(&self.heads,LOCK)?.is_some(){return Ok(Err(Recovery::Ambiguous));}
+-  let live=self.live()?;
+-  if tip.is_some_and(|r|r!=live){return Ok(Err(Recovery::Ambiguous));}
+-  self.ledger.sync_all()?;
+-  self.heads.sync_all()?;
+-  self.verify()?;
+-  if self.live()?!=live{return Ok(Err(Recovery::Ambiguous));}
+-  Ok(Ok(Current{tip:live,consumed:high,last}))
+- }
+- pub fn state(&self,offline_abort:bool)->io::Result<Recovery>{
+-  Ok(match self.recover(offline_abort)?{
+-   Ok(cur) if cur.last.is_some()=>Recovery::Durable(cur.tip.value),
+-   Ok(cur)=>Recovery::Clear(cur.tip.value),
+-   Err(e)=>e
+-  })
++  if records!=listed.len()||(!snap.locks.is_empty()&&plan.is_none()){return Err(bad());}
++  for (branch,(witness,parent)) in tips {
++   if snap.tip(&branch)!=witness{return Err(bad());}
++   let (dir,_)=self.f.parent(&branch,false)?;
++   if files::inode(&dir,true,self.f.mid)?!=parent{return Err(bad());}
++  }
++  // Do not mutate an otherwise attributable latest receipt until all
++  // journal rows and all recorded branch witnesses are consistent.
++  if self.snapshot()?!=snap{return Err(bad());}
++  match plan{
++   Some(Plan::Wait)=>return Ok(Err(NamedRecovery::PreparedNeedsCleanup)),
++   Some(Plan::Finish(r))=>{
++    self.sync_parent(&r)?;
++    if self.snapshot()?!=snap{return Err(bad());}
++    self.terminal(&r,b'p')?;
++   },
++   Some(Plan::Abort(r,write))=>{
++    self.sync_parent(&r)?;
++    if self.snapshot()?!=snap{return Err(bad());}
++    if write{self.terminal(&r,b'a')?;}
++    self.abort_lock(&r)?;
++    if snap.locks.remove(&r.branch)!=Some(r.new){return Err(bad());}
++    snap.entries=snap.entries.checked_sub(1).ok_or_else(bad)?;
++   },
++   None=>{},
++  }
++  self.f.ledger.sync_all()?;
++  if self.snapshot()?!=snap{return Err(bad());}
++  Ok(Ok(Current{snap,consumed:high,last}))
+  }
+- pub fn prepare(&self,state:&Current,new:Oid,actor:&[u8])->io::Result<Stage<'_>>{
+-  self.verify()?;
+-  if state.consumed>=LIMIT||self.live()?!=state.tip||new==state.tip.value||new==[0;20]||!safe_user(actor){return Err(bad());}
+-  let generation=state.consumed+1;
+-  for name in [b'i',b'a',b'p']{
+-   if files::optional(&self.ledger,&filename(generation,name))?.is_some(){return Err(bad());}
++ pub fn prepare(&self,cur:&Current,branch:&str,new:Oid,actor:&[u8])->io::Result<Stage<'_>>{
++  if !safe_user(actor)||cur.consumed>=LIMIT||self.snapshot()?!=cur.snap{return Err(bad());}
++  cur.snap.check_candidate(branch,self.policy,self.until)?;
++  let (dir,leaf)=self.f.parent(branch,true)?;
++  let parent=files::inode(&dir,true,self.f.mid)?;
++  let before=self.snapshot()?;
++  // Only missing prefix directories may be added by the operation above.
++  let mut allowed=cur.snap.dirs.clone();
++  for (i,_) in branch.rmatch_indices('/'){
++   let path=&branch[..i];
++   let identity=*before.dirs.get(path).ok_or_else(bad)?;
++   if allowed.insert(path.to_owned(),identity).is_some_and(|was|was!=identity){return Err(bad());}
++  }
++  if before.dirs!=allowed||before.refs!=cur.snap.refs||before.packed!=cur.snap.packed||!before.locks.is_empty(){return Err(bad());}
++  let n=cur.consumed+1;
++  for phase in [b'i',b'p',b'a']{
++   if files::optional(&self.f.ledger,&filename(n,phase))?.is_some(){return Err(bad());}
+   }
+-  let mut stage=files::at(&self.heads,LOCK,files::WR|files::CREATE|files::EXCL)?;
+-  let inode=files::inode(&stage,false,self.mid)?;
+-  let mut clean=PreIntent{f:self,inode,owned:true};
+-  if self.live()?!=state.tip{return Err(bad());}
+-  stage.write_all(&row(new))?;stage.sync_all()?;self.heads.sync_all()?;
+-  let meta=files::owned(&stage,false,self.mid)?;
+-  let intent=Intent{n:generation,root:files::inode(&self.root,true,self.mid)?,db:self.db,
+-   old:state.tip,new:Ref{value:new,inode,mtime:(meta.mtime(),meta.mtime_nsec())},actor:actor.to_vec()};
+-  // Never blindly unlink our staging file once an intent might be visible.
+-  clean.owned=false;
+-  files::write_once(&self.ledger,&filename(generation,b'i'),self.mid,&intent.encoded())?;
+-  Ok(Stage{f:self,intent,moved:false})
++  let lock=format!("{leaf}.lock");
++  let mut stage=files::at(&dir,&lock,files::WR|files::CREATE|files::EXCL)?;
++  let inode=files::inode(&stage,false,self.f.mid)?;
++  let mut clean=PreIntent{dir:&dir,name:&lock,mid:self.f.mid,inode,owned:true};
++  stage.write_all(format!("{}\n",core::hex(&new)).as_bytes())?;
++  stage.sync_all()?;
++  dir.sync_all()?;
++  let at=refs::candidate(&files::at(&dir,&lock,files::RD)?,self.f.mid)?;
++  if at.value!=new||at.inode!=inode{return Err(bad());}
++  let r=Intent{n,root:self.f.root_id()?,db:self.f.db,parent,branch:branch.to_owned(),
++     old:before.tip(branch),new:at,actor:actor.to_vec()};
++  clean.owned=false;drop(clean);
++  files::write_once(&self.f.ledger,&filename(n,b'i'),self.f.mid,&r.bytes())?;
++  Ok(Stage{j:self,r,dir,leaf,lock,before,moved:false})
+  }
+ }
+-
+-struct PreIntent<'a>{f:&'a Fixture,inode:Id,owned:bool}
++struct PreIntent<'a>{dir:&'a File,name:&'a str,mid:u64,inode:Id,owned:bool}
+ impl Drop for PreIntent<'_>{
+- fn drop(&mut self){if self.owned{let _=files::unlink_same(&self.f.heads,LOCK,self.f.mid,self.inode);}}
++ fn drop(&mut self){if self.owned{let _=files::unlink_same(self.dir,self.name,self.mid,self.inode);}}
+ }
+-pub struct Stage<'a>{f:&'a Fixture,intent:Intent,moved:bool}
++pub struct Stage<'a>{j:&'a Journal<'a>,r:Intent,dir:File,lock:String,leaf:String,before:Snapshot,moved:bool}
+ impl Stage<'_>{
+- fn ready(&self)->io::Result<()>{
+-  self.f.verify()?;
+-  let (same,status)=self.f.select(self.intent.n)?;
+-  if status.is_some()||same.encoded()!=self.intent.encoded()||self.moved||
+-   self.f.live()?!=self.intent.old||self.f.locked()?!=Some(self.intent.new){return Err(bad());}
++ fn check_parent(&self)->io::Result<()>{
++  let (again,_)=self.j.f.parent(&self.r.branch,false)?;
++  if files::inode(&again,true,self.j.f.mid)?!=self.r.parent||
++     files::inode(&self.dir,true,self.j.f.mid)?!=self.r.parent{return Err(bad());}
+   Ok(())
+  }
+- pub fn cancel(&mut self)->io::Result<()>{
++ pub fn ready(&self)->io::Result<()>{
++  let (same,phase)=self.j.select(self.r.n)?;
++  if phase.is_some()||same.bytes()!=self.r.bytes()||self.moved{return Err(bad());}
++  let mut now=self.j.snapshot()?;
++  if now.locks.remove(&self.r.branch)!=Some(self.r.new){return Err(bad());}
++  now.entries=now.entries.checked_sub(1).ok_or_else(bad)?;
++  if now!=self.before{return Err(bad());}
++  self.check_parent()
++ }
++ pub fn cancel(&self)->io::Result<()>{
+   self.ready()?;
+-  self.f.terminal(&self.intent,b'a')?;
+-  files::unlink_same(&self.f.heads,LOCK,self.f.mid,self.intent.new.inode)
++  self.j.terminal(&self.r,b'a')?;
++  self.j.abort_lock(&self.r)
+  }
+  pub fn rename(&mut self)->io::Result<()>{
+-  self.ready()?;
+-  files::rename(&self.f.heads,c"main.lock",c"main")?;self.moved=true;Ok(())
++  core::time(self.j.until)?;
++  self.check_parent()?;
++  // An absent loose target (including a flat packed old target) cannot be
++  // overwritten, even if changed by an unsupported independent writer.
++  files::rename(&self.dir,&self.lock,&self.leaf,!self.r.old.is_some_and(|r|r.loose))?;
++  self.moved=true;Ok(())
+  }
+  pub fn durable(&self)->io::Result<()>{
+-  self.f.heads.sync_all()?;
+-  self.f.verify()?;
+-  if !self.moved||self.f.live()?!=self.intent.new||files::optional(&self.f.heads,LOCK)?.is_some(){return Err(bad());}
+-  self.f.terminal(&self.intent,b'p')
++  self.dir.sync_all()?;
++  self.check_parent()?;
++  let mut now=self.j.snapshot()?;
++  if !self.moved||!now.locks.is_empty()||now.refs.remove(&self.r.branch)!=Some(self.r.new){return Err(bad());}
++  if let Some(old)=self.r.old{now.refs.insert(self.r.branch.clone(),old);}
++  if !self.r.old.is_some_and(|r|r.loose){now.entries=now.entries.checked_sub(1).ok_or_else(bad)?;}
++  if now!=self.before{return Err(bad());}
++  self.j.terminal(&self.r,b'p')
+  }
+ }
+diff --git a/rv-native-reusable-branches/src/lib.rs b/rv-native-reusable-branches/src/lib.rs
+index 85aa80cd56b89de8573deea3728bbc75fff00609..6fb16c3483c4b15ee0b8fc86a7bb120b165b859d 100644
+--- a/rv-native-reusable-branches/src/lib.rs
++++ b/rv-native-reusable-branches/src/lib.rs
+@@ -12,8 +12,10 @@ mod guest;
+ mod files;
+ mod core;
+ mod graph;
++mod refs;
++mod policy;
+ mod ledger;
+-pub use ledger::Recovery;
++pub use ledger::NamedRecovery;
+ use guest::{PolicyInput,Worker};
+ use std::{env,ptr,slice};
+
+@@ -349,7 +351,7 @@ fn selected(bytes:&Secret<{MAX_INPUT+1}>)->Option<(&[u8],&[u8],&[u8])>{
+
+ #[derive(Clone,Copy,Debug,PartialEq,Eq)]
+ pub enum FixtureOutcome{Permitted,Durable,AlreadyDurable,Denied,Refused,Uncertain}
+-type Oid=[u8;20];
++pub type Oid=[u8;20];
+
+ fn auth_id(anchor:&Anchor)->Option<files::Id>{
+     anchor.verify()?;
+@@ -374,77 +376,103 @@ pub fn permit_write_fixture(db:&Path,slug:&[u8],user:&[u8],pat:&[u8],deadline:In
+     match verdict{Some(true)=>FixtureOutcome::Permitted,Some(false)=>FixtureOutcome::Denied,None=>FixtureOutcome::Refused}
+ }
+
+-// The only host filesystem publication path. Ref lock/CAS never runs in
+-// a subprocess different from that holding SQLite write intent.
++// Naming, ancestry, bounded clone export and live write ACL are Rattle
++// decisions. The sole filesystem writer is the same process owning both
++// the repo lease and the SQLite revocation fence.
+ fn publish(
+-    anchor:&Anchor,root_path:&Path,slug:&[u8],user:&[u8],digest:&[u8;32],
+-    old:Oid,new:Oid,deadline:Instant,mut barrier:impl FnMut(&str)->Option<()>,
++    anchor:&Anchor,root_path:&Path,slug:&[u8],user:&[u8],digest:&[u8;32],branch:&str,
++    old:Option<Oid>,new:Oid,deadline:Instant,mut barrier:impl FnMut(&str)->Option<()>,
+ )->Option<FixtureOutcome>{
+-    if slug!=b"push-demo"||old==new||old==[0;20]||new==[0;20]{return Some(FixtureOutcome::Denied);}
+-    if !ordinary_permit(anchor,slug,user,digest,deadline)?{return Some(FixtureOutcome::Denied);}
+-    let target=ledger::Fixture::open(root_path,anchor.path.parent()?,auth_id(anchor)?).ok()?;
+-    let current=match target.recover(false){
++    let until=deadline.min(Instant::now()+Duration::from_secs(30));
++    if slug!=b"push-demo"||branch=="main"||branch.len()>192||old==Some(new)
++      ||old==Some([0;20])||new==[0;20]{return Some(FixtureOutcome::Refused);}
++    if !ordinary_permit(anchor,slug,user,digest,until)?{return Some(FixtureOutcome::Denied);}
++    let target=refs::Fixture::open(root_path,anchor.path.parent()?,auth_id(anchor)?).ok()?;
++    let guest=core::Core::open().ok()?;
++    let branch_policy=policy::Policy::open().ok()?;
++    let journal=ledger::Journal{f:&target,guest:&guest,policy:&branch_policy,until};
++    let current=match journal.recover(false){
+         Ok(Ok(c))=>c,
+-        Ok(Err(_))=>return Some(FixtureOutcome::Uncertain),
+-        Err(_)=>return Some(FixtureOutcome::Refused),
++        Ok(Err(_))|Err(_)=>return Some(FixtureOutcome::Uncertain),
+     };
+-    if current.replay(old,new){
+-        return Some(if ordinary_permit(anchor,slug,user,digest,deadline)?{FixtureOutcome::AlreadyDurable}else{FixtureOutcome::Denied});
++    if current.replay(branch,old,new,user){
++        return Some(if ordinary_permit(anchor,slug,user,digest,until)?{FixtureOutcome::AlreadyDurable}else{FixtureOutcome::Denied});
+     }
+-    if current.tip.value!=old||current.consumed>=32{return Some(FixtureOutcome::Refused);}
+-    let object_core=core::Core::open().ok()?;
+-    let graph=graph::check(target.objects(),target.mid,old,new,&object_core,deadline).ok()?;
++    if current.snap.tip(branch).map(|r|r.value)!=old||current.consumed>=ledger::LIMIT{return Some(FixtureOutcome::Refused);}
++    current.snap.check_candidate(branch,&branch_policy,until).ok()?;
++    let old_oid=old.unwrap_or([0;20]);
++    let graph=graph::check(target.objects(),target.mid,current.snap.refs.values().map(|r|r.value),old_oid,new,&guest,until).ok()?;
+     barrier("before-db")?;
+-    target.verify().ok()?;
+-    if target.live().ok()?!=current.tip||Instant::now()>=deadline{return None;}
++    if journal.snapshot().ok()?!=current.snap||Instant::now()>=until{return None;}
+     let db=open_guard(anchor,true)?;
+-    if !authorize(&db,user,slug,digest,deadline)?{
++    if !authorize(&db,user,slug,digest,until)?{
+         finish(anchor,db)?;return Some(FixtureOutcome::Denied);
+     }
+-    graph.recheck(target.objects(),target.mid,old,new,deadline).ok()?;
+-    let mut stage=target.prepare(&current,new,user).ok()?;
++    graph.recheck(target.objects(),target.mid,old_oid,new,until).ok()?;
++    // From attempts to prepare the durable intent onward, a failed
++    // operation may require witness reconciliation; don't report no effect.
++    let mut stage=match journal.prepare(&current,branch,new,user){
++        Ok(s)=>s,
++        Err(_)=>return Some(FixtureOutcome::Uncertain),
++    };
+     if barrier("prepared").is_none(){return Some(FixtureOutcome::Uncertain);}
+-    // Ref and exact canonical object leaf witnesses are rechecked after
+-    // any staged work. Time and PAT state are sampled again immediately
+-    // before the same-process CAS.
+-    anchor.verify()?;
+-    graph.recheck(target.objects(),target.mid,old,new,deadline).ok()?;
+-    match authorize(&db,user,slug,digest,deadline){
++    if anchor.verify().is_none()||stage.ready().is_err()||
++       graph.recheck(target.objects(),target.mid,old_oid,new,until).is_err(){return Some(FixtureOutcome::Uncertain);}
++    match authorize(&db,user,slug,digest,until){
+         Some(true)=>{},
+-        Some(false)=>{stage.cancel().ok()?;finish(anchor,db)?;return Some(FixtureOutcome::Denied);},
++        Some(false)=>{
++            if stage.cancel().is_err()||finish(anchor,db).is_none(){return Some(FixtureOutcome::Uncertain);}
++            return Some(FixtureOutcome::Denied);
++        },
+         None=>return Some(FixtureOutcome::Uncertain),
+     }
+-    if Instant::now()>=deadline||stage.rename().is_err(){return Some(FixtureOutcome::Uncertain);}
++    if stage.rename().is_err(){return Some(FixtureOutcome::Uncertain);}
+     if barrier("renamed").is_none()||stage.durable().is_err()||finish(anchor,db).is_none(){
+         return Some(FixtureOutcome::Uncertain);
+     }
+     Some(FixtureOutcome::Durable)
+ }
+
+-pub fn publish_fixture(db:&Path,root:&Path,slug:&[u8],user:&[u8],pat:&[u8],old:Oid,new:Oid,deadline:Instant)->FixtureOutcome{
++/// Trusted in-process entry only. Update receives already verified installed
++/// ordinary loose content from the enrolled transport, then independently
++/// checks full bounded typed clone union and FF. Creation admits only an
++/// already reachable commit, and never moves main.
++pub fn publish_branch_fixture(db:&Path,root:&Path,slug:&[u8],user:&[u8],pat:&[u8],branch:&str,old:Option<Oid>,new:Oid,deadline:Instant)->FixtureOutcome{
+     if slug!=b"push-demo"||!safe_user(user)||!safe_pat(pat){return FixtureOutcome::Denied;}
+     (||{
+         let anchor=Anchor::open(db.to_owned())?;
+         let digest=sha256(pat)?;
+-        publish(&anchor,root,slug,user,&digest.0,old,new,deadline,|_|Some(()))
++        publish(&anchor,root,slug,user,&digest.0,branch,old,new,deadline,|_|Some(()))
+     })().unwrap_or(FixtureOutcome::Refused)
+ }
+
+-/// Trusted operator/startup inspection. May fsync and finish a visible
+-/// witnessed ledger receipt, never rename the main ref or auto-abort.
+-pub fn reconcile_fixture(db:&Path,root:&Path)->Recovery{recover(db,root,false)}
+-/// Explicit offline abort only; preserves original and terminal ledger
+-/// records and is allowed solely on a witnessed pre-rename generation.
+-pub fn abort_prepared_fixture(db:&Path,root:&Path)->Recovery{recover(db,root,true)}
+-fn recover(db:&Path,root:&Path,abort:bool)->Recovery{
++/// Trusted startup/refresh only, does not authorize HTTP access. May
++/// finalize an exact visible witness; never renames or auto-aborts a ref.
++pub fn reconcile_branch_fixture(db:&Path,root:&Path,deadline:Instant)->NamedRecovery{
++    recover(db,root,false,deadline)
++}
++/// Explicit offline operator abort; never changes the ref and removes only
++/// the witnessed unrenamed lock after persisting the aborted outcome.
++pub fn abort_prepared_branch_fixture(db:&Path,root:&Path,deadline:Instant)->NamedRecovery{
++    recover(db,root,true,deadline)
++}
++fn recover(db:&Path,root:&Path,abort:bool,deadline:Instant)->NamedRecovery{
+     (||{
++        let until=deadline.min(Instant::now()+Duration::from_secs(30));
+         let anchor=Anchor::open(db.to_owned())?;
+-        let target=ledger::Fixture::open(root,anchor.path.parent()?,auth_id(&anchor)?).ok()?;
++        let target=refs::Fixture::open(root,anchor.path.parent()?,auth_id(&anchor)?).ok()?;
++        let guest=core::Core::open().ok()?;
++        let policy=policy::Policy::open().ok()?;
++        let j=ledger::Journal{f:&target,guest:&guest,policy:&policy,until};
+         let snapshot=open_guard(&anchor,false)?;
+-        let result=target.state(abort).unwrap_or(Recovery::Ambiguous);
++        let result=match j.recover(abort){
++            Ok(Ok(current))=>NamedRecovery::Ready(current.snap.ready()),
++            Ok(Err(e))=>e,
++            Err(_)=>NamedRecovery::Ambiguous,
++        };
+         finish(&anchor,snapshot)?;
+         Some(result)
+-    })().unwrap_or(Recovery::Refused)
++    })().unwrap_or(NamedRecovery::Refused)
+ }
+
+ #[cfg(feature="qa-hooks")]
+@@ -474,27 +502,28 @@ fn run()->Option<(String,u8)>{
+     if op=="reconcile-fixture"||op=="abort-prepared-fixture"{
+         let root=PathBuf::from(args.next()?);
+         if args.next().is_some(){return None;}
+-        let state=if op=="reconcile-fixture"{reconcile_fixture(&db,&root)}else{abort_prepared_fixture(&db,&root)};
++        let end=Instant::now()+Duration::from_secs(30);
++        let state=if op=="reconcile-fixture"{reconcile_branch_fixture(&db,&root,end)}else{abort_prepared_branch_fixture(&db,&root,end)};
+         return Some(match state{
+-            Recovery::Clear(oid)=>(format!("CLEAR {}
+-",core::hex(&oid)),0),
+-            Recovery::Durable(oid)=>(format!("DURABLE {}
+-",core::hex(&oid)),0),
+-            Recovery::PreparedNeedsCleanup=>("PREPARED_OFFLINE_CLEANUP_REQUIRED
+-".to_string(),12),
+-            Recovery::Ambiguous=>("DURABILITY_UNKNOWN_RECONCILE
+-".to_string(),13),
+-            Recovery::Refused=>("FIXTURE_REFUSED
+-".to_string(),14),
++            NamedRecovery::Ready(map)=>{
++                let mut out="READY\n".to_string();
++                for (branch,oid) in map{out.push_str(&format!("{} {}\n",core::hex(&oid),branch));}
++                (out,0)
++            },
++            NamedRecovery::PreparedNeedsCleanup=>("PREPARED_OFFLINE_CLEANUP_REQUIRED\n".to_string(),12),
++            NamedRecovery::Ambiguous=>("DURABILITY_UNKNOWN_RECONCILE\n".to_string(),13),
++            NamedRecovery::Refused=>("FIXTURE_REFUSED\n".to_string(),14),
+         });
+     }
+     let dry=op=="permit-fixture";
+     if !dry&&op!="publish-fixture"{return None;}
+     let target=if dry{None}else{
+         let root=PathBuf::from(args.next()?);
+-        let old=core::oid(args.next()?.to_str()?.as_bytes())?;
++        let branch=args.next()?.into_string().ok()?;
++        let expected=args.next()?.into_string().ok()?;
++        let old=if expected=="0000000000000000000000000000000000000000"{None}else{Some(core::oid(expected.as_bytes())?)};
+         let new=core::oid(args.next()?.to_str()?.as_bytes())?;
+-        Some((root,old,new))
++        Some((root,branch,old,new))
+     };
+     if args.next().is_some(){return None;}
+     let mut input=io::stdin().lock();
+@@ -502,10 +531,10 @@ fn run()->Option<(String,u8)>{
+     let (slug,user,pat)=match selected(&bytes){Some(x)=>x,None=>return Some(("+deny
+ ".to_string(),0))};
+     let deadline=Instant::now()+Duration::from_secs(30);
+-    let status=if let Some((root,old,new))=target{
++    let status=if let Some((root,branch,old,new))=target{
+         let anchor=Anchor::open(db)?;
+         let digest=sha256(pat)?;
+-        publish(&anchor,&root,slug,user,&digest.0,old,new,deadline,|point|sync(point,&mut input))?
++        publish(&anchor,&root,slug,user,&digest.0,&branch,old,new,deadline,|point|sync(point,&mut input))?
+     }else{
+         permit_write_fixture(&db,slug,user,pat,deadline)
+     };
+diff --git a/rv-native-reusable-branches/src/main.rs b/rv-native-reusable-branches/src/main.rs
+index d8c854791139cc1f16fc8369e83cf710b7d2af51..7df3fe659fd8e5d05f2b2d126128adfca1c3ba2e 100644
+--- a/rv-native-reusable-branches/src/main.rs
++++ b/rv-native-reusable-branches/src/main.rs
+@@ -1,2 +1,2 @@
+ // SPDX-License-Identifier: MIT
+-fn main() -> std::process::ExitCode { rv_native_reusable_writer::cli() }
++fn main() -> std::process::ExitCode { rv_native_reusable_branches::cli() }
+diff --git a/rv-native-reusable-branches/src/policy.rs b/rv-native-reusable-branches/src/policy.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..5d1094f72d38bc354953789770519f88d29b64c4
+--- /dev/null
++++ b/rv-native-reusable-branches/src/policy.rs
+@@ -0,0 +1,41 @@
++// SPDX-License-Identifier: MIT
++//! Transport for the unchanged Rattle branch predicate.
++use crate::{core::{self,GuestFile},files::bad};
++use std::{io,path::PathBuf,process::Command,time::Instant};
++
++pub struct Policy { guest: GuestFile, emulator: Option<GuestFile> }
++impl Policy {
++ pub fn open()->io::Result<Self>{
++  let operand=|key|std::env::var_os(key).map(PathBuf::from);
++  let guest=GuestFile::open(&operand("RV_BRANCH_POLICY").ok_or_else(bad)?,false)?;
++  let emulator=operand("RV_BRANCH_POLICY_QEMU").map(|p|GuestFile::open(&p,false)).transpose()?;
++  Ok(Self{guest,emulator})
++ }
++ fn ask(&self,op:u8,groups:&[&[&str]],until:Instant)->io::Result<bool>{
++  let mut raw=b"RBP1".to_vec();raw.push(op);
++  for group in groups {
++   raw.extend_from_slice(&u16::try_from(group.len()).map_err(|_|bad())?.to_be_bytes());
++   for name in *group {
++    if name.len()>192{return Err(bad());}
++    raw.extend_from_slice(&(name.len() as u16).to_be_bytes());
++    raw.extend_from_slice(name.as_bytes());
++   }
++  }
++  if raw.len()>272*1024{return Err(bad());}
++  let app=self.guest.alias()?;
++  let mut cmd=if let Some(q)=&self.emulator{let mut c=Command::new(q.alias()?);c.arg(app);c}else{Command::new(app)};
++  cmd.env_clear();
++  match core::run(cmd,&raw,5,until)?.as_slice(){
++   b"RBP1\x01"=>Ok(true),
++   b"RBP1\x00"=>Ok(false),
++   _=>Err(bad()),
++  }
++ }
++ pub fn good(&self,name:&str,until:Instant)->io::Result<bool>{
++  self.ask(b'V',&[&[name]],until)
++ }
++ pub fn inventory(&self,refs:&[&str],dirs:&[&str],until:Instant)->io::Result<bool>{
++  if refs.len()>128||dirs.len()>1280{return Err(bad());}
++  self.ask(b'I',&[refs,dirs],until)
++ }
++}
+diff --git a/rv-native-reusable-branches/src/refs.rs b/rv-native-reusable-branches/src/refs.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..3d52cdd972765be633d96e979d9db8d2a05ce5fc
+--- /dev/null
++++ b/rv-native-reusable-branches/src/refs.rs
+@@ -0,0 +1,189 @@
++// SPDX-License-Identifier: MIT
++//! Anchored ordinary branch-only fixture. Rattle owns accepted branch grammar
++//! and namespace collision policy; path operations still reject unsafe leaves.
++use crate::{core::{self,Core},files::{self,bad,Id,Stamp},policy::Policy,Oid};
++use std::{collections::BTreeMap,fs::File,io,path::{Path,PathBuf},time::Instant};
++use std::os::unix::fs::MetadataExt;
++
++pub const MAX_REFS:usize=128;
++pub const MAX_NAMESPACE:usize=1280;
++pub const MAX_PACKED:usize=128*1024;
++const MARK:&[u8]=b"Rattle reusable named Git writer fixture v1\npush-demo\n";
++const CONFIG:&[u8]=b"[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = true\n";
++
++#[derive(Clone,Copy,Debug,PartialEq,Eq)]
++pub struct Ref{pub value:Oid,pub inode:Id,pub mtime:(i64,i64),pub loose:bool}
++impl Ref{
++ pub fn by(value:Oid,stamp:Stamp,loose:bool)->Self{
++  Self{value,inode:stamp.0,mtime:(stamp.4,stamp.5),loose}
++ }
++}
++pub fn candidate(f:&File,mid:u64)->io::Result<Ref>{
++ let (raw,stamp)=files::content(f,41,mid)?;
++ if raw.len()!=41||raw[40]!=b'\n'{return Err(bad());}
++ Ok(Ref::by(core::oid(&raw[..40]).ok_or_else(bad)?,stamp,true))
++}
++#[derive(Default,PartialEq,Eq)]
++pub struct Snapshot{
++ pub refs:BTreeMap<String,Ref>,
++ pub dirs:BTreeMap<String,Id>,
++ pub locks:BTreeMap<String,Ref>,
++ pub packed:Option<Stamp>,
++ pub entries:usize,
++}
++impl Snapshot {
++ pub fn tip(&self,branch:&str)->Option<Ref>{self.refs.get(branch).copied()}
++ pub fn ready(&self)->BTreeMap<String,Oid>{
++  self.refs.iter().map(|(name,at)|(name.clone(),at.value)).collect()
++ }
++ pub fn check_candidate(&self,branch:&str,policy:&Policy,until:Instant)->io::Result<()>{
++  if branch=="main"||!policy.good(branch,until)?{return Err(bad());}
++  let mut names=self.refs.keys().map(String::as_str).collect::<Vec<_>>();
++  if !self.refs.contains_key(branch){names.push(branch);}
++  let mut dirs=self.dirs.keys().map(String::as_str).collect::<Vec<_>>();
++  let initialized=dirs.len();
++  for (i,_) in branch.rmatch_indices('/'){
++   if !self.dirs.contains_key(&branch[..i]){dirs.push(&branch[..i]);}
++  }
++  // An otherwise lexical short name can have an unadvertisable prefix
++  // (e.g. HEAD/child). Prove the planned namespace before any mkdir.
++  if !policy.inventory(&names,&dirs,until)?{return Err(bad());}
++  let new_dirs=dirs.len()-initialized;
++  let new_entries=1+new_dirs+usize::from(!self.tip(branch).is_some_and(|r|r.loose));
++  if self.entries.saturating_add(new_entries)>MAX_NAMESPACE{return Err(bad());}
++  Ok(())
++ }
++}
++fn bind(db:Id)->Vec<u8>{format!("push-demo\n{}\n{}\n",db.0,db.1).into_bytes()}
++
++pub struct Fixture{
++ path:PathBuf,root:File,refs:File,heads:File,objects:File,pub ledger:File,guard:File,
++ pub mid:u64,pub db:Id,
++}
++impl Fixture {
++ pub fn open(path:&Path,auth:&Path,db:Id)->io::Result<Self>{
++  let root=files::bare_dir(path)?;
++  let mid=files::mount(&root)?;
++  let auth_dir=files::bare_dir(auth)?;
++  if files::get(&auth_dir,".rv-reusable-branches-auth",128,files::mount(&auth_dir)?)?.0!=MARK{return Err(bad());}
++  let guard=files::at(&root,".rv-write-repo-lock",files::RD)?;
++  let meta=files::owned(&guard,false,mid)?;
++  if meta.mode()&0o7777!=0o600||meta.len()!=0{return Err(bad());}
++  files::lock(&guard)?;
++  let refs=files::directory(&root,"refs",mid)?;
++  let heads=files::directory(&refs,"heads",mid)?;
++  let objects=files::directory(&root,"objects",mid)?;
++  let ledger=files::directory(&root,".rv-named-writer-ledger",mid)?;
++  let f=Self{path:path.to_owned(),root,refs,heads,objects,ledger,guard,mid,db};
++  f.verify()?;
++  Ok(f)
++ }
++ pub fn objects(&self)->&File{&self.objects}
++ pub fn root_id(&self)->io::Result<Id>{files::inode(&self.root,true,self.mid)}
++ pub fn verify(&self)->io::Result<()>{
++  let root=files::bare_dir(&self.path)?;
++  let refs=files::directory(&root,"refs",self.mid)?;
++  let heads=files::directory(&refs,"heads",self.mid)?;
++  let objects=files::directory(&root,"objects",self.mid)?;
++  let ledger=files::directory(&root,".rv-named-writer-ledger",self.mid)?;
++  let guard=files::at(&root,".rv-write-repo-lock",files::RD)?;
++  for (a,b,dir) in [(&root,&self.root,true),(&refs,&self.refs,true),(&heads,&self.heads,true),
++       (&objects,&self.objects,true),(&ledger,&self.ledger,true),(&guard,&self.guard,false)]{
++   if files::inode(a,dir,self.mid)?!=files::inode(b,dir,self.mid)?{return Err(bad());}
++  }
++  if files::get(&root,".rv-reusable-branches-bind",128,self.mid)?.0!=bind(self.db)
++     || files::get(&root,".rv-reusable-branches",128,self.mid)?.0!=MARK
++     || files::get(&root,"HEAD",64,self.mid)?.0!=b"ref: refs/heads/main\n"
++     || files::get(&root,"config",128,self.mid)?.0!=CONFIG {return Err(bad());}
++  for name in files::list(&refs,2)?{
++   if name=="heads"{continue;}
++   if name!="tags"||!files::list(&files::directory(&refs,"tags",self.mid)?,1)?.is_empty(){return Err(bad());}
++  }
++  if files::optional(&root,"packed-refs.lock")?.is_some(){return Err(bad());}
++  Ok(())
++ }
++ fn packed(&self,guest:&Core,until:Instant,out:&mut Snapshot)->io::Result<()>{
++  let Some(file)=files::optional(&self.root,"packed-refs")? else{return Ok(());};
++  let (raw,stamp)=files::content(&file,MAX_PACKED,self.mid)?;
++  let checked=guest.call(b"F",&raw,MAX_PACKED,until)?;
++  // The unchanged Rattle F guest validates all records, ignores tags.
++  // This fixture must *refuse* anything outside heads, not ignore it.
++  let mut rows=0;
++  for raw in raw.split_inclusive(|&b|b==b'\n'){
++   let row=raw.strip_suffix(b"\n").ok_or_else(bad)?;
++   if row.starts_with(b"#"){continue;}
++   let branch=row.get(41..).and_then(|p|p.strip_prefix(b"refs/heads/")).ok_or_else(bad)?;
++   if branch.contains(&b'/'){return Err(bad());}
++   rows+=1;
++   if rows>MAX_REFS{return Err(bad());}
++  }
++  for raw in checked.split_inclusive(|&b|b==b'\n'){
++   let row=raw.strip_suffix(b"\n").ok_or_else(bad)?;
++   let oid=core::oid(row.get(..40).ok_or_else(bad)?).ok_or_else(bad)?;
++   if row.get(40)!=Some(&b' '){return Err(bad());}
++   let name=std::str::from_utf8(&row[41..]).map_err(|_|bad())?;
++   if name.contains('/')||out.refs.insert(name.to_owned(),Ref::by(oid,stamp,false)).is_some(){return Err(bad());}
++  }
++  if rows!=out.refs.len(){return Err(bad());}
++  out.packed=Some(stamp);
++  Ok(())
++ }
++ fn walk(&self,dir:&File,prefix:&str,depth:usize,out:&mut Snapshot,until:Instant)->io::Result<()>{
++  for leaf in files::list(dir,MAX_NAMESPACE.saturating_sub(out.entries))?{
++   core::time(until)?;
++   if out.entries>=MAX_NAMESPACE{return Err(bad());}
++   out.entries+=1;
++   let (base,locked)=leaf.strip_suffix(".lock").map_or((leaf.as_str(),false),|x|(x,true));
++   let joined=if prefix.is_empty(){base.to_owned()}else{format!("{prefix}/{base}")};
++   if joined.len()>192||base.len()>64||base.is_empty()||depth>8{return Err(bad());}
++   let file=files::at(dir,&leaf,files::RD)?;
++   if file.metadata()?.is_dir(){
++    if locked||depth>=8||joined.len()>=191{return Err(bad());}
++    out.dirs.insert(joined.clone(),files::inode(&file,true,self.mid)?);
++    self.walk(&file,&joined,depth+1,out,until)?;
++   }else if locked{
++    out.locks.insert(joined,candidate(&file,self.mid)?);
++   }else{
++    if out.refs.insert(joined,candidate(&file,self.mid)?).is_some_and(|r|r.loose)||out.refs.len()>MAX_REFS{return Err(bad());}
++   }
++  }
++  if out.entries>MAX_NAMESPACE{return Err(bad());}
++  Ok(())
++ }
++ pub fn snapshot(&self,guest:&Core,policy:&Policy,until:Instant)->io::Result<Snapshot>{
++  self.verify()?;
++  let mut snap=Snapshot::default();
++  self.packed(guest,until,&mut snap)?;
++  self.walk(&self.heads,"",1,&mut snap,until)?;
++  if !snap.refs.contains_key("main"){return Err(bad());}
++  let names=snap.refs.keys().map(String::as_str).collect::<Vec<_>>();
++  let dirs=snap.dirs.keys().map(String::as_str).collect::<Vec<_>>();
++  if !policy.inventory(&names,&dirs,until)?{return Err(bad());}
++  // Every lock is either our single witnessed in-flight ref or a refusal.
++  // Absolute branch grammar for an observed lock is checked by recovery
++  // comparing it with an independently validated receipt's exact name.
++  if snap.locks.len()>1{return Err(bad());}
++  self.verify()?;
++  Ok(snap)
++ }
++ pub fn parent(&self,branch:&str,create:bool)->io::Result<(File,String)>{
++  // Caller has verified canonical Rattle grammar before acquiring this path.
++  let mut dir=self.heads.try_clone()?;
++  let mut parts=branch.split('/').peekable();
++  while let Some(component)=parts.next(){
++   if parts.peek().is_none(){return Ok((dir,component.to_owned()));}
++   let f=match files::directory(&dir,component,self.mid){
++    Ok(fd)=>fd,
++    Err(e) if e.kind()==io::ErrorKind::NotFound&&create=>files::mkdir(&dir,component,self.mid)?,
++    Err(e)=>return Err(e),
++   };
++   dir=f;
++  }
++  Err(bad())
++ }
++ pub fn sync_parent(&self,branch:&str,parent:Id)->io::Result<()>{
++  let (dir,_)=self.parent(branch,false)?;
++  if files::inode(&dir,true,self.mid)?!=parent{return Err(bad());}
++  dir.sync_all()
++ }
++}

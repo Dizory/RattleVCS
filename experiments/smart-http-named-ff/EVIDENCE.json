@@ -1,0 +1,52 @@
+{
+  "arm64_nested_in_predecessor_receipt": true,
+  "confirmed_public_main_before_read_evidence": "3ce48470114f2d411a2d2f91f99c7d5766b3408a",
+  "confirmed_public_tree_before_read_evidence": "5642658aa9b69180d777c8997eb63a3d3b2a12cb",
+  "local_offline_source_rebuild": "native AMD64 with pinned local Rattle and Rust/Cargo 1.85.1",
+  "native_fixture_elf_sha256_locally_generated": "e54ba30a1e4a8f6ef0a95716bc97cfebc31523546ef32725ab24bb2aeb8dadd1",
+  "native_recovery": {
+    "post_rename_packed_shadow_recovered_exact_same_inode_on_http_start": true,
+    "prepared_nested_creation_blocks_http_until_exact_offline_abort_then_real_stock_retry": true
+  },
+  "patch_applies_after_separate_read_evidence_tree": "8e18ac9808c39a3b1c0081ce73382ee8baf1142b",
+  "physical_named_run_performed": false,
+  "named_lab_source_archive_sha256": "0846c1d7ee183707140aea2c3ac0383ba1fb5ee222a0a7bbbfdfe8dcfcceade1",
+  "production_or_remote_mutations": false,
+  "public_ordinary_029_reference_tree": "3c1142759fdb72b24eb1f17cc5230df10b5941af",
+  "source_delta_sha256": "5c2b5e6d63d9fe19a152771effb8450676ecbf49e5743a571a7899042714b947",
+  "staged_source_manifest_sha256": "c5f98c9229ef8d0866f4a12ea4b364c539b4ee52f7f9dba3a35331066d113ad3",
+  "stock_git": "git version 2.56.1",
+  "stock_named": {
+    "baseline_matched": true,
+    "checks": 16,
+    "create_from_verified_ancestor_that_was_not_advertised_as_a_tip": true,
+    "killed_server_restarts_without_losing_named_witnesses": true,
+    "new_named_branch_cannot_create_from_unpublished_oid_or_stage_pack": true,
+    "ordinary_main_remains_read_only_even_for_write_PAT": true,
+    "packed_flat_update_creates_verified_loose_shadow_old_packed_inode_unchanged": true,
+    "stock_reference": {
+      "feature_tip": "1ab59164b01c047332ac26313521d3159e7ea460",
+      "passed": [
+        "reader cannot create",
+        "other repo PAT cannot create",
+        "create nested at existing tip",
+        "update nested FF adds content",
+        "clone selected branch",
+        "repeat identical push",
+        "force divergent refused",
+        "delete refused",
+        "D/F collision feature",
+        "D/F collision feature/test/child",
+        "create independent sibling",
+        "exactly one sibling update",
+        "revocation blocks later FF",
+        "fetch after revoke retains private branch",
+        "server strict fsck",
+        "cloned branch strict fsck"
+      ],
+      "sibling_winner_validated": true,
+      "unchanged_main": "e80dd92e6d174003b3c802fd4813693f8502b264"
+    },
+    "topology": "native Linux"
+  }
+}
