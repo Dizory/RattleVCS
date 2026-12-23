@@ -1,0 +1,24 @@
+# Stopped coherent pre-.28 backup from exact .27 schema6; use only the whole group.
+# Only fresh writable destinations use Docker copy-up for the image UID/GID and mode.
+# It never restores and does not copy an operator webhook secret/seed.
+services:
+  backup:
+    image: "${RV_FORGE027_IMAGE:?Exact deployed local .27 schema6 image tag}"
+    pull_policy: never
+    user: "65532:65532"
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: "no"
+    entrypoint: [python3,-B,/opt/rv/schema6_volume.py,"backup"]
+    volumes:
+    - {type: volume, source: sd, target: /source-data, read_only: true, volume: {nocopy: true}}
+    - {type: volume, source: sf, target: /source-forge, read_only: true, volume: {nocopy: true}}
+    - {type: volume, source: bd, target: /data}
+    - {type: volume, source: bf, target: /forge}
+volumes:
+  sd: {external: true,name: "${RV_SOURCE_DATA_VOLUME:?Set an explicit dedicated local volume name}"}
+  sf: {external: true,name: "${RV_CONVERTED_FORGE_VOLUME:?Set an explicit dedicated local volume name}"}
+  bd: {name: "${RV_SNAPSHOT_DATA_VOLUME:?Set an explicit dedicated local volume name}"}
+  bf: {name: "${RV_SNAPSHOT_FORGE_VOLUME:?Set an explicit dedicated local volume name}"}

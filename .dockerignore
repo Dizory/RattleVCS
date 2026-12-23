@@ -13,3 +13,8 @@
 test_*.py
 bench_*.py
 qa_*.py
+
+!ui-locales/
+ui-locales/*
+!ui-locales/en.json
+!ui-locales/ru.json

@@ -30,3 +30,5 @@ This quick check does **not** build the native guests or test a running forge. S
 The original project code is open source under the [MIT License](LICENSE). [Third-party licensing](docs/license-scope.md) is separate.
 
 0.27 development branch: [features and schema 6 migration](docs/v027.md).
+
+0.28 development branch: [English/Russian UI and how to contribute](docs/i18n.md).

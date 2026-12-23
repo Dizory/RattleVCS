@@ -19,6 +19,8 @@ services:
       RV_AGENT025: "${RV_AGENT025:-0}"
       RV_MENTION027: "${RV_MENTION027:-0}"
       RV_MERGE027: "${RV_MERGE027:-0}"
+      RV_UI_I18N028: "${RV_UI_I18N028:-0}"
+      RV_UI_LOCALE028: "${RV_UI_LOCALE028:-ru}"
     volumes:
       - instance_data:/data
       - instance_forge:/forge
