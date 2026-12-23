@@ -33,15 +33,17 @@ import forge_auth as auth
 
 
 # Only events actually emitted by the supported transactional writers.
-# Raw Git refs and merge publication need a separate witnessed adapter.
+# Raw ref updates are not notifications. PR merges require a witnessed adapter.
 # Private mentions and hidden-content moderation have a narrower audience.
-NOTIFY_KINDS = frozenset({
+_V5_NOTIFY_KINDS = frozenset({
     "discussion.category.created", "discussion.topic.created", "discussion.reply.created",
     "discussion.answer.changed", "discussion.lock.changed",
     "pr.opened", "pr.closed", "pr.reply.created",
     "issue.opened", "issue.closed", "issue.reopened", "issue.reply.created",
 })
+NOTIFY_KINDS = _V5_NOTIFY_KINDS | {"pr.merged"}
 _KIND_SQL = ",".join("'" + kind + "'" for kind in sorted(NOTIFY_KINDS))
+_V5_KIND_SQL = ",".join("'" + kind + "'" for kind in sorted(_V5_NOTIFY_KINDS))
 
 
 WEBHOOK_SCHEMA_SQL = (
@@ -70,6 +72,8 @@ WEBHOOK_SCHEMA_SQL = (
              OR (state!='leased' AND lease IS NULL AND expires=0)))""",
     """CREATE INDEX forge_webhook_due ON forge_webhook_deliveries(hook_id,state,due,created_at)""",
 )
+
+WEBHOOK_SCHEMA_SQL_V5 = tuple(stmt.replace(_KIND_SQL,_V5_KIND_SQL) for stmt in WEBHOOK_SCHEMA_SQL)
 
 _NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}", re.ASCII)
 _SUBJECT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}", re.ASCII)

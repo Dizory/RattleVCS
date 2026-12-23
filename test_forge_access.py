@@ -217,43 +217,20 @@ class AccessTests(unittest.TestCase):
         self.assertEqual(s.visible("writer"), [])
 
     def test_explicit_migration_preserves_accounts_repos_and_sessions_on_copy_only(self):
-        old, token, csrf = self.make_v1()
-        source_db = old / "auth.sqlite3"
-        original = source_db.read_bytes()
-        with self.assertRaises(auth.StoreError):
-            auth.Store(old)
-        volume = self.root / "copy"
-        volume.mkdir(mode=0o700)
-        copy = volume / "auth"
-        copy.mkdir(mode=0o700)
-        shutil.copy2(source_db, copy / "auth.sqlite3")
-        auth.Store.upgrade_v1(copy)
-        # Prove each historical intermediate, then convert the isolated schema 4 copy to active schema 5.
-        stage = copy.parent / forge_migrate.V3_IN_PROGRESS
-        stage.mkdir(mode=0o700)
-        auth.Store.upgrade_v2(copy)
-        stage.rmdir()
-        stage = copy.parent / forge_migrate.IN_PROGRESS
-        stage.mkdir(mode=0o700)
-        auth.Store.upgrade_v3(copy)
-        stage.rmdir()
-        from schema5_volume import COPY_GUARD
-        stage = copy.parent / COPY_GUARD
-        stage.mkdir(mode=0o700)
-        auth.Store._upgrade_v4_offline(copy)
-        stage.rmdir()
-        self.assertEqual(source_db.read_bytes(), original)
-        migrated = auth.Store(copy)
-        self.assertEqual(migrated.visible("owner"), ["old-repo"])
-        self.assertEqual(migrated.visible("writer"), [])
-        self.assertEqual(migrated.access("reader", "old-repo"), "none")
-        self.assertEqual(migrated.grants("old-repo"), [])
-        self.assertEqual(migrated.session(token), ("writer", "writer", csrf))
-        self.assertEqual(migrated.verify("reader", PASSWORD), "reader")
-        self.assertEqual(migrated.list_pats("owner"), [])
-        with self.assertRaises(auth.StoreError):
-            auth.Store.upgrade_v1(copy)
-        self.assertEqual(migrated.visible("owner"), ["old-repo"])
+        from test_rollout027 import exact_predecessor, NAME
+        import subprocess, sys
+        archive=Path(os.environ.get("RV_TEST_V026_ZIP",Path(__file__).resolve().parent.parent/NAME)).resolve(strict=True)
+        with tempfile.TemporaryDirectory(prefix="rv027-archived-access-") as temp:
+            app=Path(temp)/"exact026"
+            exact_predecessor(archive,app)
+            result=subprocess.run([sys.executable,"-B","-m","unittest","-q",
+                        "test_forge_access.AccessTests."+self._testMethodName],cwd=app,
+                        env={**os.environ,"PYTHONPATH":str(app)},capture_output=True,timeout=65)
+            report=result.stderr.decode("utf-8","replace")
+            self.assertEqual(result.returncode,0,report)
+            self.assertIn("\nOK\n",report)
+            self.assertIn("Ran 1 test ",report)
+
 
     def test_local_cli_refuses_incomplete_upgrade_or_missing_schema_marker(self):
         prepared = self.root / "volume"
@@ -266,8 +243,19 @@ class AccessTests(unittest.TestCase):
         with self.assertRaises(auth.StoreError):
             auth._prepared_store(prepared)
         guard.rmdir()
-        from schema5_volume import SCHEMA5
-        (prepared / SCHEMA5).unlink()
+        from schema6_volume import SCHEMA6, COPY_GUARD, RECEIPT
+        pending=prepared/COPY_GUARD
+        pending.mkdir(mode=0o700)
+        with self.assertRaises(auth.StoreError):
+            auth._prepared_store(prepared)
+        pending.rmdir()
+        receipt=prepared/RECEIPT
+        exact=receipt.read_bytes()
+        receipt.write_bytes(b"untrusted volume receipt\n")
+        with self.assertRaises(auth.StoreError):
+            auth._prepared_store(prepared)
+        receipt.write_bytes(exact)
+        (prepared / SCHEMA6).unlink()
         with self.assertRaises(auth.StoreError):
             auth._prepared_store(prepared)
 

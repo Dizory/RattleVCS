@@ -197,7 +197,13 @@ class WireTests(unittest.TestCase):
     def test_native_public_subscription_catalog_matches_owner_html(self):
         from forge_wake_ui import _LABELS
         self.assertEqual(routes.SUPPORTED_SUBSCRIPTION_KINDS, frozenset(_LABELS))
-        for unimplemented in ("pr.merged", "issue.mention.created", "discussion.mention.created",
+        success,subscription,_=self.http("admin/subscriptions/create",{"agent_id":self.agent[0],
+                             "kinds":["pr.merged"]},authz=self.owner)
+        self.assertEqual(success,200)
+        self.assertEqual(self.http("admin/subscriptions/cancel",
+                         {"subscription_id":subscription["subscription_id"]},authz=self.owner)[:2],
+                         (200,{"cancelled":True}))
+        for unimplemented in ("issue.mention.created", "discussion.mention.created",
                               "pr.mention.created", "git.ref.updated"):
             with self.subTest(unimplemented=unimplemented):
                 code,_,_=self.http("admin/subscriptions/create",{"agent_id":self.agent[0],

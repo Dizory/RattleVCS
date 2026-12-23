@@ -13,6 +13,7 @@ import forge_auth as auth
 import forge_agent_identity as identity
 import forge_events as events
 from forge_wake_routes import owner_call
+from forge_agent_mentions import available as mentions_available, _LABELS as _MENTION_LABELS
 from forge_ui import _csrf, _e, _empty, _icon, repo_document, repo_header
 
 
@@ -28,6 +29,7 @@ _GROUPS = (
         ("pr.opened", "Открыт запрос"),
         ("pr.closed", "Закрыт запрос"),
         ("pr.reply.created", "Новый комментарий к запросу"),
+        ("pr.merged", "Запрос успешно слит"),
     )),
     ("Задачи", (
         ("issue.opened", "Открыта задача"),
@@ -107,7 +109,7 @@ def _read_form(handler):
     if re.search(r"%(?![0-9a-fA-F]{2})", raw):
         raise ValueError("invalid wake form")
     pairs = parse_qsl(raw, keep_blank_values=True, strict_parsing=True, errors="strict",
-                    max_num_fields=4 + len(_LABELS))
+                    max_num_fields=4 + len(_LABELS) + len(_MENTION_LABELS))
     fields, kinds = {}, []
     for key, value in pairs:
         if key == "kind":
@@ -128,7 +130,7 @@ def _environment(server, slug):
     large = forge_large_mode.mode(repo)
     options = dict(slug=slug, permission="owner", large_mode_enabled=large,
                    discussions_enabled=getattr(server, "discussions_enabled", False) is True,
-                   wake_settings_available=True)
+                   wake_settings_available=True, mentions_enabled=mentions_available(server))
     if large:
         from forge_pull_routes import large_available
         options["large_pr_enabled"] = bool(large_available(server, repo))
@@ -139,10 +141,14 @@ def _environment(server, slug):
 
 
 def _groups(ctx):
-    return tuple((section, group) for section, group in _GROUPS
-                 if not (section == "Запросы на слияние" and ctx["large_mode_enabled"]
-                         and not ctx.get("large_pr_enabled"))
-                 and not (section == "Обсуждения" and not ctx["discussions_enabled"]))
+    for (section, group), family in zip(_GROUPS, ("pr","issue","discussion"), strict=True):
+        if (family=="pr" and ctx["large_mode_enabled"] and not ctx.get("large_pr_enabled")
+                or family=="discussion" and not ctx["discussions_enabled"]):
+            continue
+        if ctx.get("mentions_enabled"):
+            kind=family+".mention.created"
+            group=(*group,(kind,_MENTION_LABELS[kind]))
+        yield section,group
 
 
 def _live_owner(conn, slug, session, token):
@@ -180,7 +186,7 @@ def _status_model(server, slug, session, token):
                 for row in conn.execute(
                     """SELECT j.id,j.subscription_id,j.event_id,j.state,j.attempts,e.kind
                          FROM forge_wake_jobs j JOIN forge_events e ON e.slug=j.slug AND e.event_id=j.event_id
-                         WHERE j.slug=? ORDER BY j.id DESC LIMIT ?""", (slug, _MAX_JOBS))]
+                         WHERE j.slug=? AND """ + events.VISIBLE_EVENT_SQL + " ORDER BY j.id DESC LIMIT ?", (slug, _MAX_JOBS))]
     ctx = _environment(server, slug)
     ctx.update(username=current[0], role=current[1], csrf=current[2])
     return ctx, sorted(eligible - bound), bindings, jobs
@@ -243,7 +249,7 @@ def _bindings(ctx, records):
     rows = []
     for row in records:
         status = "Отменена" if not row["active"] else "Активна" if row["ready"] else "Токен недоступен"
-        kinds = [(_LABELS[kind] if kind in _LABELS else "Другое настроенное событие") for kind in row["kinds"]]
+        kinds = [(_LABELS.get(kind,_MENTION_LABELS.get(kind,"Другое настроенное событие"))) for kind in row["kinds"]]
         kind_list = " · ".join(dict.fromkeys(kinds))
         entity = f'<p class="record-meta">Только объект <code>{_e(row["entity"])}</code></p>' if row["entity"] else ""
         cancel = (_button_form(ctx, "unsubscribe", "subscription_id", row["number"], "Отменить подписку")
@@ -264,7 +270,7 @@ def _jobs(ctx, records):
         rows.append(f'''<li id="wake-job-{row["number"]}"><div class="comment-meta">
           <strong>Задание #{row["number"]}</strong>{_chip(_STATES.get(row["state"], "Статус неизвестен"))}
           <span>Подписка #{row["subscription"]}</span><span>Попыток: {row["attempts"]}</span></div>
-          <p class="pr-text">{_e(_LABELS.get(row["kind"], "Событие"))} · <code>{_e(row["event_id"])}</code></p>
+          <p class="pr-text">{_e(_LABELS.get(row["kind"], _MENTION_LABELS.get(row["kind"], "Событие")))} · <code>{_e(row["event_id"])}</code></p>
           {cancel}</li>''')
     listing = '<ul id="wake-jobs" class="comment-list">' + "".join(rows) + "</ul>" if rows else (
         _empty("comment", "Заданий пока нет", "Здесь появятся только статусы и идентификаторы событий."))

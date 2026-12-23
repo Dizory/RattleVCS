@@ -47,10 +47,7 @@ class WebhookTests(unittest.TestCase):
         self.data.grant(SLUG, "reader", "viewer")
         with self.data._connection(write=True) as conn:
             version = conn.execute("PRAGMA user_version").fetchone()[0]
-            self.assertIn(version, (4,5))
-            if version == 4:
-                for stmt in identity.AGENT_SCHEMA_SQL + events.EVENT_SCHEMA_SQL + hooks.WEBHOOK_SCHEMA_SQL:
-                    conn.execute(stmt)
+            self.assertEqual(version, 6)
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM forge_webhook_filters").fetchone(), (0,))
             self.assertEqual(conn.execute("PRAGMA foreign_key_check").fetchall(), [])
         self.binding = {SLUG: "a"*64, OTHER: "b"*64}
@@ -158,14 +155,14 @@ class WebhookTests(unittest.TestCase):
                 reg.secret.encode(), stamp.encode() + b"." + body, hashlib.sha256).hexdigest())
 
     def test_explicit_typed_filter_excludes_unselected_and_internal_only_kinds(self):
-        for invalid in ((), ("*",), ["discussion.topic.created"]*2, ("pr.merged",),
+        for invalid in ((), ("*",), ["discussion.topic.created"]*2,
                         ("pr.mention.created",), ("discussion.mention.created",), ("git.ref.updated",),
                         ("discussion.content.hidden",), (True,), "discussion.topic.created"):
             with self.subTest(invalid=invalid), self.assertRaises(hooks.WebhookError):
                 self.reg(kinds=invalid)
         reg = self.reg(kinds=("issue.opened",))
         self.emit(number=4)  # real event, not selected by this recipient
-        self.emit(kind="pr.merged", entity="pr:2", payload={"pr":2})  # internal fixture only
+        self.emit(kind="pr.merged", entity="pr:2", payload={"pr":2})  # supported, but this filter excludes it
         selected = self.emit(kind="issue.opened", entity="issue:2", payload={"issue":2})
         self.assertEqual(self.db.stage(reg.hook_id), 1)
         self.assertEqual(self.db.dispatch_once(reg.hook_id), "delivered")
@@ -185,6 +182,13 @@ class WebhookTests(unittest.TestCase):
         self.assertEqual(self.db.stage(reg.hook_id), 1)
         self.assertEqual(self.db.dispatch_once(reg.hook_id), "delivered")
         self.assertEqual(self.posts[-1][1]["X-Rattle-Event-Id"], fresh)
+        self.db.disable(SLUG, reg.hook_id, actor=actor)
+        merged=self.db.register(SLUG, ENDPOINT.name, kinds=("pr.merged",), actor=actor)
+        selected_merge=self.emit(kind="pr.merged", entity="pr:3", payload={"pr":3})
+        self.assertEqual(self.db.stage(merged.hook_id),1)
+        self.assertEqual(self.db.dispatch_once(merged.hook_id),"delivered")
+        self.assertEqual(json.loads(self.posts[-1][0]),
+                         {"event_id":selected_merge,"slug":SLUG,"kind":"pr.merged","entity":"pr:3"})
 
     def test_acl_binding_and_target_configuration_change_fail_closed(self):
         for who in ("writer", "reader"):

@@ -170,7 +170,7 @@ class WakeUI(unittest.TestCase):
         for kind in web._LABELS:
             self.assertIn(f'name="kind" value="{kind}"', page)
         for unsupported in ("discussion.mention.created", "issue.mention.created", "pr.mention.created",
-                            "pr.merged", "git.push", "wake.consume&"):
+                            "git.push", "wake.consume&"):
             self.assertNotIn(f'value="{unsupported}"', page)
         self.assertNotIn("lease_token", page)
         self.assertNotIn("payload", page)
@@ -192,7 +192,6 @@ class WakeUI(unittest.TestCase):
             (400, dict(form=self.form(confirm="yes"))),
             (400, dict(form=self.form(kinds=()))),
             (400, dict(form=self.form(kinds=("issue.opened", "issue.opened")))),
-            (400, dict(form=self.form(kinds=("pr.merged",)))),
             (400, dict(form=self.form(kinds=("discussion.mention.created",)))),
             (400, dict(form=self.form(kinds=("git.push",)))),
             (400, dict(form=self.form()+[("csrf", self.owner[1]), ("csrf", self.owner[1])])),
@@ -207,7 +206,11 @@ class WakeUI(unittest.TestCase):
         self.assertEqual(self.request("subscribe", form=self.form(kinds=tuple(web._LABELS)))[0], 303)
         self.assertEqual(self.rows("SELECT slug,agent_id,audience FROM forge_wake_subscriptions"),
                          [(SLUG, self.own_agent, "forge-mcp")])
-        self.assertEqual(len(self.rows("SELECT kind FROM forge_wake_filters")), len(web._LABELS))
+        self.assertEqual({kind for (kind,) in self.rows("SELECT kind FROM forge_wake_filters")}, set(web._LABELS))
+        self.assertIn(("pr.merged",), self.rows("SELECT kind FROM forge_wake_filters"))
+        page = self.request()[1]
+        self.assertIn('name="kind" value="pr.merged"', page)
+        self.assertIn("Запрос успешно слит", page)
         self.assertEqual(self.request("subscribe", form=self.form(kinds=tuple(web._LABELS)))[0], 303)
         self.assertEqual(len(self.rows("SELECT id FROM forge_wake_subscriptions")), 1)
 

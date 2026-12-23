@@ -16,7 +16,7 @@ ROUTE = re.compile(r"/r/([a-z0-9][a-z0-9-]{0,62})/discussions(?:/([1-9][0-9]{0,9
 _FIELDS = {
     "/discussions/category": ({"name", "kind"}, set()),
     "/discussions/create": ({"category", "title", "body"}, set()),
-    "/discussions/reply": ({"id", "body"}, {"parent"}),
+    "/discussions/reply": ({"id", "body"}, {"parent", "mention_agent"}),
     "/discussions/answer": ({"id", "reply"}, set()),
     "/discussions/lock": ({"id"}, {"reason"}),
     "/discussions/unlock": ({"id"}, {"reason"}),
@@ -83,6 +83,9 @@ def get(handler, match, query, session, token):
         elif item:
             topic = service.discussions.detail(slug, positive(item), token, after=parsed.get("after"))
             options, view = {"topic": topic}, "discussion"
+            from forge_agent_mentions import context as mention_context
+            options.update(mention_context(service, slug, "discussion", topic["number"], token, topic["replies"],
+                                           open_for_replies=not (topic["locked"] or topic["hidden"])))
         else:
             options = service.discussions.list(slug, token, category_number=parsed.get("category"),
                                                before=parsed.get("before"))
@@ -120,7 +123,9 @@ def post(handler, path, data, session, token):
                 dest = base + "/" + str(number)
                 if path == "/discussions/reply":
                     parent = positive(data["parent"]) if "parent" in data else None
-                    row = domain.reply(slug, number, data["body"], actor=actor, parent_number=parent)
+                    from forge_agent_mentions import form_target
+                    row = domain.reply(slug, number, data["body"], actor=actor, parent_number=parent,
+                                       mention_agent=form_target(service, data.get("mention_agent")))
                     dest = reply_url(slug, number, row["number"])
                 elif path == "/discussions/answer":
                     answer = positive(data["reply"]) if data["reply"] else None

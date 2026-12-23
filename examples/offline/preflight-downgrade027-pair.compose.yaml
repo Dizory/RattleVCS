@@ -1,0 +1,22 @@
+# Read-only preflight: never starts or restores a service.
+services:
+  preflight:
+    image: "${RV_FORGE027_IMAGE:?Exact local .27 schema 6 candidate image tag}"
+    pull_policy: never
+    user: "65532:65532"
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: "no"
+    environment:
+      RV_ACK_RUNNER027_STOPPED_AND_RECONCILED: "${RV_ACK_RUNNER027_STOPPED_AND_RECONCILED:?Stop and reconcile external runners and webhook workers first}"
+    entrypoint: [python3,-B,/opt/rv/schema6_volume.py,"preflight"]
+    volumes:
+    - {type: volume, source: data, target: /source-data, read_only: true, volume: {nocopy: true}}
+    - {type: volume, source: old, target: /source-forge, read_only: true, volume: {nocopy: true}}
+    - {type: volume, source: new, target: /candidate-forge, read_only: true, volume: {nocopy: true}}
+volumes:
+  data: {external: true,name: "${RV_SOURCE_DATA_VOLUME:?Set an explicit dedicated local volume name}"}
+  old: {external: true,name: "${RV_SOURCE_FORGE_VOLUME:?Set an explicit dedicated local volume name}"}
+  new: {external: true,name: "${RV_CONVERTED_FORGE_VOLUME:?Set an explicit dedicated local volume name}"}

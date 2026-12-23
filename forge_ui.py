@@ -1086,11 +1086,12 @@ def _pull_compare(ctx, pull, slug):
 
 
 def _pull_comments(ctx, pull, slug):
+    from forge_agent_mention_ui import picker, badge
     rows = []
     for comment in ctx.get("comments") or []:
         when = _record_time(comment.get("created_at"))
         rows.append(f'''<li>
-          <div class="comment-meta"><strong>{_e(comment.get("author") or "Автор не указан")}</strong>{when}</div>
+          <div class="comment-meta"><strong>{_e(comment.get("author") or "Автор не указан")}</strong>{when}{badge(ctx,comment.get("number"))}</div>
           <p class="pr-text" dir="auto">{_e(comment.get("body", ""))}</p>
         </li>''')
     listing = ('<ol class="comment-list">' + "".join(rows) + "</ol>" if rows else
@@ -1107,6 +1108,7 @@ def _pull_comments(ctx, pull, slug):
           <input type="hidden" name="id" value="{_e(pull.get("id", ""))}">
           <label>Комментарий<textarea name="body" rows="3" maxlength="{_PR_COMMENT_LIMIT}" aria-describedby="pr-comment-limit" required></textarea>
             <small id="pr-comment-limit">До 1000 знаков и 2048 байт UTF-8.</small></label>
+          {picker(ctx)}
           <button type="submit" class="button button-neutral">Добавить комментарий</button>
         </form>'''
     return f'''<section class="panel pull-section" aria-labelledby="pull-comments-title">

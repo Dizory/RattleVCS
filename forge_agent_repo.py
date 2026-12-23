@@ -73,3 +73,27 @@ def open_pr(domain,subject,args):
             _,sa,ta=_read_pair(svc.root,slug,a,b)
         if not sa or not ta or (sa,ta)!=(args["expected_source"],args["expected_target"]):raise BadRequest("stale branches")
         return svc.pull.open(slug,actor=subject,title=args["title"],body=args["body"],source=a,target=b,source_oid=sa,target_oid=ta)
+
+def merge_pr(domain, subject, args):
+    """Experimental manual service merge; exact open PR, FF only."""
+    from forge_pr import PRConflict
+    from forge_pull_routes import observe
+    import forge_compare as comparison
+    svc, slug = domain.server, domain.slug
+    if set(args) != {"number", "expected_source", "expected_target"}:
+        raise BadRequest("explicit PR and exact expected tips required")
+    with svc.transaction(slug, write=True):
+        if mode.mode(git.repo_path(svc.root, slug)):
+            raise BadRequest("service merge is not enabled for Large repositories")
+
+        def publish(source,target,soid,toid,**hooks):
+            try:
+                return comparison.merge_ff(svc.root,slug,source,target,soid,toid,**hooks)
+            except comparison.Conflict:
+                raise PRConflict("branches changed or cannot fast-forward") from None
+
+        row = svc.pull.merge(slug,args["number"],actor=subject,publish=publish,
+                             observe=observe(svc.root,slug),
+                             expected=(args["expected_source"],args["expected_target"]))
+        # A merge-only token must not gain read access to private PR content.
+        return {key:row[key] for key in ("number","status","merged_oid")}

@@ -1,4 +1,4 @@
-"""Serving-side schema 5 volume verification; never convert the serving root."""
+"""Serving-side schema 6 volume verification; never convert the serving root."""
 
 import fcntl
 import hashlib
@@ -10,11 +10,10 @@ import forge_auth
 import forge_catalogue as catalogue
 import forge_migrate as migration
 import private_boot
-import schema5_volume as schema5
+import schema6_volume as schema6
 
 MARKER = migration.MARKER
 LOCK = migration.LOCK
-ENTRIES = {MARKER, LOCK, "auth", "repos", migration.ORIGIN, schema5.SCHEMA5, schema5.RECEIPT}
 
 
 def check(condition, reason):
@@ -29,8 +28,7 @@ def prepare(root, identity):
     wanted = b"RattleVCS Forge v1\n" + hashlib.sha256(identity).hexdigest().encode() + b"\n"
     fresh = not any(root.iterdir())
     if not fresh:
-        check(({p.name for p in root.iterdir()} - {catalogue.STAGE, catalogue.DONE}) == ENTRIES,
-              "Expected an independently prepared schema 5 volume; no in-place conversion")
+        schema6.validate_markers(root, identity, allow_catalogue=True)
     flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
     if fresh:
         flags |= os.O_CREAT | os.O_EXCL
@@ -46,16 +44,19 @@ def prepare(root, identity):
             check({p.name for p in root.iterdir()} == {LOCK}, "Forge volume changed")
             (root / "repos").mkdir(mode=0o700)
             forge_auth.Store(root / "auth")
-            private_boot.write(root / migration.ORIGIN, schema5.FRESH_ORIGIN)
-            private_boot.write(root / schema5.SCHEMA5, schema5.SCHEMA5_MARK)
-            private_boot.write(root / schema5.RECEIPT, schema5.FRESH_RECEIPT)
+            private_boot.write(root / migration.ORIGIN, schema6.FRESH_ORIGIN)
+            private_boot.write(root / schema6.SCHEMA6, schema6.SCHEMA6_MARK)
+            private_boot.write(root / schema6.RECEIPT, schema6.FRESH_RECEIPT)
             private_boot.write(root / MARKER, wanted)
             private_boot.sync_dir(root)
-        schema5.validate_markers(root, identity, version=5)
+        schema6.validate_markers(root, identity, allow_catalogue=True)
         private_boot.check_dir(root / "repos")
         private_boot.check_dir(root / "auth")
         check((root / "auth" / "auth.sqlite3").is_file(), "Forge registry missing; refusing reinitialization")
         store = forge_auth.Store(root / "auth")
+        with store._connection(snapshot=True) as conn:
+            check(tuple(forge_auth._schema_fingerprint(conn)) == schema6.expected_schema(),
+                  "Unexpected schema 6 catalog; refusing to serve")
         catalogue.recover(root, store)
         registered = store.repos()
         check(all(forge_auth.good_slug(slug) for slug in registered), "Invalid Forge registry")

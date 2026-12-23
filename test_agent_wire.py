@@ -51,7 +51,7 @@ class WireTests(unittest.TestCase):
         self.feature = commit(work, "synthetic feature")
         rg(work, "push", str(git.repo_path(root, "paper")), "main", "feature")
         with db._connection(write=True) as conn:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone(), (5,))
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone(), (6,))
             self.assertIsNone(conn.execute("PRAGMA foreign_key_check").fetchone())
             entries = (
                 ("agent", "paper", "forge-mcp", ("repo.read", "discussion.read", "discussion.write")),

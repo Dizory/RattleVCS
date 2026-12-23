@@ -59,3 +59,5 @@ require old native checksums; a fresh local rebuild is not an equivalent
 historic artifact. Assertions about an operator-specific Compose recipe are
 explicitly skipped. Application-level safety checks for stopped locks,
 schema/marker integrity, copies and rollback retain their fixture requirements.
+
+For schema-6 tests with a verified public .26 fixture, see [0.27 upgrade notes](v027.md).

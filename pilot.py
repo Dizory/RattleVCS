@@ -90,8 +90,12 @@ def prep_repo(data, init, has_private_state=False, has_domain_state=False):
     except BaseException:
         os.close(fd); raise
 
+def _render_edge_hostname(text):
+    return (text.replace("RV_PUBLIC_HOST_REGEX_TOKEN", DOMAIN.replace(".", r"\."))
+            .replace("RV_PUBLIC_HOST_TOKEN", DOMAIN))
+
 def forge_edge_config(lfs=False,stream_enabled=False):
-    base=(APP/"nginx-forge.conf").read_text()
+    base=_render_edge_hostname((APP/"nginx-forge.conf").read_text())
     if not lfs and not stream_enabled:return base
     key="        location ^~ /git/ {"
     check(base.count(key)==1,"Unexpected Forge edge template")
@@ -110,8 +114,7 @@ def config(tmp,scope,tls,dokploy=False,forge=False,lfs=False,stream_enabled=Fals
     if dokploy:
         check(raw.endswith("}\n"),"Unexpected Dokploy edge template")
         raw=raw[:-2]+(forge_edge_config(lfs,stream_enabled) if forge else (APP/"nginx-dokploy.conf").read_text())+"\n}\n"
-    return (raw.replace("RV_PUBLIC_HOST_REGEX_TOKEN", DOMAIN.replace(".", r"\."))
-            .replace("RV_PUBLIC_HOST_TOKEN", DOMAIN)
+    return (_render_edge_hostname(raw)
             .replace("server_name localhost;", "server_name "+DOMAIN+";")
             .replace("http://rattle:8080","http://127.0.0.1:8080")
             .replace("/tls/",str(tls)+"/").replace("/tmp/rattlevcs-",str(tmp)+"/rattlevcs-"))
@@ -187,6 +190,12 @@ def main(nginx="/usr/sbin/nginx"):
     forge=feature=="1"
     agent_setting=os.environ.get("RV_AGENT025","0")
     hooks_setting=os.environ.get("RV_WEBHOOK025","0")
+    mentions_setting=os.environ.get("RV_MENTION027","0")
+    check(mentions_setting in ("0","1") and (mentions_setting=="0" or agent_setting=="1"),
+          "Agent mentions require the explicitly enabled agent platform")
+    merge_setting=os.environ.get("RV_MERGE027","0")
+    check(merge_setting in ("0","1"),"Invalid machine PR merge flag")
+    check(merge_setting!="1" or agent_setting=="1","Machine PR merge requires the agent platform")
     search_setting=os.environ.get("RV_SEARCH026","0")
     check(search_setting in ("0","1") and (search_setting=="0" or forge),"Search requires Forge")
     runner_setting=os.environ.get("RV_RUNNER026","0")
@@ -305,12 +314,14 @@ def main(nginx="/usr/sbin/nginx"):
             if forge:
                 import forge_boot
                 check(has_domain,"Enable domain pilot before Forge")
-                policy=os.environ.get("RV_FORGE025_INIT","existing")
+                policy=os.environ.get("RV_FORGE027_INIT","existing")
                 check(policy in ("existing","fresh"),"Unknown schema 5 initialization policy")
-                if not any(FORGE.iterdir()):check(policy=="fresh","Schema 5 requires an explicitly prepared volume")
+                if not any(FORGE.iterdir()):check(policy=="fresh","Schema 6 requires an explicitly prepared volume")
                 forge_fd=forge_boot.prepare(FORGE,vals["pilot-ca.pem"])
                 argv=[sys.executable,str(APP/"forge_server.py"),"--root",str(FORGE)]
                 if agent_setting=="1":argv.append("--agent-platform")
+                if merge_setting=="1":argv.append("--machine-pr-merge")
+                if mentions_setting=="1":argv.append("--agent-mentions")
                 if runner_setting=="1":argv.append("--runner026")
                 if search_setting=="1":argv.append("--repo-search")
                 if stream_enabled:argv.append("--stream-large")
@@ -349,7 +360,7 @@ def main(nginx="/usr/sbin/nginx"):
             verify_scopes(ca, rd, wr)
             if via_domain:
                 verify_origin(ext_rd,ext_wr,rd,wr,forge)
-                if forge: print("RATTLE_FORGE_READY version=0.26 accounts=local schema=5")
+                if forge: print("RATTLE_FORGE_READY version=0.27 accounts=local schema=6")
                 if search_setting=="1":print("RATTLE_SEARCH026_READY mode=bounded_literal branch_tip=pinned")
                 if runner_setting=="1":print("RATTLE_RUNNER026_READY bound_instance=required remote_only=yes")
                 if agent_setting=="1":print("RATTLE_AGENT025_READY mcp=2025-11-25 auth=repo_bearer transport=stateless_json discussions=yes hooks="+hooks_setting)

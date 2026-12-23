@@ -56,10 +56,7 @@ class RouteTests(unittest.TestCase):
         self.store.grant(SLUG, "reader", "viewer")
         with self.store._connection(write=True) as conn:
             version = conn.execute("PRAGMA user_version").fetchone()[0]
-            self.assertIn(version, (4,5))
-            if version == 4:
-                for stmt in fixtures.identity.AGENT_SCHEMA_SQL + fixtures.events.EVENT_SCHEMA_SQL + hooks.WEBHOOK_SCHEMA_SQL:
-                    conn.execute(stmt)
+            self.assertEqual(version, 6)
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM forge_webhook_filters").fetchone(), (0,))
         self.svc = SimpleNamespace(root=self.root, store=self.store, origin=ORIGIN, transaction=self.tx,
                                    webhooks=None, webhook_worker=None)
@@ -103,14 +100,15 @@ class RouteTests(unittest.TestCase):
             self.form("register", target="unapproved", events="discussion.topic.created")
         with self.assertRaises(ValueError):
             self.form("register", target=fixtures.ENDPOINT.name)
-        for unsupported in ("", "pr.merged", "discussion.mention.created", "git.ref.updated", "*",
+        for unsupported in ("", "discussion.mention.created", "git.ref.updated", "*",
                             "discussion.topic.created,discussion.topic.created"):
             self.assertEqual(self.form("register", target=fixtures.ENDPOINT.name, events=unsupported)[0], 409)
         content = self.get()[1]
-        for unsupported in ("pr.merged", "discussion.mention.created", "git.ref.updated", "discussion.content.hidden"):
+        self.assertIn(b"pr.merged",content)
+        for unsupported in ("discussion.mention.created", "git.ref.updated", "discussion.content.hidden"):
             self.assertNotIn(unsupported.encode(), content)
 
-        status, page, _ = self.form("register", target=fixtures.ENDPOINT.name, events="discussion.topic.created")
+        status, page, _ = self.form("register", target=fixtures.ENDPOINT.name, events="discussion.topic.created,pr.merged")
         self.assertEqual(status, 200)
         key = re.search(rb"<code>([A-Za-z0-9_-]{43})</code>", page)[1]
         status, info, _ = self.get()

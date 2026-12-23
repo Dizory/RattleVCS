@@ -89,7 +89,7 @@ def _fixture(work, assembled):
         store.bootstrap("owner", TEST_PASSWORD)
         store.register_repo(SLUG)
         with store._connection(write=True) as conn:
-            assert conn.execute("PRAGMA user_version").fetchone() == (5,)
+            assert conn.execute("PRAGMA user_version").fetchone() == (6,)
             assert conn.execute("SELECT 1 FROM sqlite_master WHERE name='agent_credentials'").fetchone() == (1,)
         service = ThreadingHTTPServer(("127.0.0.1", 0), FixtureHandler)
         service.store = store
@@ -123,7 +123,7 @@ class IdentityBrowserTests(unittest.TestCase):
             with _fixture(work, assembled) as server, sync_playwright() as playwright:
                 store = server.store
                 with store._connection(snapshot=True) as conn:
-                    self.assertEqual(conn.execute("PRAGMA user_version").fetchone(), (5,))
+                    self.assertEqual(conn.execute("PRAGMA user_version").fetchone(), (6,))
                 owner_token = None if assembled else store.login("owner", TEST_PASSWORD)[0]
                 browser = playwright.chromium.launch(executable_path=str(chromium), args=["--disable-dev-shm-usage"])
                 try:

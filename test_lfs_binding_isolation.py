@@ -117,7 +117,7 @@ class BindingIsolation(unittest.TestCase):
         forge_a, volume_a, store_a = self.a
         forge_b, volume_b, _ = self.b
         destination = tuple(self._dir("restored-" + name) for name in ("data", "forge", "lfs"))
-        from schema5_volume import backup
+        from schema6_volume import backup
         def snapshot(physical_lfs):
             roles = {self.data: True, forge_a: True, physical_lfs: True,
                      **{root: False for root in destination}}

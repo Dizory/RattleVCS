@@ -7,10 +7,12 @@ class Denied(Exception): pass
 class Unavailable(Exception): pass
 class BadRequest(Exception): pass
 class Stale(BadRequest): pass
+class Conflict(BadRequest): pass
 
 OP_SCOPES = {
     "repo_info": "repo.read", "repo_branches": "repo.read", "repo_browse": "repo.read",
     "repo_search": "repo.read",
+    "mention_targets": "repo.read",
     "discussion_list": "discussion.read", "discussion_get": "discussion.read",
     "discussion_create": "discussion.write", "discussion_reply": "discussion.write",
     "discussion_answer": "discussion.write",
@@ -18,7 +20,7 @@ OP_SCOPES = {
     "issue_create": "issue.write", "issue_comment": "issue.write", "issue_close": "issue.write",
     "issue_reopen": "issue.write",
     "pr_list": "pr.read", "pr_get": "pr.read",
-    "pr_open": "pr.write", "pr_comment": "pr.write", "pr_close": "pr.write",
+    "pr_open": "pr.write", "pr_comment": "pr.write", "pr_close": "pr.write", "pr_merge": "pr.merge",
     "wake_claim": "wake.consume", "wake_status": "wake.consume", "wake_finish": "wake.consume",
 }
 
@@ -55,12 +57,23 @@ class Domain:
             from forge_wake_routes import machine_call
             try:return machine_call(self.store,self.slug,op[5:],token=token,audience=audience,data={**data,"agent_id":principal.credential_id})
             except (ValueError,TypeError):raise BadRequest("invalid or inactive job") from None
+        from forge_agent_mentions import available, MentionConflict, agent_choices
+        from forge_events import EventLimit
+        if "mention_agent" in data and (not available(self.server)
+                                        or op not in ("discussion_reply","issue_comment","pr_comment")):
+            raise BadRequest("explicit mention unavailable")
         try:
+            if op=="mention_targets":return agent_choices(self,token,audience,**data)
             if op=="discussion_list": return self.discussions.list(self.slug,subject,**data)
             if op=="discussion_get": return self.discussions.detail(self.slug,subject=subject,**data)
             if op=="discussion_create": return self.discussions.create_topic(self.slug,actor=subject,**data)
             if op=="discussion_reply": return self.discussions.reply(self.slug,actor=subject,**data)
             if op=="discussion_answer": return self.discussions.set_answer(self.slug,actor=subject,**data)
+            if op=="pr_merge":
+                if self.server is None or not getattr(self.server,"machine_merges_enabled",False):
+                    raise BadRequest("service merge is not enabled")
+                from forge_agent_repo import merge_pr
+                return merge_pr(self,subject,data)
             if op.startswith(("pr_","issue_")):
                 from forge_issues import IssueStore
                 from forge_pr import PRStore
@@ -76,6 +89,7 @@ class Domain:
                     from forge_agent_repo import open_pr
                     return open_pr(self,subject,data)
             raise BadRequest("unsupported action")
+        except (MentionConflict,EventLimit):raise Conflict("notification unavailable; comment not saved") from None
         except (FileNotFoundError,PermissionError) as exc: raise Denied("not found or not permitted") from None
         except DiscussionConflict: raise BadRequest("discussion state does not permit the action") from None
         except (ValueError,TypeError): raise BadRequest("invalid parameters") from None

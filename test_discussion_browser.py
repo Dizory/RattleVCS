@@ -45,7 +45,7 @@ with forge_server.make_server(root,("127.0.0.1",0),"https://127.0.0.1",discussio
         svc.store.grant(cfg["slug"],"writer","contributor")
         svc.store.grant(cfg["slug"],"viewer","viewer")
     with svc.store._connection(snapshot=True) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()==(5,)
+        assert conn.execute("PRAGMA user_version").fetchone()==(6,)
         assert conn.execute("PRAGMA foreign_key_check").fetchone() is None
     svc.origin="https://127.0.0.1:"+str(svc.server_address[1])
     tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)

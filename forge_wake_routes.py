@@ -34,7 +34,7 @@ SUPPORTED_SUBSCRIPTION_KINDS = frozenset({
     "discussion.category.created","discussion.topic.created","discussion.reply.created",
     "discussion.answer.changed","discussion.lock.changed","discussion.content.hidden",
     "issue.opened","issue.closed","issue.reopened","issue.reply.created",
-    "pr.opened","pr.closed","pr.reply.created",
+    "pr.opened","pr.closed","pr.reply.created","pr.merged",
 })
 _ACTIONS = {action: (False, action) for action in _MACHINE}
 _ACTIONS.update({"admin/" + action: (True, action) for action in _ADMIN})

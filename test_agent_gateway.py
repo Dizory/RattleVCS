@@ -17,7 +17,7 @@ class GatewayTests(unittest.TestCase):
         s=self.s=auth.Store(Path(tmp.name)/"auth");s.bootstrap("owner","test only phrase 1234567")
         s.register_repo("paper");s.register_repo("other"); self.owner=s.login("owner","test only phrase 1234567")
         with s._connection(write=True) as db:
-            assert db.execute("PRAGMA user_version").fetchone() == (5,)
+            assert db.execute("PRAGMA user_version").fetchone() == (6,)
             assert db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_credentials'").fetchone() == (1,)
             for name,audience,slug,scope in [("manual","forge-api","paper",("repo.read","discussion.read","discussion.write")),("agent","forge-mcp","paper",("repo.read","discussion.read","discussion.write")),("limited","forge-mcp","paper",("repo.read",)),("other","forge-mcp","other",("repo.read",))]:
                 item=issue(db,actor=self.owner,audience=audience,slug=slug,scopes=scope,label=name)

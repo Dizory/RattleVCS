@@ -138,7 +138,9 @@ async function cancel(page,container,route,caption){
     await form.getByLabel('Идентификатор сервисного токена').selectOption(cfg.agent);
     await form.getByLabel('Интерфейс токена').selectOption('forge-mcp');
     await form.getByRole('checkbox',{name:'Открыта задача',exact:true}).check();
-    assert.equal(await form.locator('input[value="pr.merged"],input[value="git.push"],input[value$=".mention.created"]').count(),0);
+    await form.getByRole('checkbox',{name:'Запрос успешно слит',exact:true}).check();
+    assert.equal(await form.locator('input[value="pr.merged"]').count(),1);
+    assert.equal(await form.locator('input[value="git.push"],input[value$=".mention.created"]').count(),0);
     const consent=form.locator('input[name=confirm]');
     assert.equal(await consent.isChecked(),false);
     assert.equal(await consent.evaluate(node=>node.checkValidity()),false);

@@ -417,6 +417,17 @@ def emit(conn, *, slug, kind, actor, entity, payload, origin_agent=None, causati
     return event_id
 
 
+# An unresolved native PR merge reservation holds the same-repo event
+# cursor before its sequence. Filtering just the placeholder would let a
+# webhook cursor skip it forever if a later event became visible first.
+# All SQL interpolations use this fixed internal alias, never request data.
+VISIBLE_EVENT_SQL = """NOT EXISTS (
+    SELECT 1 FROM forge_merge_event_gates g
+    JOIN forge_events held ON held.slug=g.slug AND held.event_id=g.event_id
+    WHERE g.slug=e.slug AND held.sequence<=e.sequence
+)"""
+
+
 _EVENT_FIELDS = "sequence,event_id,slug,kind,actor,entity,payload,origin_agent,causation_id,hop,created_at"
 
 
@@ -426,8 +437,8 @@ def read_after(conn, *, slug, after=0, limit=MAX_PAGE):
     if not _seq(after, zero=True) or type(limit) is not int or not 1 <= limit <= MAX_PAGE:
         raise EventError("invalid event cursor")
     with _safe_errors():
-        rows = conn.execute("SELECT " + _EVENT_FIELDS + """ FROM forge_events
-            WHERE slug=? AND sequence>? ORDER BY sequence LIMIT ?""", (slug, after, limit)).fetchall()
+        rows = conn.execute("SELECT " + _EVENT_FIELDS + " FROM forge_events e WHERE e.slug=? AND e.sequence>? AND "
+            + VISIBLE_EVENT_SQL + " ORDER BY e.sequence LIMIT ?", (slug, after, limit)).fetchall()
     result = []
     for row in rows:
         try:
@@ -444,7 +455,7 @@ def watermark(conn, *, slug):
     """Internal, authorized latest published sequence (zero if there is none)."""
     _check(conn, slug)
     with _safe_errors():
-        return conn.execute("SELECT coalesce(max(sequence),0) FROM forge_events WHERE slug=?", (slug,)).fetchone()[0]
+        return conn.execute("SELECT coalesce(max(e.sequence),0) FROM forge_events e WHERE e.slug=? AND " + VISIBLE_EVENT_SQL, (slug,)).fetchone()[0]
 
 
 def subscribe(conn, *, slug, actor, agent_id, kinds, entity=None, audience="forge-api"):
@@ -530,8 +541,8 @@ def claim(conn, *, slug, agent_id, token, audience, lease_seconds=30):
                 FROM forge_wake_jobs j JOIN forge_wake_subscriptions s
                 ON s.id=j.subscription_id AND s.disabled_at IS NULL
                 JOIN forge_events e ON e.slug=j.slug AND e.event_id=j.event_id
-                WHERE j.slug=? AND j.agent_id=? AND s.audience=? AND j.state IN ('pending','leased')
-                ORDER BY j.id LIMIT 1""", (slug, agent_id, audience)).fetchone()
+                WHERE j.slug=? AND j.agent_id=? AND s.audience=? AND j.state IN ('pending','leased') AND """
+                + VISIBLE_EVENT_SQL + " ORDER BY j.id LIMIT 1", (slug, agent_id, audience)).fetchone()
             if row is None:
                 return None
             jid, state, attempts, until, event_id, kind, entity = row
@@ -555,7 +566,8 @@ def _owned_job(conn, slug, agent_id, token, audience, job_id, lease_token):
     row = conn.execute("""SELECT j.state,j.lease_until,j.lease_digest,j.credential_generation,j.event_id
         FROM forge_wake_jobs j JOIN forge_wake_subscriptions s
           ON s.id=j.subscription_id AND s.disabled_at IS NULL
-        WHERE j.slug=? AND j.agent_id=? AND j.id=? AND s.audience=?""", (slug, agent_id, job_id, audience)).fetchone()
+        JOIN forge_events e ON e.slug=j.slug AND e.event_id=j.event_id
+        WHERE j.slug=? AND j.agent_id=? AND j.id=? AND s.audience=? AND """ + VISIBLE_EVENT_SQL, (slug, agent_id, job_id, audience)).fetchone()
     if (row is None or row[2] is None or row[3] != principal.generation
             or not hmac.compare_digest(row[2], _digest(lease_token))):
         raise EventConflict("wake job or lease is no longer available")
@@ -589,7 +601,8 @@ def status(conn, *, slug, agent_id, token, audience, job_id):
         _runner(conn, slug, agent_id, token, audience)
         row = conn.execute("""SELECT j.state,j.attempts,j.lease_until,j.finished_at FROM forge_wake_jobs j
             JOIN forge_wake_subscriptions s ON s.id=j.subscription_id AND s.audience=?
-            WHERE j.slug=? AND j.agent_id=? AND j.id=?""", (audience, slug, agent_id, job_id)).fetchone()
+            JOIN forge_events e ON e.slug=j.slug AND e.event_id=j.event_id
+            WHERE j.slug=? AND j.agent_id=? AND j.id=? AND """ + VISIBLE_EVENT_SQL, (audience, slug, agent_id, job_id)).fetchone()
         if row is None:
             raise EventConflict("wake job or lease is no longer available")
         return dict(zip(("state", "attempts", "lease_until", "finished_at"), row))
@@ -619,7 +632,9 @@ def cancel(conn, *, slug, actor, job_id):
         raise EventError("invalid wake job identifier")
     with _write(conn):
         identity._owner(conn, actor, write=False)
-        row = conn.execute("SELECT state FROM forge_wake_jobs WHERE slug=? AND id=?", (slug, job_id)).fetchone()
+        row = conn.execute("""SELECT j.state FROM forge_wake_jobs j
+            JOIN forge_events e ON e.slug=j.slug AND e.event_id=j.event_id
+            WHERE j.slug=? AND j.id=? AND """ + VISIBLE_EVENT_SQL, (slug, job_id)).fetchone()
         if row is None or row[0] not in ("pending", "leased", "cancelled"):
             raise EventConflict("wake job cannot be cancelled")
         if row[0] != "cancelled":

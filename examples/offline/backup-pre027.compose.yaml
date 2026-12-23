@@ -1,0 +1,29 @@
+# Coherent stopped pre-.27 snapshot from the exact deployed .26 schema 5 image.
+# Only fresh writable destinations use Docker copy-up for the image UID/GID and mode.
+# Fence external runners and reconcile leases before copying or switching volumes.
+# It never restores and does not copy an operator webhook secret/seed.
+services:
+  backup:
+    image: "${RV_FORGE026_IMAGE:?Exact existing local 0.26 Forge schema 5 image tag}"
+    pull_policy: never
+    user: "65532:65532"
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: "no"
+    entrypoint: [python3,-B,/opt/rv/schema5_volume.py,"backup","--with-lfs"]
+    volumes:
+    - {type: volume, source: sd, target: /source-data, read_only: true, volume: {nocopy: true}}
+    - {type: volume, source: sf, target: /source-forge, read_only: true, volume: {nocopy: true}}
+    - {type: volume, source: sl, target: /source-lfs, read_only: true, volume: {nocopy: true}}
+    - {type: volume, source: bd, target: /data}
+    - {type: volume, source: bf, target: /forge}
+    - {type: volume, source: bl, target: /lfs}
+volumes:
+  sd: {external: true,name: "${RV_SOURCE_DATA_VOLUME:?Set an explicit dedicated local volume name}"}
+  sf: {external: true,name: "${RV_SOURCE_FORGE_VOLUME:?Set an explicit dedicated local volume name}"}
+  sl: {external: true,name: "${RV_SOURCE_LFS_VOLUME:?Set an explicit dedicated local volume name}"}
+  bd: {name: "${RV_SNAPSHOT_DATA_VOLUME:?Set an explicit dedicated local volume name}"}
+  bf: {name: "${RV_SNAPSHOT_FORGE_VOLUME:?Set an explicit dedicated local volume name}"}
+  bl: {name: "${RV_SNAPSHOT_LFS_VOLUME:?Set an explicit dedicated local volume name}"}

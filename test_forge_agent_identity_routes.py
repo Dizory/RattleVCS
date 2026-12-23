@@ -72,7 +72,7 @@ class AgentRouteTests(unittest.TestCase):
             self.store.register_repo(slug)
         self.store.grant("alpha","writer","contributor")
         with self.store._connection(write=True) as conn:
-            assert conn.execute("PRAGMA user_version").fetchone() == (5,)
+            assert conn.execute("PRAGMA user_version").fetchone() == (6,)
             assert conn.execute("SELECT 1 FROM sqlite_master WHERE name='agent_credentials'").fetchone() == (1,)
         from types import SimpleNamespace
         self.server = SimpleNamespace(store=self.store, origin=ORIGIN)
