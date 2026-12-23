@@ -1,0 +1,73 @@
+{
+  "deployment_supported_by_receipts": false,
+  "historical_only": true,
+  "original_bind_status": "historical only; descriptor lifetime corrected and verified separately, not part of this fixture",
+  "receipts": {
+    "native": {
+      "flags_observed": [
+        "LEGACY",
+        "NATIVE",
+        "LEGACY"
+      ],
+      "http_comparisons": 57,
+      "internal_evidence_sha256": "873ffd56ae18eede02f0d681381609898f19033ffcf3bcaa7a4b1f25d284070d",
+      "isolation_checks": 8,
+      "pass": [
+        "actual_ui_revoke_while_read_prepared",
+        "kernel_ro_mount",
+        "official_mcp_catalog_preserved",
+        "official_mcp_write_seen_by_native",
+        "pure_reads_unchanged_file_inventory_and_bytes",
+        "real_stock_git_write_while_read_is_prepared",
+        "rollback_kept_data_and_revocation",
+        "runtime_capabilities_dropped",
+        "same_public_tls_identity",
+        "same_writer_inodes",
+        "stale_pin_denied",
+        "stock_git_clone_fsck_after_publish",
+        "tenant_own_success_and_bidirectional_cross_deny",
+        "upstream_failure_no_fallback"
+      ],
+      "physical_or_production": false
+    },
+    "qemu": {
+      "flags_observed": [
+        "LEGACY",
+        "NATIVE",
+        "LEGACY"
+      ],
+      "http_comparisons": 57,
+      "internal_evidence_sha256": "d61c103563292295b4709bee2f762fb2c2a07183045af8845775c3b9d43e35d5",
+      "isolation_checks": 8,
+      "pass": [
+        "actual_ui_revoke_while_read_prepared",
+        "kernel_ro_mount",
+        "official_mcp_catalog_preserved",
+        "official_mcp_write_seen_by_native",
+        "pure_reads_unchanged_file_inventory_and_bytes",
+        "real_stock_git_write_while_read_is_prepared",
+        "rollback_kept_data_and_revocation",
+        "runtime_capabilities_dropped",
+        "same_public_tls_identity",
+        "same_writer_inodes",
+        "stale_pin_denied",
+        "stock_git_clone_fsck_after_publish",
+        "tenant_own_success_and_bidirectional_cross_deny",
+        "upstream_failure_no_fallback"
+      ],
+      "physical_or_production": false
+    }
+  },
+  "scope": "historical scoped observations from a distinct synthetic RO-bind trial, not the public copied-fixture runtime",
+  "separate_correction_receipts": {
+    "native": {
+      "in_scope": "shared synthetic read-only bind; independent writer resumes only after real held read ends",
+      "separate_lock_report_sha256": "9da7c1ebad8c8c6d5fee5f494342acccae4166853d9692fa74b5418ef18a0508"
+    },
+    "qemu": {
+      "in_scope": "shared synthetic read-only bind; independent writer resumes only after real held read ends",
+      "separate_lock_report_sha256": "7b694fcaf68f65532665a235767915d93e3052a1e593436dd56345f69ec56d93"
+    }
+  },
+  "unresolved_review_caveat": "application file-descriptor lifetime interacting with SQLite native locking; requires correction and independent validation"
+}
