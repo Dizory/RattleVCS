@@ -12,9 +12,10 @@ from urllib.parse import parse_qsl
 import forge_auth as auth
 import forge_agent_identity as identity
 import forge_events as events
+import forge_i18n as i18n
 from forge_wake_routes import owner_call
 from forge_agent_mentions import available as mentions_available, _LABELS as _MENTION_LABELS
-from forge_ui import _csrf, _e, _empty, _icon, repo_document, repo_header
+from forge_ui import _csrf, _e, _empty, _icon, _tr, repo_document, repo_header
 
 
 ROUTE = re.compile(r"/r/([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)/settings/wake(?:/(subscribe|unsubscribe|cancel-job))?", re.ASCII)
@@ -66,7 +67,7 @@ def settings_link(ctx):
     if (ctx.get("wake_settings_available") is not True or ctx.get("role") != "owner"
             or ctx.get("permission") != "owner" or not auth.good_slug(ctx.get("slug"))):
         return ""
-    return f'<a href="{_e(base_url(ctx["slug"]))}">Подписки на события</a>'
+    return f'<a href="{_e(base_url(ctx["slug"]))}">{_tr("owner.wake.title")}</a>'
 
 
 def _positive(value):
@@ -140,6 +141,10 @@ def _environment(server, slug):
     return options
 
 
+def _event_label(kind, fallback="owner.wake.event_unknown"):
+    return i18n.translate("owner.wake.event." + kind if kind in _LABELS or kind in _MENTION_LABELS else fallback)
+
+
 def _groups(ctx):
     for (section, group), family in zip(_GROUPS, ("pr","issue","discussion"), strict=True):
         if (family=="pr" and ctx["large_mode_enabled"] and not ctx.get("large_pr_enabled")
@@ -148,7 +153,8 @@ def _groups(ctx):
         if ctx.get("mentions_enabled"):
             kind=family+".mention.created"
             group=(*group,(kind,_MENTION_LABELS[kind]))
-        yield section,group
+        text_key={"pr":"repo.pulls","issue":"repo.issues","discussion":"repo.discussions"}[family]
+        yield i18n.translate(text_key),tuple((kind,_event_label(kind)) for kind,_ in group)
 
 
 def _live_owner(conn, slug, session, token):
@@ -204,7 +210,7 @@ def _button_form(ctx, operation, field, value, label):
         {_csrf(ctx)}
         <input type="hidden" name="{field}" value="{_e(value)}">
         <label class="role-form"><input type="checkbox" name="confirm" value="cancel" required>
-          <span>Подтверждаю отмену. Уже переданное задание нельзя отозвать у агента.</span></label>
+          <span>{_tr("owner.wake.cancel_confirm")}</span></label>
         <button class="button button-neutral" type="submit">{_e(label)}</button>
       </form>
     </details>'''
@@ -212,12 +218,11 @@ def _button_form(ctx, operation, field, value, label):
 
 def _form(ctx, credentials, has_bindings):
     if not credentials:
-        copy = ("Каждый подходящий токен уже привязан. Отмените действующую подписку, чтобы изменить её условия."
-                if has_bindings else "Для подписки нужен действующий токен этого репозитория с разрешением wake.consume.")
+        copy = i18n.translate("owner.wake.bound" if has_bindings else "owner.wake.token_needed")
         return f'''<section class="panel pull-section" aria-labelledby="wake-create-title">
-          <header class="panel-header"><h2 id="wake-create-title">Новая подписка</h2></header>
+          <header class="panel-header"><h2 id="wake-create-title">{_tr("owner.wake.new")}</h2></header>
           <div class="pull-description"><p>{_e(copy)}</p>
-          <a class="button button-neutral" href="/r/{_e(ctx["slug"])}/settings/agents">Сервисные токены</a></div>
+          <a class="button button-neutral" href="/r/{_e(ctx["slug"])}/settings/agents">{_tr("owner.agent.title")}</a></div>
         </section>'''
     options = "".join(f'<option value="{_e(agent)}">{_e(agent)} · {_e(_AUDIENCE[audience])}</option>'
                       for agent, audience in credentials)
@@ -229,18 +234,18 @@ def _form(ctx, credentials, has_bindings):
             <span>{_e(label)}</span></label>''' for kind, label in group)
         groups.append(f'<fieldset class="panel pr-wide"><legend>{_e(title)}</legend>{choices}</fieldset>')
     return f'''<details class="panel pull-section pull-create"{" open" if not has_bindings else ""}>
-      <summary>{_icon("plus")}<span>Новая подписка</span>{_icon("down")}</summary>
+      <summary>{_icon("plus")}<span>{_tr("owner.wake.new")}</span>{_icon("down")}</summary>
       <form id="wake-subscribe" class="pr-create-form" method="post" action="{_e(base_url(ctx["slug"]) + "/subscribe")}">
         {_csrf(ctx)}
-        <label class="pr-wide">Идентификатор сервисного токена<select name="agent_id" required>
-          <option value="">Выберите токен</option>{options}</select></label>
-        <label>Интерфейс токена<select name="audience" required>
-          <option value="">Выберите интерфейс</option>{audiences}</select></label>
-        <p class="pr-wide record-meta">Выберите хотя бы одно событие. Подписка действует только в этом репозитории.</p>
+        <label class="pr-wide">{_tr("owner.wake.token_id")}<select name="agent_id" required>
+          <option value="">{_tr("owner.wake.choose_token")}</option>{options}</select></label>
+        <label>{_tr("owner.wake.token_interface")}<select name="audience" required>
+          <option value="">{_tr("owner.agent.choose_audience")}</option>{audiences}</select></label>
+        <p class="pr-wide record-meta">{_tr("owner.wake.choose_events")}</p>
         {"".join(groups)}
         <label class="role-form pr-wide"><input type="checkbox" name="confirm" value="subscribe" required>
-          <span>Разрешаю добавлять задания для этого агента по выбранным событиям.</span></label>
-        <button class="button button-primary" type="submit">Включить подписку</button>
+          <span>{_tr("owner.wake.confirm")}</span></label>
+        <button class="button button-primary" type="submit">{_tr("owner.wake.enable")}</button>
       </form>
     </details>'''
 
@@ -248,40 +253,41 @@ def _form(ctx, credentials, has_bindings):
 def _bindings(ctx, records):
     rows = []
     for row in records:
-        status = "Отменена" if not row["active"] else "Активна" if row["ready"] else "Токен недоступен"
-        kinds = [(_LABELS.get(kind,_MENTION_LABELS.get(kind,"Другое настроенное событие"))) for kind in row["kinds"]]
+        status = i18n.translate("owner.wake.cancelled_binding" if not row["active"] else
+                                "owner.wake.active_binding" if row["ready"] else "owner.wake.token_unavailable")
+        kinds = [_event_label(kind,"owner.wake.other_event") for kind in row["kinds"]]
         kind_list = " · ".join(dict.fromkeys(kinds))
-        entity = f'<p class="record-meta">Только объект <code>{_e(row["entity"])}</code></p>' if row["entity"] else ""
-        cancel = (_button_form(ctx, "unsubscribe", "subscription_id", row["number"], "Отменить подписку")
+        entity = f'<p class="record-meta">{_tr("owner.wake.only_entity")} <code>{_e(row["entity"])}</code></p>' if row["entity"] else ""
+        cancel = (_button_form(ctx, "unsubscribe", "subscription_id", row["number"], i18n.translate("owner.wake.cancel_binding"))
                   if row["active"] else "")
-        rows.append(f'''<li><div class="comment-meta"><strong>Подписка #{row["number"]}</strong>
+        rows.append(f'''<li><div class="comment-meta"><strong>{_tr("owner.wake.subscription_num", number=row["number"])}</strong>
           <code>{_e(row["agent_id"])}</code><span>{_e(_AUDIENCE.get(row["audience"], ""))}</span>{_chip(status)}</div>
           <p class="pr-text">{_e(kind_list)}</p>{entity}{cancel}</li>''')
     listing = '<ul id="wake-bindings" class="comment-list">' + "".join(rows) + "</ul>" if rows else (
-        _empty("comment", "Подписок пока нет", "Новые задания появятся только после явного включения подписки."))
-    return f'<section class="panel pull-section" aria-labelledby="wake-bindings-title"><header class="panel-header"><h2 id="wake-bindings-title">Подписки</h2></header>{listing}</section>'
+        _empty("comment", i18n.translate("owner.wake.no_subscriptions"), i18n.translate("owner.wake.no_subscriptions_hint")))
+    return f'<section class="panel pull-section" aria-labelledby="wake-bindings-title"><header class="panel-header"><h2 id="wake-bindings-title">{_tr("owner.wake.subscriptions")}</h2></header>{listing}</section>'
 
 
 def _jobs(ctx, records):
     rows = []
     for row in records:
-        cancel = (_button_form(ctx, "cancel-job", "job_id", row["number"], "Отменить задание")
+        cancel = (_button_form(ctx, "cancel-job", "job_id", row["number"], i18n.translate("owner.wake.cancel_job"))
                   if row["state"] in ("pending", "leased") else "")
         rows.append(f'''<li id="wake-job-{row["number"]}"><div class="comment-meta">
-          <strong>Задание #{row["number"]}</strong>{_chip(_STATES.get(row["state"], "Статус неизвестен"))}
-          <span>Подписка #{row["subscription"]}</span><span>Попыток: {row["attempts"]}</span></div>
-          <p class="pr-text">{_e(_LABELS.get(row["kind"], _MENTION_LABELS.get(row["kind"], "Событие")))} · <code>{_e(row["event_id"])}</code></p>
+          <strong>{_tr("owner.wake.job_num", number=row["number"])}</strong>{_chip(i18n.translate("owner.wake.state_" + (row["state"] if row["state"] in _STATES else "unknown")))}
+          <span>{_tr("owner.wake.subscription_num", number=row["subscription"])}</span><span>{_tr("owner.wake.attempts", count=row["attempts"])}</span></div>
+          <p class="pr-text">{_e(_event_label(row["kind"]))} · <code>{_e(row["event_id"])}</code></p>
           {cancel}</li>''')
     listing = '<ul id="wake-jobs" class="comment-list">' + "".join(rows) + "</ul>" if rows else (
-        _empty("comment", "Заданий пока нет", "Здесь появятся только статусы и идентификаторы событий."))
-    return f'<section class="panel pull-section" aria-labelledby="wake-jobs-title"><header class="panel-header"><h2 id="wake-jobs-title">Последние задания</h2><span class="count">До {_MAX_JOBS}</span></header>{listing}</section>'
+        _empty("comment", i18n.translate("owner.wake.no_jobs"), i18n.translate("owner.wake.no_jobs_hint")))
+    return f'<section class="panel pull-section" aria-labelledby="wake-jobs-title"><header class="panel-header"><h2 id="wake-jobs-title">{_tr("owner.wake.latest")}</h2><span class="count">{_tr("owner.wake.max_jobs", count=_MAX_JOBS)}</span></header>{listing}</section>'
 
 
 def render(ctx, credentials, bindings, jobs):
-    instructions = ("Forge ставит задания в очередь. Агент получает их по своему запросу. "
-                    "Эта страница не запускает команды и не передаёт содержимое репозитория.")
-    header = repo_header(ctx, "settings", "Подписки на события", subtitle=instructions)
-    return repo_document(ctx, "Подписки на события", "Подписки на события",
+    instructions = i18n.translate("owner.wake.lede")
+    title = i18n.translate("owner.wake.title")
+    header = repo_header(ctx, "settings", title, subtitle=instructions)
+    return repo_document({**ctx, "_ui_localized": True}, title, title,
                          header + _form(ctx, credentials, any(row["active"] and row["ready"] for row in bindings))
                          + _bindings(ctx, bindings) + _jobs(ctx, jobs))
 
@@ -318,7 +324,7 @@ def serve(handler, slug, action, session, token):
         return handler.page("error", status=403, message="Нужна действующая сессия владельца.")
     methods = ("GET", "HEAD") if action is None else ("POST",)
     if handler.command not in methods:
-        return handler.reply(405, b"Method not allowed", extra=(("Allow", ", ".join(methods)),))
+        return handler.reply(405, i18n.translate("owner.feedback.method").encode("utf-8"), extra=(("Allow", ", ".join(methods)),))
     try:
         if action is None:
             if (handler.headers.get_all("Content-Length", []) not in ([], ["0"])

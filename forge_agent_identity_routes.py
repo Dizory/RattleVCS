@@ -13,23 +13,13 @@ from urllib.parse import parse_qsl
 
 import forge_agent_identity as agent
 import forge_auth as auth
+import forge_i18n as i18n
 
 
 ROUTE = re.compile(r"/r/([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)/settings/agents(?:/(create|revoke|rotate))?", re.ASCII)
 _FORM_BYTES = 4096
 _FORM_SECONDS = 10
-_SCOPE_NAMES = {
-    "repo.read": "Чтение репозитория",
-    "discussion.read": "Чтение обсуждений",
-    "discussion.write": "Запись в обсуждения",
-    "discussion.moderate": "Модерация обсуждений",
-    "wake.consume": "Приём событий для привязанного агента",
-    "issue.read": "Чтение задач",
-    "issue.write": "Запись в задачи",
-    "pr.read": "Чтение запросов на слияние",
-    "pr.write": "Запись в запросы на слияние",
-    "pr.merge": "Слияние: разрешение само по себе не включает слияние",
-}
+_SCOPE_NAMES = {scope: "owner.agent.scope_" + scope.replace(".", "_") for scope in agent.SCOPES}
 _SCOPE_FIELDS = {"scope_" + scope.replace(".", "_"): scope for scope in sorted(agent.SCOPES)}
 
 
@@ -91,9 +81,13 @@ def _days(value):
     return int(value)
 
 
+def _t(key, **values):
+    return escape(i18n.translate(key, **values))
+
+
 def _html(title, content):
-    return ("<!doctype html><html lang=\"ru\"><head><meta charset=\"utf-8\">"
-            "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+    return (f'<!doctype html><html lang="{i18n.locale()}"><head><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width, initial-scale=1">'
             "<title>" + escape(title) + "</title></head><body><main><h1>" + escape(title)
             + "</h1>" + content + "</main></body></html>").encode("utf-8")
 
@@ -110,48 +104,49 @@ def _listing(slug, csrf, records):
         principal = record.principal
         identifier = _hidden("credential_id", principal.credential_id)
         scope_names = ", ".join(sorted(principal.scopes))
-        label = "Активен" if record.active else "Недействителен"
+        label = _t("owner.agent.active" if record.active else "owner.agent.invalid")
         until = datetime.fromtimestamp(principal.expires_at, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         rows.append(
             "<li><strong>" + escape(record.label) + "</strong> <code>" + escape(principal.author)
-            + "</code> <span>" + escape(label) + "</span>"
+            + "</code> <span>" + label + "</span>"
             + "<p><code>" + escape(principal.audience) + "</code> · <code>" + escape(scope_names) + "</code>"
-            + " · до " + escape(until) + "</p>"
+            + " · " + _t("owner.agent.until", until=until) + "</p>"
             + '<form method="post" action="' + base + '/rotate">' + csrf_field + identifier
-            + '<label>Срок замены, дней <input type="number" name="days" min="1" max="90" value="30" required></label> '
-            + '<button type="submit">Заменить токен</button></form>'
+            + f'<label>{_t("owner.agent.rotate_days")} <input type="number" name="days" min="1" max="90" value="30" required></label> '
+            + f'<button type="submit">{_t("owner.agent.rotate")}</button></form>'
             + '<form method="post" action="' + base + '/revoke">' + csrf_field + identifier
-            + '<button type="submit">Отозвать токен</button></form></li>')
+            + f'<button type="submit">{_t("owner.agent.revoke")}</button></form></li>')
     checkboxes = "".join(
         '<label><input type="checkbox" name="' + escape(field) + '" value="1"> '
-        + escape(_SCOPE_NAMES[scope]) + ' (<code>' + escape(scope) + '</code>)</label><br>'
+        + _t(_SCOPE_NAMES[scope]) + ' (<code>' + escape(scope) + '</code>)</label><br>'
         for field, scope in _SCOPE_FIELDS.items())
     form = ('<form method="post" action="' + base + '/create">' + csrf_field
-            + '<label>Название без секретов <input type="text" name="label" maxlength="80" required></label><br>'
-            + '<label>Кому предназначен токен <select name="audience" required>'
-            + '<option value="" selected disabled>Выберите интерфейс</option>'
+            + f'<label>{_t("owner.agent.label")} <input type="text" name="label" maxlength="80" required></label><br>'
+            + f'<label>{_t("owner.agent.audience")} <select name="audience" required>'
+            + f'<option value="" selected disabled>{_t("owner.agent.choose_audience")}</option>'
             + '<option value="forge-api">Forge API</option><option value="forge-mcp">Forge MCP</option>'
             + '</select></label><br>'
-            + '<label>Срок, дней <input type="number" name="days" min="1" max="90" value="30" required></label>'
-            + '<fieldset><legend>Разрешённые действия</legend>' + checkboxes + '</fieldset>'
-            + '<button type="submit">Выпустить токен</button></form>')
-    return _html("Сервисные токены · " + slug,
-                 "<p>Каждый токен действует только в этом репозитории и в выбранном интерфейсе. "
-                 "Разрешения задаются отдельно.</p><h2>Выпустить токен</h2>" + form
-                 + "<h2>Выданные токены</h2>" + ("<ul>" + "".join(rows) + "</ul>" if rows else "<p>Токенов нет.</p>"))
+            + f'<label>{_t("owner.agent.days")} <input type="number" name="days" min="1" max="90" value="30" required></label>'
+            + f'<fieldset><legend>{_t("owner.agent.permissions")}</legend>' + checkboxes + '</fieldset>'
+            + f'<button type="submit">{_t("owner.agent.issue")}</button></form>')
+    return _html(i18n.translate("owner.agent.title_repo", slug=slug),
+                 f'<p>{_t("owner.agent.lede")}</p><h2>{_t("owner.agent.issue")}</h2>' + form
+                 + f'<h2>{_t("owner.agent.issued")}</h2>'
+                 + ("<ul>" + "".join(rows) + "</ul>" if rows else f'<p>{_t("owner.agent.empty")}</p>'))
 
 
 def _one_time(slug, result, raw):
-    return _html("Сохраните токен · " + slug,
-                 "<p>Репозиторий: <code>" + escape(slug) + "</code>. Интерфейс: <code>"
+    return _html(i18n.translate("owner.agent.save_title", slug=slug),
+                 f'<p>{_t("owner.agent.repository")} <code>' + escape(slug)
+                 + f'</code>. {_t("owner.agent.interface")} <code>'
                  + escape(result.principal.audience) + "</code>.</p>"
                  + '<p><code id="service-token">' + escape(raw) + '</code></p>'
-                 + "<p>Этот токен показывается один раз. Если не успели его сохранить, замените токен.</p>"
-                 + '<p><a href="' + _base(slug) + '">Вернуться к токенам</a></p>')
+                 + f'<p>{_t("owner.agent.once")}</p>'
+                 + '<p><a href="' + _base(slug) + f'">{_t("owner.agent.back")}</a></p>')
 
 
-def _error(text):
-    return _html("Сервисные токены", "<p>" + escape(text) + "</p>")
+def _error(key):
+    return _html(i18n.translate("owner.agent.title"), "<p>" + _t(key) + "</p>")
 
 
 def _response(handler, status, body, *, location=None, allow=None):
@@ -183,7 +178,7 @@ def _operation(handler, slug, action, session, token):
     store = handler.server.store
     if action is None:
         if handler.command not in ("GET", "HEAD"):
-            return 405, _error("Метод запроса не поддерживается."), None
+            return 405, _error("owner.feedback.method"), None
         if handler.headers.get_all("Content-Length", []) not in ([], ["0"]) or handler.headers.get_all("Transfer-Encoding", []):
             raise ValueError("Unexpected settings request body")
         with store._connection(snapshot=True) as conn:
@@ -191,7 +186,7 @@ def _operation(handler, slug, action, session, token):
             records = agent.list_credentials(conn, actor=(token, current[2]), slug=slug)
         return 200, _listing(slug, current[2], records), None
     if handler.command != "POST":
-        return 405, _error("Метод запроса не поддерживается."), None
+        return 405, _error("owner.feedback.method"), None
     if not isinstance(session, tuple) or len(session) != 3 or auth._token_digest(token) is None:
         raise auth.ActorDenied("Current owner session required")
     fields = _read_form(handler)
@@ -228,16 +223,16 @@ def serve(handler, slug, action, session, token):
     parts = getattr(handler, "requestline", "").split()
     match = ROUTE.fullmatch(handler.path)
     if match is None or match.groups() != (slug, action) or len(parts) < 2 or parts[1] != handler.path:
-        return _response(handler, 404, _error("Страница не найдена."))
+        return _response(handler, 404, _error("error.missing"))
     try:
         status, body, location = _operation(handler, slug, action, session, token)
     except PermissionError:
-        status, body, location = 403, _error("Нужна действующая сессия владельца."), None
+        status, body, location = 403, _error("owner.feedback.owner_session"), None
     except (ValueError, TypeError):
-        status, body, location = 400, _error("Проверьте параметры запроса."), None
+        status, body, location = 400, _error("owner.feedback.params"), None
     except TimeoutError:
-        status, body, location = 408, _error("Время ожидания истекло."), None
+        status, body, location = 408, _error("owner.feedback.timeout"), None
     except (auth.StoreError, OSError):
-        status, body, location = 503, _error("Хранилище сервисных токенов временно недоступно."), None
+        status, body, location = 503, _error("owner.feedback.agent_unavailable"), None
     allow = ("GET, HEAD" if action is None else "POST") if status == 405 else None
     return _response(handler, status, body, location=location, allow=allow)

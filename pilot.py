@@ -371,7 +371,7 @@ def main(nginx="/usr/sbin/nginx"):
                     wanted=('<html lang="'+ui_default_locale+'">').encode("ascii")
                     check(code==200 and wanted in html,"Forge default locale did not respond")
                     print("RATTLE_UI_I18N028_READY locales=ru,en default="+ui_default_locale)
-                if forge: print("RATTLE_FORGE_READY version=0.28 accounts=local schema=6")
+                if forge: print("RATTLE_FORGE_READY version=0.29 accounts=local schema=6")
                 if search_setting=="1":print("RATTLE_SEARCH026_READY mode=bounded_literal branch_tip=pinned")
                 if runner_setting=="1":print("RATTLE_RUNNER026_READY bound_instance=required remote_only=yes")
                 if agent_setting=="1":print("RATTLE_AGENT025_READY mcp=2025-11-25 auth=repo_bearer transport=stateless_json discussions=yes hooks="+hooks_setting)

@@ -4,6 +4,7 @@ import re
 from unicodedata import category
 from urllib.parse import urlencode
 
+import forge_i18n as i18n
 from forge_auth import good_slug
 from forge_refs import good_branch
 from forge_ui import (_clone_endpoint, _commits, _csrf, _e, _empty, _error, _icon,
@@ -50,11 +51,11 @@ def _heading(ctx):
     return f'''<header class="page-heading repo-page-heading code">
       <div class="repo-local-identity">
         {_repo_breadcrumb(slug)}
-        <span class="private-mark">{_icon("lock")}<span{_locale_attr()}>{_tr("repo.private")}</span></span>
+        <span class="private-mark">{_icon('lock')}<span{_locale_attr()}>{_tr('repo.private')}</span></span>
       </div>
       {_tabs(ctx)}
       <div class="repo-heading-row"><h1>{_e(slug)}</h1></div>
-      <p class="lede">Пилотный режим Git для крупных файлов без LFS.</p>
+      <p class="lede">{_tr('code.large_description')}</p>
       {_branch_tools(ctx)}
     </header>'''
 
@@ -62,21 +63,20 @@ def _heading(ctx):
 def _main(ctx):
     tip = ctx.get("tip")
     if tip is None:
-        story = _empty("branch", "Ветка main пока пуста", "Она появится после отправки первого коммита.")
+        story = _empty("branch", i18n.translate('code.main_unborn'), i18n.translate('code.main_appears'))
     elif isinstance(tip, str) and _OID.fullmatch(tip) and tip != "0" * 40:
-        story = (f'<p class="panel-note">Текущий коммит <code id="stream-main-oid" '
-                 f'title="{_e(tip)}">{_e(tip[:12])}</code></p>')
+        story = (f'''<p class="panel-note">{_tr('code.current_commit')} <code id="stream-main-oid" title="{_e(tip)}">{_e(tip[:12])}</code></p>''')
     else:
-        story = '<p class="panel-note">Не удалось определить текущий коммит.</p>'
+        story = f"""<p class="panel-note">{_tr('code.cannot_get_tip')}</p>"""
     return f'''<section class="panel" aria-labelledby="stream-main-title">
-      <header class="panel-header"><h2 id="stream-main-title">Ветка <code>main</code></h2></header>
+      <header class="panel-header"><h2 id="stream-main-title">{_tr('code.branch')} <code>main</code></h2></header>
       {story}
     </section>'''
 
 
 def _git(ctx, *, sidebar=False):
     clone_url = _clone_endpoint(ctx, ctx["slug"])
-    prefix = "Добавьте перед путём HTTPS-адрес этого сервера. " if clone_url.startswith("/") else ""
+    prefix = f"{_tr('code.git_address_prefix')} " if clone_url.startswith("/") else ""
     writable = ctx.get("permission") in ("owner", "contributor")
     unborn = ctx.get("tip") is None
     deltas = ctx.get("large_delta_enabled") is True
@@ -85,34 +85,31 @@ def _git(ctx, *, sidebar=False):
     push_help = ""
     if writable:
         if unborn:
-            setup = ("Для первого push из нового локального репозитория настройте "
-                     "<code>origin</code> на указанный выше адрес и отправьте коммит в <code>main</code>:")
-            caption = "Команда для первого push"
+            setup = (f"{_tr('code.git_first_begin')} <code>origin</code> {_tr('code.git_first_origin')} <code>main</code>:")
+            caption = _tr('code.initial_push_command')
         else:
-            setup = ("Если <code>origin</code> указывает на этот репозиторий, отправляйте изменения "
-                     f"в <code>{_e(branch)}</code>:")
-            caption = "Команда для push"
+            setup = (f"{_tr('code.git_if')} <code>origin</code> {_tr('code.git_push_branch')} <code>{_e(branch)}</code>:")
+            caption = _tr('code.push_command')
         command = f"git push origin HEAD:{dest}" if deltas else f"git -c pack.window=0 push origin HEAD:{dest}"
         if deltas:
             caveat = f'''<details class="repo-disclosure" id="large-delta-fallback">
-              <summary>Если Git-пакет отклонён</summary>
-              <p>Если пакет не принят из-за дельт, попробуйте:</p>
+              <summary>{_tr('code.delta_rejected')}</summary>
+              <p>{_tr('code.delta_reject_help')}</p>
               <pre class="git-import-commands readme-source" tabindex="0"><code>git -c pack.window=0 push origin HEAD:{_e(dest)}</code></pre>
-              <p>Git всё равно может переиспользовать дельты из существующих пакетов.</p>
+              <p>{_tr('code.delta_reuse')}</p>
             </details>'''
         else:
-            caveat = ("<p>Существующий локальный пакет может уже содержать дельты. "
-                      "Эта настройка не гарантирует, что Git не переиспользует их.</p>")
+            caveat = (f"<p>{_tr('code.delta_local_warning')}</p>")
         push_help = f'''<p class="record-meta">{setup}</p>
           <pre class="git-import-commands readme-source" tabindex="0" aria-label="{caption}"><code>{command}</code></pre>
           {caveat}'''
     classes = "panel" if sidebar else "panel pull-section"
     return f'''<section class="{classes}" aria-labelledby="stream-transport-title">
-      <header class="panel-header"><h2 id="stream-transport-title">Доступ по Git</h2></header>
+      <header class="panel-header"><h2 id="stream-transport-title">{_tr('code.git_access')}</h2></header>
       <div class="git-import-body">
-        <pre class="git-import-commands readme-source" tabindex="0" aria-label="HTTPS-адрес репозитория"><code id="clone-url">{_e(clone_url)}</code></pre>
-        <p>{prefix}Используйте имя пользователя Forge. Вместо пароля подойдёт
-          <a href="/tokens">токен Git</a> для этого репозитория.</p>
+        <pre class="git-import-commands readme-source" tabindex="0" aria-label="{_tr('code.git_address')}"><code id="clone-url">{_e(clone_url)}</code></pre>
+        <p>{prefix}{_tr('code.git_login_before_token_large')}
+          <a href="/tokens">{_tr('code.git_token')}</a> {_tr('code.git_token_scope')}</p>
         {push_help}
       </div>
     </section>'''
@@ -126,66 +123,62 @@ def _incoming_object_cap(ctx):
 
 def _limits(ctx):
     deltas = ctx.get("large_delta_enabled") is True
-    thin = (deltas and ctx.get("large_mode_enabled") is True and ctx.get("large_thin_enabled") is True)
+    thin = deltas and ctx.get("large_mode_enabled") is True and ctx.get("large_thin_enabled") is True
     extended = ctx.get("large_history_extended") is True
     object_cap, history_cap, fetch_cap = (512, 192, 196) if extended else (128, 56, 57)
     incoming_objects = _incoming_object_cap(ctx)
-    profile = ("extended", "Расширенная история") if extended else ("standard", "Стандартная история")
-    transfer = ""
+    profile = "extended" if extended else "standard"
+    profile_name = _tr("code.limits_profile_" + profile)
     if thin:
         mode = "reachable-thin"
-        delta = ("Входящий <code>push</code> принимает дельты <code>OFS_DELTA</code> и <code>REF_DELTA</code>. "
-                 "В тонком пакете база вне пакета должна быть достижима из текущей истории этого "
-                 "репозитория. Базы из другого репозитория не используются. "
-                 "Цепочка до 8 дельт; до 16 внешних баз, до 64 МиБ уникальных данных "
-                 "и до 128 МиБ с учётом повторных чтений.")
+        delta = (f'{_tr("code.limits_incoming")} <code>push</code> {_tr("code.limits_accepts_delta")} '
+                 f'<code>OFS_DELTA</code> {_tr("code.limits_and")} <code>REF_DELTA</code>. {_tr("code.limits_thin")}')
     else:
         if deltas:
             mode = "pack-local"
-            delta = ("Разрешены дельты <code>OFS_DELTA</code> и <code>REF_DELTA</code>, "
-                     "если все базовые объекты находятся в том же пакете. "
-                     "Длина цепочки до 8 дельт.")
+            delta = (f'{_tr("code.limits_accepts_pack_delta")} <code>OFS_DELTA</code> {_tr("code.limits_and")} '
+                     f'<code>REF_DELTA</code>, {_tr("code.limits_local_bases")}')
         else:
             mode = "full-only"
-            delta = "Дельты выключены. Принимаются только полные объекты."
-        delta += " Тонкие пакеты (thin packs) с базой вне пакета не принимаются."
+            delta = _tr("code.limits_off")
+        delta += " " + _tr("code.limits_no_thin")
+    transfer = ""
     if thin or extended:
-        transfer = ('<p id="stream-export-status"><code>git clone</code> и <code>git fetch</code> '
-                    f'по-прежнему получают полный пакет объектов, до {fetch_cap} МиБ. '
-                    'Сервер не отправляет тонкие пакеты.</p>')
-    pack_limit = "на входящий Git-пакет" if thin or extended else "на Git-пакет"
+        # This is the ceiling for full negotiation, not a promise to send old
+        # objects again when incremental fetch negotiation is available.
+        transfer = (f'<p id="stream-export-status"><code>git clone</code> {_tr("code.limits_and")} '
+                    f'<code>git fetch</code> {_tr("code.limits_outbound", cap=fetch_cap)}</p>')
     multibranch = ctx.get("large_branches_enabled") is True
-    roots = "всех веток вместе" if multibranch else "<code>main</code>"
-    footprint = (f'<p id="large-history-profile" data-profile="{profile[0]}"><strong>{profile[1]}:</strong> '
-                 f'до {object_cap} уникальных объектов и {history_cap} МиБ данных, достижимых из {roots}.</p>')
-    tags = ctx.get("large_tags_enabled") is True
-    refs = ("До 16 веток; при обычном клонировании открывается <code>main</code>. "
-            if multibranch else "Только ветка <code>main</code>. ")
-    if tags:
-        refs += ("Доступны неизменяемые лёгкие теги. Аннотированные теги, "
-                 "удаление веток и принудительная отправка недоступны.")
-    elif multibranch:
-        refs += "Теги, удаление веток и принудительная отправка недоступны."
+    bounds = _tr("code.limits_closure", objects=object_cap, size=history_cap)
+    if multibranch:
+        roots = f'{bounds} {_tr("code.limits_all_branches")}'
     else:
-        refs = "Только <code>main</code>. Теги и другие ветки не принимаются."
+        roots = f'{bounds} <code>main</code>.'
+    tags = ctx.get("large_tags_enabled") is True
+    if multibranch:
+        refs = f'{_tr("code.limits_16")} <code>main</code>. '
+    else:
+        refs = f'{_tr("code.limits_only_branch")} <code>main</code>. '
+    if tags:
+        refs += _tr("code.limits_tags")
+    elif multibranch:
+        refs += _tr("code.limits_no_tags")
+    else:
+        refs = f'{_tr("code.limits_only")} <code>main</code>. {_tr("code.limits_no_other_refs")}'
     attachments = ""
-    pulls = ("Запросы на слияние поддерживают только fast-forward, без создания нового коммита."
-             if ctx.get("large_pr_enabled") is True else "Запросы на слияние недоступны.")
+    pulls = _tr("code.limits_pulls" if ctx.get("large_pr_enabled") is True else "code.limits_no_pulls")
     if ctx.get("large_downloads_enabled") is True:
         gaps = pulls
-        attachments = ('<p id="stream-attachment-limits">Файл до 32 МиБ. ZIP без истории: '
-                       'до 56 МиБ содержимого, 64 МиБ на архив, 1024 файла и 2048 записей с папками. '
-                       'Указатели Git LFS остаются указателями.</p>')
+        attachments = f'<p id="stream-attachment-limits">{_tr("code.limits_attachments")}</p>'
     else:
-        gaps = (pulls + " ZIP и скачивание отдельных файлов из браузера недоступны."
-                if ctx.get("large_pr_enabled") is True
-                else "Запросы на слияние, ZIP и скачивание отдельных файлов из браузера недоступны.")
+        gaps = (pulls + " " + _tr("code.limits_no_downloads") if ctx.get("large_pr_enabled") is True
+                else _tr("code.limits_no_pulls_downloads"))
+    incoming = _tr("code.limits_push_incoming" if thin or extended else "code.limits_push", objects=incoming_objects)
     return f'''<section class="panel pull-section" aria-labelledby="stream-limits-title">
-      <header class="panel-header"><h2 id="stream-limits-title">Границы пилота</h2></header>
+      <header class="panel-header"><h2 id="stream-limits-title">{_tr("code.limits_heading")}</h2></header>
       <div class="git-import-body">
-        <p id="stream-incoming-limits" data-objects="{incoming_objects}">До 32 МиБ на один файл, до 40 МиБ {pack_limit}.
-          На один push не более {incoming_objects} объектов и 48 МиБ распакованных данных.</p>
-        {footprint}
+        <p id="stream-incoming-limits" data-objects="{incoming_objects}">{incoming}</p>
+        <p id="large-history-profile" data-profile="{profile}"><strong>{profile_name}:</strong> {roots}</p>
         <p id="stream-delta-status" data-mode="{mode}">{delta}</p>
         {transfer}{attachments}
         <p>{refs} {gaps}</p>
@@ -225,36 +218,34 @@ def _branch_tools(ctx):
                        f'<span class="file-name">{_e(name)}</span>'
                        f'<span class="row-arrow">{_icon("chevron")}</span></a></li>')
     picker = f'''<details class="repo-disclosure" id="large-branch-picker">
-      <summary>{_icon("branch")}<span>Ветка:</span>
-        <span class="branch-current long"><code>{_e(branch)}</code></span>{_icon("down")}</summary>
+      <summary>{_icon('branch')}<span>{_tr('code.branch_colon')}</span>
+        <span class="branch-current long"><code>{_e(branch)}</code></span>{_icon('down')}</summary>
       <div class="branch-details">
-        <nav aria-label="Ветки репозитория"><ul class="file-list">{"".join(choices)}</ul></nav>
+        <nav aria-label="{_tr('code.repo_branches')}"><ul class="file-list">{''.join(choices)}</ul></nav>
       </div>
     </details>'''
     control = ""
     if ctx.get("permission") in ("owner", "contributor"):
         if len(heads) >= _MAX_BRANCHES:
-            control = '<p class="panel-note">Достигнут лимит в 16 веток.</p>'
+            control = f"""<p class="panel-note">{_tr('code.branch_limit')}</p>"""
         else:
             control = f'''<details class="repo-disclosure branch-create" id="large-branch-create">
-              <summary>{_icon("plus")}<span>Новая ветка</span>{_icon("down")}</summary>
+              <summary>{_icon('plus')}<span>{_tr('code.new_branch')}</span>{_icon('down')}</summary>
               <div class="branch-details">
-                <p id="large-branch-source-note" class="record-meta">Новая ветка начнётся с показанного коммита
-                  ветки <code>{_e(branch)}</code>: <code>{_e(tip[:12])}</code>.</p>
+                <p id="large-branch-source-note" class="record-meta">{_tr('code.branch_from_pin')} <code>{_e(branch)}</code>: <code>{_e(tip[:12])}</code>.</p>
                 <form id="large-branch-form" class="inline-create" method="post" action="/large/branches"
                       aria-describedby="large-branch-source-note">
                   {_csrf(ctx)}
                   <input type="hidden" name="slug" value="{_e(slug)}">
                   <input type="hidden" name="source" value="{_e(branch)}">
                   <input type="hidden" name="tip" value="{_e(tip)}">
-                  <label>Имя ветки<input name="name" required maxlength="192"
+                  <label>{_tr('code.branch_name')}<input name="name" required maxlength="192"
                     pattern="(?!HEAD$)[A-Za-z0-9](?:[A-Za-z0-9_]|-){{0,63}}(?:/[A-Za-z0-9](?:[A-Za-z0-9_]|-){{0,63}}){{0,7}}"
                     aria-describedby="large-branch-name-hint" placeholder="feature/setup"
                     autocapitalize="none" spellcheck="false"></label>
-                  <button type="submit" class="button button-primary">Создать ветку</button>
+                  <button type="submit" class="button button-primary">{_tr('code.create_branch')}</button>
                 </form>
-                <p id="large-branch-name-hint">До 8 частей через «/». Каждую начните с латинской буквы
-                  или цифры. Допустимы дефис и подчёркивание. До 64 знаков в части и 192 всего.</p>
+                <p id="large-branch-name-hint">{_tr('code.branch_name_help_large')}</p>
               </div>
             </details>'''
     return '<div class="repo-actions">' + picker + control + '</div>'
@@ -287,31 +278,30 @@ def _browse_url(slug, tip, section, path=(), *, branch=""):
 
 
 def _browse_breadcrumbs(slug, tip, path, branch):
-    root = ('<a href="' + _e(_browse_url(slug, tip, "tree", branch=branch)) + '">Корень</a>'
-            if path else '<span aria-current="page">Корень</span>')
+    root = ('<a href="' + _e(_browse_url(slug, tip, "tree", branch=branch)) + f"""">{_tr('code.root')}</a>"""
+            if path else f"""<span aria-current="page">{_tr('code.root')}</span>""")
     rows = [f'<li>{root}</li>']
     for i, part in enumerate(path):
         crumb = (f'<span aria-current="page">{_e(part)}</span>' if i == len(path) - 1 else
                  f'<a href="{_e(_browse_url(slug, tip, "tree", path[:i + 1], branch=branch))}">{_e(part)}</a>')
         rows.append(f'<li>{_icon("chevron")}{crumb}</li>')
-    return ('<nav class="breadcrumbs" id="large-breadcrumbs" aria-label="Путь в репозитории"><ol>'
+    return (f'''<nav class="breadcrumbs" id="large-breadcrumbs" aria-label="{_tr('code.repo_path')}"><ol>'''
             + "".join(rows) + '</ol></nav>')
 
 
 def _browse_head(slug, tip, section, branch):
     if section == "history":
-        href, caption, icon, key = _browse_url(slug, tip, "tree", branch=branch), "К файлам", "folder", "large-code-link"
+        href, caption, icon, key = _browse_url(slug, tip, "tree", branch=branch), _tr('code.back_to_files'), "folder", "large-code-link"
     else:
         href, caption, icon, key = (_browse_url(slug, tip, "history", branch=branch),
-                                   "История коммитов", "commit", "large-history-link")
+                                   _tr('code.commit_history'), "commit", "large-history-link")
     link = (f'<a class="button button-neutral" id="{key}" href="{_e(href)}">'
             f'{_icon(icon)}{caption}</a>')
     return link
 
 
 def _browse_pin(tip, branch):
-    return (f'<p class="panel-note record-meta">Снимок <code id="large-snapshot-branch">{_e(branch or "main")}</code>: <code id="stream-main-oid" '
-            f'title="{_e(tip)}">{_e(tip[:12])}</code></p>')
+    return (f'''<p class="panel-note record-meta">{_tr('code.snapshot')} <code id="large-snapshot-branch">{_e(branch or 'main')}</code>: <code id="stream-main-oid" title="{_e(tip)}">{_e(tip[:12])}</code></p>''')
 
 
 
@@ -321,24 +311,21 @@ def _download_actions(ctx, tip, section, path, branch, browse):
     endpoint = _repo_section_url(ctx["slug"], "code") + "/large/"
     pin = [("branch", branch or "main"), ("tip", tip)]
     zip_url = _e(endpoint + "archive.zip?" + urlencode(pin))
-    zip_link = (f'<a class="button button-neutral" id="large-archive-link" aria-describedby="large-archive-note" '
-                f'href="{zip_url}">{_icon("archive")}Скачать ZIP</a>')
+    zip_link = (f'''<a class="button button-neutral" id="large-archive-link" aria-describedby="large-archive-note" href="{zip_url}">{_icon('archive')}{_tr('code.zip_download')}</a>''')
     file_link = ""
     if section == "file" and path and browse.get("kind") in ("text", "binary", "large"):
         file_url = _e(endpoint + "raw?" + urlencode((*pin, ("path", "/".join(path)))))
-        file_link = (f'<a class="button button-primary" id="large-raw-link" aria-describedby="large-raw-note" '
-                     f'href="{file_url}">{_icon("file")}Скачать файл</a>'
-                     '<span id="large-raw-note" class="sr-only">Исходные байты файла из показанного коммита.</span>')
-    return f'''<div class="pull-actions" id="large-download-actions" role="group" aria-label="Скачать из репозитория">
+        file_link = (f'''<a class="button button-primary" id="large-raw-link" aria-describedby="large-raw-note" href="{file_url}">{_icon('file')}{_tr('code.download_file')}</a><span id="large-raw-note" class="sr-only">{_tr('code.raw_download_help')}</span>''')
+    return f'''<div class="pull-actions" id="large-download-actions" role="group" aria-label="{_tr('code.downloads')}">
       {file_link}{zip_link}
-      <p class="record-meta" id="large-archive-note">ZIP всей ветки на показанном коммите, без истории Git.</p>
+      <p class="record-meta" id="large-archive-note">{_tr('code.zip_pin')}</p>
     </div>'''
 
 
 def _tree_rows(slug, tip, path, browse, branch):
     entries = browse.get("entries")
     if not isinstance(entries, (list, tuple)):
-        return '<p class="panel-note">Список файлов недоступен.</p>'
+        return f"""<p class="panel-note">{_tr('code.files_unavailable')}</p>"""
     omitted = bool(browse.get("entries_truncated") is True or browse.get("entries_omitted") is True
                    or len(entries) > _MAX_ROWS)
     records = []
@@ -357,9 +344,9 @@ def _tree_rows(slug, tip, path, browse, branch):
         rows.append(f'<li><a class="file-row" href="{href}">{_icon(icon)}'
                     f'<span class="file-name">{_e(name)}</span>'
                     f'<span class="row-arrow">{_icon("chevron")}</span></a></li>')
-    warning = '<p class="panel-note">Некоторые записи не показаны. Они доступны в локальной копии.</p>' if omitted else ""
+    warning = f"""<p class="panel-note">{_tr('code.paths_omitted_large')}</p>""" if omitted else ""
     if not rows:
-        return warning if omitted else _empty("folder", "Нет файлов", "Эта папка пуста.")
+        return warning if omitted else _empty("folder", i18n.translate('code.no_files'), i18n.translate('code.folder_empty'))
     return warning + '<ul class="file-list">' + "".join(rows) + '</ul>'
 
 
@@ -374,10 +361,10 @@ def _bounded_preview(text):
 
 def _file_metadata(view):
     size = view.get("size")
-    count = (f'<span id="large-file-size">{format(size, ",").replace(",", chr(8239))} байт</span>'
+    count = (f"""<span id="large-file-size">{format(size, ',').replace(',', chr(8239))} {_tr('code.bytes_suffix')}</span>"""
              if type(size) is int and 0 <= size <= 32 * 1024 * 1024 else "")
-    type_label = {"text": "Текстовый файл", "binary": "Бинарный файл", "large": "Большой файл"}.get(view.get("kind"))
-    label = type_label or "Тип предпросмотра недоступен"
+    type_label = {"text": _tr('code.text_file'), "binary": _tr('code.binary'), "large": _tr('code.large_file')}.get(view.get("kind"))
+    label = type_label or _tr('code.preview_unknown')
     return f'<p class="panel-note">{label}{" · " + count if count else ""}</p>'
 
 
@@ -386,19 +373,18 @@ def _file_content(view, *, downloadable=False):
     if kind == "text":
         text, clipped = _bounded_preview(view.get("text"))
         if text == "":
-            return '<p class="panel-note">Файл пуст.</p>'
+            return f"""<p class="panel-note">{_tr('code.file_empty')}</p>"""
         if text is not None:
-            notice = ('<p class="panel-note">Показаны только первые 16 КиБ текста.</p>'
+            notice = (f"""<p class="panel-note">{_tr('code.first_16')}</p>"""
                       if clipped or view.get("preview_truncated") is True else "")
-            return notice + ('<pre class="source readme-source" id="large-file-preview" tabindex="0" aria-label="Содержимое файла">'
-                             f'<code>{_e(text)}</code></pre>')
+            return notice + (f'''<pre class="source readme-source" id="large-file-preview" tabindex="0" aria-label="{_tr('code.file_content')}"><code>{_e(text)}</code></pre>''')
     explanation = {
-        "binary": "Бинарный файл нельзя прочитать в браузере.",
-        "large": "Для браузера доступны только текстовые файлы не больше 16 КиБ.",
-    }.get(kind, "Предпросмотр файла недоступен.")
-    next_step = (" Скачайте файл или откройте его в локальной копии Git." if downloadable
-                 else " Используйте локальную копию Git.")
-    return _empty("file", "Без предпросмотра", explanation + next_step)
+        "binary": _tr('code.binary_preview'),
+        "large": _tr('code.preview_text_limit'),
+    }.get(kind, _tr('code.file_preview_unavailable'))
+    next_step = (f" {_tr('code.use_download_or_local')}" if downloadable
+                 else f" {_tr('code.use_local')}")
+    return _empty("file", i18n.translate('code.no_preview'), explanation + next_step)
 
 
 def _browse_readme(slug, tip, readme, branch):
@@ -413,18 +399,18 @@ def _browse_readme(slug, tip, readme, branch):
     text, clipped = _bounded_preview(readme.get("text"))
     kind = readme.get("kind")
     if kind == "text" and text is not None:
-        note = ('<p class="panel-note">Показаны только первые 16 КиБ текста README.</p>'
+        note = (f"""<p class="panel-note">{_tr('code.readme_first_16')}</p>"""
                 if clipped or readme.get("preview_truncated") is True else "")
         body = note + _readme_text(text, name)
     else:
-        label = {"binary": "README хранится в бинарном формате.",
-                 "large": "README больше 16 КиБ; откройте его в локальной копии.",
-                 "too-large": "README больше 16 КиБ; откройте его в локальной копии."}
-        body = f'<p class="panel-note">{label.get(kind, "Предпросмотр README недоступен.")}</p>'
+        label = {"binary": _tr('code.readme_binary'),
+                 "large": _tr('code.readme_over16'),
+                 "too-large": _tr('code.readme_over16')}
+        body = f"""<p class="panel-note">{label.get(kind, _tr('code.readme_preview_unavailable'))}</p>"""
     href = _e(_browse_url(slug, tip, "file", path, branch=branch))
     return f'''<section class="panel readme-panel" id="large-readme" aria-labelledby="large-readme-title">
       <header class="panel-header"><h2 id="large-readme-title">{_e(name)}</h2>
-      <a href="{href}" class="button button-neutral">{_icon("file")}Открыть файл</a></header>
+      <a href="{href}" class="button button-neutral">{_icon('file')}{_tr('code.open_file')}</a></header>
       {body}
     </section>'''
 
@@ -438,9 +424,9 @@ def _history_rows(browse):
                 subject = item.get("subject")
                 rows.append(dict(oid=item["oid"], subject=subject[:1024] if isinstance(subject, str) else ""))
     if not rows:
-        return '<p class="panel-note">История этого снимка недоступна.</p>'
+        return f"""<p class="panel-note">{_tr('code.history_missing')}</p>"""
     omitted = len(items) != len(rows) or browse.get("commits_truncated") is True or browse.get("history_truncated") is True
-    label = "Показана часть истории по первому родителю." if omitted else "Коммиты по первому родителю."
+    label = _tr('code.history_partial') if omitted else _tr('code.first_parent')
     return '<p class="history-note">' + label + '</p>' + _commits(rows)
 
 
@@ -459,20 +445,20 @@ def _explorer(ctx, browse):
             or (section == "history" and path) or (section == "file" and not path)):
         href = _e(_repo_section_url(slug, "code"))
         return f'''<section class="panel" aria-labelledby="large-invalid-title">
-          <header class="panel-header"><h2 id="large-invalid-title">Снимок недоступен</h2></header>
-          <div class="git-import-body"><a class="button button-neutral" href="{href}">Открыть текущую ветку</a></div>
+          <header class="panel-header"><h2 id="large-invalid-title">{_tr('code.snapshot_unavailable')}</h2></header>
+          <div class="git-import-body"><a class="button button-neutral" href="{href}">{_tr('code.open_current')}</a></div>
         </section>'''
     header_action = _browse_head(slug, tip, section, branch)
     pin = _browse_pin(tip, branch)
     downloads = _download_actions(ctx, tip, section, path, branch, browse)
     if section == "history":
         primary = f'''<section class="panel" id="large-history" aria-labelledby="large-history-title">
-          <header class="panel-header"><h2 id="large-history-title">История коммитов</h2>{header_action}</header>
+          <header class="panel-header"><h2 id="large-history-title">{_tr('code.commit_history')}</h2>{header_action}</header>
           {pin}{downloads}{_history_rows(browse)}
         </section>'''
     else:
         index = section == "tree"
-        key, title = ("large-tree", "Файлы") if index else ("large-file", "Файл")
+        key, title = ("large-tree", _tr('code.files')) if index else ("large-file", _tr('code.file'))
         if index:
             content = _tree_rows(slug, tip, path, browse, branch)
         else:
@@ -491,9 +477,9 @@ def _explorer(ctx, browse):
 
 def render_repo(context):
     """Full Code page. HTTP authorization and a trusted main-tip read are external."""
-    ctx = dict(context)
+    ctx = {**context, "_ui_localized": True}
     if ctx.get("permission") not in _ALLOWED or not good_slug(ctx.get("slug")):
-        return repo_document(ctx, "Репозиторий", "Репозиторий",
+        return repo_document(ctx, "Репозиторий", i18n.translate("nav.repository"),
                              _error("Репозиторий недоступен."))
     ctx["_branch_name"], ctx["_branch_heads"] = _branch_state(ctx)
     browse = ctx.get("browse")

@@ -1,10 +1,18 @@
-"""Escaped HTML for Discussions, sharing the existing Forge repository shell."""
+"""Escaped, bilingual HTML for Discussions in the Forge repository shell."""
 
 from urllib.parse import urlencode
 
 from forge_discussion_routes import base_url, reply_url
 from forge_discussions import MAX_REPLY_BYTES, MAX_REPLY_DEPTH, MAX_TITLE_BYTES, MAX_TOPIC_BYTES
-from forge_ui import _csrf, _e, _empty, _icon, _record_time, repo_document, repo_header
+from forge_i18n import translate as _t
+from forge_ui import _csrf, _e, _empty, _icon, _record_time, _tr, repo_document, repo_header
+
+_AUDIT = {
+    "locked": "discussion.audit.locked",
+    "unlocked": "discussion.audit.unlocked",
+    "topic-hidden": "discussion.hidden.title",
+    "reply-hidden": "discussion.audit.reply_hidden",
+}
 
 
 def _admin(ctx):
@@ -20,7 +28,7 @@ def _respond(ctx, topic):
 
 
 def _kind(value):
-    return "Вопросы и ответы" if value == "qa" else "Обсуждения"
+    return _t("discussion.kind.qa" if value == "qa" else "repo.discussions")
 
 
 def _chip(label):
@@ -28,15 +36,15 @@ def _chip(label):
 
 
 def _title(topic):
-    return "Тема скрыта" if topic["hidden"] else topic["title"]
+    return _t("discussion.hidden.title") if topic["hidden"] else topic["title"]
 
 
 def _state(topic):
     if topic["hidden"]:
-        return _chip("Скрыта")
-    chips = _chip("Закрыта для ответов") if topic["locked"] else ""
+        return _chip(_t("discussion.state.hidden"))
+    chips = _chip(_t("discussion.state.locked")) if topic["locked"] else ""
     if topic.get("accepted_reply") is not None:
-        chips += _chip("Есть принятый ответ")
+        chips += _chip(_t("discussion.state.answered"))
     return chips
 
 
@@ -51,18 +59,21 @@ def _pager(base, key, cursor, **filters):
     link = base + "?" + urlencode({**filters, key: cursor})
     if key == "after":
         link += "#discussion-replies-title"
-    caption = "Следующие ответы" if key == "after" else "Более ранние записи"
-    return f'<nav class="pull-pager" aria-label="Страницы обсуждения"><a class="button button-neutral" href="{_e(link)}">{caption}{_icon("chevron")}</a></nav>'
+    caption = _tr("discussion.pager.next_replies" if key == "after" else "discussion.pager.earlier")
+    return (f'<nav class="pull-pager" aria-label="{_tr("discussion.pager.label")}">'
+            f'<a class="button button-neutral" href="{_e(link)}">{caption}{_icon("chevron")}</a></nav>')
 
 
 def _category_filter(ctx, base):
     current = ctx.get("selected_category")
     links = []
-    for value, name in [(None, "Все категории"), *((item["number"], item["name"]) for item in ctx["categories"])]:
+    for value, name in [(None, _t("discussion.category.all")),
+                        *((item["number"], item["name"]) for item in ctx["categories"])]:
         url = base if value is None else base + "?" + urlencode({"category": value})
         selected = ' aria-current="page"' if current == value else ""
         links.append(f'<a class="button button-neutral" href="{_e(url)}"{selected} dir="auto">{_e(name)}</a>')
-    return '<nav class="discussion-filters pull-actions" aria-label="Категории обсуждений">' + "".join(links) + "</nav>"
+    return (f'<nav class="discussion-filters pull-actions" aria-label="{_tr("discussion.category.label")}">'
+            + "".join(links) + "</nav>")
 
 
 def _new_category(ctx):
@@ -70,14 +81,14 @@ def _new_category(ctx):
         return ""
     optional_open = " open" if not ctx["categories"] else ""
     return f'''<details class="panel pull-section pull-create"{optional_open}>
-      <summary>{_icon("plus")}<span>Новая категория</span>{_icon("down")}</summary>
+      <summary>{_icon("plus")}<span>{_tr("discussion.category.new")}</span>{_icon("down")}</summary>
       <form class="pr-create-form" id="discussion-category-create" method="post" action="/discussions/category">
         {_hidden_fields(ctx)}
-        <label>Название категории<input name="name" required maxlength="120"></label>
-        <label>Тип категории<select name="kind" required>
-          <option value="discussion">Обсуждения</option><option value="qa">Вопросы и ответы</option>
+        <label>{_tr("discussion.category.name")}<input name="name" required maxlength="120"></label>
+        <label>{_tr("discussion.category.type")}<select name="kind" required>
+          <option value="discussion">{_tr("repo.discussions")}</option><option value="qa">{_tr("discussion.kind.qa")}</option>
         </select></label>
-        <button class="button button-neutral" type="submit">Добавить категорию</button>
+        <button class="button button-neutral" type="submit">{_tr("discussion.category.add")}</button>
       </form>
     </details>'''
 
@@ -90,17 +101,17 @@ def _new_topic(ctx):
     options = []
     for cat in categories:
         selection = " selected" if ctx.get("selected_category") == cat["number"] else ""
-        options.append(f'<option value="{cat["number"]}"{selection}>{_e(cat["name"])} · {_kind(cat["kind"])}</option>')
+        options.append(f'<option value="{cat["number"]}"{selection}>{_e(cat["name"])} · {_e(_kind(cat["kind"]))}</option>')
     return f'''<details class="panel pull-section pull-create"{optional_open}>
-      <summary>{_icon("plus")}<span>Новая тема</span>{_icon("down")}</summary>
+      <summary>{_icon("plus")}<span>{_tr("discussion.topic.new")}</span>{_icon("down")}</summary>
       <form class="pr-create-form" id="discussion-create" method="post" action="/discussions/create">
         {_hidden_fields(ctx)}
-        <label>Категория<select name="category" required>{"".join(options)}</select></label>
-        <label class="pr-wide">Заголовок<input name="title" autocomplete="off" required maxlength="120">
-          <small>До 120 знаков и {MAX_TITLE_BYTES} байт UTF-8.</small></label>
-        <label class="pr-wide">Текст темы<textarea name="body" rows="4" required maxlength="1000"></textarea>
-          <small>До 1000 знаков и {MAX_TOPIC_BYTES} байт UTF-8.</small></label>
-        <button class="button button-primary" type="submit">Начать обсуждение</button>
+        <label>{_tr("discussion.category.field")}<select name="category" required>{"".join(options)}</select></label>
+        <label class="pr-wide">{_tr("discussion.topic.title")}<input name="title" autocomplete="off" required maxlength="120">
+          <small>{_tr("discussion.field.limit", characters=120, bytes=MAX_TITLE_BYTES)}</small></label>
+        <label class="pr-wide">{_tr("discussion.topic.body")}<textarea name="body" rows="4" required maxlength="1000"></textarea>
+          <small>{_tr("discussion.field.limit", characters=1000, bytes=MAX_TOPIC_BYTES)}</small></label>
+        <button class="button button-primary" type="submit">{_tr("discussion.topic.create")}</button>
       </form>
     </details>'''
 
@@ -111,7 +122,7 @@ def _list(ctx):
     for item in ctx["items"]:
         ident = item["number"]
         who = f'<span class="record-meta" dir="auto">{_e(item["author"])}</span>' if item["author"] else ""
-        count = (f'<span class="record-meta discussion-reply-count" aria-label="Ответов: {item["reply_count"]}">'
+        count = (f'<span class="record-meta discussion-reply-count" aria-label="{_tr("discussion.reply.count", count=item["reply_count"])}">'
                  f'{_icon("comment")}{item["reply_count"]}</span>') if not item["hidden"] else ""
         rows.append(f'''<li><a class="pull-row discussion-row" href="{_e(base + "/" + str(ident))}">
           <span class="pull-id">#{ident}</span><span class="record">
@@ -123,34 +134,36 @@ def _list(ctx):
     if rows:
         listing = '<ul class="pull-list">' + "".join(rows) + "</ul>"
     else:
-        copy = "Владелец сначала добавляет категорию." if not ctx["categories"] else "Здесь появятся темы выбранной категории."
-        listing = _empty("comment", "Тем пока нет", copy)
-    audit = (f'<a class="button button-neutral" href="{_e(base + "/audit")}">Журнал модерации</a>') if _admin(ctx) else ""
+        copy = _t("discussion.empty.need_category" if not ctx["categories"] else "discussion.empty.category")
+        listing = _empty("comment", _t("discussion.empty.topics"), copy)
+    audit = (f'<a class="button button-neutral" href="{_e(base + "/audit")}">{_tr("discussion.audit.title")}</a>'
+             if _admin(ctx) else "")
     category = ctx.get("selected_category")
     filters = {"category": category} if type(category) is int else {}
     return (
-        repo_header(ctx, "discussions", "Обсуждения", subtitle="Вопросы, идеи и разговоры о репозитории.",
+        repo_header(ctx, "discussions", _t("repo.discussions"), subtitle=_t("discussion.list.subtitle"),
                     heading_extra=audit)
         + f'''<section class="panel" aria-labelledby="discussion-list-title">
-          <header class="panel-header"><h2 id="discussion-list-title">Темы</h2></header>
+          <header class="panel-header"><h2 id="discussion-list-title">{_tr("discussion.list.topics")}</h2></header>
           {_category_filter(ctx, base)}{listing}{_pager(base, "before", ctx.get("next_before"), **filters)}
         </section>'''
         + _new_topic(ctx) + _new_category(ctx)
     )
 
 
-def _moderation(ctx, topic, operation, label, *, reply=None):
+def _moderation(ctx, topic, operation, key, *, reply=None):
     if not _admin(ctx) or topic["hidden"]:
         return ""
     args = {"id": topic["number"]}
     if reply is not None:
         args["reply"] = reply
+    label = _tr(key)
     return f'''<details class="discussion-action">
-      <summary class="button button-neutral">{_e(label)}</summary>
+      <summary class="button button-neutral">{label}</summary>
       <form class="discussion-inline" method="post" action="/discussions/{operation}">
         {_hidden_fields(ctx, **args)}
-        <label>Причина для журнала <input name="reason" maxlength="120"></label>
-        <button class="button button-neutral" type="submit">{_e(label)}</button>
+        <label>{_tr("discussion.audit.reason")} <input name="reason" maxlength="120"></label>
+        <button class="button button-neutral" type="submit">{label}</button>
       </form>
     </details>'''
 
@@ -159,9 +172,9 @@ def _answer(ctx, topic, reply, *, detail=False):
     if not _respond(ctx, topic) or topic["kind"] != "qa" or not (_admin(ctx) or ctx.get("username") == topic["author"]):
         return ""
     if detail:
-        value, label = "", "Снять отметку ответа"
+        value, label = "", _tr("discussion.answer.clear")
     else:
-        value, label = reply, "Принять ответ"
+        value, label = reply, _tr("discussion.answer.accept")
     return f'''<form method="post" action="/discussions/answer">
       {_hidden_fields(ctx, id=topic["number"], reply=value)}
       <button class="button button-neutral" type="submit">{label}</button>
@@ -177,10 +190,10 @@ def _reply_form(ctx, topic, parent=None):
         form_id += "-to-" + str(parent)
     return f'''<form class="pr-comment-form" id="{form_id}" method="post" action="/discussions/reply">
       {_hidden_fields(ctx, **controls)}
-      <label>Текст ответа<textarea name="body" rows="3" maxlength="1000" required></textarea>
-        <small>До 1000 знаков и {MAX_REPLY_BYTES} байт UTF-8.</small></label>
-      {picker(ctx, form_id)}
-      <button class="button button-primary" type="submit">Опубликовать ответ</button>
+      <label>{_tr("discussion.reply.body")}<textarea name="body" rows="3" maxlength="1000" required></textarea>
+        <small>{_tr("discussion.field.limit", characters=1000, bytes=MAX_REPLY_BYTES)}</small></label>
+      {picker(ctx, form_id, localized=True)}
+      <button class="button button-primary" type="submit">{_tr("discussion.reply.post")}</button>
     </form>'''
 
 
@@ -191,23 +204,23 @@ def _reply_row(ctx, topic, row):
     url = reply_url(ctx["slug"], topic["number"], number)
     parent = row["parent_number"]
     parent_link = (f'<a class="record-meta" href="{_e(reply_url(ctx["slug"], topic["number"], parent))}">'
-                   f'Ответ на #{parent}</a>') if parent is not None else ""
+                   f'{_tr("discussion.reply.parent", number=parent)}</a>') if parent is not None else ""
     accepted = not row["hidden"] and topic["accepted_reply"] == number
-    accepted_badge = _chip("Принятый ответ") if accepted else ""
+    accepted_badge = _chip(_t("discussion.answer.marker")) if accepted else ""
     metadata = (
-        f'<div class="comment-meta"><a class="record-meta" href="{_e(url)}" aria-label="Ответ №{number}">#{number}</a>'
+        f'<div class="comment-meta"><a class="record-meta" href="{_e(url)}" aria-label="{_tr("discussion.reply.id", number=number)}">#{number}</a>'
         + (f'<strong dir="auto">{_e(row["author"])}</strong>' if row["author"] else "")
-        + _record_time(row["created_at"]) + parent_link + accepted_badge + badge(ctx, number) + "</div>"
+        + _record_time(row["created_at"]) + parent_link + accepted_badge + badge(ctx, number, localized=True) + "</div>"
     )
     if row["hidden"]:
-        content = '<p class="record-meta">Ответ скрыт модератором.</p>'
+        content = f'<p class="record-meta">{_tr("discussion.reply.hidden")}</p>'
     else:
         nested = ""
         if _respond(ctx, topic) and row["depth"] < MAX_REPLY_DEPTH:
-            nested = (f'<details class="discussion-action"><summary class="button button-neutral">Ответить на #{number}</summary>'
-                      f'{_reply_form(ctx, topic, number)}</details>')
+            nested = (f'<details class="discussion-action"><summary class="button button-neutral">'
+                      f'{_tr("discussion.reply.nested", number=number)}</summary>{_reply_form(ctx, topic, number)}</details>')
         answer = "" if accepted else _answer(ctx, topic, number)
-        hide = _moderation(ctx, topic, "hide-reply", "Скрыть ответ", reply=number)
+        hide = _moderation(ctx, topic, "hide-reply", "discussion.reply.hide", reply=number)
         actions = f'<div class="discussion-actions">{nested}{answer}{hide}</div>' if nested or answer or hide else ""
         content = f'<p class="pr-text" dir="auto">{_e(row["body"])}</p>{actions}'
     selected = " discussion-accepted" if accepted else ""
@@ -220,23 +233,24 @@ def _detail(ctx):
     header = repo_header(ctx, "discussions", _title(topic), item_id=topic["number"],
                          heading_extra=f'<span class="discussion-states">{_state(topic)}</span>')
     if topic["hidden"]:
-        return header + '<section class="panel pull-section"><p class="pull-description">Тема скрыта модератором.</p></section>'
+        return header + f'<section class="panel pull-section"><p class="pull-description">{_tr("discussion.topic.hidden")}</p></section>'
     base = base_url(slug) + "/" + str(topic["number"])
-    lock = (_moderation(ctx, topic, "unlock", "Открыть для ответов") if topic["locked"]
-            else _moderation(ctx, topic, "lock", "Закрыть для ответов"))
-    hide = _moderation(ctx, topic, "hide-topic", "Скрыть тему")
+    lock = (_moderation(ctx, topic, "unlock", "discussion.topic.unlock") if topic["locked"]
+            else _moderation(ctx, topic, "lock", "discussion.topic.lock"))
+    hide = _moderation(ctx, topic, "hide-topic", "discussion.topic.hide")
     accepted = ""
     if topic["accepted_reply"] is not None:
         ident = topic["accepted_reply"]
-        accepted = f'<a class="button button-neutral" href="{_e(reply_url(slug, topic["number"], ident))}">Принятый ответ #{ident}</a>'
+        accepted = (f'<a class="button button-neutral" href="{_e(reply_url(slug, topic["number"], ident))}">'
+                    f'{_tr("discussion.answer.link", number=ident)}</a>')
         accepted += _answer(ctx, topic, ident, detail=True)
     ops = f'<div class="pull-actions discussion-actions">{accepted}{lock}{hide}</div>' if accepted or lock or hide else ""
     comments = "".join(_reply_row(ctx, topic, row) for row in topic["replies"])
     replies = ('<ol class="comment-list">' + comments + '</ol>') if comments else (
-        _empty("comment", "Ответов пока нет", "В этой теме ещё никто не ответил."))
+        _empty("comment", _t("discussion.empty.replies"), _t("discussion.empty.reply_hint")))
     form = _reply_form(ctx, topic) if _respond(ctx, topic) else ""
     return header + f'''<section class="panel pull-section" aria-labelledby="discussion-body-title">
-      <header class="panel-header"><h2 id="discussion-body-title">Тема</h2>{_chip(_kind(topic["kind"]))}</header>
+      <header class="panel-header"><h2 id="discussion-body-title">{_tr("discussion.topic.heading")}</h2>{_chip(_kind(topic["kind"]))}</header>
       <div class="pull-description">
         <div class="comment-meta"><span class="record-meta" dir="auto">{_e(topic["category_name"])}</span>
           <strong dir="auto">{_e(topic["author"])}</strong>{_record_time(topic["created_at"])}
@@ -244,37 +258,37 @@ def _detail(ctx):
       </div>{ops}
     </section>
     <section class="panel pull-section" aria-labelledby="discussion-replies-title">
-      <header class="panel-header"><h2 id="discussion-replies-title">Ответы</h2><span class="count">{topic["reply_count"]}</span></header>
+      <header class="panel-header"><h2 id="discussion-replies-title">{_tr("discussion.reply.heading")}</h2><span class="count">{topic["reply_count"]}</span></header>
       {replies}{_pager(base, "after", topic["next_after"])}{form}
     </section>'''
 
 
 def _audit(ctx):
     base = base_url(ctx["slug"])
-    kinds = {"locked": "Тема закрыта для ответов", "unlocked": "Тема открыта для ответов",
-             "topic-hidden": "Тема скрыта", "reply-hidden": "Ответ скрыт"}
     rows = []
     for item in ctx["items"]:
         reply = item["reply_number"]
-        url = reply_url(ctx["slug"], item["topic_number"], reply) if reply is not None else base + "/" + str(item["topic_number"])
+        number = item["topic_number"]
+        url = reply_url(ctx["slug"], number, reply) if reply is not None else base + "/" + str(number)
         details = f'<p class="pr-text" dir="auto">{_e(item["reason"])}</p>' if item["reason"] else ""
-        rows.append(f'''<li><div class="comment-meta"><a href="{_e(url)}">Тема #{item["topic_number"]}</a>
-          <strong>{_e(kinds.get(item["action"], "Модерация"))}</strong><span dir="auto">{_e(item["actor"])}</span>
+        rows.append(f'''<li><div class="comment-meta"><a href="{_e(url)}">{_tr("discussion.audit.topic", number=number)}</a>
+          <strong>{_tr(_AUDIT.get(item["action"], "discussion.audit.generic"))}</strong><span dir="auto">{_e(item["actor"])}</span>
           {_record_time(item["created_at"])}</div>{details}</li>''')
     listing = '<ol class="comment-list">' + "".join(rows) + '</ol>' if rows else (
-        _empty("comment", "Записей пока нет", "Действия по модерации сохраняются в этом журнале."))
-    return (repo_header(ctx, "discussions", "Журнал модерации",
-                        heading_extra=f'<a class="button button-neutral" href="{_e(base)}">К обсуждениям</a>')
-            + f'<section class="panel" aria-label="Действия модерации">{listing}{_pager(base + "/audit", "before", ctx["next_before"])}</section>')
+        _empty("comment", _t("discussion.empty.audit"), _t("discussion.empty.audit_hint")))
+    return (repo_header(ctx, "discussions", _t("discussion.audit.title"),
+                        heading_extra=f'<a class="button button-neutral" href="{_e(base)}">{_tr("discussion.audit.back")}</a>')
+            + f'<section class="panel" aria-label="{_tr("discussion.audit.label")}">'
+              f'{listing}{_pager(base + "/audit", "before", ctx["next_before"])}</section>')
 
 
 def render(view, ctx):
     if view == "discussions":
-        title, content = "Обсуждения", _list(ctx)
+        title, content = _t("repo.discussions"), _list(ctx)
     elif view == "discussion_audit":
-        title, content = "Журнал модерации", _audit(ctx)
+        title, content = _t("discussion.audit.title"), _audit(ctx)
     elif view == "discussion":
         title, content = _title(ctx["topic"]), _detail(ctx)
     else:
         raise ValueError("unknown discussion view")
-    return repo_document(ctx, "Обсуждения", title, content)
+    return repo_document({**ctx, "_ui_localized": True}, _t("repo.discussions"), title, content)

@@ -9,12 +9,12 @@ import tempfile
 import time
 import unittest
 
-from test_rollout028 import child,predecessor,ESTABLISHED_GIT_LFS_SEED
+from test_rollout029 import child,predecessor,ESTABLISHED_GIT_LFS_SEED
 from test_v09_upgrade import _check_ports, _http
 
 APP=Path(__file__).resolve().parent
 READY=b"RATTLE_PRIVATE_PILOT_READY"
-FORGE=b"RATTLE_FORGE_READY version=0.28 accounts=local schema=6"
+FORGE=b"RATTLE_FORGE_READY version=0.29 accounts=local schema=6"
 LOCALE=b"RATTLE_UI_I18N028_READY locales=ru,en default="
 
 
@@ -25,7 +25,7 @@ class PilotLocale028(unittest.TestCase):
         nginx=Path(os.environ["RV_TEST_NGINX"]).resolve(strict=True)
         _check_ports()
         work=Path(self.enterContext(tempfile.TemporaryDirectory(prefix="rv028-pilot-")))
-        old=predecessor(work/"exact027")
+        old=predecessor(work/"exact028")
         child(old,ESTABLISHED_GIT_LFS_SEED,work,"plain")
         data,forge=work/"data",work/"old"
         cmd=[sys.executable,"-B",str(APP/"test_v09_upgrade.py"),"--child",str(APP),
