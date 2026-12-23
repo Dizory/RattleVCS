@@ -1,0 +1,13 @@
+[package]
+name = "rattle-smart-reusable-fixture-host"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+rv-native-reusable-writer = { path = "../rv-native-reusable-writer" }
+
+[profile.release]
+panic = "abort"
+lto = "thin"
+strip = true
