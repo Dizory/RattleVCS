@@ -1,0 +1,113 @@
+{
+  "explicit_x86_linux_user_qemu": {
+    "application_framework": "Rattle native; Python official client and exact old reference only",
+    "deterministic_race_results": [
+      "pinned ref moved: reject without earlier content",
+      "moderate reply: reread with body and author redacted",
+      "moderate topic: reread with hidden title/body/author and no replies",
+      "revocation after prepared PR record: 401 without record",
+      "issuer revision changes after prepared Issue: 401 without record"
+    ],
+    "http_parity_cases": 61,
+    "intentional_subset_isolation_checks": 9,
+    "mcp_protocol": "2025-11-25",
+    "native_binary_sha256": "7b210af33625801f61955cb2777cab9ea56910b27cc7072546eb30df07ce2e16",
+    "native_route": "/repos/alpha/mcp-read-v2",
+    "official_sdk_version": "1.29.0",
+    "production_run": false,
+    "readonly_sqlite_bytes_observed_unchanged": true,
+    "real_nginx_tls": true,
+    "reference_route": "/repos/alpha/mcp",
+    "sdk_scope_pairs": {
+      "disc": {
+        "native_tools": 2,
+        "reference_tools": 2,
+        "verified_calls": 6
+      },
+      "full": {
+        "native_tools": 9,
+        "reference_tools": 13,
+        "verified_calls": 23
+      },
+      "issue": {
+        "native_tools": 2,
+        "reference_tools": 2,
+        "verified_calls": 4
+      },
+      "pr": {
+        "native_tools": 2,
+        "reference_tools": 2,
+        "verified_calls": 4
+      },
+      "repo": {
+        "native_tools": 3,
+        "reference_tools": 3,
+        "verified_calls": 9
+      },
+      "write": {
+        "native_tools": 0,
+        "reference_tools": 13,
+        "verified_calls": 0
+      }
+    },
+    "system": "x86-64 Linux-user QEMU"
+  },
+  "native": {
+    "application_framework": "Rattle native; Python official client and exact old reference only",
+    "deterministic_race_results": [
+      "pinned ref moved: reject without earlier content",
+      "moderate reply: reread with body and author redacted",
+      "moderate topic: reread with hidden title/body/author and no replies",
+      "revocation after prepared PR record: 401 without record",
+      "issuer revision changes after prepared Issue: 401 without record"
+    ],
+    "http_parity_cases": 61,
+    "intentional_subset_isolation_checks": 9,
+    "mcp_protocol": "2025-11-25",
+    "native_binary_sha256": "7b210af33625801f61955cb2777cab9ea56910b27cc7072546eb30df07ce2e16",
+    "native_route": "/repos/alpha/mcp-read-v2",
+    "official_sdk_version": "1.29.0",
+    "production_run": false,
+    "readonly_sqlite_bytes_observed_unchanged": true,
+    "real_nginx_tls": true,
+    "reference_route": "/repos/alpha/mcp",
+    "sdk_scope_pairs": {
+      "disc": {
+        "native_tools": 2,
+        "reference_tools": 2,
+        "verified_calls": 6
+      },
+      "full": {
+        "native_tools": 9,
+        "reference_tools": 13,
+        "verified_calls": 23
+      },
+      "issue": {
+        "native_tools": 2,
+        "reference_tools": 2,
+        "verified_calls": 4
+      },
+      "pr": {
+        "native_tools": 2,
+        "reference_tools": 2,
+        "verified_calls": 4
+      },
+      "repo": {
+        "native_tools": 3,
+        "reference_tools": 3,
+        "verified_calls": 9
+      },
+      "write": {
+        "native_tools": 0,
+        "reference_tools": 13,
+        "verified_calls": 0
+      }
+    },
+    "system": "native x86-64"
+  },
+  "official_sdk_is_qa_client_only": true,
+  "physical_arm64": false,
+  "rattle_closure_sha256": "d1a91f2ffc8c5c1d352e46ac6956dacdbdd9cb908c1b678fd80d0861445afd4c",
+  "exact_generic_forge_029_oracle_tree": "3c1142759fdb72b24eb1f17cc5230df10b5941af",
+  "source_base_tree": "26064f94c0e8585c88b70e4bb04ab55356225f52"
+}
