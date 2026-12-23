@@ -1,0 +1,20 @@
+{
+  "baseline_public_tree": "de76f6898a300fe4991db2623c92bb465dc95e39",
+  "arm64_physical_confirmed_by_operator": true,
+  "initial_inert_stage_stopped_before_proof": true,
+  "job_exit_status": 0,
+  "fresh_fast_forwards": 3,
+  "exactly_one_race_winner": true,
+  "loser_rebase_accepted": true,
+  "restart_after_ack": true,
+  "durable_publication_receipts": 5,
+  "stock_clone_fetch": true,
+  "stock_strict_fsck": true,
+  "reader_push_refused": true,
+  "revoked_pat_push_refused": true,
+  "private_tmpfs_files_cleaned": true,
+  "tested_stage_archive_sha256": "53c2a6f4a1d50cd9c55665001048aa488931a219d68b300cf0aa12f76389e377",
+  "tested_host_source_archive_sha256": "78e3621642db41b1150a7373ddcc6a7a8a1682c9edc2b2b9efb6d4c2cc00e257",
+  "production_route": false,
+  "physical_scope": "isolated ordinary single-main reusable fast-forward fixture"
+}
