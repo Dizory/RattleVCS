@@ -1,0 +1,252 @@
+"""Offline stock Git and shipped native codecs for the Large Git browser."""
+from contextlib import contextmanager
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import subprocess as sp
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+import forge_git
+import forge_large_browse as browse
+import forge_large_graph as graph
+import forge_large_mode as mode
+import forge_large_objects as objects
+
+
+GIT = shutil.which("git")
+
+
+def git(cwd, *args, data=None, out=sp.PIPE):
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "CURL_"))
+           and not k.upper().endswith("_PROXY")}
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT="0")
+    result = sp.run([GIT, *args], cwd=cwd, env=env, input=data, stdout=out,
+                    stderr=sp.PIPE, check=True, timeout=60)
+    return result.stdout.strip() if result.stdout is not None else None
+
+
+def until():
+    return time.monotonic() + 30
+
+
+@unittest.skipUnless(GIT, "stock Git needed to generate PACK browse fixtures")
+class BrowseTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="rv-large-browse-")
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.repo = forge_git.create(self.root, "large-fixture")
+        mode.activate(self.repo)
+        self.work = self.root / "source"
+        self.work.mkdir(mode=0o700)
+        git(self.work, "init", "--object-format=sha1", "-b", "main", "-q")
+
+    def commit(self, title):
+        git(self.work, "add", "-A")
+        git(self.work, "-c", "user.name=Browse Test", "-c", "user.email=browse@example.invalid",
+            "commit", "--allow-empty", "-qm", title)
+        return git(self.work, "rev-parse", "HEAD").decode("ascii")
+
+    def publish(self, target):
+        old = graph.tip(self.repo)
+        refs = target.encode() + b"\n" + (b"^" + old.encode() + b"\n" if old else b"")
+        with tempfile.TemporaryDirectory(dir=self.root) as quarantine:
+            with tempfile.TemporaryFile(mode="w+b", buffering=0) as file:
+                git(self.work, "pack-objects", "--stdout", "--revs", "--window=0", data=refs, out=file)
+                file.seek(0)
+                staged = objects.stage_pack(file, Path(quarantine), deadline=until())
+                graph.receive(self.repo, old or graph.ZERO, target, staged, deadline=until(),
+                              authorize=lambda: True)
+        self.assertEqual(graph.tip(self.repo), target)
+
+    def test_native_tree_file_binary_large_and_only_one_optional_root_readme(self):
+        folder = self.work / "src"
+        folder.mkdir()
+        (self.work / "README.md").write_text("<script>literal & text</script>\n", encoding="utf-8")
+        name, content = "Привет & PLC#.cs", 'var file = "<script>literal & text</script>";\n'
+        (folder / name).write_text(content, encoding="utf-8")
+        (folder / name).chmod(0o755)
+        (folder / "binary.dat").write_bytes(b"fixture\0binary\xff")
+        (folder / "exact.txt").write_bytes(b"t" * (browse.MAX_PREVIEW_BYTES - 2) + b"\r\n")
+        (folder / "oversize.txt").write_bytes(b"t" * (browse.MAX_PREVIEW_BYTES + 1))
+        block = b"\x00Large synthetic ordinary blob\xff" * 12300
+        digest = hashlib.sha256()
+        with (folder / "actual-large.bin").open("wb") as file:
+            for _ in range(60):
+                file.write(block)
+                digest.update(block)
+        size = len(block) * 60
+        self.assertGreater(size, 16 * 1024 * 1024)
+        head = self.commit("История рабочей копии <unchanged>")
+        self.publish(head)
+
+        baseline = browse._object
+        read_kinds = []
+
+        def observe(repo, oid, expected, until, **kwargs):
+            read_kinds.append((oid, expected))
+            return baseline(repo, oid, expected, until, **kwargs)
+
+        with mock.patch.object(browse, "_object", side_effect=observe):
+            root = browse.view(self.repo, expected_tip=head, deadline=until())
+            result = browse.view(self.repo, expected_tip=head, path=("src",), deadline=until())
+            history = browse.view(self.repo, section="history", deadline=until())
+        self.assertEqual(root["tip"], head)
+        self.assertEqual(root["entries"], [{"name": "README.md", "kind": "blob", "mode": "100644"},
+                                           {"name": "src", "kind": "tree", "mode": "40000"}])
+        self.assertEqual(root["readme"], {"name": "README.md", "kind": "text",
+                                          "text": "<script>literal & text</script>\n"})
+        readme_oid = git(self.work, "rev-parse", "HEAD:README.md").decode()
+        self.assertEqual([(oid, kind) for oid, kind in read_kinds if kind == b"blob"],
+                         [(readme_oid, b"blob")])
+        self.assertEqual(history["commits"], [{"oid": head, "subject": "История рабочей копии <unchanged>"}])
+        self.assertFalse(history["commits_truncated"])
+        self.assertIn({"name": name, "kind": "blob", "mode": "100755"}, result["entries"])
+        self.assertEqual(result["path"], ("src",))
+        self.assertFalse(result["entries_truncated"])
+        cases = [(name, "text", content.encode()),
+                 ("binary.dat", "binary", b"fixture\0binary\xff"),
+                 ("exact.txt", "text", b"t" * (browse.MAX_PREVIEW_BYTES - 2) + b"\r\n"),
+                 ("oversize.txt", "large", b"t" * (browse.MAX_PREVIEW_BYTES + 1))]
+        for path, kind, expected in cases:
+            with self.subTest(path=path):
+                data = browse.view(self.repo, section="file", expected_tip=head,
+                                   path=("src", path), deadline=until())
+                self.assertEqual((data["kind"], data["size"]), (kind, len(expected)))
+                self.assertEqual(data["text"], expected.decode() if kind == "text" else None)
+
+        large = browse.view(self.repo, section="file", path=("src", "actual-large.bin"), deadline=until())
+        self.assertEqual((large["kind"], large["size"], large["text"]), ("large", size, None))
+        with tempfile.TemporaryFile() as output:
+            git(self.repo, "cat-file", "blob", head + ":src/actual-large.bin", out=output)
+            output.seek(0)
+            self.assertEqual(hashlib.file_digest(output, "sha256").digest(), digest.digest())
+        git(self.repo, "fsck", "--strict")
+
+    def test_root_readme_preview_skips_before_streaming_large_or_binary(self):
+        path = self.work / "README.md"
+        with path.open("wb") as file:
+            for _ in range(18):
+                file.write(b"A" * (1024 * 1024))
+        (self.work / "README.txt").write_text("secondary candidate, not an oversized substitute")
+        first = self.commit("Root oversized README")
+        self.publish(first)
+        oid = git(self.work, "rev-parse", "HEAD:README.md").decode()
+        baseline = objects._read_loose
+        attempted, delivered = [], []
+
+        def observe(file, expected, *, header, accept, deadline):
+            if expected != oid:
+                return baseline(file, expected, header=header, accept=accept, deadline=deadline)
+            attempted.append(expected)
+
+            def data(raw):
+                delivered.append(len(raw))
+                accept(raw)
+
+            return baseline(file, expected, header=header, accept=data, deadline=deadline)
+
+        with mock.patch.object(objects, "_read_loose", side_effect=observe):
+            self.assertIsNone(browse.view(self.repo, deadline=until())["readme"])
+        self.assertEqual(attempted, [oid])
+        self.assertEqual(delivered, [])  # header refused, never swallowed the full contents
+        path.write_bytes(b"README with a NUL\0")
+        second = self.commit("Root binary README")
+        self.publish(second)
+        self.assertIsNone(browse.view(self.repo, deadline=until())["readme"])
+
+    def test_stale_unborn_normal_mode_and_unsafe_input(self):
+        empty = browse.view(self.repo, deadline=until())
+        self.assertEqual((empty["tip"], empty["entries"], empty["path"]), (None, [], ()))
+        self.assertEqual(browse.view(self.repo, section="history", deadline=until())["commits"], [])
+        with self.assertRaises(browse.BrowseStale):
+            browse.view(self.repo, expected_tip="a"*40, deadline=until())
+        with self.assertRaises(FileNotFoundError):
+            browse.view(self.repo, section="file", path=("unborn",), deadline=until())
+        normal = forge_git.create(self.root, "normal-fixture")
+        with self.assertRaises(browse.BrowseError):
+            browse.view(normal, deadline=until())
+        for parts in (("",), (".",), ("..",), (".GiT",), ("a/b",), ("a\\b",), ("x\n",),
+                      ("bidi\u202e",), ("surrogate\udcff",), ("x"*256,), ("x",) * 65, ["list"]):
+            with self.subTest(parts=parts), self.assertRaises(browse.BrowseError):
+                browse.view(self.repo, path=parts, deadline=until())
+        with self.assertRaises(browse.BrowseError):
+            browse.view(self.repo, expected_tip="0"*40, deadline=until())
+        with self.assertRaises(browse.BrowseError):
+            browse.view(self.repo, section="history", path=("source",), deadline=until())
+        with self.assertRaises(browse.BrowseError):
+            browse.view(self.repo, deadline=time.monotonic()-1)
+
+        (self.work / "read.txt").write_text("first\n")
+        first = self.commit("first")
+        self.publish(first)
+        (self.work / "read.txt").write_text("second\n")
+        second = self.commit("second")
+        self.publish(second)
+        with self.assertRaises(browse.BrowseStale):
+            browse.view(self.repo, expected_tip=first, section="file", path=("read.txt",), deadline=until())
+
+        secret = b"orphan object must not be selectable"
+        orphan = git(self.repo, "hash-object", "-w", "--stdin", data=secret).decode()
+        with mock.patch.object(browse, "_object", side_effect=AssertionError("stale pin read an object")):
+            with self.assertRaises(browse.BrowseStale):
+                browse.view(self.repo, expected_tip=orphan, deadline=until())
+        with self.assertRaises(FileNotFoundError):
+            browse.view(self.repo, section="file", path=(orphan,), deadline=until())
+        with self.assertRaises(FileNotFoundError):
+            browse.view(self.repo, section="tree", path=("read.txt",), deadline=until())
+        with mock.patch.object(graph, "_tip", side_effect=[second, first]):
+            with self.assertRaises(browse.BrowseStale):
+                browse.view(self.repo, deadline=until())
+
+    def test_directory_and_history_caps_and_invalid_utf8_name(self):
+        for i in range(browse.MAX_ENTRIES + 1):
+            (self.work / f"part-{i:03}.txt").write_text("same content, same blob\n")
+        commits = [self.commit("Root")]
+        for i in range(browse.MAX_COMMITS + 1):
+            commits.append(self.commit(f"Commit {i+1}"))
+        self.publish(commits[-1])
+        tree = browse.view(self.repo, deadline=until())
+        self.assertEqual(len(tree["entries"]), browse.MAX_ENTRIES)
+        self.assertTrue(tree["entries_truncated"])
+        history = browse.view(self.repo, section="history", deadline=until())
+        self.assertEqual([row["oid"] for row in history["commits"]],
+                         list(reversed(commits))[:browse.MAX_COMMITS])
+        self.assertTrue(history["commits_truncated"])
+        with open(os.fsencode(self.work) + b"/zz-invalid-\xff.txt", "wb") as file:
+            file.write(b"A Git path allowed in the repo but unsupported by browser.")
+        current = self.commit("Invalid UTF8 filename")
+        self.publish(current)
+        with self.assertRaises(browse.BrowseError):
+            browse.view(self.repo, deadline=until())
+        file = browse.view(self.repo, section="file", path=("part-000.txt",), deadline=until())
+        self.assertEqual(file["text"], "same content, same blob\n")
+
+    def test_corrupt_or_symlink_blob_is_not_previewed(self):
+        (self.work / "preview").write_text("Verify this loose blob\n")
+        head = self.commit("Preview file")
+        self.publish(head)
+        oid = git(self.work, "rev-parse", "HEAD:preview").decode()
+        loose = self.repo / "objects" / oid[:2] / oid[2:]
+        untouched = self.root / "outside"
+        original = loose.read_bytes()
+        untouched.write_bytes(original)
+        loose.unlink()
+        loose.symlink_to(untouched)
+        # A tree view reads identifiers, not their pointed-to objects.
+        self.assertEqual(browse.view(self.repo, deadline=until())["entries"][0]["name"], "preview")
+        with self.assertRaises(browse.BrowseError):
+            browse.view(self.repo, section="file", path=("preview",), deadline=until())
+        self.assertEqual(untouched.read_bytes(), original)
+        loose.unlink()
+        loose.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
+        with self.assertRaises(browse.BrowseError):
+            browse.view(self.repo, section="file", path=("preview",), deadline=until())
+
+
+if __name__ == "__main__":
+    unittest.main()

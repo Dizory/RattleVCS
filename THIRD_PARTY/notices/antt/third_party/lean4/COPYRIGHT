@@ -1,0 +1,213 @@
+The copyright and author lines of the files of Lean's core that antt ports or cites.
+Those under Init/Data/List are from 4.33.0-rc2, the others from a later copy of the main branch.
+Each of these files also says: "Released under Apache 2.0 license as described in the file LICENSE."
+antt's files are changed from them: they restate definitions and statements in another language.
+
+Init/Coe.lean
+  Copyright (c) 2020 Microsoft Corporation. All rights reserved.
+  Authors: Leonardo de Moura, Mario Carneiro
+
+Init/Core.lean
+  Copyright (c) 2014 Microsoft Corporation. All rights reserved.
+  Authors: Leonardo de Moura
+
+Init/Data/Bool.lean
+  Copyright (c) 2023 F. G. Dorais. No rights reserved.
+  Authors: F. G. Dorais
+
+Init/Data/Fin/Basic.lean
+  Copyright (c) 2016 Microsoft Corporation. All rights reserved.
+  Author: Leonardo de Moura, Robert Y. Lewis, Keeley Hoek, Mario Carneiro
+
+Init/Data/Fin/Lemmas.lean
+  Copyright (c) 2022 Mario Carneiro. All rights reserved.
+  Authors: Mario Carneiro, Leonardo de Moura
+
+Init/Data/Function.lean
+  Copyright (c) 2024 Lean FRO. All rights reserved.
+  Authors: Kim Morrison
+
+Init/Data/Int/Basic.lean
+  Copyright (c) 2016 Jeremy Avigad. All rights reserved.
+  Authors: Jeremy Avigad, Leonardo de Moura
+
+Init/Data/List/Attach.lean
+  Copyright (c) 2023 Mario Carneiro. All rights reserved.
+  Authors: Mario Carneiro
+
+Init/Data/List/Basic.lean
+  Copyright (c) 2016 Microsoft Corporation. All rights reserved.
+  Author: Leonardo de Moura
+
+Init/Data/List/BasicAux.lean
+  Copyright (c) 2019 Microsoft Corporation. All rights reserved.
+  Author: Leonardo de Moura
+
+Init/Data/List/Count.lean
+  Copyright (c) 2014 Parikshit Khanna. All rights reserved.
+  Authors: Parikshit Khanna, Jeremy Avigad, Leonardo de Moura, Floris van Doorn, Mario Carneiro
+
+Init/Data/List/Erase.lean
+  Copyright (c) 2014 Parikshit Khanna. All rights reserved.
+  Authors: Parikshit Khanna, Jeremy Avigad, Leonardo de Moura, Floris van Doorn, Mario Carneiro,
+  Yury Kudryashov
+
+Init/Data/List/FinRange.lean
+  Copyright (c) 2024 François G. Dorais. All rights reserved.
+  Authors: François G. Dorais
+
+Init/Data/List/Find.lean
+  Copyright (c) 2014 Parikshit Khanna. All rights reserved.
+  Authors: Parikshit Khanna, Jeremy Avigad, Leonardo de Moura, Floris van Doorn, Mario Carneiro,
+  Kim Morrison, Jannis Limperg
+
+Init/Data/List/Lemmas.lean
+  Copyright (c) 2014 Parikshit Khanna. All rights reserved.
+  Authors: Parikshit Khanna, Jeremy Avigad, Leonardo de Moura, Floris van Doorn, Mario Carneiro,
+  Kim Morrison
+
+Init/Data/List/Lex.lean
+  Copyright (c) 2024 Lean FRO, LLC. All rights reserved.
+  Authors: Kim Morrison
+
+Init/Data/List/Nat.lean
+  Copyright (c) 2024 Lean FRO. All rights reserved.
+  Authors: Kim Morrison
+
+Init/Data/List/Nat/Pairwise.lean
+  Copyright (c) 2018 Mario Carneiro. All rights reserved.
+  Authors: Mario Carneiro, James Gallicchio
+
+Init/Data/List/Nat/Range.lean
+  Copyright (c) 2014 Parikshit Khanna. All rights reserved.
+  Authors: Parikshit Khanna, Jeremy Avigad, Leonardo de Moura, Floris van Doorn, Mario Carneiro
+
+Init/Data/List/Nat/Sum.lean
+  Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+  Authors: Kim Morrison, Sebastian Graf, Paul Reichert
+
+Init/Data/List/Nat/TakeDrop.lean
+  Copyright (c) 2014 Parikshit Khanna. All rights reserved.
+  Authors: Parikshit Khanna, Jeremy Avigad, Leonardo de Moura, Floris van Doorn, Mario Carneiro
+
+Init/Data/List/OfFn.lean
+  Copyright (c) 2024 Lean FRO. All rights reserved.
+  Authors: Mario Carneiro, Kim Morrison
+
+Init/Data/List/Pairwise.lean
+  Copyright (c) 2014 Parikshit Khanna. All rights reserved.
+  Authors: Parikshit Khanna, Jeremy Avigad, Leonardo de Moura, Floris van Doorn, Mario Carneiro
+
+Init/Data/List/Perm.lean
+  Copyright (c) 2015 Microsoft Corporation. All rights reserved.
+  Authors: Leonardo de Moura, Jeremy Avigad, Mario Carneiro
+
+Init/Data/List/Range.lean
+  Copyright (c) 2014 Parikshit Khanna. All rights reserved.
+  Authors: Parikshit Khanna, Jeremy Avigad, Leonardo de Moura, Floris van Doorn, Mario Carneiro
+
+Init/Data/List/Sublist.lean
+  Copyright (c) 2014 Parikshit Khanna. All rights reserved.
+  Authors: Parikshit Khanna, Jeremy Avigad, Leonardo de Moura, Floris van Doorn, Mario Carneiro,
+  Kim Morrison
+
+Init/Data/List/TakeDrop.lean
+  Copyright (c) 2014 Parikshit Khanna. All rights reserved.
+  Authors: Parikshit Khanna, Jeremy Avigad, Leonardo de Moura, Floris van Doorn, Mario Carneiro
+
+Init/Data/Nat/Basic.lean
+  Copyright (c) 2014 Microsoft Corporation. All rights reserved.
+  Authors: Floris van Doorn, Leonardo de Moura
+
+Init/Data/Nat/Div/Basic.lean
+  Copyright (c) 2016 Microsoft Corporation. All rights reserved.
+  Authors: Leonardo de Moura
+
+Init/Data/Nat/Dvd.lean
+  Copyright (c) 2016 Microsoft Corporation. All rights reserved.
+  Authors: Leonardo de Moura, Jeremy Avigad, Mario Carneiro
+
+Init/Data/Nat/Lemmas.lean
+  Copyright (c) 2014 Floris van Doorn (c) 2016 Microsoft Corporation. All rights reserved.
+  Authors: Leonardo de Moura, Jeremy Avigad, Mario Carneiro, Floris van Doorn
+
+Init/Data/Nat/Log2.lean
+  Copyright (c) 2021 Microsoft Corporation. All rights reserved.
+  Authors: Gabriel Ebner, Robin Arnez
+
+Init/Data/Nat/MinMax.lean
+  Copyright (c) 2016 Microsoft Corporation. All rights reserved.
+  Authors: Leonardo de Moura, Jeremy Avigad, Mario Carneiro
+
+Init/Data/Nat/Mod.lean
+  Copyright (c) 2024 Lean FRO, LLC. All rights reserved.
+  Authors: Kim Morrison
+
+Init/Data/Nat/Sqrt/Basic.lean
+  Copyright (c) 2016 Microsoft Corporation. All rights reserved.
+  Authors: Leonardo de Moura, Jeremy Avigad, Mario Carneiro
+
+Init/Data/Option.lean
+  Copyright (c) 2019 Microsoft Corporation. All rights reserved.
+  Authors: Leonardo de Moura
+
+Init/Data/Option/Basic.lean
+  Copyright (c) 2014 Microsoft Corporation. All rights reserved.
+  Authors: Leonardo de Moura, Mario Carneiro
+
+Init/Data/Option/Instances.lean
+  Copyright (c) 2017 Microsoft Corporation. All rights reserved.
+  Authors: Leonardo de Moura
+
+Init/Data/Option/Lemmas.lean
+  Copyright (c) 2017 Mario Carneiro. All rights reserved.
+  Authors: Mario Carneiro
+
+Init/Data/Ord/Basic.lean
+  Copyright (c) 2021 Microsoft Corporation. All rights reserved.
+  Authors: Dany Fabian, Sebastian Ullrich
+
+Init/Data/Prod.lean
+  Copyright (c) 2022 Microsoft Corporation. All rights reserved.
+  Author: Leonardo de Moura
+
+Init/Data/Subtype/Order.lean
+  Copyright (c) 2025 Lean FRO, LLC. All rights reserved.
+  Authors: Paul Reichert
+
+Init/Data/Sum/Basic.lean
+  Copyright (c) 2017 Mario Carneiro. All rights reserved.
+  Authors: Mario Carneiro, Yury G. Kudryashov
+
+Init/Data/Sum/Lemmas.lean
+  Copyright (c) 2017 Mario Carneiro. All rights reserved.
+  Authors: Mario Carneiro, Yury G. Kudryashov
+
+Init/Ext.lean
+  Copyright (c) 2021 Gabriel Ebner. All rights reserved.
+  Authors: Gabriel Ebner, Mario Carneiro
+
+Init/GetElem.lean
+  Copyright (c) 2020 Microsoft Corporation. All rights reserved.
+  Authors: Leonardo de Moura, Mario Carneiro
+
+Init/Prelude.lean
+  Copyright (c) 2020 Microsoft Corporation. All rights reserved.
+  Authors: Leonardo de Moura, Mario Carneiro
+
+Init/PropLemmas.lean
+  Copyright (c) 2024 Lean FRO, LLC. All rights reserved.
+  Authors: Leonardo de Moura, Jeremy Avigad, Floris van Doorn, Mario Carneiro
+
+Init/SimpLemmas.lean
+  Copyright (c) 2021 Microsoft Corporation. All rights reserved.
+  Authors: Leonardo de Moura
+
+Init/WF.lean
+  Copyright (c) 2014 Microsoft Corporation. All rights reserved.
+  Author: Leonardo de Moura
+
+Lean/Data/EditDistance.lean
+  Copyright (c) 2024-2025 Lean FRO, LLC. All rights reserved.
+  Authors: David Thrane Christiansen
+

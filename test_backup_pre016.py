@@ -1,0 +1,71 @@
+"""Offline-only checks for the pre-0.16 backup recipes and exact 0.15 helper."""
+
+import os
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+
+import yaml
+from test_backup_pre015 import PAIR_DRIVER, TRIPLE_DRIVER
+
+HERE = Path(__file__).resolve().parent
+OLD = Path(os.environ.get("RV_TEST_V015_FOR_BACKUP",
+                          str(HERE / "fixtures" / "releases" / "0.15"))).resolve()
+VOLUME_PREFIX = "synthetic-fixture-"
+
+
+class Pre016Backup(unittest.TestCase):
+    def config(self, kinds):
+        self.skipTest("Operator-specific Compose recipe intentionally omitted from the public source export")
+
+    def test_exact_triple_config(self):
+        app = self.config(("data", "forge", "lfs"))
+        self.assertNotIn("command", app)
+        self.assertEqual(app["entrypoint"], ["python3", "-B", "/opt/rv/backup-lfs012.snapshot.py"])
+
+    def test_exact_pair_config(self):
+        app = self.config(("data", "forge"))
+        self.assertEqual(app["entrypoint"], ["python3", "-B", "-c"])
+        self.assertEqual(len(app["command"]), 1)
+        code = app["command"][0]
+        self.assertNotIn(chr(36), code)
+        decode = code.replace("exec(p)", "", 1)
+        ns = {}
+        exec(decode, ns)
+        self.assertEqual(ns["p"], (HERE / "backup-pre012.snapshot.py").read_bytes())
+        with self.assertRaises(SystemExit) as failed:
+            exec(decode.replace('hexdigest()!="', 'hexdigest()!="0', 1), {})
+        self.assertEqual(failed.exception.code, 1)
+
+    def verify_015(self):
+        if not (OLD / "pilot.py").is_file(): self.skipTest("Set RV_TEST_V015_FOR_BACKUP to exact extracted v0.15")
+        self.assertIn("RATTLE_FORGE_READY version=0.15 ", (OLD / "pilot.py").read_text())
+
+    def run_driver(self, driver, source):
+        self.verify_015()
+        result = subprocess.run([sys.executable, "-B", "-c", driver, str(source)], cwd=OLD,
+                                env={**os.environ, "PYTHONPATH": str(OLD),
+                                     "PYTHONDONTWRITEBYTECODE": "1"},
+                                capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", "replace"))
+
+    @unittest.skipIf(os.geteuid() == 0, "use a non-root synthetic fixture owner")
+    def test_triple_on_exact_015_release(self):
+        self.verify_015()
+        helper = OLD / "backup-lfs012.snapshot.py"
+        self.assertEqual(helper.read_bytes(), (HERE / helper.name).read_bytes())
+        self.assertIn("COPY backup-lfs012.snapshot.py /opt/rv/backup-lfs012.snapshot.py",
+                      (OLD / "Dockerfile").read_text().splitlines())
+        self.run_driver(TRIPLE_DRIVER, helper)
+
+    @unittest.skipIf(os.geteuid() == 0, "use a non-root synthetic fixture owner")
+    def test_pair_refuses_bound_lfs_on_exact_015_release(self):
+        self.verify_015()
+        helper = HERE / "backup-pre012.snapshot.py"
+        self.assertEqual(helper.read_bytes(), (OLD / helper.name).read_bytes())
+        self.run_driver(PAIR_DRIVER, helper)
+
+
+if __name__ == "__main__":
+    unittest.main()

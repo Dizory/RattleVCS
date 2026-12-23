@@ -1,0 +1,11 @@
+// 0: diverged/unrelated; 1: already contains target; 2: fast-forward.
+pub fn choose(old_reaches_target:usize,target_reaches_old:usize)->usize
+    requires { old_reaches_target ≤ 1 }
+    requires { target_reaches_old ≤ 1 }
+    ensures { result ≤ 2 }
+    ensures { result ≡ 2 → old_reaches_target ≡ 1 }
+    ensures { result ≡ 2 → target_reaches_old ≡ 0 }
+    ensures { old_reaches_target ≡ 0 → target_reaches_old ≡ 0 → result ≡ 0 }
+{
+    if target_reaches_old!=0{1}else if old_reaches_target!=0{2}else{0}
+}

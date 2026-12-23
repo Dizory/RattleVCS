@@ -1,0 +1,9 @@
+// Cant overflow on a 32-bit or 64-bit platform; caller checks digit < 10 in the parser.
+pub fn append_decimal(n: usize, digit: usize) -> usize
+    requires { n ≤ 16777216 }
+    requires { digit < 10 }
+    ensures { result ≡ n * 10 + digit }
+    ensures { result ≤ 167772169 }
+{
+    n * 10 + digit
+}

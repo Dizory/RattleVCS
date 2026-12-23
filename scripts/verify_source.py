@@ -1,0 +1,18 @@
+"""Offline source smoke. Does not download or run provider tools or the service."""
+import ast
+from pathlib import Path
+import subprocess
+import sys
+
+root = Path(__file__).resolve().parents[1]
+if sys.version_info < (3, 11):
+    raise SystemExit("Python 3.11+ is required for the source checks.")
+for path in sorted(root.rglob("*.py")):
+    if not any(part in {".git", ".venv", "__pycache__"} for part in path.relative_to(root).parts):
+        ast.parse(path.read_bytes(), filename=str(path.relative_to(root)))
+modules = ("test_forge_events", "test_forge_discussions")
+for name in modules:
+    if not (root / (name + ".py")).is_file():
+        raise SystemExit(f"Missing source smoke test: {name}")
+subprocess.run([sys.executable, "-B", "-m", "unittest", "-v", *modules], cwd=root, check=True)
+print("Source smoke passed. Native builds, stock Git and ARM deployment are independent gates.")

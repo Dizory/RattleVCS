@@ -1,0 +1,25 @@
+# Explicit loopback bootstrap. No DNS, ports, external callbacks or existing application volumes.
+services:
+  rattlevcs:
+    image: "${RATTLE_IMAGE:-rattlevcs-forge:dev}"
+    pull_policy: never
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,mode=1777,size=256m
+    environment:
+      RV_PUBLIC_HOST: "${RV_PUBLIC_HOST:-forge.example.invalid}"
+      RV_PILOT_BOOTSTRAP: "1"
+      RV_EDGE_SCOPE: loopback
+      RV_DOKPLOY_DOMAIN: "${RV_DOKPLOY_DOMAIN:-0}"
+      RV_FORGE: "${RV_FORGE:-0}"
+      RV_FORGE025_INIT: "${RV_FORGE025_INIT:-existing}"
+    volumes:
+      - instance_data:/data
+      - instance_forge:/forge
+    restart: "no"
+volumes:
+  instance_data:
+  instance_forge:

@@ -1,0 +1,6 @@
+#![total]
+mod length;
+mod file_decision;
+mod merge_decision;
+mod decision;
+fn main() -> u8 { if length::append_decimal(16, 3) == 163 && file_decision::choose(0,0,0)==0 && merge_decision::choose(1,0) == 2 && decision::action(0,0,1,1) == 2 {0} else {1} }
