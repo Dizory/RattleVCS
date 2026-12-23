@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+target/
+build/
+*.log
+*.key
+*.pem
+*.crt
+*.der
+*.db
+*.sqlite
+*.o
+*.rtb
+*.rtg
+*.rts
+*.image
