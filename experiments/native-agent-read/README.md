@@ -1,6 +1,6 @@
 # Rattle-native Agent READ experiment
 
-One Rattle process serves five read operations with native IPv4 loopback
+One Rattle process serves nine read operations with native IPv4 loopback
 HTTP, the established system SQLite/OpenSSL libraries, and the exact public
 Forge 0.29 repository and authorization rules where covered by the fixtures.
 No Python interpreter, Git subprocess or Python proxy is invoked by the
@@ -14,9 +14,11 @@ synthetic oracle. This does **not** replace or change the deployed Forge.
 | POST `/repo_browse` | `repo.read` | Named, reachable tree, bounded file preview and first-parent history with optional expected tip |
 | POST `/issue_list` | `issue.read` (bit 32) | Descending issue numbers, bounded page, `next_before` |
 | POST `/issue_get` | `issue.read` | Issue and ascending comment numbers, bounded page, `next_after` |
+| POST `/pr_list`, `/pr_get` | `pr.read` (bit 128) | Paged PRs and comments, source and target, stored merge result |
+| POST `/discussion_list`, `/discussion_get` | `discussion.read` (bit 2) | Filterable topics/categories, paged replies, accepted answer, lock and moderation state |
 
 For compatibility as checked against Forge, the two GET views also accept an
-empty JSON-object POST. Neither read scope implies the other. The only
+empty JSON-object POST. The four scopes are independent. The only
 audience is `forge-api`. No write/rotation route, MCP, Git transport, raw file
 download, arbitrary OID access, Large Git, LFS or external
 provider. Packed branch pointers are understood; objects must be loose. File preview
@@ -63,19 +65,19 @@ Generated ELF, logs and keys are not source artifacts.
 - SQLite is opened read-only with `NOFOLLOW`, `query_only` and exact
   schema-6 application ID, version and catalog. Auth binds enrolled slug,
   `forge-api`, token digest, active expiry and issuer owner/session revision.
-  Issue query and access are in one read snapshot. After protected work the
+  Issue/PR/discussion query and access are in one read snapshot. After protected work the
   listener takes a fresh authorization snapshot before sending any result.
   The readiness-gated test revokes there and receives 401 without data.
   A revocation after that final decision cannot recall a started send.
 - Strict JSON checks scalar types (no booleans/fractions as integer page
-  arguments), control/UTF-8, depth and keys; only a cursor accepts null as
+  arguments), control/UTF-8, depth and keys; only a cursor or the optional discussion category filter accepts null as
   “unset”. Pages are at most 50 rows. Request headers cap at 8 KiB, body at
   32 KiB. Tree content uses bounded metadata (1 MiB/object and 8 MiB aggregate
   loose read/inflate), paths up to 4,094 bytes/64 components and listing caps.
   One handler and 60-second accept window, up to 128 requests. These are not
   total OS-memory, blocking-disk or hard SQL-time guarantees.
 - The DB file name is fixed, but no instance nonce or held SQLite file
-  identity binds every fresh snapshot to an independently attested store.
+  identity binds every fresh snapshot to an independently attested store. A discussion is re-read to apply moderation that finished before the final snapshot.
   This trusts the isolated test directory and the operator's same UID.
   No live auth volume, shared UID/tenant, monitoring proxy, public exposure,
   or production-compatibility claim. The explicit local QA stdin barrier

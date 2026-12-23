@@ -43,3 +43,7 @@ Independent from hardware bring-up: no physical ARM target, native ARM binary,
 non-loopback access, load/stress, live schema migration, hostile same-UID
 security boundary, or production release. The Rattle target build is
 whole-program and explicitly unproved.
+
+## Collaboration increment
+
+The new gates exercise 58 PR and 64 Discussion cases: open/closed/actual merged fast-forward receipt, independent scopes, typed JSON and pagination. They include hidden reply/topic, accepted answer, locked topics, and deterministic redaction between initial read and final response. The tests compare data and successful/denied statuses to the actual public .29 server, not hardcoded success outputs. New routes only read persisted results; they cannot create comments or merge.
