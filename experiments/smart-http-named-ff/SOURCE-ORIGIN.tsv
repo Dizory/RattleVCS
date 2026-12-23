@@ -1,3 +1,8 @@
+# SQLite inode/mount witness correction: historical lab input pins below remain unchanged.
+# Current checked source NAMED-OVERLAY.patch	881ca6bbdcab61c4ff510275a69f3e33fc0b7da59cb533952f720ff1f293e731
+# Current checked source SOURCE-BASE.tsv	71e7b95cff60c5a54fe0f36f402c77502c736c9446e50841f945a0c9d7145d84
+# Current checked source SOURCE-RESULT.sha256	9c79ee394d4c9b1fee7e2497616a286f42fa3c3327a3a747a16426ecba2c0c46
+# Current checked source scripts/build.sh	1bc229f28f6ec252f7784da3941ccae22457bf21b9c905049579ffe2c51e5cbd
 source_in_lab_archive	staged_or_public_file	sha256_before_build_adaptation
 rattle-named-wire/README.md	RNR1-ABI.md	51d1dba10021c13e4af9c49d70493a380f6bb8f9ad9fb6d481d264770626cc68
 rv-native-reusable-branches/native/git_write_policy.rs	guest-src/git_write_policy.rs	698422a8a16e8b244c09db0b363a3670733f86511cf69a9038362c12689ca21a

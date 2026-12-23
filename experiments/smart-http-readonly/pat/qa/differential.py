@@ -46,7 +46,8 @@ def main():
     checker=[o.checker.resolve(strict=True)]
     if o.arm_checker_emulator:
         assert o.arm_checker_sysroot
-        checker=[o.arm_checker_emulator.resolve(strict=True),"-L",o.arm_checker_sysroot.resolve(strict=True),*checker]
+        libs=o.arm_checker_sysroot.resolve(strict=True)/"usr/lib/aarch64-linux-gnu"
+        checker=[o.arm_checker_emulator.resolve(strict=True),libs/"ld-linux-aarch64.so.1","--library-path",libs,*checker]
     bins=[checker,o.policy.resolve(strict=True),
           o.qemu_for_policy.resolve(strict=True) if o.qemu_for_policy else None]
     with tempfile.TemporaryDirectory(prefix="rv-pat-fixture-only-") as tmp:

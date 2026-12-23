@@ -2,9 +2,8 @@
 //! Detached reusable FF fence candidate for exact public Forge .29 schema 6.
 //! No Basic password, HTTP, arbitrary repo, or object ingest.
 use std::ffi::{c_void,CString};
-use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self,Read,Write};
-use std::os::unix::{ffi::OsStrExt,fs::{MetadataExt,OpenOptionsExt}};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path,PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration,Instant,SystemTime,UNIX_EPOCH};
@@ -22,7 +21,6 @@ type St=*mut c_void;
 type Destructor=Option<unsafe extern "C" fn(*mut c_void)>;
 
 extern "C" {
-    fn geteuid() -> u32;
     fn sqlite3_libversion_number() -> i32;
     fn sqlite3_open_v2(name:*const u8,out:*mut DB,flags:i32,vfs:*const u8)->i32;
     fn sqlite3_close(db:DB)->i32;
@@ -56,8 +54,6 @@ const ROW:i32=100;
 const DONE:i32=101;
 const READONLY:i32=0x1;
 const READWRITE:i32=0x2;
-#[cfg(target_arch="x86_64")] const NOFOLLOW_FD:i32=0o400000;
-#[cfg(target_arch="aarch64")] const NOFOLLOW_FD:i32=0o100000;
 const READWRITE_CREATE:i32=0x6;
 const PRIVATE_CACHE:i32=0x0004_0000;
 const NOFOLLOW:i32=0x0100_0000;
@@ -151,42 +147,15 @@ impl Drop for Statement<'_>{
     }
 }
 
-struct Anchor{path:PathBuf,dir:File,file:File}
-fn daemon_file(meta:&Metadata, dir:bool)->bool{
-    meta.uid()==unsafe{geteuid()} && if dir { meta.is_dir()&&meta.mode()&0o7777==0o700 }
-    else { meta.is_file()&&meta.mode()&0o7777==0o600&&meta.nlink()==1 }
-}
-fn identity(left:&Metadata,right:&Metadata)->bool{
-    (left.dev(),left.ino())==(right.dev(),right.ino())
-}
-
-impl Anchor{
+#[path="../../auth_witness.rs"]
+mod auth_witness;
+struct Anchor{path:PathBuf,pin:auth_witness::AuthWitness}
+impl Anchor {
     fn open(path:PathBuf)->Option<Self>{
-        if !path.is_absolute() || path.file_name()? != "auth.sqlite3" || path.canonicalize().ok()? != path{return None;}
-        let dir_path=path.parent()?;
-        let fd=|p:&Path, directory:bool| -> Option<File>{
-            let meta=fs::symlink_metadata(p).ok()?;
-            if !daemon_file(&meta,directory){return None;}
-            // Linux O_NOFOLLOW|O_NONBLOCK, in addition to the path/metadata
-            // rule. SQLite gets the same operator path independently.
-            let file=OpenOptions::new().read(true).custom_flags(NOFOLLOW_FD|0o4000).open(p).ok()?;
-            let data=file.metadata().ok()?;
-            (daemon_file(&data,directory)&&identity(&meta,&data)).then_some(file)
-        };
-        let dir=fd(dir_path,true)?;
-        let file=fd(&path,false)?;
-        let anchor=Self{path,dir,file};
-        anchor.verify()?;
-        Some(anchor)
+        let pin=auth_witness::AuthWitness::open(&path).ok()?;
+        Some(Self{path,pin})
     }
-    fn verify(&self)->Option<()>{
-        if self.path.canonicalize().ok()? != self.path {return None;}
-        for (p,held,directory) in [(self.path.parent()?,&self.dir,true),(&self.path,&self.file,false)] {
-            let meta=fs::symlink_metadata(p).ok()?;
-            if !daemon_file(&meta,directory)||!identity(&meta,&held.metadata().ok()?){return None;}
-        }
-        Some(())
-    }
+    fn verify(&self)->Option<()>{self.pin.path().ok().map(|_|())}
 }
 
 fn verify_schema(db:&Db)->Option<()>{
@@ -353,7 +322,7 @@ type Oid=[u8;20];
 
 fn auth_id(anchor:&Anchor)->Option<files::Id>{
     anchor.verify()?;
-    Some(files::Id::of(&anchor.file.metadata().ok()?))
+    Some(files::Id::of(&anchor.pin.metadata().ok()?))
 }
 
 fn ordinary_permit(anchor:&Anchor,slug:&[u8],user:&[u8],digest:&[u8;32],deadline:Instant)->Option<bool>{
@@ -382,7 +351,7 @@ fn publish(
 )->Option<FixtureOutcome>{
     if slug!=b"push-demo"||old==new||old==[0;20]||new==[0;20]{return Some(FixtureOutcome::Denied);}
     if !ordinary_permit(anchor,slug,user,digest,deadline)?{return Some(FixtureOutcome::Denied);}
-    let target=ledger::Fixture::open(root_path,anchor.path.parent()?,auth_id(anchor)?).ok()?;
+    let target=ledger::Fixture::open(root_path,&anchor.pin,auth_id(anchor)?).ok()?;
     let current=match target.recover(false){
         Ok(Ok(c))=>c,
         Ok(Err(_))=>return Some(FixtureOutcome::Uncertain),
@@ -439,7 +408,7 @@ pub fn abort_prepared_fixture(db:&Path,root:&Path)->Recovery{recover(db,root,tru
 fn recover(db:&Path,root:&Path,abort:bool)->Recovery{
     (||{
         let anchor=Anchor::open(db.to_owned())?;
-        let target=ledger::Fixture::open(root,anchor.path.parent()?,auth_id(&anchor)?).ok()?;
+        let target=ledger::Fixture::open(root,&anchor.pin,auth_id(&anchor)?).ok()?;
         let snapshot=open_guard(&anchor,false)?;
         let result=target.state(abort).unwrap_or(Recovery::Ambiguous);
         finish(&anchor,snapshot)?;

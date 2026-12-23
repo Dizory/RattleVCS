@@ -211,38 +211,33 @@ pub fn nonblocking(fd: RawFd) -> io::Result<()> {
     Ok(())
 }
 
-pub struct AuthDatabase { canonical: std::path::PathBuf, file: File, dev: u64, ino: u64, marker: Vec<u8> }
+// The pinned static AArch64 musl target has no libc statx veneer.
+// Use the Linux AArch64 UAPI ABI, with libc's normal syscall errno semantics.
+// GNU hosts and the GNU PAT adapter use the libc statx symbol directly.
+#[cfg(all(target_arch="aarch64",target_env="musl"))]
+#[no_mangle]
+unsafe extern "C" fn statx(dir:i32,name:*const std::ffi::c_char,flags:i32,mask:u32,
+                            out:*mut std::ffi::c_void)->i32{
+    extern "C" { fn syscall(number:std::ffi::c_long,...)->std::ffi::c_long; }
+    const SYS_STATX:std::ffi::c_long=291;
+    unsafe{syscall(SYS_STATX,dir,name,flags,mask,out) as i32}
+}
+
+// statx with mount ID plus only O_PATH witnesses; SQLite owns data FDs.
+#[path="../../auth_witness.rs"]
+mod auth_witness;
+pub struct AuthDatabase { pin:auth_witness::AuthWitness, marker:Vec<u8> }
 impl AuthDatabase {
-    pub fn open(path:&Path,slug:&str) -> io::Result<Self> {
-        if path.file_name()!=Some(OsStr::new("auth.sqlite3")) || path.canonicalize()?!=path {
-            return Err(denied());
-        }
-        let (parent,name)=split_abs(path)?;
-        let directory=parent.metadata()?;
-        if !owned(&directory) || directory.st_mode()&0o777!=0o700 { return Err(denied()); }
-        let file=leaf(parent.as_raw_fd(),name,O_CLOEXEC)?;
-        let meta=file.metadata()?;
-        if !owned(&meta) || !meta.is_file() || meta.st_nlink()!=1 || meta.st_mode()&0o777!=0o600
-            || !(100..=512*1024*1024).contains(&meta.st_size()) { return Err(denied()); }
+    pub fn open(path:&Path,slug:&str)->io::Result<Self>{
+        let pin=auth_witness::AuthWitness::open(path)?;
         let marker=format!("Rattle Rust Smart Git synthetic auth v1 {slug}\n").into_bytes();
-        let db=Self{canonical:path.to_owned(),file,dev:meta.st_dev(),ino:meta.st_ino(),marker};
-        db.path()?;
-        Ok(db)
+        let result=Self{pin,marker};
+        result.path()?;
+        Ok(result)
     }
-    pub fn path(&self)->io::Result<&Path> {
-        let (parent,name)=split_abs(&self.canonical)?;
-        let directory=parent.metadata()?;
-        if !owned(&directory) || directory.st_mode()&0o777!=0o700
-            || read_file(&parent,".rv-smart-auth-fixture",directory.st_dev(),self.marker.len())?!=self.marker
-        { return Err(denied()); }
-        let now=leaf(parent.as_raw_fd(),name,O_CLOEXEC)?.metadata()?;
-        let held=self.file.metadata()?;
-        if !owned(&now) || !now.is_file() || now.st_nlink()!=1 || now.st_mode()&0o777!=0o600
-            || !(100..=512*1024*1024).contains(&now.st_size())
-            || (now.st_dev(),now.st_ino())!=(self.dev,self.ino)
-            || (held.st_dev(),held.st_ino())!=(self.dev,self.ino)
-        { return Err(denied()); }
-        Ok(&self.canonical)
+    pub fn path(&self)->io::Result<&Path>{
+        self.pin.check_marker(c".rv-smart-auth-fixture",&self.marker)?;
+        self.pin.path()
     }
 }
 

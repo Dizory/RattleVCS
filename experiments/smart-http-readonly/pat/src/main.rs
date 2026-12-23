@@ -2,10 +2,9 @@
 //! Detached read-only PAT candidate for exact public Forge .29 schema 6.
 //! This does not authenticate Basic passwords, run HTTP, or mutate any repo.
 use std::ffi::{c_void,CString};
-use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self,Read,Write};
-use std::os::unix::{ffi::OsStrExt,fs::{MetadataExt,OpenOptionsExt}};
-use std::path::{Path,PathBuf};
+use std::os::unix::ffi::OsStrExt;
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration,Instant,SystemTime,UNIX_EPOCH};
 mod guest;
@@ -17,7 +16,6 @@ type St=*mut c_void;
 type Destructor=Option<unsafe extern "C" fn(*mut c_void)>;
 
 extern "C" {
-    fn geteuid() -> u32;
     fn sqlite3_libversion_number() -> i32;
     fn sqlite3_open_v2(name:*const u8,out:*mut DB,flags:i32,vfs:*const u8)->i32;
     fn sqlite3_close(db:DB)->i32;
@@ -143,42 +141,15 @@ impl Drop for Statement<'_>{
     }
 }
 
-struct Anchor{path:PathBuf,dir:File,file:File}
-fn daemon_file(meta:&Metadata, dir:bool)->bool{
-    meta.uid()==unsafe{geteuid()} && if dir { meta.is_dir()&&meta.mode()&0o7777==0o700 }
-    else { meta.is_file()&&meta.mode()&0o7777==0o600&&meta.nlink()==1 }
-}
-fn identity(left:&Metadata,right:&Metadata)->bool{
-    (left.dev(),left.ino())==(right.dev(),right.ino())
-}
-
-impl Anchor{
+#[path="../../auth_witness.rs"]
+mod auth_witness;
+struct Anchor{path:PathBuf,pin:auth_witness::AuthWitness}
+impl Anchor {
     fn open(path:PathBuf)->Option<Self>{
-        if !path.is_absolute() || path.file_name()? != "auth.sqlite3" || path.canonicalize().ok()? != path{return None;}
-        let dir_path=path.parent()?;
-        let fd=|p:&Path, directory:bool| -> Option<File>{
-            let meta=fs::symlink_metadata(p).ok()?;
-            if !daemon_file(&meta,directory){return None;}
-            // Linux O_NOFOLLOW|O_NONBLOCK, in addition to the path/metadata
-            // rule. SQLite gets the same operator path independently.
-            let file=OpenOptions::new().read(true).custom_flags(0x20000|0x800).open(p).ok()?;
-            let data=file.metadata().ok()?;
-            (daemon_file(&data,directory)&&identity(&meta,&data)).then_some(file)
-        };
-        let dir=fd(dir_path,true)?;
-        let file=fd(&path,false)?;
-        let anchor=Self{path,dir,file};
-        anchor.verify()?;
-        Some(anchor)
+        let pin=auth_witness::AuthWitness::open(&path).ok()?;
+        Some(Self{path,pin})
     }
-    fn verify(&self)->Option<()>{
-        if self.path.canonicalize().ok()? != self.path {return None;}
-        for (p,held,directory) in [(self.path.parent()?,&self.dir,true),(&self.path,&self.file,false)] {
-            let meta=fs::symlink_metadata(p).ok()?;
-            if !daemon_file(&meta,directory)||!identity(&meta,&held.metadata().ok()?){return None;}
-        }
-        Some(())
-    }
+    fn verify(&self)->Option<()>{self.pin.path().ok().map(|_|())}
 }
 
 fn verify_schema(db:&Db)->Option<()>{

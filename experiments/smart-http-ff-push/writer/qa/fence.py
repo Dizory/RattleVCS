@@ -50,7 +50,8 @@ def frame(slug,user,token):
 
 class Host:
     def __init__(self,worker,policy,emulator=None,ld=None,policy_qemu=None):
-        self.worker=[str(emulator),"-L",str(ld),str(worker)] if emulator else [str(worker)]
+        libs=ld/"usr/lib/aarch64-linux-gnu" if emulator else None
+        self.worker=[str(emulator),str(libs/"ld-linux-aarch64.so.1"),"--library-path",str(libs),str(worker)] if emulator else [str(worker)]
         self.env={"RV_WRITE_POLICY":str(policy)}
         if policy_qemu: self.env["RV_WRITE_POLICY_QEMU"]=str(policy_qemu)
 

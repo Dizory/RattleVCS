@@ -8,7 +8,7 @@ change. The exact detached public Forge 0.29 source used for the native Git
 closure and existing auth oracle has tree
 `3c1142759fdb72b24eb1f17cc5230df10b5941af`. The independent Smart read
 source manifest is
-`23774dca1a5d42a15b74e6e366c5744164e2e55da43c36a8cee1532d251dbd6a`.
+`e11878afb193e87ee5c426b0386d1fd144e8f0a766ce6e3b6eeefefcf4f8f756`.
 
 `SOURCE-ORIGIN.tsv` records the independently fixed source inputs and per-file
 hashes. The frozen push host was adapted only to link the adjacent writer

@@ -43,6 +43,7 @@ trap 'exit 1' HUP INT TERM
 mkdir "$work/host" "$work/pat" "$work/cargo-home"
 cp -R -- "$lab/host/." "$work/host/"
 cp -R -- "$lab/pat/." "$work/pat/"
+install -m 0600 -- "$lab/auth_witness.rs" "$work/auth_witness.rs"
 mkdir "$out/guests"
 env -i PATH=/usr/bin:/bin RATTLE_HOME="$RATTLE_HOME" HOME="$work" \
  sh "$base/scripts/build-native.sh" "$out/core"

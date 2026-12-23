@@ -22,6 +22,8 @@ trap 'exit 1' HUP INT TERM
 mkdir "$work/host" "$work/writer" "$work/cargo-home"
 cp -R -- "$read/host/src" "$read/host/Cargo.toml" "$read/host/Cargo.lock" "$work/host/"
 cp -R -- "$lab/writer/." "$work/writer/"
+cmp -s -- "$lab/auth_witness.rs" "$read/auth_witness.rs"
+install -m 0600 -- "$read/auth_witness.rs" "$work/auth_witness.rs"
 install -m 0600 -- "$read/pat/src/schema6-public029.sql" "$work/writer/src/schema6-public029.sql"
 (cd "$work/host" && git apply --check "$lab/HOST-OVERLAY.patch" && git apply "$lab/HOST-OVERLAY.patch" &&
  sha256sum --strict --check "$lab/HOST-RESULT.sha256" && test "$(find . -type f | wc -l)" -eq 10)

@@ -14,7 +14,7 @@ export RATTLE_HOME RV_RUST_HOME
 test "$("$RV_RUST_HOME/bin/rustc" --version)" = "rustc 1.85.1 (4eb161250 2025-03-15)"
 (cd "$d";sha256sum --strict --check --status SOURCE-FILES.sha256)
 dep="$pub/experiments/smart-http-reusable-ff"
-(cd "$dep";printf '%s  SOURCE-FILES.sha256\n' 74587b575166270ef20e7e085ab0931b969ac68b50e34dac048aa5a6c2a45382 |sha256sum --check --status;sha256sum --strict --check --status SOURCE-FILES.sha256)
+(cd "$dep";printf '%s  SOURCE-FILES.sha256\n' 84ad617d246b4ed66472aac5fd19a9025d6ca17356bdb8a66c2d67ad3d109cd1 |sha256sum --check --status;sha256sum --strict --check --status SOURCE-FILES.sha256)
 branch="$pub/experiments/native-host/branch/core-source/branch_policy.rs"
 printf '%s  %s\n' 8e4a38caeebbe230f3f288142cd8f1634350e2fe5d8e5c2209a2f6ba6f836b57 "$branch" |sha256sum --check --status
 readsrc="$pub/experiments/smart-http-readonly";ff="$pub/experiments/smart-http-ff-push"

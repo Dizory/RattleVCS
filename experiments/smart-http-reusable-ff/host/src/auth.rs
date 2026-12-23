@@ -61,7 +61,12 @@ impl Authorizer {
         let helper=self.helper.fd_path()?;
         let mut cmd=if let Some(wrapper)=&self.qa_wrapper {
             let mut c=Command::new(wrapper.fd_path()?);
-            if let Some(sysroot)=&self.qa_sysroot { c.arg("-L").arg(sysroot); }
+            if let Some(sysroot)=&self.qa_sysroot {
+                // For audited QA emulation only: -L can also alias a literal
+                // root open. Load GNU libc without changing fixture paths.
+                let libs=sysroot.join("usr/lib/aarch64-linux-gnu");
+                c.arg(libs.join("ld-linux-aarch64.so.1")).arg("--library-path").arg(libs);
+            }
             c.arg(helper); c
         } else { Command::new(helper) };
         cmd.env_clear().env("RV_PAT_POLICY",self.policy.0.checked_path(&self.policy.1)?)
