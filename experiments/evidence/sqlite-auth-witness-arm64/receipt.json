@@ -1,0 +1,20 @@
+{
+  "all_writer_modes_verified_by_this_receipt": false,
+  "common_witness_sha256": "65f482d771632f6efa2e2bfb79f5c60a9606a72eb35369a70585f066ddb16a5b",
+  "host_linux_module_sha256": "ce42fc058e652a5b634be5cc6442a95b7fd563cbde6fcfcdf05a7a186aa421ab",
+  "independent_positive_probe_source_sha256": "df29489ec8c464d32f54d9fb2238c1e112a5bfe45868cafeb868dd0c32c69dfd",
+  "isolated_job_exit": 0,
+  "isolated_job_final_marker": "RATTLE_ARM64_SQLITE_LOCK_JOB_PASS host=readonly rechecks=384 reader_snapshot=yes writer_reserved=yes independent_retry=yes integrity=ok isolated=yes",
+  "observed_by": "deployment operator",
+  "physical_stock_git_http_test": false,
+  "probe_elf_sha256": "1ac9f5be545d78f38d87b3632fb2d6bf6a4a91107af34a4b3a5736414fe6895e",
+  "production_data_access": false,
+  "scope": "physical Linux ARM64, synthetic SQLite concurrency; corrected read-only Git file-witness module only",
+  "staging_status_only": "RATTLE_ARM64_SQLITE_IMAGE_READY proof_not_run=yes",
+  "technical_artifact_sha256": "23fdea9d43d97f4e34cf8a8159e4f278126565f084d9ff277519bead7d6dc443",
+  "test_counts": {
+    "concurrent_recheck_threads_per_batch": 4,
+    "rechecks": 384,
+    "sqlite_lock_phases": 2
+  }
+}
