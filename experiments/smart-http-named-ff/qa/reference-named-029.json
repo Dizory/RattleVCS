@@ -1,0 +1,24 @@
+{
+  "passed": [
+    "reader cannot create",
+    "other repo PAT cannot create",
+    "create nested at existing tip",
+    "update nested FF adds content",
+    "clone selected branch",
+    "repeat identical push",
+    "force divergent refused",
+    "delete refused",
+    "D/F collision feature",
+    "D/F collision feature/test/child",
+    "create independent sibling",
+    "exactly one sibling update",
+    "revocation blocks later FF",
+    "fetch after revoke retains private branch",
+    "server strict fsck",
+    "cloned branch strict fsck"
+  ],
+  "unchanged_main": "e80dd92e6d174003b3c802fd4813693f8502b264",
+  "feature_tip": "1ab59164b01c047332ac26313521d3159e7ea460",
+  "sibling_winner_validated": true,
+  "checks": 16
+}
