@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "endpoints": {
+    "team-ci": {
+      "url": "https://receiver.example/rattle/events",
+      "address": "REPLACE_WITH_APPROVED_PUBLIC_IPV4"
+    }
+  }
+}

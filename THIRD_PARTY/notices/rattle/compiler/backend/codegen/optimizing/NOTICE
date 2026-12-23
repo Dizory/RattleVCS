@@ -1,0 +1,11 @@
+These are a copy, with changes, of parts of the compiler of an earlier Rattle, which isn't released:
+
+- assumed, ir, pages, run, support, theory and x86, in this folder
+- the crates below passes, other than its tests
+- compiler/backend/x86, other than its assembler
+
+LLVM 22.1.0 (https://llvm.org), under Apache-2.0 with LLVM's exceptions, was read for ideas for
+that compiler, including on register allocation and inlining. The three thresholds in
+passes/expand/src/switch/masks.rt are LLVM's, and lowering/src/statement/dispatch.rt repeats them.
+The mask of a table's holes in passes/expand/src/switch/guarded.rt follows LLVM's. Its license is in
+../../../../third_party/llvm.

@@ -1,0 +1,37 @@
+rattleup: an unofficial binary distribution of Rattle
+This distribution is not affiliated with or endorsed by Anthropic.
+
+It contains the following work, built from unmodified source at the commit
+named in UPSTREAM_COMMIT of https://github.com/anthropics/rattle:
+
+  bin/rattle        the Rattle compiler, which statically links AnTT, musl and
+                    the Rust standard library
+  toolchain/        the standard library's compiled crates, contracts and
+                    theorems, the logic's AnTT sources and their checked cache
+  checked.tar.gz    the same proof results in upstream's own release format
+  examples/         programs copied from upstream's tests, with their headers
+
+Upstream's NOTICE reads:
+
+----------------------------------------------------------------------
+Rattle
+Copyright 2026 Anthropic PBC
+
+This product includes software developed at Anthropic PBC.
+
+Third-party notices are in rattle/NOTICE, antt/NOTICE.md, antt/mathlib/NOTICE.md,
+x86-model/x86/NOTICE (Intel XED, Lean 4, Cephes), x86-model/x86-user/NOTICE (Linux) and
+x86-model/x86-run/NOTICE (SplitMix64), and in the files that those name. Code that is ported from
+other projects lies in the folders named third_party, with its licenses.
+----------------------------------------------------------------------
+
+The files that this text names are in notices/, which upstream's
+rattle/bootstrap/notices.sh wrote: notices/README.md lists every part of the
+compiler with its license, notices/rattle/NOTICE and notices/antt/NOTICE.md
+credit the work that Rattle and AnTT adapt, and notices/x86-model/ holds the
+notices of the x86 model, from which the logic's table of system calls comes.
+
+Rattle is licensed under the Apache License 2.0, in LICENSE.
+
+The scripts bin/rattle-run and bin/rattle-bazel-setup are part of rattleup,
+Copyright 2026 the rattleup authors, also under the Apache License 2.0.

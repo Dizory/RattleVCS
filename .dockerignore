@@ -1,0 +1,15 @@
+**
+!Dockerfile
+!*.py
+!*.css
+!*.conf
+!rv-arm-launch.sh
+!THIRD_PARTY/
+!THIRD_PARTY/**
+!core-source-v07/
+!core-source-v07/**
+!scripts/
+!scripts/build-native.sh
+test_*.py
+bench_*.py
+qa_*.py

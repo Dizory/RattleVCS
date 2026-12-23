@@ -1,0 +1,7 @@
+X86User/Abi and X86User/Linux use the names and numbers of the Linux system-call interface, whose
+headers are licensed as GPL-2.0 WITH Linux-syscall-note, and of about 25 other constants of Linux
+(GPL-2.0), such as MAX_RW_COUNT. They describe its behaviour from Linux's manual pages, its source
+and tests. No file of Linux is included.
+
+The antt proofs, above all X86User/Proofs/Basics, state some lemmas of the core library of Lean 4
+(../x86/NOTICE), with proofs of their own.

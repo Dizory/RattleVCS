@@ -1,0 +1,439 @@
+"""Private per-repository Smart HTTP and read-only Git object browser.
+
+The outer forge owns authentication/authorization. Browser requests never
+check out a working tree or run system Git. Network writes keep the v0.7
+single-ref, fast-forward-only receive policy and native object validation.
+"""
+from contextlib import nullcontext
+from pathlib import Path
+import os
+import re
+import stat
+import subprocess
+import time
+
+from graph_links import commit_wire, tree_wire
+import forge_export
+import forge_auth
+import forge_branches
+import forge_refs
+import forge_tags
+import receive_pack
+import rv
+import smart_http
+
+APP = Path(__file__).resolve().parent
+MAIN = "main"
+MAX_PATH_BYTES = 4094
+MAX_PATH_COMPONENTS = 64
+MAX_COMMITS = 20
+MAX_SUBJECT_BYTES = 256
+MAX_TEXT = 128 * 1024
+MAX_LISTING_BYTES = 256 * 1024
+MAX_REF_FILES = (forge_refs.MAX_BRANCH_COMPONENTS + 2) * smart_http.MAX_BRANCHES
+MAX_PACKED_REFS = 1024 * 1024
+READ_SECONDS = 12
+OBJECT_TYPES = {b"commit": b"C", b"tree": b"T", b"blob": b"B"}
+DIRS = ("objects", "objects/info", "objects/pack", "refs", "refs/heads", "refs/tags")
+
+
+def _slug(value):
+    if not forge_auth.good_slug(value):
+        raise ValueError("Invalid repository slug")
+    return value
+
+
+def _directory(path):
+    # The service owns this tree; do not serve paths writable by other users.
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+        raise ValueError("Unsafe forge repository directory")
+    return path
+
+
+def _root(root):
+    root = Path(root).absolute()
+    _directory(root)
+    if root.resolve(strict=True) != root:
+        raise ValueError("Unsafe forge root")
+    return root
+
+
+def repo_path(root, slug):
+    """Return the existing canonical repository directory; do not follow links."""
+    name = _slug(slug) + ".git"
+    base = _root(root)
+    path = _directory(_directory(base / "repos") / name)
+    forge_refs.check_repo(base, name)
+    return path
+
+
+def create(root, slug):
+    """Reserve and initialize a new bare repo; never replace an existing path."""
+    filename = _slug(slug) + ".git"
+    parent = _root(root) / "repos"
+    try:
+        parent.mkdir(mode=0o700)
+    except FileExistsError:
+        pass
+    else:
+        receive_pack.fsync_dir(parent.parent)
+    _directory(parent)
+    path = parent / filename
+    path.mkdir(mode=0o700)  # Atomic exclusive reservation, including dangling links.
+    dirs, files = [path], []
+    try:
+        for name in DIRS:
+            dest = path / name
+            dest.mkdir(mode=0o700)
+            dirs.append(dest)
+        for name, value in (
+            ("config", b"[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = true\n"),
+            ("HEAD", b"ref: refs/heads/main\n"),
+        ):
+            target = path / name
+            receive_pack.write_durable(target, value)
+            files.append(target)
+        for dest in reversed(dirs):
+            receive_pack.fsync_dir(dest)
+        receive_pack.fsync_dir(parent)
+        return path
+    except Exception:
+        # Never recursively delete a path on error. If initialization was
+        # interrupted or an unexpected file appeared, leave it to the operator.
+        for dest in reversed(files):
+            try:
+                dest.unlink()
+            except OSError:
+                pass
+        for dest in reversed(dirs):
+            try:
+                dest.rmdir()
+            except OSError:
+                pass
+        raise
+
+
+def _receiver(path):
+    return receive_pack.ReceivePack(path, APP / "rv-indexpack", APP / "rv-pack",
+                                    APP / "rv-core", branch=MAIN)
+
+
+def _path_parts(path):
+    if not isinstance(path, str) or len(path) > MAX_PATH_BYTES:
+        raise ValueError("Invalid tree path")
+    if not path:
+        return ()
+    raw = path.encode("utf-8")
+    if len(raw) > MAX_PATH_BYTES:
+        raise ValueError("Tree path is too long")
+    parts = raw.split(b"/")
+    if len(parts) > MAX_PATH_COMPONENTS:
+        raise ValueError("Tree path is too deep")
+    for item in parts:
+        if len(item) > 255:
+            raise ValueError("Tree path component is too long")
+        rv.safe_name(item)
+    return parts
+
+
+def _oid(value):
+    try:
+        return smart_http.oid(value)
+    except smart_http.ProtocolError as exc:
+        raise ValueError("Invalid repository object ID") from exc
+
+
+class _ReadRepository:
+    """Bounded read view shared by the browser and the legacy UploadPack."""
+
+    def __init__(self, path, *, deadline=None):
+        self.git = path
+        self.reader = _receiver(path)
+        self.deadline = time.monotonic() + READ_SECONDS
+        if deadline is not None:self.deadline=min(self.deadline,deadline)
+        self._packs = None
+        self._recent_commit = None
+        self.refs = self._refs()
+
+    def _native(self, op, cap):
+        return self.reader._native(self.reader.loose, (), op, cap, self.deadline)
+
+    def _refs(self):
+        rf = self.reader.refs
+        raw = receive_pack.read_regular(self.git / "packed-refs", MAX_PACKED_REFS, missing=True)
+        refs = {}
+        if raw is not None:
+            out = self._native(b"F" + raw, MAX_PACKED_REFS)
+            for i, row in enumerate(out.splitlines()):
+                if i >= smart_http.MAX_BRANCHES:
+                    raise ValueError("Too many repository branches")
+                value, sep, name = row.partition(b" ")
+                key = name.decode("ascii")
+                if not sep or "/" in key or not forge_refs.good_branch(key) or key in refs:
+                    raise ValueError("Invalid packed ref")
+                refs[key] = _oid(value)
+        loose, namespaces = forge_refs.loose_branches(
+            rf, ref_limit=smart_http.MAX_BRANCHES, entry_limit=MAX_REF_FILES, deadline=self.deadline,
+        )
+        refs.update(loose)
+        if len(refs) > smart_http.MAX_BRANCHES:
+            raise ValueError("Too many repository branches")
+        if any(name in namespaces or forge_refs.name_conflict(name, refs) for name in refs):
+            raise ValueError("Branch namespace conflicts with a ref")
+        return refs
+
+    def head(self):
+        return MAIN, self.reader.tip, self.refs.get(MAIN)
+
+    def read_ref(self, path):
+        try:
+            name = Path(path).relative_to(self.reader.refs).as_posix()
+        except ValueError:
+            raise ValueError("Invalid branch") from None
+        if not forge_refs.good_branch(name):
+            raise ValueError("Invalid branch")
+        return self.refs.get(name)
+
+    def get(self, oid):
+        value = _oid(oid.encode("ascii"))
+        if self._recent_commit is not None and value == self._recent_commit[0]:
+            return b"C", self._recent_commit[1]
+        if self._packs is None:
+            self._packs, _ = self.reader._known_packs(self.deadline)
+        tag, body = self.reader._object(value.encode("ascii"), self._packs, self.deadline)
+        if tag == b"commit":
+            self._recent_commit = value, body
+        return OBJECT_TYPES[tag], body
+
+    def get_commit(self, oid):
+        tag, body = self.get(oid)
+        if tag != b"C":
+            raise ValueError("Ref does not point to a commit")
+        tree, parents, message = commit_wire(body, lambda op: self._native(op, 345))
+        return tree.hex(), tuple(p.hex() for p in parents), message
+
+    def parse_tree(self, body):
+        for mode, name, oid in tree_wire(body, lambda op: self._native(op, receive_pack.MAX_OBJECT + 4),
+                                          limit=receive_pack.MAX_OBJECTS):
+            yield mode, name, oid.hex()
+
+    def tree(self, oid):
+        tag, body = self.get(oid)
+        if tag != b"T":
+            raise ValueError("Expected tree object")
+        return self.parse_tree(body)
+
+
+def _subject(message):
+    prefix = message[:MAX_SUBJECT_BYTES]
+    first = prefix.split(b"\n", 1)[0].decode("utf-8", errors="replace")
+    safe = "".join(ch if ch.isprintable() or ch == "\t" else "\ufffd" for ch in first)
+    return safe + ("\u2026" if len(message) > MAX_SUBJECT_BYTES and b"\n" not in prefix else "")
+
+
+def snapshot(root, slug, branch="", path="", *, expected_tip=None):
+    """Read current branch tip, bounded first-parent history and one tree/blob.
+
+    Empty `branch` means the default branch. Empty `path` means root.
+    An unborn default branch is a valid, empty repository view.
+    """
+    parts = _path_parts(path)
+    if not isinstance(branch, str) or (branch and not forge_refs.good_branch(branch)):
+        raise ValueError("Invalid branch")
+    repo = _ReadRepository(repo_path(root, slug))
+    branch = branch or MAIN
+    tip = repo.refs.get(branch)
+    if expected_tip is not None and tip != expected_tip:
+        from forge_repo_search import SearchStale
+        raise SearchStale("branch tip changed")
+    data = dict(branches=sorted(repo.refs), branch=branch, commits=[], entries=[], path=path,
+                kind="tree", text=None, binary=False, preview_limited=False, entries_omitted=False)
+    if tip is None:
+        if branch != MAIN or parts:
+            raise FileNotFoundError("Branch or path unavailable")
+        return data
+
+    tree, parents, message = repo.get_commit(tip)
+    data["commits"].append({"oid": tip, "subject": _subject(message)})
+    seen = {tip}
+    while parents and len(data["commits"]) < MAX_COMMITS:
+        oid = parents[0]
+        if oid in seen:
+            raise ValueError("Unexpected history cycle")
+        seen.add(oid)
+        _, parents, message = repo.get_commit(oid)
+        data["commits"].append({"oid": oid, "subject": _subject(message)})
+
+    oid, kind = tree, b"T"
+    for part in parts:
+        if kind != b"T":
+            raise FileNotFoundError("Tree path unavailable")
+        for mode, name, target in repo.tree(oid):
+            if name == part:
+                oid, kind = target, b"T" if mode == b"40000" else b"B"
+                break
+        else:
+            raise FileNotFoundError("Tree path unavailable")
+
+    if kind == b"T":
+        remaining = MAX_LISTING_BYTES
+        for mode, name, _ in repo.tree(oid):
+            try:
+                label = name.decode("utf-8")
+            except UnicodeDecodeError:
+                # The Git protocol still handles valid non-UTF8 paths, but
+                # this UTF-8 web interface cannot safely round-trip them.
+                data["entries_omitted"] = True
+                continue
+            child = f"{path}/{label}" if path else label
+            size = len(child.encode("utf-8"))
+            if len(parts) >= MAX_PATH_COMPONENTS or size > MAX_PATH_BYTES:
+                data["entries_omitted"] = True
+                continue
+            if size > remaining:
+                data["entries_omitted"] = True
+                break
+            remaining -= size
+            kind_label = "tree" if mode == b"40000" else "blob"
+            data["entries"].append({"name": label, "kind": kind_label, "path": child})
+        return data
+
+    data["kind"] = "blob"
+    tag, body = repo.get(oid)
+    if tag != b"B":
+        raise ValueError("Expected blob object")
+    if len(body) > MAX_TEXT:
+        data["preview_limited"] = True
+    else:
+        try:
+            preview = body.decode("utf-8")
+        except UnicodeDecodeError:
+            data["binary"] = True
+        else:
+            if re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", preview):
+                data["binary"] = True
+            else:
+                data["text"] = preview
+    return data
+
+
+def from_branch(root, slug, new, source):
+    """Create a named branch while the caller holds the authorized repo guard."""
+    if not forge_branches.good_branch(new) or not forge_branches.good_branch(source):
+        raise ValueError("Invalid branch")
+    repo = _ReadRepository(repo_path(root, slug))
+    if len(forge_tags.snapshot(repo))+len(repo.refs)>=smart_http.MAX_BRANCHES:raise ValueError("Ref budget")
+    return forge_branches.create_from(repo.reader, repo.refs, new, source)
+
+
+TEXT_MIME = "text/plain; charset=utf-8"
+
+
+def _git_response(root, slug, service, *, request, version_one, enable_named_branches=False):
+    """Compute one response without accessing the client socket."""
+    try:
+        path = repo_path(root, slug)
+    except (FileNotFoundError, ValueError):
+        return 404, b"Repository unavailable\n", TEXT_MIME
+    except OSError:
+        return 503, b"Repository unavailable\n", TEXT_MIME
+
+    mime = "application/x-" + service
+    try:
+        if service == smart_http.UPLOAD:
+            repo = _ReadRepository(path)
+            extra = {"pack_service": forge_export.export} if enable_named_branches else {}
+            backend = forge_tags.TaggedUploadPack(tuple(repo.refs), factory=lambda: repo,tags=forge_tags.snapshot(repo) if enable_named_branches else {},
+                                            branch_validator=forge_refs.good_branch, **extra)
+            if request is None:
+                rows = backend.advertise(version_one)
+            else:
+                return 200, backend.upload(request), mime + "-result"
+        else:
+            repo = _ReadRepository(path) if enable_named_branches else None
+            backend = repo.reader if repo is not None else _receiver(path)
+            tagmap=forge_tags.snapshot(repo) if repo is not None else {}
+            if request is None:
+                rows = (forge_tags.refs_for_receive(repo.refs,tagmap) if repo is not None
+                        else backend.advertise())
+            else:
+                try:
+                    if repo is not None:
+                        _,_,wire,_=receive_pack.split_request(request,view_payload=True,ref_validator=lambda p:forge_refs.good_wire_branch(p) or forge_tags.good_wire(p))
+                        if wire.startswith(forge_tags.PREFIX):
+                            return 200,forge_tags.receive(repo,request,tagmap),mime+"-result"
+                        if wire.decode("ascii")[11:] not in repo.refs and len(repo.refs)+len(tagmap)>=smart_http.MAX_BRANCHES:
+                            return 200,receive_pack.report(wire,b"ref limit"),mime+"-result"
+                    result = (forge_branches.receive(backend, repo.refs, request)
+                              if repo is not None else backend.receive(request))
+                    return 200, result, mime + "-result"
+                except receive_pack.ReceiveError as exc:
+                    raise smart_http.ProtocolError("Invalid receive request") from exc
+    except smart_http.ProtocolError:
+        if request is None:
+            return 503, b"Repository unavailable\n", TEXT_MIME
+        return 200, smart_http.pkt(b"ERR invalid Git request\n"), mime + "-result"
+    except (ValueError, OSError, subprocess.SubprocessError):
+        if request is None:
+            return 503, b"Repository unavailable\n", TEXT_MIME
+        return 200, smart_http.pkt(b"ERR repository unavailable\n"), mime + "-result"
+
+    prefix = smart_http.pkt(("# service=" + service + "\n").encode("ascii"))
+    return 200, (prefix, smart_http.FLUSH, rows), mime + "-advertisement"
+
+
+def serve_git(handler, root, slug, tail, guard=None, *, enable_named_branches=False,allow_stream_chunked=False):
+    """Serve an authorized request with no client socket I/O in `guard()`.
+
+    The caller performs initial authorization. The optional guard may
+    serialize storage and recheck live authorization immediately before it.
+    Guard exceptions propagate to the outer HTTP handler.
+    """
+    method = handler.command
+    services = (smart_http.UPLOAD, smart_http.RECEIVE)
+    service = next((name for name in services if
+                    (method == "GET" and tail == "/info/refs?service=" + name) or
+                    (method == "POST" and tail == "/" + name)), None)
+    if service is None:
+        handler.reply(404, b"Endpoint unavailable\n")
+        return
+
+    request = None
+    if method == "POST":
+        if handler.headers.get_all("Content-Type", []) != ["application/x-" + service + "-request"]:
+            handler.reply(415, b"Unsupported content type\n")
+            return
+        limit = smart_http.MAX_UPLOAD_REQUEST if service == smart_http.UPLOAD else receive_pack.MAX_REQUEST
+        try:
+            if allow_stream_chunked and service==smart_http.RECEIVE and handler.headers.get_all("Transfer-Encoding",[]):
+                import tempfile
+                from forge_large_http import copy_request
+                with tempfile.TemporaryFile(mode="w+b") as incoming:
+                    size=copy_request(handler,incoming,limit,time.monotonic()+smart_http.READ_DEADLINE)
+                    if not 0<size<=limit:raise smart_http.ProtocolError("Invalid request")
+                    incoming.seek(0);request=bytearray(size)
+                    if incoming.readinto(request)!=size:raise smart_http.ProtocolError("Short spool")
+            else:
+                if allow_stream_chunked and handler.headers.get_all("Expect",[]):
+                    lengths=handler.headers.get_all("Content-Length",[])
+                    if (len(lengths)!=1 or not re.fullmatch(r"[0-9]{1,9}",lengths[0]) or not 0<int(lengths[0])<=limit
+                            or [h.lower() for h in handler.headers.get_all("Expect",[])]!=["100-continue"]
+                            or handler.headers.get_all("Transfer-Encoding",[])):
+                        return handler.reply(417,b"Expectation not supported")
+                    handler.send_response_only(100);handler.end_headers()
+                request = smart_http.Handler.request_body(handler,limit,mutable=(enable_named_branches and service==smart_http.RECEIVE))
+        except (smart_http.ProtocolError, OSError,ValueError):
+            handler.reply(400, b"Invalid request\n")
+            return
+
+    version_one = handler.headers.get("Git-Protocol", "") == "version=1"
+    with guard() if guard is not None else nullcontext():
+        response = _git_response(root, slug, service, request=request, version_one=version_one,
+                                 enable_named_branches=enable_named_branches)
+    try:
+        handler.reply(*response)
+    finally:
+        if isinstance(response[1], tuple):
+            for chunk in response[1]:
+                forge_export.release(chunk)
