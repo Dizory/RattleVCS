@@ -97,13 +97,12 @@ def _new_topic(ctx):
     categories = ctx["categories"]
     if not _write(ctx) or not categories:
         return ""
-    optional_open = " open" if not ctx["items"] else ""
     options = []
     for cat in categories:
         selection = " selected" if ctx.get("selected_category") == cat["number"] else ""
         options.append(f'<option value="{cat["number"]}"{selection}>{_e(cat["name"])} · {_e(_kind(cat["kind"]))}</option>')
-    return f'''<details class="panel pull-section pull-create"{optional_open}>
-      <summary>{_icon("plus")}<span>{_tr("discussion.topic.new")}</span>{_icon("down")}</summary>
+    return f'''<details class="panel pull-section pull-create discussion-create collab-create">
+      <summary class="btn btn-primary">{_icon("plus")}<span>{_tr("discussion.topic.new")}</span>{_icon("down")}</summary>
       <form class="pr-create-form" id="discussion-create" method="post" action="/discussions/create">
         {_hidden_fields(ctx)}
         <label>{_tr("discussion.category.field")}<select name="category" required>{"".join(options)}</select></label>
@@ -138,16 +137,18 @@ def _list(ctx):
         listing = _empty("comment", _t("discussion.empty.topics"), copy)
     audit = (f'<a class="button button-neutral" href="{_e(base + "/audit")}">{_tr("discussion.audit.title")}</a>'
              if _admin(ctx) else "")
+    create = _new_topic(ctx)
+    toolbar = f'<div class="discussion-heading-actions">{audit}{create}</div>' if audit or create else ""
     category = ctx.get("selected_category")
     filters = {"category": category} if type(category) is int else {}
     return (
         repo_header(ctx, "discussions", _t("repo.discussions"), subtitle=_t("discussion.list.subtitle"),
-                    heading_extra=audit)
+                    heading_extra=toolbar)
         + f'''<section class="panel" aria-labelledby="discussion-list-title">
           <header class="panel-header"><h2 id="discussion-list-title">{_tr("discussion.list.topics")}</h2></header>
           {_category_filter(ctx, base)}{listing}{_pager(base, "before", ctx.get("next_before"), **filters)}
         </section>'''
-        + _new_topic(ctx) + _new_category(ctx)
+        + _new_category(ctx)
     )
 
 

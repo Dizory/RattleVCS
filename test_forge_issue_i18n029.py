@@ -46,7 +46,8 @@ class IssueLocaleTests(unittest.TestCase):
             with localized(tag):
                 view=render("issues",ctx)
             self.assertIn(f"<title>{title}",view)
-            self.assertIn(f"<h1>{title}</h1>",view)
+            self.assertEqual(re.findall(r"<h1(?:\s[^>]*)?>(.*?)</h1>", view), [title])
+            self.assertIn(f'<html lang="{tag}">', view)
             self.assertIn(empty,view)
             self.assertNotIn("data-ui-partial",view)
             self.assertNotIn('id="issue-create"',view)

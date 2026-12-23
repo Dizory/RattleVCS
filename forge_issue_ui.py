@@ -57,8 +57,8 @@ def _create(ctx, slug, has_items):
     if not _write(ctx):
         return ""
     opened = "" if has_items else " open"
-    return f'''<details class="panel pull-section pull-create issue-create"{opened}>
-      <summary>{_icon("plus")}<span>{_tr("issue.create.heading")}</span>{_icon("down")}</summary>
+    return f'''<details class="panel pull-section pull-create issue-create collab-create"{opened}>
+      <summary class="btn btn-primary">{_icon("plus")}<span>{_tr("issue.create.heading")}</span>{_icon("down")}</summary>
       <form class="pr-create-form" id="issue-create" action="/issues/create" method="post">
         {_csrf(ctx)}
         <input type="hidden" name="slug" value="{_e(slug)}">
@@ -86,10 +86,10 @@ def issue_list(ctx):
             f'<span class="record-meta" aria-label="{_tr("issue.list.comment_count", count=count)}">{_icon("comment")}{count}</span>'
             if type(count) is int and count > 0 else ""
         )
-        rows.append(f'''<li><a class="pull-row issue-row" href="{_e(_url(slug, number))}">
-          <span class="pull-id">#{_e(number)}</span>
+        rows.append(f'''<li><a class="pull-row issue-row forge-record-row" href="{_e(_url(slug, number))}">
+          <span class="record-glyph">{_icon('done' if _status(issue) == 'closed' else 'issue')}</span>
           <span class="record"><span class="pull-title" dir="auto">{_e(title)}</span>
-            <span class="pull-row-meta">{author_label}{when_label}{count_label}</span></span>
+            <span class="pull-row-meta"><span class="pull-id">#{_e(number)}</span>{author_label}{when_label}{count_label}</span></span>
           {_state(issue)}<span class="row-arrow">{_icon("chevron")}</span>
         </a></li>''')
     listing = '<ul class="pull-list">' + "".join(rows) + '</ul>' if rows else (
@@ -101,12 +101,12 @@ def issue_list(ctx):
         if type(a) is int and a >= 0 and type(b) is int and b >= 0:
             count_hint = f'<span class="count">{_tr("issue.list.counts", open=a, closed=b)}</span>'
     return (
-        repo_header(ctx, "issues", translate("repo.issues"), subtitle=translate("issue.list.lede"))
+        repo_header(ctx, "issues", translate("repo.issues"), subtitle=translate("issue.list.lede"),
+                    heading_extra=_create(ctx, slug, True))
         + f'''<section class="panel" aria-labelledby="issues-title">
           <header class="panel-header"><h2 id="issues-title">{_tr("issue.list.heading")}</h2>{count_hint}</header>
           {listing}{_pager(slug, None, ctx.get("next_before"))}
         </section>'''
-        + _create(ctx, slug, bool(rows))
     )
 
 

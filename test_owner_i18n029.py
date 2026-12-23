@@ -169,9 +169,10 @@ class OwnerI18n(unittest.TestCase):
                 identity=db.execute("SELECT id FROM agent_credentials WHERE slug=?",(SLUG,)).fetchone()[0]
 
             self._goto(page,base,wake,"Event subscriptions")
-            language=page.locator(".side-bottom .language-picker")
+            page.locator(".forge-account > summary").click()
+            language=page.locator(".forge-account .language-picker")
             language.locator("select").select_option("en")
-            self._submit(page,".side-bottom .language-picker","Apply language","/locale",303)
+            self._submit(page,".forge-account .language-picker","Apply language","/locale",303)
             self.assertEqual(page.url,base+wake)
             form=page.locator("#wake-subscribe")
             form.locator('select[name="agent_id"]').select_option(identity)

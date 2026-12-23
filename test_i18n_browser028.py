@@ -126,10 +126,10 @@ const c = JSON.parse(fs.readFileSync(0, 'utf8'));
    };
    const lang = async (want) => assert.equal(await p.locator('html').getAttribute('lang'),want);
    const pick = async (want, isLogin, current) => {
-     if (!isLogin && d.mobile && (await p.locator('.mobile-menu').getAttribute('open')) === null) {
-       await p.locator('.mobile-menu summary').click();
+     if (!isLogin && (await p.locator('.forge-account').getAttribute('open')) === null) {
+       await p.locator('.forge-account > summary').click();
      }
-     const selector = isLogin ? '.auth-card .language-picker' : d.mobile ? '.mobile-language .language-picker' : '.side-bottom .language-picker';
+     const selector = isLogin ? '.auth-card .language-picker' : '.forge-account .language-picker';
      const form = p.locator(selector);
      const visibleName = current === 'en' ? 'Interface language' : 'Язык интерфейса';
      const action = current === 'en' ? 'Apply language' : 'Применить язык';
@@ -154,7 +154,7 @@ const c = JSON.parse(fs.readFileSync(0, 'utf8'));
    await p.getByLabel('Пароль').fill(c.pass);
    await p.getByRole('button',{name:'Войти',exact:true}).click();
    await p.getByRole('heading',{level:1,name:'Репозитории'}).waitFor();
-   const navSearch = p.locator('.topbar .global-search');
+   const navSearch = p.locator('.forge-appbar .global-search');
    await navSearch.getByRole('searchbox').fill(c.slug);
    await navSearch.getByRole('button').click();
    assert.equal(new URL(p.url()).searchParams.get('q'),c.slug);
@@ -166,7 +166,7 @@ const c = JSON.parse(fs.readFileSync(0, 'utf8'));
    assert.equal(await p.locator('[data-ui-partial]').count(),0);  // Code localized by the .29 layer.
    assert.equal(await p.locator('.language-fallback').count(),0);
    assert.equal(await p.locator('.repo-subnav').getAttribute('lang'),'en');
-   await p.locator('.repo-subnav').getByRole('link',{name:'Code search',exact:true}).click();
+   await p.locator('.code-toolbar').getByRole('link',{name:'Search code',exact:true}).click();
    await p.getByRole('heading',{level:1,name:'Code search'}).waitFor();
    assert.equal(await p.locator('[data-ui-partial]').count(),0);
    const f = p.locator('#repo-search-form');

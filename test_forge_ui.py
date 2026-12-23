@@ -71,7 +71,9 @@ class ForgeMarkupTests(unittest.TestCase):
         file_link = next(x["href"] for x in doc.start("a") if x.get("class") == "file-row")
         self.assertEqual(urlsplit(file_link).path, "/r/one%2F%3F%23%22")
         self.assertEqual(parse_qs(urlsplit(file_link).query), {"branch": [branch], "path": [path]})
-        self.assertIn({"value": branch, "selected": None}, doc.start("option"))
+        active_branch = next(a for a in doc.start("a")
+                             if a.get("aria-current") == "location" and "?branch=" in a.get("href", ""))
+        self.assertEqual(parse_qs(urlsplit(active_branch["href"]).query), {"branch": [branch]})
         self.assertIn("/git/one%2F%3F%23%22.git", html)
         self.assertIn('title="0123456789ab&quot; onclick=&quot;bad"', html)
 
@@ -446,8 +448,10 @@ class ForgeMarkupTests(unittest.TestCase):
             self.assertFalse(compiled.fullmatch(bad), bad)
         href = next(x["href"] for x in doc.start("a") if x.get("class") == "file-row")
         self.assertIn("branch=feature%2Fturn-setup%2Faxis_4", href)
-        self.assertIn('class="branch-current', html)
-        self.assertIn(f'<code>{branch}</code>', html)
+        self.assertIn('class="branch-form branch-switcher"', html)
+        self.assertIn(f'<code translate="no">{branch}</code>', html)
+        branch_links = [x["href"] for x in doc.start("a") if x.get("aria-current") == "location"]
+        self.assertIn("/r/one?branch=feature%2Fturn-setup%2Faxis_4", branch_links)
         self.assertEqual(parse_qs(urlsplit(href).query), {"branch": [branch], "path": ["lorem"]})
 
     def test_three_way_merge_button_different_from_fast_forward_and_ref_checked(self):

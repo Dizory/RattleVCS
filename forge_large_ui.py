@@ -9,7 +9,7 @@ from forge_auth import good_slug
 from forge_refs import good_branch
 from forge_ui import (_clone_endpoint, _commits, _csrf, _e, _empty, _error, _icon,
                       _readme_text, _locale_attr, _tr, _repo_breadcrumb, _repo_can_admin, _repo_section_url,
-                      repo_document, repo_header)
+                      _code_search_link, repo_document, repo_header)
 
 
 _ALLOWED = ("owner", "contributor", "viewer")
@@ -25,8 +25,6 @@ _MAX_BRANCHES = 16
 def _tabs(ctx):
     slug = ctx["slug"]
     tabs = [('code', 'file', 'Код', ' aria-current="location"')]
-    if ctx.get("repo_search_enabled") is True:
-        tabs.append(("search", "search", "Поиск по коду", ""))
     if ctx.get("large_mode_issues") is True:
         tabs.append(('issues', 'issue', 'Задачи', ''))
     if ctx.get("large_pr_enabled") is True:
@@ -40,14 +38,14 @@ def _tabs(ctx):
         branch = ctx.get("_branch_name")
         target = (_browse_url(slug, ctx["_branch_heads"][branch], "tree", branch=branch)
                   if page == "code" and branch in ctx.get("_branch_heads", {}) else _repo_section_url(slug, page))
-        if page == "search" and good_branch(branch):
-            target += "?" + urlencode({"branch": branch})
         links.append(f'<a href="{_e(target)}"{current}>{_icon(icon)}{_tr("repo." + page)}</a>')
     return f'<nav class="repo-subnav"{_locale_attr()} aria-label="{_tr("repo.sections")}">' + "".join(links) + "</nav>"
 
 
 def _heading(ctx):
     slug = ctx["slug"]
+    find = _code_search_link(ctx, ctx.get("_branch_name"))
+    search = f'<div class="code-toolbar large-code-tools">{find}</div>' if find else ""
     return f'''<header class="page-heading repo-page-heading code">
       <div class="repo-local-identity">
         {_repo_breadcrumb(slug)}
@@ -56,7 +54,7 @@ def _heading(ctx):
       {_tabs(ctx)}
       <div class="repo-heading-row"><h1>{_e(slug)}</h1></div>
       <p class="lede">{_tr('code.large_description')}</p>
-      {_branch_tools(ctx)}
+      {_branch_tools(ctx)}{search}
     </header>'''
 
 

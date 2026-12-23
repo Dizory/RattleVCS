@@ -10,6 +10,7 @@ from forge_ui_i18n_notes import message_copy, section_copy
 
 from forge_auth import good_slug
 from forge_readme import MAX_SOURCE_BYTES as _README_LIMIT, render_markdown
+from forge_octicons import PATHS as _ICONS
 
 _ROLES = {"owner": "Владелец", "writer": "Запись", "reader": "Чтение"}
 _ACCESS = {"viewer": "Просмотр", "contributor": "Участник"}
@@ -66,30 +67,6 @@ _IMPORT_URL = re.compile(
 _PR_TITLE_LIMIT = 120
 _PR_DESCRIPTION_LIMIT = 1000
 _PR_COMMENT_LIMIT = 1000
-_ICONS = {
-    "repo": '<rect x="4" y="3" width="15" height="17" rx="2"/><path d="M7 16h12M8 7h6"/>',
-    "users": '<path d="M3 20v-2a4 4 0 0 1 4-4h5a4 4 0 0 1 4 4v2m1-6a4 4 0 0 1 4 4v2"/><circle cx="9.5" cy="7" r="3"/><path d="M16 4a3 3 0 0 1 0 6"/>',
-    "logout": '<path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h7m3-5 4-4-4-4m-6 4h10"/>',
-    "arrow": '<path d="M5 12h14m-5-5 5 5-5 5"/>',
-    "chevron": '<path d="m9 6 6 6-6 6"/>',
-    "down": '<path d="m6 9 6 6 6-6"/>',
-    "branch": '<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="5" r="2"/><path d="M6 7v10m12-10v1a5 5 0 0 1-5 5H6"/>',
-    "commit": '<circle cx="12" cy="12" r="3"/><path d="M3 12h6m6 0h6"/>',
-    "folder": '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
-    "file": '<path d="M6 3h7l5 5v13H6zM13 3v5h5m-9 5h6m-6 4h6"/>',
-    "plus": '<path d="M12 5v14M5 12h14"/>',
-    "search": '<circle cx="10.5" cy="10.5" r="5.75"/><path d="m15 15 4.5 4.5"/>',
-    "lock": '<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v3"/>',
-    "tag": '<path d="M3 4h8l10 10-7 7L4 11z"/><circle cx="8" cy="8" r="1"/>',
-    "archive": '<path d="M4 8h16v12H4zM3 4h18v4H3zM9 12h6"/>',
-    "key": '<circle cx="7.5" cy="14.5" r="3.5"/><path d="m10 12 7-7h4v4l-2 2h-3v3h-3l-1 1"/>',
-    "issue": '<circle cx="12" cy="12" r="8"/><path d="M12 8v4m0 4h.01"/>',
-    "settings": '<path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2" fill="var(--paper)"/><circle cx="15" cy="12" r="2" fill="var(--paper)"/><circle cx="10" cy="18" r="2" fill="var(--paper)"/>',
-    "pull": '<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="19" r="2"/><path d="M6 7v10m12 0V9a4 4 0 0 0-4-4h-3m3-3-3 3 3 3"/>',
-    "comment": '<path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-5 3v-3a2 2 0 0 1-1-2V6a2 2 0 0 1 2-2zM7 9h10M7 13h7"/>',
-    "menu": '<path d="M4 6h16M4 12h16M4 18h16"/>',
-    "info": '<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/>',
-}
 _MARK = ('<svg class="brand-mark" width="36" height="36" viewBox="0 0 36 36" aria-hidden="true">'
          '<rect width="36" height="36" rx="9" fill="currentColor"/><path d="M11 25V11h6.3a4 4 0 0 1 0 8H11m6.3 0 7 6"'
          ' fill="none" stroke="var(--mark-ink)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>'
@@ -126,9 +103,8 @@ def _language_picker(ctx):
 
 
 def _icon(name):
-    return ('<svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="none"'
-            ' stroke="currentColor" stroke-width="1.7" stroke-linecap="round"'
-            ' stroke-linejoin="round" aria-hidden="true">' + _ICONS[name] + '</svg>')
+    return ('<svg class="icon octicon" width="16" height="16" viewBox="0 0 16 16" '
+            'fill="currentColor" aria-hidden="true" focusable="false">' + _ICONS[name] + '</svg>')
 
 
 def _repo_url(slug, *, branch="", path=""):
@@ -194,50 +170,62 @@ def _signout(ctx):
 def _global_search(query):
     return f'''<form class="global-search" role="search" method="get" action="/">
       <label class="sr-only" for="global-q">{_tr("chrome.global_search")}</label>
-      <input id="global-q" type="search" name="q" value="{_e(query or "")}" placeholder="{_tr("chrome.global_search")}"
-        maxlength="64" autocapitalize="none" spellcheck="false">
-      <button class="button button-neutral" type="submit">{_icon("search")}{_tr("chrome.find")}</button>
+      <input id="global-q" type="search" name="q" value="{_e(query or "")}" placeholder="{_tr("chrome.find_repo_placeholder")}"
+        maxlength="64" autocomplete="off" autocapitalize="none" spellcheck="false">
+      <button class="btn search-submit" type="submit" aria-label="{_tr("chrome.find")}">{_icon("search")}</button>
     </form>'''
+
+
+def _workspace_switcher(ctx):
+    slug = ctx.get("slug")
+    choices = [name for name in (ctx.get("workspace_repos") or []) if good_slug(name)]
+    menu = []
+    for name in choices:
+        current = ' aria-current="location"' if name == slug else ""
+        menu.append(f'<li><a href="{_e(_repo_url(name))}"{current}>{_icon("repo")}<span translate="no">{_e(name)}</span></a></li>')
+    if menu:
+        menu = '<ul class="switch-options">' + "".join(menu) + '</ul>'
+    else:
+        menu = ""
+    return f'''<details class="repo-switcher">
+      <summary class="btn switch-button" aria-label="{_tr("nav.repos")}">{_icon("repo")}<span>{_tr("nav.repos")}</span>{_icon("down")}</summary>
+      <div class="menu-surface">
+        <a class="switch-all" href="/">{_icon("repo")}{_tr("chrome.all_repos")}</a>
+        {menu}
+      </div>
+    </details>'''
 
 
 def _shell(active, section, body, ctx):
     username = str(ctx.get("username") or "")
-    person = (
-        f'<div class="account"><div class="avatar" aria-hidden="true">{_e(username[:1].upper() or "·")}</div>'
-        f'<div class="identity"><span class="account-name">{_e(username)}</span>'
-        f'<span class="account-role">{_role(ctx.get("role"))}</span></div></div>'
-    )
+    initials = _e(username[:1].upper() or "·")
+    avatar = f'<span class="avatar" aria-hidden="true">{initials}</span>'
+    person = (f'<div class="account">{avatar}<div class="identity">'
+              f'<span class="account-name" translate="no">{_e(username)}</span>'
+              f'<span class="account-role">{_role(ctx.get("role"))}</span></div></div>')
     nav, logout, picker = _nav(active, ctx), _signout(ctx), _language_picker(ctx)
-    mobile_picker = f'<div class="mobile-language">{picker}</div>' if picker else ""
+    # One account menu and one locale form for both sizes; native details
+    # provides keyboard disclosure and does not need a client runtime.
+    account = f'''<details class="forge-account mobile-menu">
+      <summary class="account-trigger" aria-label="{_tr("chrome.account_menu")}">{avatar}{_icon("menu")}</summary>
+      <div class="menu-surface side-bottom">
+        {person}{nav}{picker}{logout}
+      </div>
+    </details>'''
     if i18n.locale() == "en" and ctx.get("_ui_localized") is not True:
-        # This notice and the translated chrome stay in the chosen language.
-        # Don't route it through the legacy-message helper (which marks RU).
         fallback = (f'<p class="notice" role="status" data-ui-partial>{_icon("info")}'
                     f'<span>{_tr("chrome.partial")}</span></p>')
         body = fallback + '<div class="language-fallback" lang="ru">' + body + '</div>'
     surface = " repo-content" if ctx.get("_in_repo") else ""
-    return f"""<div class="layout">
-<aside class="sidebar">
-  <div class="side-brand">{_brand()}</div>
-  {nav}
-  <div class="side-bottom">{person}{picker}{logout}</div>
-</aside>
-<header class="mobile">
-  <div class="mobile-head">{_brand()}</div>
-  <details class="mobile-menu"><summary>{_icon("menu")}<span>{_tr("chrome.menu")}</span></summary>
-    <div class="mobile-content">{nav}{mobile_picker}<div class="mobile-account">{person}{logout}</div></div>
-  </details>
-</header>
-<div class="workbench">
-  <div class="topbar"><div class="topbar-trail">{_e(section_copy(section))}</div>
-    {_global_search(ctx.get("q"))}
-  </div>
-  <main class="content{surface}" id="content" tabindex="-1">
+    return f'''<div class="forge-workbench">
+  <header class="forge-appbar">
+    <div class="appbar-inner">{_brand()}{_workspace_switcher(ctx)}{_global_search(ctx.get("q"))}{account}</div>
+  </header>
+  <main class="content forge-main{surface}" id="content" tabindex="-1">
     {_notice(ctx.get("message"))}
     {body}
   </main>
-</div>
-</div>"""
+</div>'''
 
 
 def _login(ctx):
@@ -297,27 +285,26 @@ def _repos(ctx):
         listing = _empty("repo", i18n.translate("repos.empty"),
                          i18n.translate("repos.empty_owner_hint") if owner else
                          i18n.translate("repos.empty_reader_hint"))
-    create = f'''<section class="panel create" aria-labelledby="create-title">
-      <div class="create-copy"><h2 id="create-title">{_tr("repos.new")}</h2>
-      <p>{_tr("repos.create_lede")}</p></div>
-      <form class="inline-create" action="/repos" method="post">
+    create = f'''<details class="panel collab-create create-repo">
+      <summary class="btn btn-primary">{_icon("plus")}{_tr("repos.new")}</summary>
+      <form class="inline-create pr-create-form" action="/repos" method="post">
+        <p class="pr-wide">{_tr("repos.create_lede")}</p>
         {_csrf(ctx)}
         <label><span>{_tr("repos.create_name")}</span><input name="slug" required maxlength="63"
           pattern="[a-z0-9](?:(?:[a-z0-9]|-){{0,61}}[a-z0-9])?" title="{_tr("repos.create_tip")}"
           autocapitalize="none" spellcheck="false"></label>
         <button type="submit" class="button button-primary">{_icon("plus")}{_tr("repos.create")}</button>
       </form>
-    </section>''' if owner else ""
+    </details>''' if owner else ""
     results = (f'<div class="search-result-note"><p>{_tr("repos.query")}: <strong>{_e(query)}</strong></p>'
                f'<a href="/">{_tr("repos.reset")}</a></div>' if query else "")
     heading = i18n.translate("repos.results") if query else i18n.translate("repos.available")
-    return f'''<header class="page-heading"><h1>{_tr("nav.repos")}</h1>
+    return f'''<header class="page-heading"><div class="repo-heading-row"><h1>{_tr("nav.repos")}</h1>{create}</div>
       <p class="lede">{_tr("repos.lede")}</p></header>
       <section class="panel" aria-labelledby="repos-title">
         <header class="panel-header"><h2 id="repos-title">{_e(heading)}</h2><span class="count">{len(rows)}</span></header>
         {results}{listing}
-      </section>
-      {create}'''
+      </section>'''
 
 
 def _part_breadcrumbs(slug, branch, path):
@@ -338,19 +325,19 @@ def _part_breadcrumbs(slug, branch, path):
 def _branch_picker(slug, branch, branches):
     if not branches:
         return ""
-    options = []
-    for item in branches:
-        selected = ' selected' if item == branch else ''
-        options.append(f'<option value="{_e(item)}"{selected}>{_e(item)}</option>')
-    if branch and branch not in branches:
-        options.insert(0, f'<option value="{_e(branch)}" selected>{_e(branch)}</option>')
-    active = ""
-    if branch and ("/" in branch or len(branch) > 24):
-        long = " long" if len(branch) > 24 else ""
-        active = (f"""<span class="branch-current{long}"><span class="sr-only">{_tr('code.current_branch')} </span><code>{_e(branch)}</code></span>""")
-    return (
-        f'''<form class="branch-form" action="{_e(_repo_url(slug))}" method="get"><label for="branch">{_icon('branch')}<span class="sr-only">{_tr('code.branch')}</span></label><select id="branch" name="branch" title="{_e(branch)}">{''.join(options)}</select><button class="button button-neutral" type="submit">{_tr('code.open_branch')}</button>{active}</form>'''
-    )
+    links = []
+    for name in branches:
+        where = ' aria-current="location"' if name == branch else ""
+        href = _e(_repo_url(slug, branch=name))
+        links.append(f'<li><a href="{href}"{where}>{_icon("branch")}<code translate="no">{_e(name)}</code></a></li>')
+    return f'''<details class="branch-form branch-switcher" id="branch">
+      <summary class="btn branch-trigger" aria-label="{_tr("code.switch_branch", branch=branch)}">
+        {_icon("branch")}<code translate="no">{_e(branch)}</code>{_icon("down")}
+      </summary>
+      <div class="menu-surface branch-options">
+        <ul aria-label="{_tr("code.choose_branch")}">{''.join(links)}</ul>
+      </div>
+    </details>'''
 
 
 def _commits(items):
@@ -370,13 +357,28 @@ def _tree(slug, branch, entries):
     if not entries:
         return _empty("folder", i18n.translate('code.no_files'), i18n.translate('code.empty_dir'))
     rows = []
-    for item in entries:
+    # Put directories first without changing backend ordering within each kind.
+    for item in sorted(entries, key=lambda entry: entry.get("kind") != "tree"):
         is_tree = item.get("kind") == "tree"
+        name = str(item.get("name", ""))
         href = _e(_repo_url(slug, branch=branch, path=item.get("path", "")))
-        rows.append(f'<li><a class="file-row" href="{href}">{_icon("folder" if is_tree else "file")}'
-                    f'<span class="file-name">{_e(item.get("name", ""))}</span>'
+        suffix = re.search(r"(?<=[^\.])\.[A-Za-z0-9]{1,9}$", name)
+        if is_tree:
+            file_type = _tr("code.type_directory")
+        elif suffix:
+            # The extension is explicit in the stored name. This does not
+            # assert a MIME type or infer commit history from the branch tip.
+            file_type = f'<code translate="no">{_e(suffix.group(0))}</code>'
+        else:
+            file_type = _tr("code.type_file")
+        rows.append(f'<li><a class="file-row" href="{href}">'
+                    f'<span class="file-row-name">{_icon("folder" if is_tree else "file")}'
+                    f'<span class="file-name" translate="no">{_e(name)}</span></span>'
+                    f'<span class="file-type" aria-hidden="true">{file_type}</span>'
                     f'<span class="row-arrow">{_icon("chevron")}</span></a></li>')
-    return '<ul class="file-list">' + "".join(rows) + '</ul>'
+    labels = (f'<div class="file-columns" aria-hidden="true"><span>{_tr("code.name_column")}</span>'
+              f'<span>{_tr("code.type_column")}</span><span></span></div>')
+    return labels + '<ul class="file-list">' + "".join(rows) + '</ul>'
 
 
 def _repo_access(ctx, slug):
@@ -559,7 +561,7 @@ def _readme(ctx, slug, branch):
         note = {"binary": _tr('code.readme_binary'), "too-large": _tr('code.readme_oversized')}
         content = f"""<p class="panel-note">{note.get(obj.get('kind'), _tr('code.readme_preview_unavailable'))}</p>"""
     return f'''<section class="panel readme-panel" id="readme" aria-labelledby="readme-title">
-      <header class="panel-header"><h2 id="readme-title">{_e(name)}</h2>
+      <header class="panel-header"><h2 id="readme-title">{_icon("readme")}<span translate="no">{_e(name)}</span></h2>
         <a href="{_e(command)}" class="button button-neutral">{_icon('file')}{_tr('code.open_file')}</a></header>
       {content}
     </section>'''
@@ -634,6 +636,15 @@ def _source_archive_help(ctx, slug, snap):
     </details>'''
 
 
+def _code_search_link(ctx, branch):
+    if ctx.get("repo_search_enabled") is not True or ctx.get("permission") not in ("owner", "contributor", "viewer"):
+        return ""
+    href = _repo_section_url(ctx.get("slug", ""), "search")
+    if isinstance(branch, str) and branch:
+        href += "?" + urlencode({"branch": branch})
+    return f'<a class="btn code-search-link" href="{_e(href)}">{_icon("search")}<span>{_tr("code.find_code")}</span></a>'
+
+
 def _repo(ctx):
     snap = ctx.get("snap") or {}
     slug = ctx.get("slug", "")
@@ -649,20 +660,28 @@ def _repo(ctx):
     prefix = f"{_tr('code.git_address_prefix')} " if clone_url.startswith("/") else ""
     lfs_clone = (f"""<p class="lfs-clone-note">{_tr('code.lfs_before_command')} <code>git lfs install</code> {_tr('code.lfs_before_clone')}</p>"""
                  if ctx.get("lfs_enabled") is True else "")
-    tools = f'''<div class="repo-actions">
+    find_code = _code_search_link(ctx, branch)
+    tools = f'''<div class="code-toolbar" role="group" aria-label="{_tr("code.tools")}">
+      {picker}
+      <div class="code-primary-actions">{find_code}
         <details class="repo-disclosure git-access">
-          <summary>{_icon('lock')}<span>{_tr('code.git_access')}</span>{_icon('down')}</summary>
+          <summary class="btn btn-primary">{_icon('terminal')}<span>{_tr('code.clone_action')}</span>{_icon('down')}</summary>
           <div class="git-details"><code id="clone-url">{_e(clone_url)}</code>
             <p>{prefix}{_tr('code.git_login_before_token')} <a href="/tokens">{_tr('code.git_token')}</a> {_tr('code.git_token_scope')}</p>
             {lfs_clone}
           </div>
         </details>
-        {_new_branch(ctx, slug, branch, branches)}
-        {_lfs_code_help(ctx)}
-        {_source_archive_help(ctx, slug, snap)}
-      </div>'''
-    heading = repo_header(ctx, "code", slug, after_heading=tools, heading_extra=picker)
+      </div>
+    </div>
+    <div class="repo-actions code-secondary-actions">
+      {_new_branch(ctx, slug, branch, branches)}{_lfs_code_help(ctx)}{_source_archive_help(ctx, slug, snap)}
+    </div>'''
+    heading = repo_header(ctx, "code", slug, after_heading=tools)
     tag_panel = _tag_panel(ctx, has_branches=bool(branches))
+    if tag_panel and not ctx.get("tags"):
+        # Keep the honest empty state and tag help without a competing “0” card.
+        tag_panel = (f'<details class="code-tags-empty"><summary class="btn">{_icon("tag")}{_tr("code.tags")}'
+                     f'{_icon("down")}</summary>{tag_panel}</details>')
     if not branches and not (snap.get("commits") or path):
         return heading + f'''<section class="panel" aria-labelledby="files-title">
           <header class="panel-header"><h2 id="files-title">{_tr('code.files')}</h2></header>
@@ -682,11 +701,20 @@ def _repo(ctx):
         content = omitted + (_tree(slug, branch, entries) if entries or not entries_omitted else "")
     is_file = text is not None or binary or preview_limited or snap.get("kind") == "blob"
     readme = _readme(ctx, slug, branch) if not path and not is_file and "readme" in ctx else ""
+    title = _tr("code.file" if is_file else "code.files")
+    tip, subject = _snapshot_head(ctx)
+    if tip and not path and not is_file:
+        file_context = (f'<div class="revision-strip">{_icon("commit")}<h2 id="files-title" class="sr-only">{title}</h2>'
+                        f'<span class="revision-subject">{_e(subject) if subject else _tr("code.current_commit")}</span>'
+                        f'<code class="short-oid" title="{_e(tip)}" translate="no">{_e(tip[:8])}</code></div>')
+        crumbs = ""
+    else:
+        file_context = f'<header class="panel-header"><h2 id="files-title">{title}</h2></header>'
+        crumbs = _part_breadcrumbs(slug, branch, path)
     return heading + f'''<div class="repo-workspace">
       <div class="repo-file-column">
-      <section class="panel files" aria-labelledby="files-title">
-        <header class="panel-header"><h2 id="files-title">{(_tr('code.file') if is_file else _tr('code.files'))}</h2></header>
-        {_part_breadcrumbs(slug, branch, path)}
+      <section class="panel Box files source-tree" aria-labelledby="files-title">
+        {file_context}{crumbs}
         {content}
       </section>{readme}</div>
       <div class="repo-history-column">
@@ -712,8 +740,8 @@ _REPO_SECTIONS = {
     "code": ("repo.code", "file", ""),
     "search": ("repo.search", "search", "/search"),
     "issues": ("repo.issues", "issue", "/issues"),
-    "discussions": ("repo.discussions", "comment", "/discussions"),
     "pulls": ("repo.pulls", "pull", "/pulls"),
+    "discussions": ("repo.discussions", "comment", "/discussions"),
     "large_tags": ("repo.large_tags", "tag", "/large-tags"),
     "settings": ("repo.settings", "settings", "/settings"),
 }
@@ -746,7 +774,7 @@ def _repo_breadcrumb(slug, section="code", item_id=None):
 
 def _repo_subnav(ctx, active="code", detail=False):
     slug = ctx.get("slug", "")
-    links = []
+    primary, extra, all_links = [], [], []
     for section, (name, icon, _) in _REPO_SECTIONS.items():
         if section == "search" and (ctx.get("repo_search_enabled") is not True
                                     or ctx.get("permission") not in ("viewer","contributor","owner")):
@@ -761,28 +789,66 @@ def _repo_subnav(ctx, active="code", detail=False):
             continue
         if section == "settings" and not _repo_can_admin(ctx):
             continue
+        if section == "search" and active != "search":
+            # Code has a dedicated real search shortcut in its workspace bar.
+            continue
         current = (' aria-current="location"' if detail or section == "code" else ' aria-current="page"') if section == active else ""
         href = _repo_section_url(slug, section)
         if section == "search":
             branch = ctx.get("branch") or (ctx.get("snap") or {}).get("branch")
             if isinstance(branch, str) and branch:
                 href += "?" + urlencode({"branch": branch})
-        links.append(f'<a href="{_e(href)}"{current}>{_icon(icon)}{_tr(name)}</a>')
-    return f'<nav class="repo-subnav"{_locale_attr()} aria-label="{_tr("repo.sections")}">' + "".join(links) + "</nav>"
+        icon = "code" if section == "code" else icon
+        path = _e(href)
+        label = _tr(name)
+        link = f'<a href="{path}"{current}>{_icon(icon)}<span>{label}</span></a>'
+        all_links.append(link)
+        if section in ("code", "issues", "pulls"):
+            short = _tr("repo.pulls_short") if section == "pulls" else label
+            primary.append(f'<a href="{path}"{current} aria-label="{label}">{_icon(icon)}<span>{short}</span></a>')
+        else:
+            extra.append(link)
+    mobile = "".join(primary)
+    if extra:
+        state = ' data-current="true"' if active not in ("code", "issues", "pulls") else ""
+        mobile += (f'<details class="repo-nav-overflow"{state}><summary>{_tr("repo.more")}{_icon("down")}</summary>'
+                   '<div class="menu-surface">' + "".join(extra) + '</div></details>')
+    return (f'<nav class="repo-subnav"{_locale_attr()} aria-label="{_tr("repo.sections")}">'
+            f'<div class="repo-tabs-desktop">{"".join(all_links)}</div><div class="repo-tabs-mobile">{mobile}</div></nav>')
+
+
+def _snapshot_head(ctx):
+    snap = ctx.get("snap") or {}
+    commits = snap.get("commits") or []
+    tip = ctx.get("tip") or ((commits[0].get("oid") or "") if commits else "")
+    if not isinstance(tip, str) or not _OID.fullmatch(tip):
+        return "", ""
+    subject = commits[0].get("subject") if commits and commits[0].get("oid") == tip else ""
+    return tip, subject or ""
 
 
 def repo_header(ctx, active, title, *, subtitle="", item_id=None, after_heading="", heading_extra=""):
-    """Render repository navigation; after_heading/heading_extra are trusted rendered fragments."""
+    """Shared server-rendered repo shell. Section actions are trusted fragments."""
     slug = ctx.get("slug", "")
+    canonical = _e(_repo_url(slug))
+    project = (f'<h1 translate="no">{_e(title)}</h1>' if active == "code" and title == slug
+               else f'<a class="repo-name-link" href="{canonical}" translate="no">{_e(slug)}</a>')
+    tip, _ = _snapshot_head(ctx)
+    snapshot = (f'<span class="snapshot-pin Label" title="{_e(tip)}" aria-label="{_tr("code.current_commit")} {_e(tip)}">'
+                f'{_icon("commit")}<code translate="no">{_e(tip[:8])}</code></span>') if tip else ""
     lede = f'<p class="lede">{_e(subtitle)}</p>' if subtitle else ""
+    if active == "code" and title == slug:
+        heading = heading_extra + lede
+    else:
+        heading = (f'<div class="repo-heading-row"><h1 dir="auto">{_e(title)}</h1>{heading_extra}</div>{lede}')
     return f'''<header class="page-heading repo-page-heading {active}">
-      <div class="repo-local-identity">
-        {_repo_breadcrumb(slug, active, item_id)}
-        <span class="private-mark">{_icon("lock")}<span{_locale_attr()}>{_tr("repo.private")}</span></span>
+      <div class="repo-identity">
+        <div class="repo-local-identity">{_icon("lock")}{project}
+          <span class="private-mark Label"><span{_locale_attr()}>{_tr("repo.private")}</span></span></div>
+        {snapshot}
       </div>
       {_repo_subnav(ctx, active, item_id is not None)}
-      <div class="repo-heading-row"><h1>{_e(title)}</h1>{heading_extra}</div>
-      {lede}{after_heading}
+      {heading}{after_heading}
     </header>'''
 
 
@@ -847,8 +913,8 @@ def _pull_create(ctx, slug, has_items):
                        for name in branches)
 
     expanded = "" if has_items else " open"
-    return f'''<details class="panel pull-section pull-create"{expanded}>
-      <summary>{_icon('plus')}<span>{_tr('pull.new')}</span>{_icon('down')}</summary>
+    return f'''<details class="panel pull-section pull-create collab-create"{expanded}>
+      <summary class="btn btn-primary">{_icon('plus')}<span>{_tr('pull.new')}</span>{_icon('down')}</summary>
       <form class="pr-create-form" id="pull-create" action="/pulls/create" method="post">
         {_csrf(ctx)}
         <input type="hidden" name="slug" value="{_e(slug)}">
@@ -879,10 +945,10 @@ def _pull_list(ctx):
         when = _record_time(item.get("created_at"))
         if when:
             when = f'<span class="record-meta">{when}</span>'
-        rows.append(f'''<li><a class="pull-row" href="{_e(_pull_url(slug, pr_id))}">
-          <span class="pull-id">#{_e(pr_id)}</span>
-          <span class="record"><span class="pull-title">{_e(item.get("title", ""))}</span>
-            <span class="pull-row-meta">{_branches_line(item.get("source", ""), item.get("target", ""))}{who}{when}</span></span>
+        rows.append(f'''<li><a class="pull-row forge-record-row" href="{_e(_pull_url(slug, pr_id))}">
+          <span class="record-glyph">{_icon('merged' if item.get('state') == 'merged' else 'pull')}</span>
+          <span class="record"><span class="pull-title" dir="auto">{_e(item.get("title", ""))}</span>
+            <span class="pull-row-meta"><span class="pull-id">#{_e(pr_id)}</span>{_branches_line(item.get("source", ""), item.get("target", ""))}{who}{when}</span></span>
           {_pull_state(item.get("state"))}
           <span class="row-arrow">{_icon("chevron")}</span>
         </a></li>''')
@@ -891,14 +957,16 @@ def _pull_list(ctx):
     pager = _pull_pager(_pull_url(slug), "before", ctx.get("next_before"))
     truncated = (f"""<p class="panel-note">{_tr('pull.pulls_truncated')}</p>"""
                  if ctx.get("pulls_truncated") and not pager else "")
+    create = _pull_create(ctx, slug, True)
+    in_toolbar = create if create.startswith("<details") else ""
     heading = repo_header(ctx, "pulls", i18n.translate('pull.list_title'),
-                          subtitle=i18n.translate('pull.list_hint'),
+                          subtitle=i18n.translate('pull.list_hint'), heading_extra=in_toolbar,
                           after_heading=_large_pr_policy(ctx))
     return heading + f'''    <section class="panel" aria-labelledby="pulls-title">
       <header class="panel-header"><h2 id="pulls-title">{_tr('pull.list')}</h2></header>
       {truncated}{listing}{pager}
     </section>
-    {_pull_create(ctx, slug, bool(rows))}'''
+    {create if not in_toolbar else ''}'''
 
 
 def _pull_ref(label, branch, oid, key, current=None):
@@ -1374,8 +1442,10 @@ def render(page, context):
             wake_link=forge_wake_ui.settings_link(ctx)
             wake=(" · "+wake_link) if wake_link else ""
             hook=(f' · <a href="{home}/webhooks">{_tr("owner.hooks.title")}</a>' if ctx.get("webhook_settings_available") else '')
-            agent_panel=(f'<section class="panel"><h2>{_tr("owner.repo.integrations")}</h2><p><a href="{home}/settings/agents">{_tr("owner.repo.agents")}</a>{wake}{hook}</p>'
-                         f'<p>{_tr("owner.repo.mcp_address")} <code>/repos/{ctx["slug"]}/mcp</code></p></section>')
+            agent_panel=(f'<section class="panel integration-panel" aria-labelledby="integration-title">'
+                         f'<header class="panel-header"><h2 id="integration-title">{_tr("owner.repo.integrations")}</h2></header>'
+                         f'<div class="integration-copy"><p><a href="{home}/settings/agents">{_tr("owner.repo.agents")}</a>{wake}{hook}</p>'
+                         f'<p>{_tr("owner.repo.mcp_address")} <code>/repos/{ctx["slug"]}/mcp</code></p></div></section>')
         advanced = settings_panel(ctx)
         if advanced and i18n.locale() == "en":
             advanced = (f'<p class="notice" role="status" data-owner-partial>{_tr("owner.repo.large_fallback")}</p>'
