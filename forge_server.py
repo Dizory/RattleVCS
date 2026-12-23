@@ -78,7 +78,7 @@ class Server(socketserver.ThreadingMixIn,HTTPServer):
         if parsed.scheme!="https" or parsed.path or parsed.query or parsed.fragment or parsed.username or not parsed.hostname or parsed.netloc!=parsed.netloc.lower():raise ValueError("canonical HTTPS origin required")
         self.root=Path(root);self.origin=origin;self.brake=Brake();self.gate=threading.BoundedSemaphore(10);self.io=threading.RLock()
         self.archives=threading.BoundedSemaphore(2);self.native=threading.BoundedSemaphore(2);self.repo_locks={}
-        self.store=auth.Store(self.root/"auth"); self.css=(APP/"forge.css").read_bytes()
+        self.store=auth.Store(self.root/"auth"); self.css=(APP/"forge-primer.css").read_bytes()+b"\n"+(APP/"forge.css").read_bytes()
         self.pull=pulls.prs.PRStore(self.store);self.issues=issues.forge_issues.IssueStore(self.store)
         pulls.recover(self)
         super().__init__(address, Handler)
@@ -234,6 +234,10 @@ class Handler(BaseHTTPRequestHandler):
         return found or ""
     def page(self,view,session=None,status=200,**kw):
         if session:kw.update(username=session[0],role=session[1],csrf=session[2])
+        # Display the established ACL-filtered inventory, not a separate
+        # source of repo visibility or a new permission check.
+        if session and status < 400 and "workspace_repos" not in kw:
+            kw["workspace_repos"] = self.server.store.visible(session[0])[:10]
         if session and kw.get("slug") and self.server.repo_search is not None:
             kw["repo_search_enabled"]=True
         if session and kw.get("slug") and discussion_routes.available(self.server):
@@ -285,7 +289,10 @@ class Handler(BaseHTTPRequestHandler):
                 with svc.transaction(slug,session[0],session_token=token):
                     # Authorize immediately before headers, also require the tip still matches.
                     repo=git._ReadRepository(git.repo_path(svc.root,slug))
-                    if repo.refs.get(branch)!=oid:return self.page("error",session,status=409,message="Ветка изменилась. Обновите страницу.")
+                    if repo.refs.get(branch)!=oid:
+                        # Drop private prepared bytes before a stale response is observable.
+                        prepared.close()
+                        return self.page("error",session,status=409,message="Ветка изменилась. Обновите страницу.")
                 self.close_connection=True
                 try:
                     self.send_response(200)
@@ -377,7 +384,8 @@ class Handler(BaseHTTPRequestHandler):
                 q=args.get("q","").strip()
                 if len(q)>64 or any(ord(c)<32 or ord(c)==127 for c in q):raise ValueError()
                 visible=store.visible(session[0])
-                return self.page("repos",session,repos=[slug for slug in visible if q.lower() in slug],q=q,repo_count=len(visible))
+                return self.page("repos",session,repos=[slug for slug in visible if q.lower() in slug],q=q,
+                                 repo_count=len(visible),workspace_repos=visible[:10])
             if path=="/login" and not query:
                 return self.redirect("/") if session else self.page("login")
             if not session:raise PermissionError()

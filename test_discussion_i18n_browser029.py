@@ -49,8 +49,8 @@ let unexpected=0, errors=0;
 const path='/r/discussionsqa/discussions', root=c.origin+path;
 const choose=async (s,target,useBefore)=>{
  const {p,mobile}=s;
- if(mobile&&await p.locator('.mobile-menu').getAttribute('open')===null) await p.locator('.mobile-menu summary').click();
- const f=p.locator(mobile?'.mobile-language .language-picker':'.side-bottom .language-picker');
+ if(await p.locator('.forge-account').getAttribute('open')===null) await p.locator('.forge-account > summary').click();
+ const f=p.locator('.forge-account .language-picker');
  await f.locator('select').selectOption(target);
  await f.getByRole('button',{name:useBefore==='en'?'Apply language':'Применить язык',exact:true}).click();
  await p.locator('html[lang='+target+']').waitFor();
@@ -136,6 +136,7 @@ const stale=async (s,action,fields,status)=>{
   assert.equal(await writer.p.locator('#discussion-category-create').count(),0);
   assert.equal(await writer.p.getByRole('link',{name:'Moderation log'}).count(),0);
   const create=writer.p.locator('#discussion-create');
+  await writer.p.locator('.discussion-create > summary').click();
   await create.getByLabel('Title').fill(title);await create.getByLabel('Topic text').fill(note);
   await submit(writer,create,'Start discussion','create');
   await writer.p.waitForURL(root+'/1');await text(writer.p,'No replies yet').waitFor();

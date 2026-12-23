@@ -620,3 +620,284 @@ textarea:hover { border-color: var(--muted); }
 @media (max-width: 49rem), (pointer: coarse) {
   .language-picker .button, .language-picker select { min-height: 44px; }
 }
+
+/* Repository workbench. Server-rendered controls; @layer primer supplies
+   pinned component primitives, while Forge owns layout and the neutral theme. */
+.forge-workbench {
+  --font: "Segoe UI", Arial, sans-serif;
+  --mono: "Noto Sans Mono", Consolas, "Liberation Mono", monospace;
+  --wb-surface: #fff; --wb-raised: #f5f5f5; --wb-hover: #f1f1f1;
+  --wb-text: #181818; --wb-muted: #545454; --wb-rule: #dedede; --wb-control: #858585;
+  --wb-primary: #181818; --wb-primary-on: #fff; --wb-ring: #282828;
+  --wb-span: 91rem; --wb-gutter: clamp(.875rem, 2.6vw, 2rem);
+  --wb-panel-radius: .625rem; --wb-input-radius: .625rem;
+  --canvas: var(--wb-surface); --paper: var(--wb-surface); --bar: var(--wb-raised);
+  --ink: var(--wb-text); --muted: var(--wb-muted); --border: var(--wb-rule); --control: var(--wb-control);
+  --accent: var(--wb-primary); --accent-on: var(--wb-primary-on); --accent-ink: var(--wb-text);
+  --accent-hover: var(--wb-primary); --focus: var(--wb-ring);
+  --fgColor-default: var(--wb-text); --fgColor-muted: var(--wb-muted);
+  --bgColor-default: var(--wb-surface); --bgColor-muted: var(--wb-raised);
+  --borderColor-default: var(--wb-rule); --borderColor-muted: var(--wb-rule);
+  --button-default-fgColor-rest: var(--wb-text); --button-default-bgColor-rest: var(--wb-surface);
+  --button-default-bgColor-hover: var(--wb-hover); --button-default-borderColor-rest: var(--wb-control);
+  --button-primary-fgColor-rest: var(--wb-primary-on); --button-primary-bgColor-rest: var(--wb-primary);
+  --button-primary-bgColor-hover: var(--wb-primary); --button-primary-borderColor-rest: var(--wb-control);
+  --outline-focus-color: var(--wb-ring);
+  min-height: 100vh; color: var(--wb-text); background: var(--wb-surface); font: 400 .875rem/1.5 var(--font);
+}
+@media (prefers-color-scheme: dark) {
+  .forge-workbench {
+    --wb-surface: #151515; --wb-raised: #212121; --wb-hover: #2b2b2b;
+    --wb-text: #f3f3f3; --wb-muted: #bcbcbc; --wb-rule: #404040; --wb-control: #828282;
+    --wb-primary: #ededed; --wb-primary-on: #191919; --wb-ring: #f2f2f2;
+  }
+}
+.forge-workbench h1 { font-size: clamp(1.35rem, 2.05vw, 1.625rem); letter-spacing: -.034em; line-height: 1.21; font-weight: 720; }
+.forge-workbench h2 { letter-spacing: -.012em; font-size: .9375rem; }
+.forge-workbench :focus-visible { outline: 2px solid var(--wb-ring); outline-offset: 3px; }
+.forge-workbench :is(input:not([type="hidden"]), select, textarea) { border-radius: var(--wb-input-radius); }
+.forge-workbench :is(.button, .btn) { border-radius: .46rem; }
+.forge-workbench :is(.btn, .button):active { translate: 0 0; }
+.forge-workbench .btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: .5rem;
+  color: var(--wb-text); background: var(--wb-surface); border: 1px solid var(--wb-control);
+  padding: .38rem .66rem; min-height: 2.25rem; line-height: 1.17; font-weight: 600;
+  box-shadow: none; vertical-align: middle; overflow-wrap: anywhere;
+}
+.forge-workbench .btn:hover { background: var(--wb-hover); }
+.forge-workbench .btn.btn-primary, .forge-workbench .button-primary {
+  color: var(--wb-primary-on); background: var(--wb-primary); border-color: var(--wb-primary);
+}
+.forge-workbench .btn.btn-primary:hover, .forge-workbench .button-primary:hover { opacity: .9; }
+.forge-workbench summary { cursor: pointer; }
+.forge-workbench summary::marker { content: ""; }
+.forge-workbench summary::-webkit-details-marker { display: none; }
+.forge-workbench .icon { flex: 0 0 auto; }
+
+/* One app bar and one account disclosure at each viewport. */
+.forge-appbar { border-bottom: 1px solid var(--wb-rule); position: relative; z-index: 4; background: var(--wb-surface); }
+.appbar-inner, .forge-main.content {
+  width: 100%; max-width: var(--wb-span); margin: 0 auto;
+  padding-inline: max(var(--wb-gutter), env(safe-area-inset-left)) max(var(--wb-gutter), env(safe-area-inset-right));
+}
+.appbar-inner { display: flex; min-width: 0; align-items: center; min-height: 3.5rem; gap: 1rem; }
+.forge-appbar .brand { display: inline-flex; min-height: 2.75rem; font-size: 1rem; flex: 0 0 auto; letter-spacing: -.032em; }
+.forge-appbar .brand strong { font-weight: inherit; color: inherit; }
+.forge-appbar .brand-mark { width: 1.875rem; height: 1.875rem; }
+.forge-appbar .repo-switcher { position: relative; flex: 0 0 auto; padding-left: .85rem; border-left: 1px solid var(--wb-rule); }
+.forge-appbar .switch-button { border-color: transparent; font-weight: 550; }
+.forge-appbar .switch-button > .icon:first-child { display: none; }
+.forge-appbar .global-search { position: relative; margin-left: auto; flex: 0 1 20rem; min-width: 13rem; }
+.forge-appbar .global-search input { width: 100%; padding-left: 2.5rem; padding-right: .7rem; min-height: 2.375rem; background: var(--wb-raised); }
+.forge-appbar .search-submit {
+  position: absolute; top: 0; left: 0; bottom: 0; min-width: 2.5rem; height: 100%; border: 0; background: transparent;
+  border-radius: var(--wb-input-radius) 0 0 var(--wb-input-radius);
+}
+.forge-account { position: relative; flex: 0 0 auto; margin-left: auto; }
+.forge-account .account-trigger { display: flex; align-items: center; gap: .5rem; min-height: 2.75rem; min-width: 2.75rem; padding: 0 .2rem; }
+.forge-account .avatar { display: grid; place-items: center; width: 2rem; height: 2rem; border-radius: var(--borderRadius-full, 50%); }
+.forge-account .account-trigger > .icon { display: none; }
+.menu-surface {
+  position: absolute; z-index: 6; display: grid; min-width: 12rem;
+  margin-top: .32rem; max-width: min(26rem, calc(100vw - 2rem));
+  background: var(--wb-surface); border: 1px solid var(--wb-rule); border-radius: var(--wb-panel-radius);
+  box-shadow: 0 .6rem 1.2rem #0002; padding: .35rem;
+}
+.menu-surface a { overflow-wrap: anywhere; }
+.menu-surface a[aria-current] { font-weight: 650; background: var(--wb-raised); }
+.menu-surface :is(.switch-all, .switch-options a, .branch-options a) {
+  display: flex; min-height: 2.35rem; align-items: center; gap: .53rem; padding: .32rem .48rem;
+  border-radius: .35rem; color: var(--wb-text);
+}
+.menu-surface a:hover { background: var(--wb-hover); }
+.switch-options { border-top: 1px solid var(--wb-rule); padding-top: .25rem; margin-top: .25rem; max-height: 18rem; overflow-y: auto; }
+.forge-account .side-bottom { right: 0; margin-top: .3rem; width: min(17rem, calc(100vw - 2rem)); }
+.forge-account .side-bottom .account { padding: .42rem .48rem; }
+.forge-account .side-bottom .language-picker { margin: .42rem .32rem; }
+.forge-account .side-bottom .navigation { margin: .4rem 0; }
+.forge-account .account-name { overflow-wrap: anywhere; }
+.forge-account .identity { min-width: 0; }
+.forge-main.content, .forge-main.content.repo-content { padding-top: 1.375rem; padding-bottom: 2.125rem; min-width: 0; }
+
+/* Repo identity, current location and a labelled revision. */
+.forge-main .repo-page-heading { margin: 0 0 1rem; }
+.repo-identity { display: flex; align-items: center; justify-content: space-between; gap: .75rem; min-width: 0; }
+.forge-main .repo-local-identity { gap: .42rem .68rem; justify-content: flex-start; }
+.forge-main .repo-local-identity > .icon { color: var(--wb-muted); width: 1rem; height: 1rem; }
+.repo-name-link, .forge-main .repo-local-identity h1 {
+  font-size: clamp(1.25rem, 2vw, 1.625rem); line-height: 1.21; font-weight: 700; padding: 0; letter-spacing: -.033em;
+  overflow-wrap: anywhere; color: var(--wb-text); min-width: 0; font-family: var(--font);
+}
+.repo-name-link:hover { text-decoration: underline; text-underline-offset: .15em; }
+.forge-workbench .private-mark { font-size: .75rem; font-weight: 550; min-height: 1.45rem; align-items: center; margin: 0; }
+.forge-workbench :is(.snapshot-pin, .short-oid) {
+  display: inline-flex; align-items: center; gap: .38rem; font-size: .79rem; padding: .16rem .38rem;
+  background: var(--wb-raised); border: 1px solid var(--wb-rule); border-radius: .36rem;
+  color: var(--wb-text); white-space: nowrap;
+}
+.forge-workbench .snapshot-pin { flex: 0 0 auto; }
+.forge-main .repo-page-heading .repo-subnav { display: block; margin: .78rem 0 1.18rem; }
+.repo-tabs-desktop, .repo-tabs-mobile { align-items: stretch; gap: .24rem; }
+.repo-tabs-desktop { display: flex; flex-wrap: wrap; }
+.repo-tabs-mobile { display: none; }
+.forge-main .repo-subnav a, .forge-main .repo-nav-overflow summary {
+  display: inline-flex; align-items: center; gap: .42rem; padding: .45rem .66rem;
+  min-height: 2.65rem; color: var(--wb-muted); font-weight: 600; white-space: nowrap;
+  border-bottom: 2px solid transparent; margin-bottom: -1px;
+}
+.forge-main .repo-subnav :is(a:hover, a[aria-current], [data-current] > summary) { color: var(--wb-text); }
+.forge-main .repo-subnav :is(a[aria-current], [data-current] > summary) { border-bottom-color: var(--wb-text); }
+.forge-main .repo-heading-row { justify-content: space-between; column-gap: .85rem; min-width: 0; }
+.forge-main .repo-heading-row h1 { font-size: clamp(1.35rem, 2.1vw, 1.65rem); flex: 1 1 14rem; }
+.forge-main .repo-page-heading .lede { margin-top: .38rem; max-width: 72ch; }
+
+/* The branch switcher works via GET links, and the clone control groups the
+   actual Git endpoint and token guidance together. */
+.code-toolbar { display: flex; align-items: center; justify-content: space-between; gap: .65rem; min-width: 0; }
+.code-toolbar .branch-switcher, .code-primary-actions .git-access { position: relative; min-width: 0; }
+.code-toolbar .branch-trigger { justify-content: space-between; max-width: min(40vw, 24rem); }
+.code-toolbar .branch-trigger code { min-width: 0; overflow-wrap: anywhere; }
+.branch-options { left: 0; width: max-content; max-height: min(23rem, 65vh); overflow: auto; }
+.code-primary-actions { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; min-width: 0; gap: .5rem; }
+.code-primary-actions .git-details {
+  position: absolute; right: 0; width: min(37rem, calc(100vw - 2rem)); z-index: 3; box-shadow: 0 .5rem 1.2rem #0002;
+}
+.forge-main .code-primary-actions .git-access > summary { padding-inline: .65rem; }
+.forge-main .code-secondary-actions { gap: .22rem .75rem; margin-top: .35rem; }
+.forge-main .code-secondary-actions:empty { margin-top: 0; }
+.forge-main .code-secondary-actions > .repo-disclosure:not([open]) summary {
+  color: var(--wb-muted); font-weight: 530; text-underline-offset: .16em;
+}
+.forge-main .code-secondary-actions > .repo-disclosure:not([open]) summary:hover { text-decoration: underline; }
+.forge-main .repo-workspace { grid-template-columns: minmax(0, 1fr) minmax(15rem, .37fr); align-items: start; gap: var(--space-xl, 1.5rem); }
+.forge-main .repo-file-column, .forge-main .repo-history-column { min-width: 0; }
+.forge-main .panel { border-radius: var(--wb-panel-radius); }
+.forge-main .panel-header { background: var(--wb-raised); border-radius: calc(var(--wb-panel-radius) - 1px) calc(var(--wb-panel-radius) - 1px) 0 0; min-height: 2.55rem; }
+.revision-strip {
+  display: flex; align-items: center; min-height: 2.75rem; min-width: 0; gap: .65rem; padding: .44rem .86rem;
+  border-bottom: 1px solid var(--wb-rule); background: var(--wb-raised);
+  border-radius: calc(var(--wb-panel-radius) - 1px) calc(var(--wb-panel-radius) - 1px) 0 0;
+}
+.revision-subject { overflow-wrap: anywhere; min-width: 0; font-weight: 650; }
+.revision-strip > .icon { color: var(--wb-muted); }
+.forge-main .file-row { min-height: 2.44rem; padding: .47rem .88rem; }
+.forge-main .file-name { font-weight: 520; }
+.forge-main .file-row:hover .file-name { text-decoration: underline; text-underline-offset: .14em; }
+.forge-main .file-row > .row-arrow { opacity: .75; }
+.forge-main .history-note { display: none; }
+.forge-main .timeline { padding: .65rem .85rem; }
+.forge-main .timeline li { padding-block: .24rem; }
+.forge-main .commit-subject { font-weight: 570; }
+.forge-main .timeline li:first-child .commit-subject { font-weight: 680; }
+.forge-main .readme-panel { margin-top: var(--space-lg, 1rem); }
+
+/* Collaboration state stays anchored to real records and form controls. */
+.forge-main .pull-row.forge-record-row { align-items: center; grid-template-columns: auto minmax(0, 1fr) auto 1rem; min-height: 3.35rem; }
+.forge-record-row .record-glyph { color: var(--wb-muted); align-self: center; }
+.forge-record-row .pull-title { font-weight: 640; }
+.forge-main .collab-create {
+  position: relative; flex: 0 0 auto; margin: 0; background: none; border: 0; box-shadow: none; min-width: 0;
+}
+.forge-main .collab-create > summary.btn { min-height: 2.38rem; padding: .45rem .72rem; }
+.forge-main .collab-create .pr-create-form {
+  position: absolute; right: 0; z-index: 3; width: min(39rem, calc(100vw - 2rem)); margin-top: .35rem;
+  border: 1px solid var(--wb-rule); border-radius: var(--wb-panel-radius); box-shadow: 0 .5rem 1.2rem #0002;
+  background: var(--wb-surface);
+}
+.forge-main .access-panel .member-list li { min-height: 3rem; }
+.forge-main .diff-line.addition::before, .forge-main .diff-line.deletion::before { speak: never; }
+.forge-main :is(.breadcrumbs, .pull-byline, .comment-meta) a { text-decoration-thickness: .06em; text-underline-offset: .14em; }
+
+@media (max-width: 49rem) {
+  .appbar-inner { flex-wrap: wrap; row-gap: .25rem; column-gap: .3rem; }
+  .forge-appbar .global-search { flex: 1 1 100%; order: 4; padding-bottom: .5rem; min-width: 0; }
+  .forge-workbench:has(.repo-content) .forge-appbar .global-search { display: none; }
+  .forge-account .account-trigger > .icon { display: block; }
+  .forge-appbar .repo-switcher { padding-left: 0; border-left: 0; }
+  .forge-appbar .repo-switcher .menu-surface { left: auto; right: 0; }
+  .forge-appbar .switch-button { padding-inline: .42rem; gap: .25rem; }
+  .forge-appbar .switch-button > span { display: none; }
+  .forge-appbar .switch-button > .icon:first-child { display: block; }
+  .forge-main.content, .forge-main.content.repo-content { padding-top: .92rem; }
+  .forge-main .repo-workspace { grid-template-columns: minmax(0, 1fr); gap: 1rem; }
+  .forge-main .repo-identity { column-gap: .4rem; }
+  .forge-main .repo-page-heading .repo-subnav { margin: .6rem 0 .9rem; }
+  .repo-tabs-desktop { display: none; }
+  .repo-tabs-mobile { display: flex; flex-wrap: wrap; }
+  .forge-main .repo-subnav a, .forge-main .repo-nav-overflow summary { min-height: 2.75rem; padding: .35rem .48rem; }
+  .forge-main .repo-nav-overflow { position: relative; }
+  .forge-main .repo-nav-overflow .menu-surface { right: 0; }
+  .forge-main .repo-nav-overflow .menu-surface a { margin: 0; border: 0; white-space: normal; }
+  .forge-main .code-toolbar { flex-wrap: wrap; gap: .5rem; }
+  .forge-main .code-toolbar .branch-switcher { flex: 1 1 38%; }
+  .forge-main .code-toolbar .branch-trigger { width: 100%; max-width: none; }
+  .forge-main .code-primary-actions { display: contents; }
+  .forge-main .code-primary-actions .git-access { flex: 1 1 42%; }
+  .forge-main .code-primary-actions .git-access > summary { width: 100%; }
+  .forge-main .code-search-link { order: 3; flex: 1 1 100%; justify-content: flex-start; }
+  .forge-main .collab-create .pr-create-form { position: static; width: 100%; }
+  .forge-main .collab-create[open] { flex-basis: 100%; }
+  .forge-main .pull-row.forge-record-row { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .forge-workbench :is(.btn,.repo-name-link,.account-trigger,.menu-surface a,.breadcrumbs a,.brand,.search-submit,input:not([type=hidden])) {
+    min-height: 2.75rem;
+  }
+  .forge-workbench :is(.branch-trigger,.switch-button,.search-submit) { min-width: 2.75rem; }
+  .forge-workbench input:not([type=hidden]) { font-size: 1rem; }
+  .forge-workbench .repo-name-link, .forge-workbench .breadcrumbs a { display: inline-flex; align-items: center; }
+  .forge-main .file-row { min-height: 2.75rem; }
+  .forge-main .repo-local-identity .private-mark { margin-inline-end: 0; }
+}
+@media (max-width: 24rem) {
+  .forge-appbar .brand { font-size: .9rem; gap: .37rem; }
+  .forge-main .repo-subnav a, .forge-main .repo-nav-overflow summary { padding-inline: .35rem; gap: .31rem; }
+  .forge-main .revision-strip { gap: .45rem; }
+  .forge-main .repo-identity .snapshot-pin { font-size: .72rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .forge-workbench *, .forge-workbench *::before, .forge-workbench *::after {
+    animation-duration: .001ms !important; transition-duration: .001ms !important;
+  }
+}
+.forge-main .readme-panel h2 { display: flex; align-items: center; gap: .55rem; min-width: 0; overflow-wrap: anywhere; }
+.forge-main .code-tags-empty { margin-top: .7rem; color: var(--wb-muted); }
+.forge-main .code-tags-empty > summary { color: var(--wb-muted); border-color: transparent; font-weight: 550; }
+.forge-main .code-tags-empty[open] > summary { margin-bottom: .45rem; }
+.forge-main .create-repo .inline-create.pr-create-form { grid-template-columns: minmax(0, 1fr) auto; max-width: 26rem; }
+.forge-main .create-repo .inline-create > p { color: var(--wb-muted); }
+@media (max-width: 49rem) {
+  .forge-main .create-repo[open] .inline-create.pr-create-form { max-width: none; grid-template-columns: minmax(0, 1fr); }
+}
+@media (min-width: 49.0625rem) { .forge-appbar .forge-account { margin-left: 0; } }
+@media (max-width: 49rem) {
+  .forge-main .collab-create > summary.btn { min-height: 2.75rem; min-width: 2.75rem; }
+}
+/* The tree carries name and kind, not per-path Git history. The desktop
+   type column uses that actual kind or the literal file suffix. */
+.forge-main .file-columns, .forge-main .source-tree .file-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) clamp(6rem, 14%, 9rem) .9rem; align-items: center;
+  column-gap: .65rem;
+}
+.forge-main .file-columns {
+  min-height: 1.85rem; padding: .24rem .88rem; border-bottom: 1px solid var(--wb-rule);
+  font-size: .76rem; color: var(--wb-muted);
+}
+.forge-main .file-row-name { display: flex; min-width: 0; align-items: center; gap: .58rem; }
+.forge-main .file-row-name .file-name { min-width: 0; overflow-wrap: anywhere; }
+.forge-main .file-type { color: var(--wb-muted); font-size: .79rem; white-space: nowrap; }
+.forge-main .source-tree .file-row .row-arrow { justify-self: end; }
+@media (max-width: 49rem) {
+  .forge-main :is(.file-columns,.file-type) { display: none; }
+  .forge-main .source-tree .file-row { grid-template-columns: minmax(0,1fr) .9rem; }
+}
+.forge-main .discussion-heading-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; min-width: 0; }
+.forge-main .discussion-heading-actions:has(.collab-create[open]) { align-items: start; }
+.forge-main .pull-row-meta .record-meta:has(.icon) { display: inline-flex; align-items: center; gap: .25rem; }
+@media (max-width: 49rem) {
+  .forge-main .pull-row.discussion-row { grid-template-columns: auto minmax(0,1fr); row-gap: .45rem; }
+  .forge-main .discussion-row .discussion-states { grid-column: 2; justify-self: start; }
+  .forge-main .discussion-heading-actions { flex-basis: 100%; }
+}
+.forge-main .integration-copy { padding: .7rem .9rem; overflow-wrap: anywhere; }
+.forge-main .integration-copy p + p { margin-top: .42rem; color: var(--wb-muted); }
+.forge-main .integration-copy a { text-decoration: underline; text-underline-offset: .14em; }
+.forge-main .large-code-tools { margin-top: .55rem; justify-content: flex-start; }

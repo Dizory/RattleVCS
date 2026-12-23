@@ -104,13 +104,14 @@ async function exercise(browser,mobile) {
  await newBranch.locator('[name=new]').fill('feature/ui-locale');
  assert.equal(await post('/branches',newBranch.getByRole('button',{name:lang.branchSubmit,exact:true}).click()),303);
  assert.equal(new URL(p.url()).searchParams.get('branch'),'feature/ui-locale');
- assert.equal(await p.locator('#branch').inputValue(),'feature/ui-locale');
+ assert.equal(await p.locator('#branch .branch-trigger code').innerText(),'feature/ui-locale');
  await verify();
 
  phase=name+' PR create + comparison and localized binary disclosure';
  await p.locator('.repo-subnav').getByRole('link',{name:lang.pulls,exact:true}).click();
  assert.match(await p.locator('main').innerText(),new RegExp(lang.none));
  const pr=p.locator('#pull-create');
+ await p.locator('.pull-create.collab-create > summary').click();
  await pr.locator('[name=source]').selectOption(c.branch);
  await pr.locator('[name=target]').selectOption('main');
  await pr.getByLabel(lang.title,{exact:false}).fill('Synthetic review');
@@ -179,6 +180,7 @@ async function exercise(browser,mobile) {
  await p.locator('.repo-subnav').getByRole('link',{name:lang.pulls,exact:true}).click();
  assert.ok((await p.locator('#large-pr-policy').innerText()).includes('fast-forward'));
  const largePr=p.locator('#pull-create');
+ await p.locator('.pull-create.collab-create > summary').click();
  await largePr.locator('[name=source]').selectOption(c.branch);
  await largePr.locator('[name=target]').selectOption('main');
  await largePr.getByLabel(lang.title,{exact:false}).fill('Synthetic Large Git review');
@@ -190,8 +192,8 @@ async function exercise(browser,mobile) {
  assert.equal(await post('/pulls/merge',p.getByRole('button',{name:lang.merge,exact:true}).click()),303);
  assert.equal(await p.locator('#pull-state').innerText(),lang.merged);
  await p.goto(largePath.toString().replace(c.main,c.source));
- if(mobile) await p.locator('.mobile-menu summary').click();
- const flags = p.locator(mobile?'.mobile-language .language-picker':'.side-bottom .language-picker');
+ await p.locator('.forge-account > summary').click();
+ const flags = p.locator('.forge-account .language-picker');
  await flags.locator('select').selectOption(locale);
  assert.equal(await post('/locale',flags.locator('button').click()),303);
  assert.equal(new URL(p.url()).pathname,'/r/'+large);
@@ -211,8 +213,8 @@ async function exercise(browser,mobile) {
     }
  }
  phase=name+' viewer ACL unchanged';
- if (mobile) await p.locator('.mobile-menu summary').click();
- await p.locator(mobile?'.mobile-account form[action="/logout"]':'.side-bottom form[action="/logout"]').locator('button').click();
+ await p.locator('.forge-account > summary').click();
+ await p.locator('.forge-account form[action="/logout"]').locator('button').click();
  await signin('reader');
  await go('/r/'+large);
  assert.equal(await p.locator('#large-branch-form').count(),0);

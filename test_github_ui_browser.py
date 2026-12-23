@@ -90,7 +90,12 @@ public sealed class PostRules
 
 
 def tab(page, slug, suffix):
-    return page.locator(f'nav.repo-subnav a[href="/r/{slug}{suffix}"]')
+    candidate = f'nav.repo-subnav a[href="/r/{slug}{suffix}"]'
+    available = page.locator(candidate + ":visible")
+    overflow = page.locator(".repo-nav-overflow > summary:visible")
+    if not available.count() and page.locator(candidate).count() and overflow.count():
+        overflow.click()
+    return available
 
 
 def form(page, route):
@@ -122,6 +127,7 @@ def setup_acl(page, origin, expect):
     for slug, grants in ((SLUG, ((VIEWER, "viewer"), (CONTRIBUTOR, "contributor"))),
                          (SECRET_REPO, ()), (OTHER, ((OUTSIDER, "viewer"),))):
         assert page.goto(origin + "/").status == 200
+        page.locator(".create-repo > summary").click()
         create = form(page, "/repos")
         create.locator('input[name="slug"]').fill(slug)
         post(page, origin, "/repos", button(create))
@@ -163,7 +169,7 @@ def code_views(page, origin, name, shots, expect):
     expect(tab(page, SLUG, "/pulls")).to_be_visible()
     assert not tab(page, SLUG, "/settings").count(), "Viewer was offered repository settings"
     assert not page.locator('.acl-form[action="/access"]').count(), "Code tab rendered owner-only ACL form"
-    expect(page.locator("#branch")).to_have_value("main")
+    expect(page.locator("#branch .branch-trigger code")).to_have_text("main")
     readme = page.locator("#readme article")
     expect(readme.get_by_role("heading", name="Forge CAM Demo", exact=True)).to_be_visible()
     expect(readme).to_contain_text(MAIN_README)
@@ -176,8 +182,8 @@ def code_views(page, origin, name, shots, expect):
     page.locator("details.git-access summary").click()
     require_no_overflow(page, name)
     capture(page, shots, name + "-code")
-    page.locator(".branch-form #branch").select_option(BRANCH)
-    page.locator('.branch-form button[type="submit"]').click()
+    page.locator(".branch-switcher > summary").click()
+    page.locator(".branch-options").get_by_role("link", name=BRANCH, exact=True).click()
     expect(page).to_have_url(origin + f"/r/{SLUG}?branch={BRANCH}")
     expect(page.locator("#readme article")).to_contain_text(BRANCH_README)
     expect(page.locator("main").get_by_text("Check retract height before indexing", exact=True)).to_be_visible()
@@ -190,6 +196,7 @@ def issues(contributor, viewer, outsider, origin, name, shots, expect):
     assert contributor.goto(origin + f"/r/{SLUG}").status == 200
     tab(contributor, SLUG, "/issues").click()
     expect(contributor).to_have_url(origin + f"/r/{SLUG}/issues")
+    contributor.locator(".issue-create > summary").click()
     create = form(contributor, "/issues/create")
     create.locator('[name="title"]').fill(ISSUE_TITLE)
     create.locator('[name="description"]').fill(ISSUE_DESCRIPTION)

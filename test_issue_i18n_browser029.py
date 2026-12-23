@@ -70,6 +70,7 @@ const c=JSON.parse(fs.readFileSync(0,'utf8'));
    await page.getByRole('heading',{name:'Issues',exact:true}).waitFor();
    await page.getByText('No issues yet',{exact:true}).waitFor();
    const create=page.locator('#issue-create');
+   await page.locator('.issue-create > summary').click();
    await create.locator('input[name=title]').fill(name);
    await create.locator('textarea[name=description]').fill(detail);
    await create.getByRole('button',{name:'Create issue',exact:true}).click();
@@ -93,9 +94,9 @@ const c=JSON.parse(fs.readFileSync(0,'utf8'));
    await page.locator('span[aria-label="Comments: 1"]').waitFor();
    await page.locator('a.issue-row').click();
    const choose=async (code,current) => {
-    if (d.mobile && await page.locator('.mobile-menu').getAttribute('open') === null)
-      await page.locator('.mobile-menu summary').click();
-    const f=page.locator(d.mobile?'.mobile-language .language-picker':'.side-bottom .language-picker');
+    if (await page.locator('.forge-account').getAttribute('open') === null)
+      await page.locator('.forge-account > summary').click();
+    const f=page.locator('.forge-account .language-picker');
     await f.locator('select').selectOption(code);
     await f.getByRole('button',{name:current==='en'?'Apply language':'Применить язык',exact:true}).click();
     assert.equal(await page.locator('html').getAttribute('lang'),code);

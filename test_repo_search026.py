@@ -288,7 +288,7 @@ const modes=[
    await p.getByLabel('Пароль').fill(cfg.user);
    await p.getByRole('button',{name:'Войти',exact:true}).click();
    await p.getByRole('link',{name:dim.slug,exact:true}).click();
-   await p.locator('.repo-subnav').getByRole('link',{name:'Поиск по коду',exact:true}).click();
+   await p.locator('.code-toolbar').getByRole('link',{name:'Поиск по коду',exact:true}).click();
    if(dim.slug===cfg.large){
      const picker=p.locator('#repo-search-branch');
      await picker.getByLabel('Ветка').selectOption('feature/cam');
