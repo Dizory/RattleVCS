@@ -1,0 +1,17 @@
+{
+  "arm64_physical_confirmed_by_operator": true,
+  "baseline_public_commit": "3ce48470114f2d411a2d2f91f99c7d5766b3408a",
+  "baseline_public_tree": "5642658aa9b69180d777c8997eb63a3d3b2a12cb",
+  "cloud_nested_qemu_r1_exact_unzip_startup_refusal_reproduced": true,
+  "cloud_nested_qemu_r2_fixed_payload_passed": true,
+  "exit_status": 0,
+  "isolated": true,
+  "startup_after_fixture_ref_change": "listen-ready",
+  "startup_before_fixture_ref_change": "listen-ready",
+  "stock_clone": true,
+  "stock_fetch": true,
+  "stock_strict_fsck": true,
+  "synthetic_read_pat": true,
+  "tested_archive_sha256": "5e6c4d02618806e486db377adfd30e5c7def48b216549a6b9deeac2710df41ec",
+  "write_enabled": false
+}
