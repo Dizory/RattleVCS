@@ -1,0 +1,179 @@
+{
+  "boot_ref": "1f009aa5dd62af07287033aa52365c101ec45ce6",
+  "candidate_tested": false,
+  "checks": 14,
+  "contract": "reusable-ordinary-fast-forward-v1",
+  "final_bin_sha256_of_synthetic_bytes": "ff259028ed8611ff2800650478fc0d5c15c4f95883d1fdfc4a81aed4a4ec80e2",
+  "final_ref": "dea5407fa17d37c432e1074aeec641a3c2e4a9c7",
+  "first_published_race_ref": "12b8c41be15b0115658eeeb3c29d2558c391aeda",
+  "nginx_phases": {
+    "delete-refused": {
+      "info_refs_get_http": [
+        200,
+        200
+      ],
+      "receive_post_http": [],
+      "upload_post_http": []
+    },
+    "ff-1": {
+      "info_refs_get_http": [
+        200,
+        200
+      ],
+      "receive_post_http": [
+        200
+      ],
+      "upload_post_http": []
+    },
+    "ff-2": {
+      "info_refs_get_http": [
+        200,
+        200
+      ],
+      "receive_post_http": [
+        200
+      ],
+      "upload_post_http": []
+    },
+    "ff-3": {
+      "info_refs_get_http": [
+        200,
+        200
+      ],
+      "receive_post_http": [
+        200
+      ],
+      "upload_post_http": []
+    },
+    "force-refused": {
+      "info_refs_get_http": [
+        200,
+        200
+      ],
+      "receive_post_http": [
+        200
+      ],
+      "upload_post_http": []
+    },
+    "initial": {
+      "info_refs_get_http": [
+        200
+      ],
+      "receive_post_http": [],
+      "upload_post_http": []
+    },
+    "race": {
+      "info_refs_get_http": [
+        200,
+        200,
+        200
+      ],
+      "receive_post_http": [
+        200,
+        200
+      ],
+      "upload_post_http": []
+    },
+    "race-setup": {
+      "info_refs_get_http": [
+        200,
+        200
+      ],
+      "receive_post_http": [],
+      "upload_post_http": [
+        200,
+        200
+      ]
+    },
+    "readback": {
+      "info_refs_get_http": [
+        200,
+        200
+      ],
+      "receive_post_http": [],
+      "upload_post_http": [
+        200,
+        200
+      ]
+    },
+    "reader-refused": {
+      "info_refs_get_http": [
+        403,
+        200
+      ],
+      "receive_post_http": [],
+      "upload_post_http": []
+    },
+    "rebased-loser": {
+      "info_refs_get_http": [
+        200,
+        200,
+        200
+      ],
+      "receive_post_http": [
+        200
+      ],
+      "upload_post_http": [
+        200
+      ]
+    },
+    "revoked-refused": {
+      "info_refs_get_http": [
+        401,
+        401,
+        200
+      ],
+      "receive_post_http": [],
+      "upload_post_http": []
+    },
+    "same-tip-confirmation": {
+      "info_refs_get_http": [
+        200,
+        200
+      ],
+      "receive_post_http": [],
+      "upload_post_http": []
+    },
+    "second-writer": {
+      "info_refs_get_http": [
+        200,
+        200,
+        200
+      ],
+      "receive_post_http": [
+        200
+      ],
+      "upload_post_http": [
+        200
+      ]
+    }
+  },
+  "passed": [
+    "boot tip visible to independent read PAT",
+    "read PAT cannot advance",
+    "ordinary fast-forward 1: unknown at boot",
+    "ordinary fast-forward 2: unknown at boot",
+    "ordinary fast-forward 3: unknown at boot",
+    "same-tip push reports up to date; separate network confirmation",
+    "non-fast-forward force cannot roll back published main",
+    "delete cannot remove published main",
+    "distinct concurrent writers: exactly one sibling published",
+    "loser fetches/rebases and publishes fresh fast-forward",
+    "revoked writer cannot publish or read; retained head unchanged",
+    "independent authorized writer can publish the same future commit",
+    "historical content and all agreed ref/tip checks from stock clone and fetch",
+    "strict stock fsck on service and clean/fetched checkouts"
+  ],
+  "rattle_topology": "native x86_64 guest",
+  "rebased_ref": "3acf0b1886dcc55a628b9477a464af971353bdac",
+  "scope": "ordinary single-main; no hidden redirects, exactly two distinct writer PATs",
+  "server_backend": "released .29 Python and real Rattle x86 guests",
+  "source_archive_sha256": "1da442a70de4cfeb180cfd3e9055df4f80db8bcf326e32e587ba260eeca7f79a",
+  "stock_git": "git version 2.56.1",
+  "three_ff_refs": [
+    "5482e387c8e37f74d02e021d608814900ba1fc58",
+    "eff9635e3bab6dffee4388ea3f22ff8451592a2b",
+    "b53f4443abd1f7d5243fadfa35bb9cd3aca8a374"
+  ],
+  "transport": "actual Nginx TLS loopback"
+}
