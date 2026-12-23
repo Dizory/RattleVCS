@@ -25,6 +25,9 @@ def get(handler,match,query,session,token):
         if number:
             issue=svc.issues.detail(slug,positive(number),token,after=offset)
             out.update(issue=issue,comments=issue["comments"],next_after=issue["next_after"]);view="issue"
+            from forge_agent_mentions import context as mention_context
+            out.update(mention_context(svc,slug,"issue",issue["number"],token,issue["comments"],
+                                       open_for_replies=issue["status"]=="open"))
         else:
             page=svc.issues.list(slug,token,before=offset)
             out.update(issues=page["items"],next_before=page["next_before"],counts=svc.issues.counts(slug,token));view="issues"
@@ -36,7 +39,10 @@ def post(handler,path,data,session,token):
     actor=(token,session[2]);number=None if path=="/issues/create" else positive(data.get("id",""))
     with svc.transaction(slug,session[0],write=path!="/issues/comment",session_token=token):
         if path=="/issues/create":number=svc.issues.create(slug,actor=actor,title=data.get("title",""),body=data.get("description",""))["number"]
-        elif path=="/issues/comment":svc.issues.comment(slug,number,data.get("body",""),actor=actor)
+        elif path=="/issues/comment":
+            from forge_agent_mentions import form_target
+            svc.issues.comment(slug,number,data.get("body",""),actor=actor,
+                               mention_agent=form_target(svc,data.get("mention_agent")))
         elif path=="/issues/close":svc.issues.close(slug,number,actor=actor)
         elif path=="/issues/reopen":svc.issues.reopen(slug,number,actor=actor)
     return handler.redirect("/r/"+slug+"/issues/"+str(number))

@@ -135,7 +135,7 @@ class IssueStore:
             collab.emit(conn,slug,actor,author,"issue.opened",number)
             return _record(conn, slug, number)
 
-    def comment(self, slug, number, body, *, actor):
+    def comment(self, slug, number, body, *, actor, mention_agent=None):
         _args(slug)
         _number(number)
         body = _field(body, "comment", MAX_COMMENT_BYTES, multiline=True)
@@ -158,7 +158,9 @@ class IssueStore:
                 (slug, number, created, author, body, now),
             )
             conn.execute("UPDATE issues SET updated_at=max(updated_at,?) WHERE slug=? AND number=?", (now, slug, number))
-            collab.emit(conn,slug,actor,author,"issue.reply.created",number,created)
+            target = collab.emit(conn,slug,actor,author,"issue.reply.created",number,created,mention_agent=mention_agent)
+            if mention_agent is not None:
+                return {"number": created, "author": author, "body": body, "created_at": now, "mentioned_agent": target}
             return {"number": created, "author": author, "body": body, "created_at": now}
 
     def _transition(self, slug, number, actor, *, closing):

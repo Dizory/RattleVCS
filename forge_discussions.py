@@ -364,7 +364,7 @@ class DiscussionStore:
             _emit(conn, slug, "discussion.topic.created", author, f"topic:{number}", causation=proof, topic=number, category=category_number)
             return _topic(conn, slug, number)
 
-    def reply(self, slug, number, body, *, actor, parent_number=None):
+    def reply(self, slug, number, body, *, actor, parent_number=None, mention_agent=None):
         _slug(slug)
         _number(number)
         if parent_number is not None:
@@ -390,7 +390,13 @@ class DiscussionStore:
                          (now, slug, number))
             _emit(conn, slug, "discussion.reply.created", author, f"reply:{number}:{reply_number}", causation=proof,
                   topic=number, reply=reply_number, parent=parent_number)
-            return _reply(conn, slug, number, reply_number)
+            row = _reply(conn, slug, number, reply_number)
+            if mention_agent is not None:
+                from forge_agent_mentions import publish as publish_mention
+                row["mentioned_agent"] = publish_mention(conn, slug=slug, family="discussion", number=number,
+                                                         reply=reply_number, author=author, target=mention_agent,
+                                                         causation=proof)
+            return row
 
     def set_answer(self, slug, number, *, actor, reply_number=None):
         _slug(slug)

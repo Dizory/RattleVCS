@@ -37,7 +37,8 @@ _PAT_SCOPES = frozenset({"read", "write"})
 
 _DB_NAME = "auth.sqlite3"
 _APP_ID = 0x52564647  # RVFG
-_SCHEMA_VERSION = 5
+_SCHEMA_VERSION = 6
+_V5_SCHEMA_VERSION = 5
 _V4_SCHEMA_VERSION = 4
 _V2_SCHEMA_VERSION = 2
 _V3_SCHEMA_VERSION = 3
@@ -184,19 +185,24 @@ def _feature_schema_statements(version):
         return PR_SCHEMA_SQL_V3 + ISSUE_SCHEMA_SQL
     if version == _V4_SCHEMA_VERSION:
         return PR_SCHEMA_SQL + ISSUE_SCHEMA_SQL
-    if version == _SCHEMA_VERSION:
+    if version == _V5_SCHEMA_VERSION:
         return PR_SCHEMA_SQL + ISSUE_SCHEMA_SQL + _schema_v5_additions()
+    if version == _SCHEMA_VERSION:
+        from forge_merge_outbox import GATE_SCHEMA_SQL
+        return PR_SCHEMA_SQL + ISSUE_SCHEMA_SQL + _schema_v5_additions(new_webhook=True) + GATE_SCHEMA_SQL
     raise StoreError("unknown Forge feature schema version")
 
 
-def _schema_v5_additions():
+def _schema_v5_additions(*,new_webhook=False):
     # Lazy imports also let the copied v4 database be verified independent
     # of service initialization/credential issuance.
     from forge_agent_identity import AGENT_SCHEMA_SQL
     from forge_discussions import DISCUSSION_SCHEMA_SQL
     from forge_events import EVENT_SCHEMA_SQL
-    from forge_webhooks import WEBHOOK_SCHEMA_SQL
-    return AGENT_SCHEMA_SQL + DISCUSSION_SCHEMA_SQL + EVENT_SCHEMA_SQL + WEBHOOK_SCHEMA_SQL
+    from forge_webhooks import WEBHOOK_SCHEMA_SQL, WEBHOOK_SCHEMA_SQL_V5
+    return AGENT_SCHEMA_SQL + DISCUSSION_SCHEMA_SQL + EVENT_SCHEMA_SQL + (
+        WEBHOOK_SCHEMA_SQL if new_webhook else WEBHOOK_SCHEMA_SQL_V5
+    )
 
 
 def _schema_sql(version=_SCHEMA_VERSION):
@@ -554,46 +560,8 @@ class Store:
 
     @staticmethod
     def _upgrade_v4_offline(copy_auth_dir):
-        """Install schema 5 only inside the separately leased offline target."""
-        from schema5_volume import COPY_GUARD, verify_database
-
-        directory = Path(copy_auth_dir).absolute()
-        lock_root = directory.parent
-        path = directory / _DB_NAME
-        try:
-            _private_path(lock_root / COPY_GUARD, 0o700, stat.S_ISDIR)
-            _private_path(directory, 0o700, stat.S_ISDIR)
-            if set(os.listdir(lock_root / COPY_GUARD)):
-                raise StoreError("Unexpected offline copy guard contents")
-            old = verify_database(directory, _V4_SCHEMA_VERSION)
-            before = path.stat()
-            with closing(sqlite3.connect(":memory:")) as baseline:
-                baseline.executescript(_schema_sql(_SCHEMA_VERSION))
-                expected = _schema_fingerprint(baseline)
-            with closing(_sqlite(path)) as conn:
-                conn.execute("BEGIN IMMEDIATE")
-                now = path.lstat()
-                if (
-                    (now.st_dev, now.st_ino, now.st_nlink) != (before.st_dev, before.st_ino, 1)
-                    or conn.execute("PRAGMA application_id").fetchone() != (_APP_ID,)
-                    or conn.execute("PRAGMA user_version").fetchone() != (_V4_SCHEMA_VERSION,)
-                    or tuple(_schema_fingerprint(conn)) != old.schema
-                ):
-                    raise StoreError("Schema 4 candidate changed before the offline transaction")
-                for statement in _schema_v5_additions():
-                    conn.execute(statement)
-                conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
-                if (
-                    _schema_fingerprint(conn) != expected
-                    or conn.execute("PRAGMA foreign_key_check").fetchone() is not None
-                ):
-                    raise StoreError("Converted schema 5 is incomplete or inconsistent")
-                conn.execute("COMMIT")
-            converted = verify_database(directory, _SCHEMA_VERSION, require_empty_extension=True)
-            if converted.slugs != old.slugs or converted.nonce != old.nonce:
-                raise StoreError("Converted registry or LFS nonce changed")
-        except (OSError, sqlite3.Error) as exc:
-            raise StoreError("Cannot convert the independently copied schema 4") from exc
+        """Previous-schema conversion is not supported by this experiment."""
+        raise StoreError("Experimental schema requires freshly initialized fixture storage")
 
     def _create_db(self):
         # Serialize first initialization and never mistake a partial/nonempty
@@ -1014,43 +982,26 @@ class Store:
 
 
 def _prepared_store(root):
-    # The pilot owns volume creation and binds its root to the existing CA.
-    # This local CLI is allowed to change accounts, never prepare or migrate.
-    import forge_migrate
-    import private_boot
-    import schema5_volume
+    """Account CLI only opens an already prepared protected schema6 volume."""
+    # Lazy import: schema6 verification uses Forge's exact sealed SQL. Keep
+    # ordinary Store imports independent, and never call the offline copier.
+    import schema6_volume
 
+    root = Path(root).absolute()
     try:
-        _private_path(root, 0o700, stat.S_ISDIR)
-        if os.path.lexists(root / schema5_volume.COPY_GUARD) or os.path.lexists(root / forge_migrate.IN_PROGRESS):
-            raise StoreError("Forge migration is incomplete; account changes refused")
-        marker = root / forge_migrate.MARKER
-        schema_marker = root / schema5_volume.SCHEMA5
-        _private_path(schema_marker, 0o600, stat.S_ISREG)
-        if private_boot.read(schema_marker, 128) != schema5_volume.SCHEMA5_MARK:
-            raise StoreError("Forge schema 5 volume marker is invalid")
-        _private_path(root / "repos", 0o700, stat.S_ISDIR)
-        _private_path(root / "auth", 0o700, stat.S_ISDIR)
-        _private_path(root / forge_migrate.LOCK, 0o600, stat.S_ISREG)
-        _private_path(marker, 0o600, stat.S_ISREG)
-        stamp = private_boot.read(marker, 128)
-        if not re.fullmatch(rb"RattleVCS Forge v1\n[0-9a-f]{64}\n", stamp):
-            raise StoreError("Forge volume marker is invalid")
-        receipt = schema5_volume._read_receipt(root)
-        origin = private_boot.read(root / forge_migrate.ORIGIN, 128)
-        if receipt is None:
-            if origin != schema5_volume.FRESH_ORIGIN:
-                raise StoreError("Forge fresh volume origin is invalid")
-        elif schema5_volume.OLD_ORIGIN.fullmatch(origin) is None:
-            raise StoreError("Forge copied volume origin is invalid")
+        schema6_volume.validate_markers(root)
         _private_path(root / "auth" / _DB_NAME, 0o600, stat.S_ISREG)
+        store = Store(root / "auth")
+        # Unlike the stopped immutable snapshot reader, this works alongside
+        # the running service under an ordinary bounded SQLite transaction.
+        with store._connection(snapshot=True) as conn:
+            if tuple(_schema_fingerprint(conn)) != schema6_volume.expected_schema():
+                raise StoreError("unexpected Forge schema 6 catalog")
+        return store
     except FileNotFoundError as exc:
-        raise StoreError("initialize the dedicated Forge volume with the private pilot before bootstrap") from exc
+        raise StoreError("initialize the dedicated Forge schema 6 volume before changing accounts") from exc
     except (OSError, ValueError) as exc:
-        raise StoreError("cannot read the prepared Forge volume") from exc
-    return Store(root / "auth")
-
-
+        raise StoreError("cannot read the prepared Forge schema 6 volume") from exc
 
 
 def _confirmed_password(prompt):

@@ -271,6 +271,14 @@ def _mark_merged(conn, row, name, oid):
 
 
 import forge_agent_collab as collab
+import forge_merge_outbox as merge_outbox
+
+
+def _merge_actor(conn, slug, actor):
+    from forge_discussions import MachineCredentials
+    if type(actor) is MachineCredentials:
+        return merge_outbox.machine_actor(conn, slug, actor)
+    return _mutation_actor(conn, slug, actor, write=True)
 
 class PRStore:
     def __init__(self, store):
@@ -347,7 +355,7 @@ class PRStore:
             collab.emit(conn,slug,actor,author,"pr.opened",number)
             return _record(conn, slug, number)
 
-    def comment(self, slug, number, body, *, actor):
+    def comment(self, slug, number, body, *, actor, mention_agent=None):
         _args(slug)
         _number(number)
         body = _text(body, "comment", MAX_COMMENT_BYTES, multiline=True)
@@ -374,7 +382,9 @@ class PRStore:
                 "UPDATE pull_requests SET updated_at=max(updated_at,?) WHERE slug=? AND number=?",
                 (now, slug, number),
             )
-            collab.emit(conn,slug,actor,author,"pr.reply.created",number,created)
+            target = collab.emit(conn,slug,actor,author,"pr.reply.created",number,created,mention_agent=mention_agent)
+            if mention_agent is not None:
+                return {"number": created, "author": author, "body": body, "created_at": now, "mentioned_agent": target}
             return {"number": created, "author": author, "body": body, "created_at": now}
 
     def close(self, slug, number, *, actor):
@@ -392,7 +402,7 @@ class PRStore:
             collab.emit(conn,slug,actor,name,"pr.closed",number)
             return _record(conn, slug, number)
 
-    def merge(self, slug, number, *, actor, publish, observe):
+    def merge(self, slug, number, *, actor, publish, observe, expected=None):
         """Try exactly one pinned merge via verified filesystem publication.
 
         publish(source, target, source_oid, target_oid, before_publish=hook,
@@ -407,15 +417,17 @@ class PRStore:
         _number(number)
         attempt = secrets.token_urlsafe(16)
         with _db(self.store, write=True) as conn:
-            name = _mutation_actor(conn, slug, actor, write=True)
+            name = _merge_actor(conn, slug, actor)
             row = _record(conn, slug, number)
+            if expected is not None and expected != (row["source_oid"], row["target_oid"]):
+                raise PRConflict("stale submitted revision")
             if row["status"] != "open" or row["merge_state"] != "none":
                 raise PRConflict("pull request cannot be merged in its current state")
             if conn.execute(
-                "SELECT 1 FROM pull_request_merges WHERE slug=? AND target=? AND state='pending'",
-                (slug, row["target"]),
+                "SELECT 1 FROM pull_request_merges WHERE slug=? AND state='pending'",
+                (slug,),
             ).fetchone():
-                raise PRConflict("another publication for this target needs reconciliation")
+                raise PRConflict("another publication for this repository needs reconciliation")
             conn.execute(
                 """INSERT INTO pull_request_merges(slug,pr_number,target,attempt,actor_name,started_at,state)
                    VALUES (?,?,?,?,?,?,'pending')""",
@@ -426,7 +438,7 @@ class PRStore:
             pair = _witness(device, inode)
             result_oid = _planned_result(row, row["source_oid"] if result_oid is None else result_oid)
             with _db(self.store, write=True) as conn:
-                if _mutation_actor(conn, slug, actor, write=True) != name:
+                if _merge_actor(conn, slug, actor) != name:
                     raise auth.ActorDenied("the requesting session changed")
                 changed = conn.execute(
                     """UPDATE pull_request_merges SET device=?,inode=?,result_oid=?
@@ -436,6 +448,7 @@ class PRStore:
                 ).rowcount
                 if changed != 1:
                     raise MergeUncertain("publication was not the expected attempt")
+                merge_outbox.reserve(conn, slug=slug, number=number, attempt=attempt, actor=actor, name=name)
 
         result = None
 
@@ -443,7 +456,7 @@ class PRStore:
         def publication_guard():
             nonlocal result
             with _db(self.store, write=True) as conn:
-                if _mutation_actor(conn, slug, actor, write=True) != name:
+                if _merge_actor(conn, slug, actor) != name:
                     raise auth.ActorDenied("the requesting session changed")
                 intent = _intent(conn, slug, number)
                 live = _record(conn, slug, number)
@@ -452,11 +465,13 @@ class PRStore:
                         or live["status"] != "open" or any(live[key] != row[key] for key in pinned)):
                     raise MergeUncertain("publication was not the expected attempt")
                 planned_oid, pair = _proof(row, intent)
+                merge_outbox.verify_live(conn, slug=slug, number=number, attempt=attempt, actor=actor, name=name)
                 # Serialize permission mutation and ref publication: a revoke
                 # committed before this guard denies the operation.
                 yield
                 if not _seen(observe(row["target"]), planned_oid, pair):
                     raise MergeUncertain("durable published reference could not be confirmed")
+                merge_outbox.resolve(conn, slug=slug, number=number, attempt=attempt, name=name, published=True)
                 _mark_merged(conn, row, name, planned_oid)
                 result = _record(conn, slug, number)
 
@@ -502,7 +517,10 @@ class PRStore:
                 conn.execute("DELETE FROM pull_request_merges WHERE slug=? AND pr_number=?", (slug, number))
                 return "none"
             planned_oid, pair = _proof(row, intent)
-            if _seen(observe(row["target"]), planned_oid, pair):
+            observed = _seen(observe(row["target"]), planned_oid, pair)
+            merge_outbox.resolve(conn, slug=slug, number=number, attempt=intent.attempt,
+                                 name=intent.actor_name, published=observed)
+            if observed:
                 _mark_merged(conn, row, intent.actor_name, planned_oid)
                 return "merged"
             conn.execute(

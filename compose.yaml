@@ -15,7 +15,10 @@ services:
       RV_EDGE_SCOPE: loopback
       RV_DOKPLOY_DOMAIN: "${RV_DOKPLOY_DOMAIN:-0}"
       RV_FORGE: "${RV_FORGE:-0}"
-      RV_FORGE025_INIT: "${RV_FORGE025_INIT:-existing}"
+      RV_FORGE027_INIT: "${RV_FORGE027_INIT:-existing}"
+      RV_AGENT025: "${RV_AGENT025:-0}"
+      RV_MENTION027: "${RV_MENTION027:-0}"
+      RV_MERGE027: "${RV_MERGE027:-0}"
     volumes:
       - instance_data:/data
       - instance_forge:/forge

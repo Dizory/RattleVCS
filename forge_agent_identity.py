@@ -139,7 +139,7 @@ def _transaction(conn):
     if not isinstance(conn, sqlite3.Connection) or not conn.in_transaction:
         raise IdentityStoreError("Service identity requires the operation's Forge transaction")
     if (conn.execute("PRAGMA application_id").fetchone()[0] != auth._APP_ID
-            or conn.execute("PRAGMA user_version").fetchone()[0] not in (4, 5)
+            or conn.execute("PRAGMA user_version").fetchone()[0] not in (4, 5, 6)
             or conn.execute("PRAGMA foreign_keys").fetchone()[0] != 1
             or conn.execute("PRAGMA trusted_schema").fetchone()[0] != 0):
         raise IdentityStoreError("Service identity requires protected Forge SQLite state")

@@ -309,3 +309,22 @@ class OfflineSchema5(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+def load_tests(loader, tests, pattern):
+    if auth._SCHEMA_VERSION == 5:
+        return tests
+    def old_schema_gate():
+        from test_rollout027 import exact_predecessor, SHA, NAME
+        source=Path(os.environ.get("RV_TEST_V026_ZIP",str(HERE.parent/NAME))).resolve(strict=True)
+        with tempfile.TemporaryDirectory(prefix="rv027-historical-v5-") as temp:
+            app=Path(temp)/"exact-v026"
+            exact_predecessor(source,app)
+            run=sp.run([sys.executable,"-B","-m","unittest","-v","test_schema5_volume"],
+                       cwd=app,env={**os.environ,"PYTHONPATH":str(app)},capture_output=True,timeout=150)
+        # No skips and no absent tests; preserve exact historical assertions.
+        words=run.stderr.decode("utf-8","replace")
+        import re
+        if run.returncode or not re.search(r"Ran [1-9]\d* tests? in .*\n\nOK\s*$",words):
+            raise AssertionError(words)
+    return unittest.TestSuite([unittest.FunctionTestCase(old_schema_gate,
+                                 description="test_schema5_volume against exact 0.26")])

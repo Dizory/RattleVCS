@@ -100,6 +100,10 @@ def get(handler,match,query,session,token):
             if getattr(svc,"large_tags_enabled",False):
                 from forge_large_tag_routes import flags
                 out.update(flags(svc,repo_path))
+        if number:
+            from forge_agent_mentions import context as mention_context
+            out.update(mention_context(svc,slug,"pr",db["number"],token,db["comments"],
+                                       open_for_replies=db["status"]=="open" and db["merge_state"]=="none"))
     return handler.page(view,session,**out)
 def post(handler,path,data,session,token):
     svc=handler.server;slug=data.get("slug","")
@@ -126,7 +130,10 @@ def post(handler,path,data,session,token):
             result=svc.pull.open(slug,actor=actor,title=data.get("title",""),body=data.get("description",""),
                                  source=a,target=b,source_oid=source_oid,target_oid=target_oid)
             number=result["number"]
-        elif path=="/pulls/comment":svc.pull.comment(slug,number,data.get("body",""),actor=actor)
+        elif path=="/pulls/comment":
+            from forge_agent_mentions import form_target
+            svc.pull.comment(slug,number,data.get("body",""),actor=actor,
+                             mention_agent=form_target(svc,data.get("mention_agent")))
         elif path=="/pulls/close":svc.pull.close(slug,number,actor=actor)
         elif path=="/pulls/merge":
             record=svc.pull.detail(slug,number,token)

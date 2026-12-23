@@ -38,7 +38,7 @@ class ServiceIdentityTests(unittest.TestCase):
         self.store.grant("alpha", "writer", "contributor")
         self.store.grant("alpha", "reader", "viewer")
         with self.store._connection(write=True) as conn:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone(), (5,))
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone(), (6,))
             self.assertEqual(conn.execute("SELECT name FROM sqlite_master WHERE name='agent_credentials'").fetchone(),
                              ("agent_credentials",))
             self.assertEqual(conn.execute("SELECT count(*) FROM agent_credentials").fetchone(), (0,))

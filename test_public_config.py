@@ -28,11 +28,13 @@ class PublicHost(unittest.TestCase):
             code = r"""
 from pathlib import Path
 from private_boot import HOST,MARK
-from pilot import DOMAIN, config
+from pilot import DOMAIN, config, forge_edge_config
 import sys
 work = Path(sys.argv[1])
 assert HOST == DOMAIN == 'forge-local.runtime.example'
 assert HOST.encode() in MARK
+assert "server_name forge-local.runtime.example;" in forge_edge_config()
+assert "RV_PUBLIC_HOST" not in forge_edge_config(lfs=True,stream_enabled=True)
 for forge in (False, True):
     edge = config(work, 'loopback', work, dokploy=True, forge=forge,
                   lfs=forge, stream_enabled=forge)

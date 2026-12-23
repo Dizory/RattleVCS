@@ -169,6 +169,7 @@ def _answer(ctx, topic, reply, *, detail=False):
 
 
 def _reply_form(ctx, topic, parent=None):
+    from forge_agent_mention_ui import picker
     controls = {"id": topic["number"]}
     form_id = "discussion-reply"
     if parent is not None:
@@ -178,11 +179,13 @@ def _reply_form(ctx, topic, parent=None):
       {_hidden_fields(ctx, **controls)}
       <label>Текст ответа<textarea name="body" rows="3" maxlength="1000" required></textarea>
         <small>До 1000 знаков и {MAX_REPLY_BYTES} байт UTF-8.</small></label>
+      {picker(ctx, form_id)}
       <button class="button button-primary" type="submit">Опубликовать ответ</button>
     </form>'''
 
 
 def _reply_row(ctx, topic, row):
+    from forge_agent_mention_ui import badge
     number = row["number"]
     depth = min(row["depth"], 3)
     url = reply_url(ctx["slug"], topic["number"], number)
@@ -194,7 +197,7 @@ def _reply_row(ctx, topic, row):
     metadata = (
         f'<div class="comment-meta"><a class="record-meta" href="{_e(url)}" aria-label="Ответ №{number}">#{number}</a>'
         + (f'<strong dir="auto">{_e(row["author"])}</strong>' if row["author"] else "")
-        + _record_time(row["created_at"]) + parent_link + accepted_badge + "</div>"
+        + _record_time(row["created_at"]) + parent_link + accepted_badge + badge(ctx, number) + "</div>"
     )
     if row["hidden"]:
         content = '<p class="record-meta">Ответ скрыт модератором.</p>'

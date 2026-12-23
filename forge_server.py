@@ -23,6 +23,7 @@ import forge_issue_routes as issues
 import forge_catalogue as catalogue
 import forge_ui as ui
 import private_boot
+import forge_agent_mentions as mention_engine
 import forge_discussion_routes as discussion_routes
 
 APP = Path(__file__).resolve().parent
@@ -98,6 +99,15 @@ class Server(socketserver.ThreadingMixIn,HTTPServer):
                         perm=self.store.access(identity,slug) if live and live[0]==identity else 'none'
                         if perm=='none':raise FileNotFoundError()
                         if write and perm not in ('owner','contributor'):raise PermissionError()
+                if write:
+                    # Do not let a normal Git push overwrite evidence before
+                    # the in-progress merge has been resolved. Startup recovery
+                    # is read-guarded and remains able to inspect the receipt.
+                    with self.store._connection(snapshot=True) as db:
+                        if db.execute("SELECT 1 FROM pull_request_merges WHERE slug=? AND state='pending'",
+                                      (slug,)).fetchone():
+                            from forge_pr import MergeUncertain
+                            raise MergeUncertain("repository merge evidence is awaiting reconciliation")
                 yield
             finally:self.native.release()
         finally:lock.release()
@@ -134,7 +144,7 @@ def _check_delta_guest():
             if result.returncode or output.read(5)!=b"BCD!":
                 raise ValueError("Native delta readiness check failed")
 
-def make_server(root,address,origin,*,lfs=None,stream_enabled=False,delta_enabled=False,branch_enabled=False,thin_enabled=False,history_enabled=False,large_pr_enabled=False,large_tags_enabled=False,import_512_enabled=False,fetch_024_enabled=False,discussions_enabled=False,repo_search_enabled=False):
+def make_server(root,address,origin,*,lfs=None,stream_enabled=False,delta_enabled=False,branch_enabled=False,thin_enabled=False,history_enabled=False,large_pr_enabled=False,large_tags_enabled=False,import_512_enabled=False,fetch_024_enabled=False,discussions_enabled=False,repo_search_enabled=False,mentions_enabled=False):
     if fetch_024_enabled and not (branch_enabled and stream_enabled):raise ValueError("Fetch negotiation requires Large Git named branches")
     if import_512_enabled and not (branch_enabled and stream_enabled and history_enabled):raise ValueError("Import profile requires Large Git named branches and extended history")
     if large_tags_enabled and not (branch_enabled and stream_enabled):raise ValueError("Large tags require named Large Git branches")
@@ -164,6 +174,10 @@ def make_server(root,address,origin,*,lfs=None,stream_enabled=False,delta_enable
         from forge_repo_search import SearchService
         server.repo_search=SearchService(server)
     server.wake_enabled=discussions_enabled is True
+    if mentions_enabled is True and not server.wake_enabled:
+        server.server_close()
+        raise ValueError("Agent mentions require the enabled agent platform")
+    server.mentions_enabled=mentions_enabled is True
     server.discussions_enabled=discussions_enabled is True
     if server.discussions_enabled:
         server.discussions=discussion_routes.discussion.DiscussionStore(server.store)
@@ -218,7 +232,8 @@ class Handler(BaseHTTPRequestHandler):
             kw["repo_search_enabled"]=True
         if session and kw.get("slug") and discussion_routes.available(self.server):
             kw["discussions_enabled"]=True
-            import forge_webhook_routes,forge_wake_ui
+            import forge_webhook_routes,forge_wake_ui,forge_agent_mentions
+            kw["mentions_enabled"]=forge_agent_mentions.available(self.server)
             kw["wake_settings_available"]=forge_wake_ui.available(self.server)
             kw["webhook_settings_available"]=forge_webhook_routes.available(self.server)
         self.reply(status,ui.render(view,kw).encode(),"text/html; charset=utf-8")
@@ -522,6 +537,8 @@ class Handler(BaseHTTPRequestHandler):
         except (pulls.prs.PRConflict,pulls.cmp.Conflict):self.page("error",status=409,message="Запрос не выполнен: состояние запроса или веток изменилось, ветки разошлись либо достигнут лимит. Откройте запрос заново.")
         except PermissionError:self.page("error",status=403,message="Доступ запрещён.")
         except FileNotFoundError:self.page("error",status=404,message="Страница не найдена.")
+        except mention_engine.MentionConflict:self.page("error",status=409,message="Ответ не отправлен: выбранный агент не может получить сигнал.")
+        except mention_engine.events.EventLimit:self.page("error",status=409,message="Изменение не сохранено: очередь событий заполнена.")
         except (ValueError,TypeError):self.page("error",status=400,message="Проверьте введённые данные.")
         except (BrokenPipeError,ConnectionResetError,TimeoutError):pass
         except Exception:self.page("error",status=503,message="Сервис временно недоступен.")
@@ -537,7 +554,9 @@ def main():
     parser.add_argument("--thin-large",action="store_true")
     parser.add_argument("--fetch-large",action="store_true")
     parser.add_argument("--agent-platform",action="store_true")
+    parser.add_argument("--machine-pr-merge",action="store_true")
     parser.add_argument("--repo-search",action="store_true")
+    parser.add_argument("--agent-mentions",action="store_true")
     parser.add_argument("--runner026",action="store_true")
     parser.add_argument("--import-large",action="store_true")
     parser.add_argument("--large-tags",action="store_true")
@@ -550,7 +569,9 @@ def main():
     if args.lfs_root:
         import forge_lfs_store
         lfs=forge_lfs_store.LFSStore(args.lfs_root)
-    with make_server(args.root,("127.0.0.1",args.port),"https://"+private_boot.HOST,lfs=lfs,stream_enabled=args.stream_large,delta_enabled=args.delta_large,branch_enabled=args.branch_large,thin_enabled=args.thin_large,history_enabled=args.history_large,large_pr_enabled=args.large_pr,large_tags_enabled=args.large_tags,import_512_enabled=args.import_large,fetch_024_enabled=args.fetch_large,discussions_enabled=args.agent_platform,repo_search_enabled=args.repo_search) as server:
+    if args.machine_pr_merge and not args.agent_platform:parser.error("Machine PR merge requires the agent platform")
+    with make_server(args.root,("127.0.0.1",args.port),"https://"+private_boot.HOST,lfs=lfs,stream_enabled=args.stream_large,delta_enabled=args.delta_large,branch_enabled=args.branch_large,thin_enabled=args.thin_large,history_enabled=args.history_large,large_pr_enabled=args.large_pr,large_tags_enabled=args.large_tags,import_512_enabled=args.import_large,fetch_024_enabled=args.fetch_large,discussions_enabled=args.agent_platform,repo_search_enabled=args.repo_search,mentions_enabled=args.agent_mentions) as server:
+        server.machine_merges_enabled=args.machine_pr_merge
         controller=None
         if args.runner026:
             if not args.agent_platform:raise ValueError("runner needs explicit agent platform")

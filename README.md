@@ -28,3 +28,5 @@ This quick check does **not** build the native guests or test a running forge. S
 [Roadmap](docs/roadmap.md) · [Language and accessibility contributions](docs/i18n.md) · [Report a bug or propose a feature](CONTRIBUTING.md). Status, hard limits and proof scope are documented rather than inferred from compatibility with one client.
 
 The original project code is open source under the [MIT License](LICENSE). [Third-party licensing](docs/license-scope.md) is separate.
+
+0.27 development branch: [features and schema 6 migration](docs/v027.md).

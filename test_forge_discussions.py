@@ -40,11 +40,7 @@ class DiscussionTests(unittest.TestCase):
                          ("owner", "writer", "another-writer", "viewer", "outsider", "guestwriter")}
         with self.store._connection(write=True) as conn:
             version, = conn.execute("PRAGMA user_version").fetchone()
-            if version == 4:
-                for stmt in identity.AGENT_SCHEMA_SQL + events.EVENT_SCHEMA_SQL + discussions.DISCUSSION_SCHEMA_SQL:
-                    conn.execute(stmt)
-            else:
-                self.assertEqual(version, 5)
+            self.assertEqual(version, 6)
         self.discuss = discussions.DiscussionStore(self.store)
 
     def category(self, name="Questions", kind="qa", slug=SLUG):

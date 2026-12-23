@@ -1,0 +1,18 @@
+# Both source volumes are stopped and read-only. Never repairs or removes a lock.
+services:
+  diagnose:
+    image: "${RV_FORGE027_IMAGE:?Exact local .27 schema 6 candidate image tag}"
+    pull_policy: never
+    user: "65532:65532"
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: "no"
+    entrypoint: [python3,-B,/opt/rv/schema6_volume.py,diagnose,--slug,"${RV_REPO027:?Exact repository slug}",--number,"${RV_PR027:?Local PR number}"]
+    volumes:
+    - {type: volume, source: data, target: /source-data, read_only: true, volume: {nocopy: true}}
+    - {type: volume, source: forge, target: /source-forge, read_only: true, volume: {nocopy: true}}
+volumes:
+  data: {external: true,name: "${RV_SOURCE_DATA_VOLUME:?Set an explicit dedicated local volume name}"}
+  forge: {external: true,name: "${RV_CONVERTED_FORGE_VOLUME:?Set an explicit dedicated local volume name}"}

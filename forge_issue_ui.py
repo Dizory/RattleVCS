@@ -118,10 +118,11 @@ def _action(ctx, slug, issue, number):
 
 
 def _comments(ctx, slug, issue, number):
+    from forge_agent_mention_ui import picker, badge
     comments = ctx.get("comments", issue.get("comments")) or []
     rows = [
         f'''<li><div class="comment-meta"><strong>{_e(item.get("author") or "Автор не указан")}</strong>
-          {_record_time(item.get("created_at"))}</div><p class="pr-text" dir="auto">{_e(item.get("body", ""))}</p></li>'''
+          {_record_time(item.get("created_at"))}{badge(ctx,item.get("number"))}</div><p class="pr-text" dir="auto">{_e(item.get("body", ""))}</p></li>'''
         for item in comments
     ]
     listing = '<ol class="comment-list">' + "".join(rows) + "</ol>" if rows else (
@@ -134,6 +135,7 @@ def _comments(ctx, slug, issue, number):
           <input type="hidden" name="id" value="{_e(number)}">
           <label>Комментарий<textarea name="body" rows="3" maxlength="{MAX_DISCUSSION_CHARS}" aria-describedby="issue-comment-limit" required></textarea>
             <small id="issue-comment-limit">До {MAX_DISCUSSION_CHARS} знаков и {MAX_COMMENT_BYTES} байт UTF-8.</small></label>
+          {picker(ctx)}
           <button type="submit" class="button button-primary">Добавить комментарий</button>
         </form>'''
     return f'''<section class="panel pull-section" aria-labelledby="issue-comments-title">
