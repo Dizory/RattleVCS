@@ -13,12 +13,12 @@ base=$(realpath -- "$1"); common=$(realpath -- "$2"); out=$(realpath -- "$3")
 python3 -B "$common/scripts/verify_public029.py" "$base"
 (cd "$out" && sha256sum --strict --check FIXTURE-BUILD.sha256)
 (cd "$out/reference-guests" && sha256sum --strict --check NATIVE-BUILD.sha256)
-for qa in http_parity issue_http schema_scope; do
+for qa in http_parity issue_http pr_http discussions_http schema_scope; do
  python3 -B "$lab/$qa.py" "$base" "$out/rv-agent-read-fixture" --guests "$out/reference-guests"
 done
 if [ "$#" -eq 4 ]; then
  emulator=$(realpath -- "$4"); test -x "$emulator"
- for qa in http_parity issue_http schema_scope; do
+ for qa in http_parity issue_http pr_http discussions_http schema_scope; do
   python3 -B "$lab/$qa.py" "$base" "$out/rv-agent-read-fixture" --guests "$out/reference-guests" --emulator "$emulator"
  done
 fi

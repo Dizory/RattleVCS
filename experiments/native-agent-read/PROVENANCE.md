@@ -48,3 +48,5 @@ The release notice refers to the publisher's
 projection byte for byte, run `python3.12 -B derive_printable.py --check`
 with Unicode 15.0.0; no original Unicode database file or CPython source is
 copied or required at runtime.
+
+The collaboration increment updates the same native module rather than introducing a parallel HTTP implementation. The source archive for source-tip reconciliation has digest `5379e741e35c529669e7d87351da9c13851a7f95cb4c5bf734b92b786739d9a4`. Test provisioning uses the detached public 0.29 checkout; no live-data files or deployed archive are necessary.

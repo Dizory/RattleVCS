@@ -258,7 +258,7 @@ fn auth_error(result:Option<String>)->Result<String,Reply>{
  }
 }
 #[derive(Clone,Copy,PartialEq,Eq)]
-enum Op{Info,Branches,Browse,IssueList,IssueGet}
+enum Op{Info,Branches,Browse,IssueList,IssueGet,PrList,PrGet,DiscList,DiscGet}
 fn parse_args(args:json::Params)->Option<storage::Browse>{
  let mut branch="main".to_string();let mut path=String::new();let mut tip=None;let mut file=false;let mut history=false;
  for (key,value) in args{
@@ -279,7 +279,7 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,host:&str,slug:&str,qa_
  if parts.next()!=Some("HTTP/1.1")||parts.next().is_some(){return bad_head();}
  let base=format!("/repos/{}/api/v1",slug);
  let op=match path.strip_prefix(&base){
-  Some("")=>Op::Info,Some("/repo_branches")=>Op::Branches,Some("/repo_browse")=>Op::Browse,Some("/issue_list")=>Op::IssueList,Some("/issue_get")=>Op::IssueGet,
+  Some("")=>Op::Info,Some("/repo_branches")=>Op::Branches,Some("/repo_browse")=>Op::Browse,Some("/issue_list")=>Op::IssueList,Some("/issue_get")=>Op::IssueGet,Some("/pr_list")=>Op::PrList,Some("/pr_get")=>Op::PrGet,Some("/discussion_list")=>Op::DiscList,Some("/discussion_get")=>Op::DiscGet,
   _=>return not_found(),
  };
  let mut seen_host=false;let mut origin=false;let mut auth=None;let mut count=0;
@@ -300,7 +300,7 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,host:&str,slug:&str,qa_
  let token=match auth.and_then(|a|a.strip_prefix("Bearer ")){Some(t)=>t,None=>return no_auth()};
  // Baseline checks transport identity first. Missing scope is reported
  // after syntactically validating POST JSON, not treated as unauthenticated.
- let issue_route=matches!(op,Op::IssueList|Op::IssueGet);let required=if issue_route{32}else{1};
+ let pr_route=matches!(op,Op::PrList|Op::PrGet);let disc_route=matches!(op,Op::DiscList|Op::DiscGet);let collab_route=pr_route||disc_route||matches!(op,Op::IssueList|Op::IssueGet);let required=if pr_route{128}else if disc_route{2}else if collab_route{32}else{1};
  let first_auth=check_live(slug,token,required);
  if first_auth.as_deref()==Some("401"){return no_auth()}
  if first_auth.is_none(){return unavailable()}
@@ -323,29 +323,33 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,host:&str,slug:&str,qa_
   Vec::new()
  }else{return method_denied()};
  let identity=match auth_error(first_auth){Ok(body)=>body,Err(r)=>return r};
- if issue_route{
-  let get=op==Op::IssueGet;let mut num=0u32;let mut edge=0u32;let mut limit=20u8;
+ if collab_route{
+  let get=matches!(op,Op::IssueGet|Op::PrGet|Op::DiscGet);let mut cat=0u32;let mut num=0u32;let mut edge=0u32;let mut limit=20u8;
   for (key,val) in params{
    let n=match val{
     json::Field::Int(x) if x>0&&x<=2147483647=>x as u32,
+    json::Field::Null if disc_route&&!get&&key=="category_number"=>continue,
     json::Field::Null if key==if get{"after"}else{"before"}=>continue,
     _=>return bad_view(),
    };
    if key=="limit"&&n<=50{limit=n as u8}
    else if key==if get{"after"}else{"before"}{edge=n}
    else if get&&key=="number"{num=n}
+   else if disc_route&&!get&&key=="category_number"{cat=n}
    else{return bad_view()}
   }
   if get&&num==0{return bad_view()}
-  let work=(||{let db=Db::open()?;db.check_schema()?;
+  let read_now=||{let db=Db::open()?;db.check_schema()?;
     let auth=db.check(slug.as_bytes(),token.as_bytes(),required)?;
     let out=if auth==format!("200 {}",identity){
-      issue::issue(&db,slug.as_bytes(),if get{2}else{1},num,edge,limit)?
-    }else if auth=="401"||auth=="403"{auth}else{return None};db.control(b"COMMIT\0")?;db.close()?;Some(out)})();
+      if disc_route{issue::discussion(&db,slug.as_bytes(),get,num,cat,edge,limit)?}else{issue::issue(&db,slug.as_bytes(),pr_route,if get{2}else{1},num,edge,limit)?}
+    }else if auth=="401"||auth=="403"{auth}else{return None};db.control(b"COMMIT\0")?;db.close()?;Some(out)};
+  let work=read_now();
   if qa_barrier&&work.as_ref().map(|s|s.starts_with("200 ")).unwrap_or(false){
    println!("ISSUE READY");let mut release=[0;1];
    if io::stdout().flush().is_err()||io::stdin().read_exact(&mut release).is_err()||release!=*b"G"{return unavailable()}
   }
+  let work=if disc_route&&work.as_ref().map(|s|s.starts_with("200 ")).unwrap_or(false){read_now()}else{work};
   return match auth_error(check_live(slug,token,required)){
    Ok(w) if w==identity=>match work{
     Some(r) if r.starts_with("200 ")=>answer(200,&r[4..]),
