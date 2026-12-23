@@ -32,3 +32,7 @@ The original project code is open source under the [MIT License](LICENSE). [Thir
 0.27 development branch: [features and schema 6 migration](docs/v027.md).
 
 0.28 development branch: [English/Russian UI and how to contribute](docs/i18n.md).
+
+0.29 development branch: [expanded bilingual UI](docs/i18n-029.md).
+
+[Architecture direction: Rattle first, Rust for remaining host work](docs/ADR-0001.md). The current production service still uses Python.

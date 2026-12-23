@@ -163,14 +163,16 @@ const c = JSON.parse(fs.readFileSync(0, 'utf8'));
    await p.getByRole('heading',{level:1,name:'Repositories'}).waitFor();
    await p.getByRole('link',{name:c.slug,exact:true}).click();
    await lang('en');
-   assert.equal(await p.locator('[data-ui-partial]').innerText(),'This section is currently available in Russian.');
-   assert.equal(await p.locator('.language-fallback').getAttribute('lang'),'ru');
+   assert.equal(await p.locator('[data-ui-partial]').count(),0);  // Code localized by the .29 layer.
+   assert.equal(await p.locator('.language-fallback').count(),0);
    assert.equal(await p.locator('.repo-subnav').getAttribute('lang'),'en');
    await p.locator('.repo-subnav').getByRole('link',{name:'Code search',exact:true}).click();
    await p.getByRole('heading',{level:1,name:'Code search'}).waitFor();
    assert.equal(await p.locator('[data-ui-partial]').count(),0);
    const f = p.locator('#repo-search-form');
    await f.getByLabel('What to find').fill(c.mark);
+   // Desktop and mobile share the existing 800 ms per-repository cooldown.
+   await new Promise(resolve => setTimeout(resolve, 850));
    const outcome = p.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/search'));
    await f.getByRole('button',{name:'Find matches',exact:true}).click();
    assert.equal((await outcome).status(),200,'English pinned search status');
@@ -223,7 +225,7 @@ def main():
     parser.add_argument("--screenshots", type=Path, required=True)
     args = parser.parse_args()
     if args.chromium is None:
-        parser.error("install Chromium or set --chromium /path/to/chromium")
+        parser.error("install Chromium or specify --chromium")
     args.screenshots.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="rv-ui-i18n-") as tmp:
         work = Path(tmp).resolve()

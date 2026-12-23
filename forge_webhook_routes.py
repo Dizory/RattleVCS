@@ -17,6 +17,7 @@ import time
 from urllib.parse import urlencode
 
 import forge_auth as auth
+import forge_i18n as i18n
 import forge_webhooks as hooks
 
 
@@ -256,49 +257,64 @@ def _screen(handler, slug, session, store, rows, history=None, selected=None, is
     base = base_url(slug)
     csrf = _html(session[2])
 
+    def text(key, **values):
+        return _html(i18n.translate(key, **values))
+
     def form(path, caption, **fields):
         kw = {"csrf": csrf, "slug": _html(slug), **{k: _html(v) for k,v in fields.items()}}
         inputs = "".join(f'<input type="hidden" name="{key}" value="{value}">' for key,value in kw.items())
-        return f'<form method="post" action="{path}">{inputs}<button>{_html(caption)}</button></form>'
+        return f'<form method="post" action="{path}">{inputs}<button>{text(caption)}</button></form>'
 
-    parts = ['<!doctype html><html lang="ru"><head><meta charset="utf-8">',
+    # Only the owner-verified list/history screen offers this navigation.
+    # Never offer it on a one-time secret display.
+    picker = ""
+    if issued is None:
+        from forge_ui import _language_picker
+        picker = _language_picker({"username": session[0], "csrf": session[2]})
+    stylesheet = "/assets/forge.css" if picker else "/forge.css"
+    main = '<main class="content">' if picker else "<main>"
+    parts = [f'<!doctype html><html lang="{i18n.locale()}"><head><meta charset="utf-8">',
              '<meta name="viewport" content="width=device-width, initial-scale=1">',
-             '<title>Вебхуки Forge</title><link rel="stylesheet" href="/forge.css"></head><body>',
-             '<main><h1>Вебхуки</h1>', '<p><a href="/r/' + _html(slug) + '/settings">Настройки репозитория</a></p>',
-             '<p>Только утверждённые назначения. Передаются идентификаторы событий, без исходников и текста комментариев.</p>']
+             f'<title>{text("owner.hooks.page_title")}</title><link rel="stylesheet" href="{stylesheet}"></head><body>',
+             f'{main}<h1>{text("owner.hooks.title")}</h1>',
+             f'<p><a href="/r/{_html(slug)}/settings">{text("repo.settings_title")}</a></p>',
+             f'<p>{text("owner.hooks.lede")}</p>', picker]
     if issued is not None:
-        parts.append('<p><strong>Сохраните секрет сейчас. Он больше не будет показан.</strong></p><p><code>' +
+        parts.append(f'<p><strong>{text("owner.hooks.one_time")}</strong></p><p><code>' +
                      _html(issued.secret) + '</code></p>')
-    parts.extend(('<h2>Подключить</h2><form method="post" action="/webhooks/register">',
+    parts.extend((f'<h2>{text("owner.hooks.register")}</h2><form method="post" action="/webhooks/register">',
                   f'<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="slug" value="{_html(slug)}">',
-                  '<label>Назначение <select name="target" required>'))
+                  f'<label>{text("owner.hooks.target")} <select name="target" required>'))
     for endpoint in sorted(store.targets):
         parts.append(f'<option value="{_html(endpoint)}">{_html(endpoint)}</option>')
-    parts.append('</select></label><label>События (через запятую) '
+    parts.append(f'</select></label><label>{text("owner.hooks.events_input")} '
                  '<input name="events" required maxlength="512" placeholder="discussion.topic.created"></label>')
-    parts.append('<details><summary>Поддерживаемые события</summary><ul>')
+    parts.append(f'<details><summary>{text("owner.hooks.supported")}</summary><ul>')
     parts.extend(f'<li><code>{_html(kind)}</code></li>' for kind in sorted(hooks.NOTIFY_KINDS))
-    parts.append('</ul></details><button>Подключить</button></form><h2>Подписки</h2>')
+    parts.append(f'</ul></details><button>{text("owner.hooks.register")}</button></form>'
+                 f'<h2>{text("owner.hooks.subscriptions")}</h2>')
     for row in rows:
         id_ = row["hook_id"]
         url = base + "?" + urlencode({"hook":id_})
-        state = "включён" if row["configured"] else "выключен или требует подтверждения"
-        parts.append(f'<section><h3>{_html(row["endpoint"])}</h3><p>{_html(state)}. <a href="{_html(url)}">История</a></p>')
-        parts.append('<p>События: <code>' + _html(", ".join(row["kinds"])) + '</code></p>')
+        state = "owner.hooks.active" if row["configured"] else "owner.hooks.inactive"
+        parts.append(f'<section><h3>{_html(row["endpoint"])}</h3><p>{text(state)}. '
+                     f'<a href="{_html(url)}">{text("owner.hooks.history")}</a></p>')
+        parts.append(f'<p>{text("owner.hooks.events")} <code>' + _html(", ".join(row["kinds"])) + '</code></p>')
         if row["configured"] and row["managed"]:
-            parts.append(form("/webhooks/test", "Отправить тест", hook=id_))
-            parts.append(form("/webhooks/rotate", "Выпустить новый секрет", hook=id_))
+            parts.append(form("/webhooks/test", "owner.hooks.test", hook=id_))
+            parts.append(form("/webhooks/rotate", "owner.hooks.rotate", hook=id_))
         if row["enabled"]:
-            parts.append(form("/webhooks/disable", "Отключить", hook=id_))
+            parts.append(form("/webhooks/disable", "owner.hooks.disable", hook=id_))
         parts.append('</section>')
     if history is not None:
-        parts.append('<section><h2>Последние доставки</h2><ul>')
-        names = {"queued":"в очереди", "leased":"в работе", "delivered":"доставлено", "dead":"не доставлено", "cancelled":"отменено"}
+        parts.append(f'<section><h2>{text("owner.hooks.latest")}</h2><ul>')
+        names = {"queued","leased","delivered","dead","cancelled"}
         for row in history:
+            state = row["state"] if row["state"] in names else "unavailable"
             parts.append(f'<li><code>{_html(row["event_id"])}</code> {_html(row["kind"])}. '
-                         f'{_html(names.get(row["state"], "недоступно"))}, попыток: {_html(row["attempts"])}')
+                         f'{text("owner.hooks." + state)}, {text("owner.hooks.attempts", count=row["attempts"])}')
             if row["retry"]:
-                parts.append(form("/webhooks/retry", "Повторить доставку", hook=selected, event=row["event_id"]))
+                parts.append(form("/webhooks/retry", "owner.hooks.retry", hook=selected, event=row["event_id"]))
             parts.append('</li>')
         parts.append('</ul></section>')
     parts.append('</main></body></html>')
@@ -362,5 +378,5 @@ def post(handler, path, data, session, token):
                 store.status(slug, issued.hook_id, actor=actor)  # last live owner check for one-time key
             return _screen(handler, slug, session, store, rows, issued=issued)
     except hooks.WebhookError:
-        return handler.reply(409, "Не удалось изменить вебхук. Проверьте текущее состояние подписки.".encode())
+        return handler.reply(409, i18n.translate("owner.hooks.failed").encode())
     return handler.redirect(base + ("?" + urlencode({"hook":id_}) if id_ else ""))

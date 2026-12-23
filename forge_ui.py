@@ -14,37 +14,37 @@ from forge_readme import MAX_SOURCE_BYTES as _README_LIMIT, render_markdown
 _ROLES = {"owner": "Владелец", "writer": "Запись", "reader": "Чтение"}
 _ACCESS = {"viewer": "Просмотр", "contributor": "Участник"}
 _SCOPES = {"read": "Чтение", "write": "Чтение и запись"}
-_PULL_STATES = {"open": "Открыт", "merged": "Слит", "closed": "Закрыт"}
+_PULL_STATES = {"open": 'pull.status_open', "merged": 'pull.status_merged', "closed": 'pull.status_closed'}
 _MERGE_STATES = {
-    "ready": ("Готов к слиянию", "Изменения можно перенести без создания отдельного коммита слияния.", "ready"),
-    "mergeable3": ("Можно создать коммит слияния", "Ветки разошлись. Forge не нашёл конфликтов при сравнении. Forge создаст коммит с двумя родителями: целевым, затем исходным.", "ready"),
-    "conflicted": ("Обнаружены конфликты", "Forge не будет менять целевую ветку автоматически. Проверьте конфликты перед новым запросом.", "blocked"),
-    "ambiguous": ("Общий предок неоднозначен", "Есть несколько возможных общих предков. Forge не выбирает одного автоматически.", "blocked"),
-    "unrelated": ("Нет общего предка", "У веток нет общей истории, поэтому Forge не выполняет слияние автоматически.", "blocked"),
-    "unsupported": ("Автоматическое слияние недоступно", "Для этого запроса Forge не может безопасно подготовить коммит слияния.", "blocked"),
-    "stale": ("Сравнение устарело", "Одна из веток изменилась. Проверьте текущие версии веток перед слиянием.", "blocked"),
-    "diverged": ("Ветки разошлись", "В целевой ветке есть свои изменения. Перенос без отдельного коммита слияния здесь невозможен.", "blocked"),
-    "already_merged": ("Изменения уже в целевой ветке", "Целевая ветка уже содержит исходный коммит. Повторно переносить его не нужно.", "ready"),
-    "closed": ("Запрос закрыт", "Из закрытого запроса нельзя выполнить слияние.", "closed"),
-    "merged": ("Слияние выполнено", "Изменения перенесены в целевую ветку.", "ready"),
-    "unavailable": ("Слияние недоступно", "Не удалось подтвердить, что ветки можно слить.", "closed"),
-    "pending": ("Слияние подтверждается", "Пока результат не подтверждён, запрос нельзя изменить.", "blocked"),
-    "blocked": ("Результат слияния не подтверждён", "Проверьте целевую ветку. Повторное слияние из этого запроса недоступно.", "blocked"),
+    "ready": ('pull.ready', 'pull.ff_detail', "ready"),
+    "mergeable3": ('pull.three_way', 'pull.three_way_detail', "ready"),
+    "conflicted": ('pull.conflicted', 'pull.conflict_instructions', "blocked"),
+    "ambiguous": ('pull.ambiguous', 'pull.ambiguous_detail', "blocked"),
+    "unrelated": ('pull.unrelated', 'pull.unrelated_detail', "blocked"),
+    "unsupported": ('pull.unsupported', 'pull.unsupported_detail', "blocked"),
+    "stale": ('pull.stale', 'pull.stale_detail', "blocked"),
+    "diverged": ('pull.diverged', 'pull.diverged_detail', "blocked"),
+    "already_merged": ('pull.already_merged', 'pull.already_merged_detail', "ready"),
+    "closed": ('pull.closed', 'pull.closed_detail', "closed"),
+    "merged": ('pull.merged', 'pull.merged_detail', "ready"),
+    "unavailable": ('pull.unavailable', 'pull.cannot_verify', "closed"),
+    "pending": ('pull.pending', 'pull.pending_detail', "blocked"),
+    "blocked": ('pull.blocked', 'pull.blocked_detail', "blocked"),
 }
 _CONFLICT_REASONS = {
-    "overlap": "Пересекающиеся правки",
-    "binary": "Изменения бинарного файла",
-    "mode": "Несовместимые режимы файла",
-    "add-add": "Файл добавлен по-разному",
-    "modify-delete": "Файл изменён в одной ветке и удалён в другой",
-    "file-directory": "По одному пути находятся файл и папка",
-    "too-large": "Файл слишком большой для автоматического слияния",
-    "unsafe-path": "Путь нельзя безопасно обработать",
-    "attributes": "Могут действовать отдельные правила слияния файла",
+    "overlap": 'pull.conflict_overlap',
+    "binary": 'pull.conflict_binary',
+    "mode": 'pull.conflict_modes',
+    "add-add": 'pull.conflict_added_twice',
+    "modify-delete": 'pull.conflict_modify_delete',
+    "file-directory": 'pull.conflict_file_directory',
+    "too-large": 'pull.conflict_large',
+    "unsafe-path": 'pull.conflict_unsafe_path',
+    "attributes": 'pull.conflict_attributes',
 }
 _MAX_CONFLICTS_SHOWN = 32
 _CHANGE_STATES = {
-    "added": ("Добавлен", "added"), "modified": ("Изменён", "modified"), "deleted": ("Удалён", "deleted"),
+    "added": ('pull.added', "added"), "modified": ('pull.modified', "modified"), "deleted": ('pull.deleted', "deleted"),
 }
 _OID = re.compile(r"[0-9a-f]{40}")
 # Small, non-extension canonical Git LFS v1 pointers. Zero bytes are
@@ -322,8 +322,8 @@ def _repos(ctx):
 
 def _part_breadcrumbs(slug, branch, path):
     parts = str(path).split("/") if path else []
-    root = '<span aria-current="page">Корень</span>' if not parts else (
-        f'<a href="{_e(_repo_url(slug, branch=branch))}">Корень</a>')
+    root = f"""<span aria-current="page">{_tr('code.root')}</span>""" if not parts else (
+        f'''<a href="{_e(_repo_url(slug, branch=branch))}">{_tr('code.root')}</a>''')
     result = [f'<li>{root}</li>']
     for index, part in enumerate(parts):
         if index == len(parts) - 1:
@@ -332,7 +332,7 @@ def _part_breadcrumbs(slug, branch, path):
             href = _e(_repo_url(slug, branch=branch, path="/".join(parts[:index + 1])))
             crumb = f'<a href="{href}">{_e(part)}</a>'
         result.append(f'<li>{_icon("chevron")}{crumb}</li>')
-    return '<nav class="breadcrumbs" aria-label="Путь в репозитории"><ol>' + "".join(result) + '</ol></nav>'
+    return f'''<nav class="breadcrumbs" aria-label="{_tr('code.repo_path')}"><ol>''' + "".join(result) + '</ol></nav>'
 
 
 def _branch_picker(slug, branch, branches):
@@ -347,23 +347,19 @@ def _branch_picker(slug, branch, branches):
     active = ""
     if branch and ("/" in branch or len(branch) > 24):
         long = " long" if len(branch) > 24 else ""
-        active = (f'<span class="branch-current{long}"><span class="sr-only">Текущая ветка: </span>'
-                  f'<code>{_e(branch)}</code></span>')
+        active = (f"""<span class="branch-current{long}"><span class="sr-only">{_tr('code.current_branch')} </span><code>{_e(branch)}</code></span>""")
     return (
-        f'<form class="branch-form" action="{_e(_repo_url(slug))}" method="get">'
-        f'<label for="branch">{_icon("branch")}<span class="sr-only">Ветка</span></label>'
-        f'<select id="branch" name="branch" title="{_e(branch)}">{"".join(options)}</select>'
-        f'<button class="button button-neutral" type="submit">Открыть ветку</button>{active}</form>'
+        f'''<form class="branch-form" action="{_e(_repo_url(slug))}" method="get"><label for="branch">{_icon('branch')}<span class="sr-only">{_tr('code.branch')}</span></label><select id="branch" name="branch" title="{_e(branch)}">{''.join(options)}</select><button class="button button-neutral" type="submit">{_tr('code.open_branch')}</button>{active}</form>'''
     )
 
 
 def _commits(items):
     if not items:
-        return _empty("commit", "Коммитов пока нет", "История появится после отправки первого коммита.")
+        return _empty("commit", i18n.translate('code.no_commits'), i18n.translate('code.history_after_push'))
     rows = []
     for item in items:
         oid = str(item.get("oid") or "")
-        subject = item.get("subject") or "Без сообщения"
+        subject = item.get("subject") or i18n.translate('code.no_commit_subject')
         rows.append(f'<li><span class="timeline-node">{_icon("commit")}</span>'
                     f'<div><span class="commit-subject">{_e(subject)}</span>'
                     f'<code title="{_e(oid)}">{_e(oid[:12])}</code></div></li>')
@@ -372,7 +368,7 @@ def _commits(items):
 
 def _tree(slug, branch, entries):
     if not entries:
-        return _empty("folder", "Нет файлов", "В этой папке пока ничего нет.")
+        return _empty("folder", i18n.translate('code.no_files'), i18n.translate('code.empty_dir'))
     rows = []
     for item in entries:
         is_tree = item.get("kind") == "tree"
@@ -394,7 +390,7 @@ def _repo_access(ctx, slug):
         if level not in _ACCESS:
             continue
         capped = level == "contributor" and role_by_name.get(username) == "reader"
-        grant_label = _ACCESS[level] + (" (только чтение)" if capped else "")
+        grant_label = _tr("owner.access." + level) + (" (" + _tr("owner.access.read_only") + ")" if capped else "")
         rows.append(f'''<li>
           <div class="record"><span class="member-name">{_e(username)}</span>
             <span class="record-meta">{grant_label}</span></div>
@@ -402,11 +398,11 @@ def _repo_access(ctx, slug):
             <input type="hidden" name="slug" value="{_e(slug)}">
             <input type="hidden" name="username" value="{_e(username)}">
             <input type="hidden" name="level" value="none">
-            <button type="submit" class="button button-neutral" aria-label="Отозвать доступ: {_e(username)}" aria-describedby="acl-effects">Отозвать</button>
+            <button type="submit" class="button button-neutral" aria-label="{_tr("owner.access.revoke_named", username=username)}" aria-describedby="acl-effects">{_tr("owner.access.revoke")}</button>
           </form>
         </li>''')
     listing = '<ul class="member-list">' + "".join(rows) + '</ul>' if rows else (
-        _empty("users", "Выданных доступов нет", "Пока репозиторий доступен только владельцу."))
+        _empty("users", i18n.translate("owner.access.empty"), i18n.translate("owner.access.empty_hint")))
     if users:
         names = "".join(
             f'<option value="{_e(user.get("username", ""))}">{_e(user.get("username", ""))}'
@@ -415,20 +411,21 @@ def _repo_access(ctx, slug):
         )
         controls = f'''<form class="acl-form" method="post" action="/access">{_csrf(ctx)}
           <input type="hidden" name="slug" value="{_e(slug)}">
-          <label>Пользователь<select name="username" required>
-            <option value="" selected disabled>Выберите пользователя</option>{names}
+          <label>{_tr("owner.access.user")}<select name="username" required>
+            <option value="" selected disabled>{_tr("owner.access.choose_user")}</option>{names}
           </select></label>
-          <label>Уровень доступа<select name="level">
-            <option value="viewer">Просмотр</option><option value="contributor">Участник</option>
+          <label>{_tr("owner.access.level")}<select name="level">
+            <option value="viewer">{_tr("owner.access.viewer")}</option><option value="contributor">{_tr("owner.access.contributor")}</option>
           </select></label>
-          <button type="submit" class="button button-primary" aria-describedby="acl-effects">Сохранить доступ</button>
+          <button type="submit" class="button button-primary" aria-describedby="acl-effects">{_tr("owner.access.save")}</button>
         </form>'''
     else:
-        controls = '<p class="panel-note">Сначала <a href="/settings">добавьте пользователя</a> в Forge.</p>'
+        controls = (f'<p class="panel-note">{_tr("owner.access.start")} '
+                    f'<a href="/settings">{_tr("owner.access.add_user")}</a> {_tr("owner.access.in_forge")}</p>')
     return f'''<section class="panel access-panel" aria-labelledby="access-title">
-      <header class="panel-header"><h2 id="access-title">Доступ к репозиторию</h2><span class="count">{len(rows)}</span></header>
-      <p class="panel-note">«Просмотр» разрешает читать код. «Участник» может также отправлять изменения, если у его учётной записи есть роль «Запись». Роль «Чтение» не разрешает отправлять изменения.</p>
-      <p class="panel-note acl-effects" id="acl-effects">При смене уровня на «Просмотр» токены с записью отзываются. При отзыве доступа перестают работать все токены пользователя для этого репозитория.</p>
+      <header class="panel-header"><h2 id="access-title">{_tr("owner.access.title")}</h2><span class="count">{len(rows)}</span></header>
+      <p class="panel-note">{_tr("owner.access.rules")}</p>
+      <p class="panel-note acl-effects" id="acl-effects">{_tr("owner.access.effects")}</p>
       {listing}{controls}
     </section>'''
 
@@ -442,17 +439,17 @@ def _new_branch(ctx, slug, branch, branches):
         for name in branches
     )
     return f'''<details class="repo-disclosure branch-create">
-      <summary>{_icon("plus")}<span>Новая ветка</span>{_icon("down")}</summary>
+      <summary>{_icon('plus')}<span>{_tr('code.new_branch')}</span>{_icon('down')}</summary>
       <div class="branch-details">
-        <p id="branch-name-hint">До 8 частей через «/», например feature/setup. Начните каждую часть с латинской буквы или цифры. Допустимы дефис и подчёркивание. До 64 знаков в части и 192 всего.</p>
+        <p id="branch-name-hint">{_tr('code.branch_name_help')}</p>
         <form class="branch-create-form" method="post" action="/branches">
           {_csrf(ctx)}<input type="hidden" name="slug" value="{_e(slug)}">
-          <label>Имя ветки<input name="new" required maxlength="192"
+          <label>{_tr('code.branch_name')}<input name="new" required maxlength="192"
             pattern="(?!HEAD$)[A-Za-z0-9](?:[A-Za-z0-9_]|-){{0,63}}(?:/[A-Za-z0-9](?:[A-Za-z0-9_]|-){{0,63}}){{0,7}}"
             aria-describedby="branch-name-hint"
             autocapitalize="none" spellcheck="false"></label>
-          <label>Исходная ветка<select name="source" required>{options}</select></label>
-          <button type="submit" class="button button-primary">Создать ветку</button>
+          <label>{_tr('code.source_branch')}<select name="source" required>{options}</select></label>
+          <button type="submit" class="button button-primary">{_tr('code.create_branch')}</button>
         </form>
       </div>
     </details>'''
@@ -474,17 +471,17 @@ def _clone_endpoint(ctx, slug):
 
 def _readme_text(text, name):
     if not text.strip():
-        return '<p class="panel-note">README пуст.</p>'
+        return f"""<p class="panel-note">{_tr('code.readme_empty')}</p>"""
     markdown = name.lower().endswith((".md", ".markdown", ".mdown"))
     preview = render_markdown(text) if markdown else None
     if preview:
-        return f'<article class="readme-markdown" aria-label="Содержимое README">{preview}</article>'
+        return f'''<article class="readme-markdown" aria-label="{_tr('code.readme_content')}">{preview}</article>'''
     source = text[:_README_LIMIT].encode("utf-8", errors="replace")
     clipped = len(text) > _README_LIMIT or len(source) > _README_LIMIT
     shown = source[:_README_LIMIT].decode("utf-8", errors="ignore")
-    note = ('<p class="panel-note">Показана только часть исходного текста README.</p>' if clipped else
-            '<p class="panel-note">README показан как исходный текст.</p>' if markdown else "")
-    return note + f'<pre class="source readme-source" tabindex="0" aria-label="Исходный текст README"><code>{_e(shown)}</code></pre>'
+    note = (f"""<p class="panel-note">{_tr('code.readme_source_partial')}</p>""" if clipped else
+            f"""<p class="panel-note">{_tr('code.readme_raw')}</p>""" if markdown else "")
+    return note + f'''<pre class="source readme-source" tabindex="0" aria-label="{_tr('code.readme_source')}"><code>{_e(shown)}</code></pre>'''
 
 
 def _lfs_pointer_data(text):
@@ -504,50 +501,50 @@ def _lfs_code_help(ctx):
         return ""
     track = ""
     if _can_write(ctx):
-        track = '''<div class="lfs-track">
-          <p>Пример для новых файлов STEP. В локальной копии задайте шаблон и добавьте правила в Git:</p>
+        track = f'''<div class="lfs-track">
+          <p>{_tr('code.lfs_track_example')}</p>
           <pre class="lfs-cli" tabindex="0"><code>git lfs track '*.step'
 git add .gitattributes</code></pre>
-          <p>Добавьте нужный STEP-файл, включите его и <code>.gitattributes</code> в коммит, затем отправьте ветку. Это не меняет историю ранее сохранённых файлов.</p>
+          <p>{_tr('code.lfs_stage_file')} <code>.gitattributes</code> {_tr('code.lfs_commit_push')}</p>
         </div>'''
     return f'''<details class="repo-disclosure lfs-help" id="lfs-help">
-      <summary>{_icon("archive")}<span>Git LFS</span>{_icon("down")}</summary>
+      <summary>{_icon('archive')}<span>Git LFS</span>{_icon('down')}</summary>
       <div class="lfs-details">
-        <p>Git LFS хранит содержимое больших файлов отдельно. В истории Git остаётся небольшой указатель.</p>
-        <p>Установите Git LFS и один раз запустите настройку перед клонированием:</p>
+        <p>{_tr('code.lfs_description')}</p>
+        <p>{_tr('code.lfs_install_help')}</p>
         <pre class="lfs-cli" tabindex="0"><code>git lfs install</code></pre>
-        <p>Если в клоне остались указатели, на нужной ветке выполните <code>git lfs pull</code>.</p>
+        <p>{_tr('code.lfs_pull_help')} <code>git lfs pull</code>.</p>
         {track}
       </div>
     </details>'''
 
 
 def _source_preview(ctx, text):
-    source = '<pre class="source" tabindex="0" aria-label="Содержимое файла"><code>' + _e(text) + '</code></pre>'
+    source = f'''<pre class="source" tabindex="0" aria-label="{_tr('code.file_content')}"><code>''' + _e(text) + '</code></pre>'
     pointer = _lfs_pointer_data(text) if ctx.get("lfs_enabled") is True else None
     if pointer is None:
         return source
     oid, size = pointer
     byte_count = format(size, ",").replace(",", "\u202f")
     return f'''<section class="lfs-pointer" id="lfs-pointer" aria-labelledby="lfs-pointer-title">
-      <h3 id="lfs-pointer-title">{_icon("archive")}Указатель Git LFS</h3>
+      <h3 id="lfs-pointer-title">{_icon('archive')}{_tr('code.lfs_pointer')}</h3>
       <dl class="lfs-meta">
-        <div><dt>Размер по указателю</dt><dd id="lfs-pointer-size">{byte_count} байт</dd></div>
-        <div><dt>SHA-256 по указателю</dt><dd><code id="lfs-pointer-oid">{_e(oid)}</code></dd></div>
+        <div><dt>{_tr('code.lfs_size')}</dt><dd id="lfs-pointer-size">{byte_count} {_tr('code.bytes_suffix')}</dd></div>
+        <div><dt>{_tr('code.lfs_hash')}</dt><dd><code id="lfs-pointer-oid">{_e(oid)}</code></dd></div>
       </dl>
-      <p>Чтобы получить содержимое, откройте нужную ветку в локальной копии и выполните:</p>
+      <p>{_tr('code.lfs_download_explanation')}</p>
       <pre class="lfs-cli" tabindex="0"><code>git lfs pull</code></pre>
-      <p class="lfs-unchecked">Наличие объекта в хранилище не проверялось.</p>
+      <p class="lfs-unchecked">{_tr('code.lfs_unverified')}</p>
     </section>
-    <p class="lfs-raw-label">Исходный указатель</p>{source}'''
+    <p class="lfs-raw-label">{_tr('code.lfs_raw')}</p>{source}'''
 
 
 def _readme(ctx, slug, branch):
     obj = ctx.get("readme")
     if not obj:
-        return '''<section class="panel readme-panel" id="readme" aria-labelledby="readme-title">
+        return f'''<section class="panel readme-panel" id="readme" aria-labelledby="readme-title">
           <header class="panel-header"><h2 id="readme-title">README</h2></header>
-          <p class="panel-note">В корне этой ветки нет README.</p>
+          <p class="panel-note">{_tr('code.readme_missing')}</p>
         </section>'''
     path = obj.get("path") or "README"
     name = str(path).rsplit("/", 1)[-1]
@@ -559,11 +556,11 @@ def _readme(ctx, slug, branch):
         else:
             content = _readme_text(text, name)
     else:
-        note = {"binary": "README хранится в бинарном формате.", "too-large": "README слишком большой для просмотра в браузере."}
-        content = f'<p class="panel-note">{note.get(obj.get("kind"), "Предпросмотр README недоступен.")}</p>'
+        note = {"binary": _tr('code.readme_binary'), "too-large": _tr('code.readme_oversized')}
+        content = f"""<p class="panel-note">{note.get(obj.get('kind'), _tr('code.readme_preview_unavailable'))}</p>"""
     return f'''<section class="panel readme-panel" id="readme" aria-labelledby="readme-title">
       <header class="panel-header"><h2 id="readme-title">{_e(name)}</h2>
-        <a href="{_e(command)}" class="button button-neutral">{_icon("file")}Открыть файл</a></header>
+        <a href="{_e(command)}" class="button button-neutral">{_icon('file')}{_tr('code.open_file')}</a></header>
       {content}
     </section>'''
 
@@ -578,18 +575,18 @@ def _tag_panel(ctx, *, has_branches):
             continue
         rows.append(f'<li>{_icon("tag")}<code>{_e(name)}</code><code class="tag-oid" title="{_e(oid)}">{_e(oid[:12])}</code></li>')
     listing = ('<ul class="tag-list">' + "".join(rows) + '</ul>' if rows else
-               '<p class="panel-note">В репозитории пока нет тегов.</p>')
+               f"""<p class="panel-note">{_tr('code.no_tags')}</p>""")
     tip = ""
     if _can_write(ctx) and has_branches:
         tip = f'''<details class="repo-disclosure tag-help">
-          <summary>{_icon("info")}Как создать тег{_icon("down")}</summary>
-          <p>В локальной копии выберите уже отправленную вершину ветки. Создайте лёгкий тег и отправьте его в Forge.</p>
+          <summary>{_icon('info')}{_tr('code.tag_help')}{_icon('down')}</summary>
+          <p>{_tr('code.tag_help_text')}</p>
           <pre tabindex="0"><code>git tag v1.0
 git push origin refs/tags/v1.0</code></pre>
-          <p>Отправленный тег нельзя переместить или удалить.</p>
+          <p>{_tr('code.tag_immutable')}</p>
         </details>'''
     return f'''<section class="panel tag-panel" id="repo-tags" aria-labelledby="repo-tags-title">
-      <header class="panel-header"><h2 id="repo-tags-title">Теги</h2><span class="count">{len(rows)}</span></header>
+      <header class="panel-header"><h2 id="repo-tags-title">{_tr('code.tags')}</h2><span class="count">{len(rows)}</span></header>
       {listing}{tip}
     </section>'''
 
@@ -600,19 +597,18 @@ def _empty_repo_import(ctx, clone_url):
     push = "git push rattle HEAD:refs/heads/main"
     if _IMPORT_URL.fullmatch(clone_url):
         url_arg = f"'{clone_url}'" if "[" in clone_url else clone_url
-        intro = "В локальном репозитории выберите ветку, которую хотите перенести, и выполните:"
+        intro = _tr('code.import_intro')
         commands = f"git remote add rattle {url_arg}\n{push}"
     else:
-        intro = ("В локальном репозитории выберите исходную ветку. Добавьте HTTPS-адрес из блока "
-                 "«Доступ по Git» как удалённый репозиторий с именем rattle, затем выполните:")
+        intro = (_tr('code.import_without_host'))
         commands = push
     return f'''<section class="panel git-import-help" id="git-import-help" aria-labelledby="git-import-title">
-      <header class="panel-header"><h2 id="git-import-title">Перенести существующую ветку</h2></header>
+      <header class="panel-header"><h2 id="git-import-title">{_tr('code.import_branch')}</h2></header>
       <div class="git-import-body">
         <p>{intro}</p>
         <pre class="git-import-commands" tabindex="0"><code>{_e(commands)}</code></pre>
-        <p>Эти команды отправляют выбранную ветку в пустую ветку <code>main</code> в Forge и не меняют <code>origin</code>. Если имя <code>rattle</code> уже занято, выберите другое и используйте его в обеих командах.</p>
-        <p>Остальные поддерживаемые ветки отправляйте по одной. Если в целевой ветке уже есть коммиты и push отклонён, проверьте её историю и не отправляйте изменения принудительно.</p>
+        <p>{_tr('code.import_effect')} <code>main</code> {_tr('code.import_in_forge')} <code>origin</code>{_tr('code.import_if_taken')} <code>rattle</code> {_tr('code.import_choose_other')}</p>
+        <p>{_tr('code.import_more')}</p>
       </div>
     </section>'''
 
@@ -629,11 +625,11 @@ def _source_archive_help(ctx, slug, snap):
     query = urlencode((("branch", branch), ("oid", oid)))
     href = _repo_url(slug) + "/archive.zip?" + query
     return f'''<details class="repo-disclosure source-archive" id="source-archive">
-      <summary>{_icon("archive")}<span>Архив исходников</span>{_icon("down")}</summary>
+      <summary>{_icon('archive')}<span>{_tr('code.archive')}</span>{_icon('down')}</summary>
       <div class="archive-details">
-        <p>ZIP выбранной ветки на коммите <code title="{_e(oid)}">{_e(oid[:12])}</code>, без истории Git.</p>
-        <p id="source-archive-note">Файлы Git LFS остаются указателями. Если ветка обновилась, откройте её заново.</p>
-        <a class="button button-neutral" id="source-archive-link" aria-describedby="source-archive-note" href="{_e(href)}">Скачать ZIP</a>
+        <p>{_tr('code.zip_at_commit')} <code title="{_e(oid)}">{_e(oid[:12])}</code>{_tr('code.zip_no_history')}</p>
+        <p id="source-archive-note">{_tr('code.zip_lfs')}</p>
+        <a class="button button-neutral" id="source-archive-link" aria-describedby="source-archive-note" href="{_e(href)}">{_tr('code.zip_download')}</a>
       </div>
     </details>'''
 
@@ -650,15 +646,14 @@ def _repo(ctx):
     entries_omitted = snap.get("entries_omitted", False)
     picker = _branch_picker(slug, branch, branches)
     clone_url = _clone_endpoint(ctx, slug)
-    prefix = "Добавьте перед путём HTTPS-адрес этого сервера. " if clone_url.startswith("/") else ""
-    lfs_clone = ('<p class="lfs-clone-note">Если используете файлы Git LFS, установите расширение и '
-                 'выполните <code>git lfs install</code> до клонирования.</p>'
+    prefix = f"{_tr('code.git_address_prefix')} " if clone_url.startswith("/") else ""
+    lfs_clone = (f"""<p class="lfs-clone-note">{_tr('code.lfs_before_command')} <code>git lfs install</code> {_tr('code.lfs_before_clone')}</p>"""
                  if ctx.get("lfs_enabled") is True else "")
     tools = f'''<div class="repo-actions">
         <details class="repo-disclosure git-access">
-          <summary>{_icon("lock")}<span>Доступ по Git</span>{_icon("down")}</summary>
+          <summary>{_icon('lock')}<span>{_tr('code.git_access')}</span>{_icon('down')}</summary>
           <div class="git-details"><code id="clone-url">{_e(clone_url)}</code>
-            <p>{prefix}Используйте имя пользователя Forge. Вместо пароля можно указать <a href="/tokens">токен Git</a> для этого репозитория.</p>
+            <p>{prefix}{_tr('code.git_login_before_token')} <a href="/tokens">{_tr('code.git_token')}</a> {_tr('code.git_token_scope')}</p>
             {lfs_clone}
           </div>
         </details>
@@ -670,35 +665,35 @@ def _repo(ctx):
     tag_panel = _tag_panel(ctx, has_branches=bool(branches))
     if not branches and not (snap.get("commits") or path):
         return heading + f'''<section class="panel" aria-labelledby="files-title">
-          <header class="panel-header"><h2 id="files-title">Файлы</h2></header>
-          {_empty("branch", "Веток пока нет", "Файлы появятся, когда вы отправите первый коммит.")}
+          <header class="panel-header"><h2 id="files-title">{_tr('code.files')}</h2></header>
+          {_empty('branch', i18n.translate('code.no_branches'), i18n.translate('code.files_after_push'))}
         </section>{_empty_repo_import(ctx, clone_url)}{tag_panel}'''
     if preview_limited:
-        content = _empty("file", "Файл слишком большой", "Откройте его в локальной копии репозитория.")
+        content = _empty("file", i18n.translate('code.file_oversized'), i18n.translate('code.open_file_locally'))
     elif binary:
-        content = _empty("file", "Бинарный файл", "Предпросмотр недоступен для этого формата.")
+        content = _empty("file", i18n.translate('code.binary'), i18n.translate('code.file_format_unavailable'))
     elif text is not None:
         content = _source_preview(ctx, text)
     elif snap.get("kind") == "blob":
-        content = _empty("file", "Файл не показан", "Предпросмотр этого файла недоступен.")
+        content = _empty("file", i18n.translate('code.file_not_shown'), i18n.translate('code.no_preview_file'))
     else:
         entries = snap.get("entries") or []
-        omitted = '<p class="panel-note">Некоторые имена или пути нельзя открыть в браузере. Они доступны через Git.</p>' if entries_omitted else ""
+        omitted = f"""<p class="panel-note">{_tr('code.paths_omitted')}</p>""" if entries_omitted else ""
         content = omitted + (_tree(slug, branch, entries) if entries or not entries_omitted else "")
     is_file = text is not None or binary or preview_limited or snap.get("kind") == "blob"
     readme = _readme(ctx, slug, branch) if not path and not is_file and "readme" in ctx else ""
     return heading + f'''<div class="repo-workspace">
       <div class="repo-file-column">
       <section class="panel files" aria-labelledby="files-title">
-        <header class="panel-header"><h2 id="files-title">{"Файл" if is_file else "Файлы"}</h2></header>
+        <header class="panel-header"><h2 id="files-title">{(_tr('code.file') if is_file else _tr('code.files'))}</h2></header>
         {_part_breadcrumbs(slug, branch, path)}
         {content}
       </section>{readme}</div>
       <div class="repo-history-column">
         <section class="panel history" aria-labelledby="commits-title">
-          <header class="panel-header"><h2 id="commits-title">История</h2></header>
-          <p class="history-note">Последние коммиты по первому родителю</p>
-          {_commits(snap.get("commits") or [])}
+          <header class="panel-header"><h2 id="commits-title">{_tr('code.history')}</h2></header>
+          <p class="history-note">{_tr('code.recent_first_parent')}</p>
+          {_commits(snap.get('commits') or [])}
         </section>{tag_panel}
       </div>
     </div>'''
@@ -803,8 +798,8 @@ def _pull_pager(base, cursor_key, cursor, *, comments=False):
     link = base + "?" + urlencode({cursor_key: cursor})
     if comments:
         link += "#pull-comments-title"
-    heading = "Страницы комментариев" if comments else "Страницы запросов"
-    caption = "Более поздние комментарии" if comments else "Более ранние запросы"
+    heading = _tr('pull.comment_pagination') if comments else _tr('pull.pagination')
+    caption = _tr('pull.next_comments') if comments else _tr('pull.older_pulls')
     return f'''<nav class="pull-pager" aria-label="{heading}">
       <a class="button button-neutral" href="{_e(link)}">{caption}{_icon("chevron")}</a>
     </nav>'''
@@ -821,15 +816,14 @@ def _record_time(epoch):
 
 
 def _pull_state(state, *, detail=False):
-    title = _PULL_STATES.get(state, "Неизвестный статус")
+    title = _tr(_PULL_STATES.get(state, 'pull.unknown_state'))
     style = {"open": "open", "merged": "merged", "closed": "closed"}.get(state, "unknown")
     identifier = ' id="pull-state"' if detail else ""
     return f'<span class="state-chip {style}"{identifier}>{title}</span>'
 
 
 def _branches_line(source, target):
-    return (f'<span class="refs-line"><code>{_e(source)}</code>{_icon("arrow")}'
-            f'<span class="sr-only"> в </span><code>{_e(target)}</code></span>')
+    return (f"""<span class="refs-line"><code>{_e(source)}</code>{_icon('arrow')}<span class="sr-only"> {_tr('pull.direction')} </span><code>{_e(target)}</code></span>""")
 
 
 def _pull_enabled(ctx):
@@ -841,9 +835,9 @@ def _pull_create(ctx, slug, has_items):
         return ""
     branches = list(dict.fromkeys(ctx.get("branches") or []))
     if len(branches) < 2:
-        return '''<section class="panel pull-section" aria-labelledby="create-pull-title">
-          <header class="panel-header"><h2 id="create-pull-title">Новый запрос</h2></header>
-          <p class="panel-note">Чтобы открыть запрос на слияние, нужны две разные ветки.</p>
+        return f'''<section class="panel pull-section" aria-labelledby="create-pull-title">
+          <header class="panel-header"><h2 id="create-pull-title">{_tr('pull.new')}</h2></header>
+          <p class="panel-note">{_tr('pull.two_branches')}</p>
         </section>'''
     target = "main" if "main" in branches else branches[0]
     source = next(name for name in branches if name != target)
@@ -854,17 +848,17 @@ def _pull_create(ctx, slug, has_items):
 
     expanded = "" if has_items else " open"
     return f'''<details class="panel pull-section pull-create"{expanded}>
-      <summary>{_icon("plus")}<span>Новый запрос</span>{_icon("down")}</summary>
+      <summary>{_icon('plus')}<span>{_tr('pull.new')}</span>{_icon('down')}</summary>
       <form class="pr-create-form" id="pull-create" action="/pulls/create" method="post">
         {_csrf(ctx)}
         <input type="hidden" name="slug" value="{_e(slug)}">
-        <label>Исходная ветка<select name="source" required>{options(source)}</select></label>
-        <label>Целевая ветка<select name="target" required>{options(target)}</select></label>
-        <label class="pr-wide">Заголовок<input name="title" maxlength="{_PR_TITLE_LIMIT}" aria-describedby="pr-title-limit" required>
-          <small id="pr-title-limit">До 120 знаков и 240 байт UTF-8.</small></label>
-        <label class="pr-wide">Описание<textarea name="description" rows="4" maxlength="{_PR_DESCRIPTION_LIMIT}" aria-describedby="pr-body-limit"></textarea>
-          <small id="pr-body-limit">До 1000 знаков и 4096 байт UTF-8.</small></label>
-        <button type="submit" class="button button-primary">Открыть запрос</button>
+        <label>{_tr('code.source_branch')}<select name="source" required>{options(source)}</select></label>
+        <label>{_tr('pull.target_branch')}<select name="target" required>{options(target)}</select></label>
+        <label class="pr-wide">{_tr('pull.title')}<input name="title" maxlength="{_PR_TITLE_LIMIT}" aria-describedby="pr-title-limit" required>
+          <small id="pr-title-limit">{_tr('pull.title_limit')}</small></label>
+        <label class="pr-wide">{_tr('pull.description')}<textarea name="description" rows="4" maxlength="{_PR_DESCRIPTION_LIMIT}" aria-describedby="pr-body-limit"></textarea>
+          <small id="pr-body-limit">{_tr('pull.body_limit')}</small></label>
+        <button type="submit" class="button button-primary">{_tr('pull.open')}</button>
       </form>
     </details>'''
 
@@ -872,8 +866,7 @@ def _pull_create(ctx, slug, has_items):
 def _large_pr_policy(ctx):
     if ctx.get("large_mode_enabled") is not True or ctx.get("large_pr_enabled") is not True:
         return ""
-    return ('<p class="lede" id="large-pr-policy">В Large Git доступно только слияние '
-            '<code>fast-forward</code>: целевая ветка перемещается вперёд без нового коммита.</p>')
+    return (f"""<p class="lede" id="large-pr-policy">{_tr('pull.large_policy')} <code>fast-forward</code>{_tr('pull.large_policy_cont')}</p>""")
 
 
 def _pull_list(ctx):
@@ -894,25 +887,25 @@ def _pull_list(ctx):
           <span class="row-arrow">{_icon("chevron")}</span>
         </a></li>''')
     listing = '<ul class="pull-list">' + "".join(rows) + '</ul>' if rows else (
-        _empty("pull", "Запросов пока нет", "Здесь появятся запросы на слияние для этого репозитория."))
+        _empty("pull", i18n.translate('pull.none'), i18n.translate('pull.list_empty')))
     pager = _pull_pager(_pull_url(slug), "before", ctx.get("next_before"))
-    truncated = ('<p class="panel-note">Показана часть запросов.</p>'
+    truncated = (f"""<p class="panel-note">{_tr('pull.pulls_truncated')}</p>"""
                  if ctx.get("pulls_truncated") and not pager else "")
-    heading = repo_header(ctx, "pulls", "Запросы на слияние",
-                          subtitle="Сравнивайте ветки и обсуждайте изменения перед слиянием.",
+    heading = repo_header(ctx, "pulls", i18n.translate('pull.list_title'),
+                          subtitle=i18n.translate('pull.list_hint'),
                           after_heading=_large_pr_policy(ctx))
     return heading + f'''    <section class="panel" aria-labelledby="pulls-title">
-      <header class="panel-header"><h2 id="pulls-title">Запросы</h2></header>
+      <header class="panel-header"><h2 id="pulls-title">{_tr('pull.list')}</h2></header>
       {truncated}{listing}{pager}
     </section>
     {_pull_create(ctx, slug, bool(rows))}'''
 
 
 def _pull_ref(label, branch, oid, key, current=None):
-    before = f'<code id="pull-{key}-oid">{_e(oid)}</code>' if oid else '<span>Не указан</span>'
+    before = f'<code id="pull-{key}-oid">{_e(oid)}</code>' if oid else f"<span>{_tr('pull.not_set')}</span>"
     # The reviewed values are the ones submitted by the merge form. Keep them
     # distinct from the current tips if an update made the request stale.
-    active = (f'<span class="pull-ref-current">Сейчас: <code>{_e(current)}</code></span>'
+    active = (f"""<span class="pull-ref-current">{_tr('pull.current_tip')} <code>{_e(current)}</code></span>"""
               if current and current != oid else "")
     return f'''<div class="pull-ref">
       <dt>{label}</dt>
@@ -945,60 +938,60 @@ def _pull_changes(ctx):
         return ""
     rows = []
     preview_notes = {
-        "mode-only": "Изменился режим файла, а его текст остался прежним.",
-        "binary": "Бинарный файл: текстовое сравнение недоступно.",
-        "too-large": "Файл слишком большой для текстового сравнения.",
-        "not-previewed": ("Построчное сравнение не рассчитано для этого файла."
+        "mode-only": _tr('pull.mode_text_same'),
+        "binary": _tr('pull.binary_diff'),
+        "too-large": _tr('pull.diff_too_large'),
+        "not-previewed": (_tr('pull.diff_uncomputed')
                           if ctx.get("large_mode_enabled") is True
-                          else "Текстовое сравнение этого файла не показывается из-за ограничения объёма."),
+                          else _tr('pull.diff_not_shown')),
     }
     for change in ctx.get("changes") or []:
-        label, style = _CHANGE_STATES.get(change.get("status"), ("Статус не определён", "unknown"))
+        label, style = _CHANGE_STATES.get(change.get("status"), ('pull.unknown_change', "unknown"))
         path = _e(change.get("path", ""))
-        header = f'<code>{path}</code><span class="change-state {style}">{label}</span>'
+        header = f'<code>{path}</code><span class="change-state {style}">{_tr(label)}</span>'
         diff = change.get("diff")
         kind = change.get("diff_kind")
         mode_note = ""
         if ctx.get("large_mode_enabled") is True:
             modes = (change.get("old_mode"), change.get("new_mode"))
             if modes == ("100644", "100755"):
-                mode_note = "Файл стал исполняемым (100644 → 100755)."
+                mode_note = _tr('pull.mode_exec')
             elif modes == ("100755", "100644"):
-                mode_note = "Файл больше не исполняемый (100755 → 100644)."
+                mode_note = _tr('pull.mode_no_exec')
         if kind == "text" and isinstance(diff, str) and diff:
             line_view = _diff_lines(diff.rstrip("\n"))
             mode_line = f'<p class="pr-file-note">{mode_note}</p>' if mode_note else ""
             row = f'''<details class="pr-diff">
-              <summary>{header}{_icon("down")}</summary>
-              {mode_line}<pre class="diff-content" tabindex="0" aria-label="Текстовое сравнение: {path}"><code>{line_view}</code></pre>
+              <summary>{header}{_icon('down')}</summary>
+              {mode_line}<pre class="diff-content" tabindex="0" aria-label="{_tr('pull.diff_label')} {path}"><code>{line_view}</code></pre>
             </details>'''
         else:
             note = preview_notes.get(kind)
             if mode_note and kind == "mode-only":
-                note = "Содержимое файла не изменилось."
+                note = _tr('pull.contents_unchanged')
             elif kind == "mode-only" and ctx.get("large_mode_enabled") is True:
-                note = "Изменился режим файла, а содержимое осталось прежним."
+                note = _tr('pull.mode_contents_same')
             note = " ".join(part for part in (mode_note, note) if part)
             line = f'<p class="diff-unavailable">{note}</p>' if note else ""
             row = f'<div class="change-row">{header}{line}</div>'
         rows.append(f"<li>{row}</li>")
     if not rows and not clipped:
-        return '<p class="pr-file-note">Изменённых файлов нет.</p>'
-    listing = '<ul class="changes-list" aria-label="Изменённые файлы">' + "".join(rows) + '</ul>' if rows else ""
-    note = ('<p class="pr-file-note">Показана только часть файлов. Полный список можно посмотреть в локальной копии репозитория.</p>'
+        return f"""<p class="pr-file-note">{_tr('pull.no_file_changes')}</p>"""
+    listing = f'''<ul class="changes-list" aria-label="{_tr('pull.changed_files')}">''' + "".join(rows) + '</ul>' if rows else ""
+    note = (f"""<p class="pr-file-note">{_tr('pull.files_truncated')}</p>"""
             if clipped else "")
     return listing + note
 
 
 def _pull_metrics(ctx):
     counts = []
-    for key, label in (("ahead", "Уникальных коммитов в исходной ветке"), ("behind", "В целевой ветке")):
+    for key, label in (("ahead", _tr('pull.ahead')), ("behind", _tr('pull.behind'))):
         value = ctx.get(key)
         if type(value) is int and value >= 0:
             counts.append(f'<div><dt>{label}</dt><dd>{value}</dd></div>')
     if not counts:
         return ""
-    return '<dl class="pull-metrics" aria-label="Уникальные коммиты по веткам">' + "".join(counts) + "</dl>"
+    return f'''<dl class="pull-metrics" aria-label="{_tr('pull.counts')}">''' + "".join(counts) + "</dl>"
 
 
 def _commit_oid(value):
@@ -1007,7 +1000,7 @@ def _commit_oid(value):
 
 def _merge_evidence(ctx):
     base = ctx.get("merge_base")
-    base_line = (f'<p class="merge-base">Общий предок: <code>{_e(base)}</code></p>' if _commit_oid(base) else "")
+    base_line = (f"""<p class="merge-base">{_tr('pull.merge_base')} <code>{_e(base)}</code></p>""" if _commit_oid(base) else "")
     conflicts = ctx.get("conflicts") or ctx.get("conflict_paths") or ()
     if not isinstance(conflicts, (tuple, list)):
         conflicts = ()
@@ -1017,25 +1010,25 @@ def _merge_evidence(ctx):
         reason = item.get("reason") if isinstance(item, dict) else None
         if not isinstance(path, str) or not path:
             continue
-        label = _CONFLICT_REASONS.get(reason, "Конфликт изменений") if isinstance(reason, str) else "Конфликт изменений"
+        label = _tr(_CONFLICT_REASONS.get(reason, 'pull.conflict_generic')) if isinstance(reason, str) else _tr('pull.conflict_generic')
         rows.append(f'<li><code>{_e(path)}</code><span>{label}</span></li>')
     reported = ctx.get("conflict_count")
     explicit_count = type(reported) is int and reported >= len(conflicts)
     count = reported if explicit_count else len(conflicts)
     clipped = bool(ctx.get("conflicts_truncated")) or count > len(rows)
     reason = ctx.get("conflict_reason")
-    general = f'<p class="conflict-summary">{_CONFLICT_REASONS[reason]}</p>' if isinstance(reason, str) and reason in _CONFLICT_REASONS and not rows else ""
+    general = f'<p class="conflict-summary">{_tr(_CONFLICT_REASONS[reason])}</p>' if isinstance(reason, str) and reason in _CONFLICT_REASONS and not rows else ""
     if not (base_line or rows or general or clipped):
         return ""
-    listing = f'<ul class="conflict-list" aria-label="Конфликтующие пути">{"".join(rows)}</ul>' if rows else ""
+    listing = f'''<ul class="conflict-list" aria-label="{_tr('pull.conflict_paths')}">{''.join(rows)}</ul>''' if rows else ""
     if clipped:
-        note = '<p class="conflict-summary">Показаны не все конфликтующие пути.</p>'
+        note = f"""<p class="conflict-summary">{_tr('pull.conflict_truncated')}</p>"""
     else:
         note = ""
     if ctx.get("conflicts_truncated") and not explicit_count:
-        count_label = f'<p class="conflict-summary">Показано конфликтующих путей: {len(rows)}</p>' if rows else ""
+        count_label = f"""<p class="conflict-summary">{_tr('pull.conflict_shown_count')} {len(rows)}</p>""" if rows else ""
     else:
-        count_label = f'<p class="conflict-summary">Конфликтующих путей: {count}</p>' if count else ""
+        count_label = f"""<p class="conflict-summary">{_tr('pull.conflict_count')} {count}</p>""" if count else ""
     return f'<div class="merge-evidence">{base_line}{general}{count_label}{listing}{note}</div>'
 
 
@@ -1060,25 +1053,25 @@ def _pull_compare(ctx, pull, slug):
                       and ctx.get("current_target_oid", None if large else expected_target) == expected_target)
     if status in ("ready", "mergeable3") and not still_reviewed:
         status = "stale"
-    title, description, variant = _MERGE_STATES.get(status, _MERGE_STATES["unavailable"])
+    title_key, description_key, variant = _MERGE_STATES.get(status, _MERGE_STATES["unavailable"])
+    title, description = _tr(title_key), _tr(description_key)
     merged = pull.get("merged_oid")
     if large:
         if status == "ready":
-            description = "Целевая ветка переместится на показанный исходный коммит, без создания нового коммита."
+            description = _tr('pull.ff_large')
         elif status == "diverged":
-            description = ("Large Git выполняет только fast-forward. Разошедшиеся ветки здесь не сливаются. "
-                           "Согласуйте ветки в локальной копии и откройте новый запрос.")
+            description = (_tr('pull.large_diverged'))
         elif status == "stale":
-            description = "Одна из веток уже изменилась. Откройте новый запрос с актуальными коммитами."
+            description = _tr('pull.stale_large')
         elif status == "merged" and _commit_oid(merged) and merged == expected_source:
-            description = "Целевая ветка перенесена на исходный коммит. Новый коммит не создан."
+            description = _tr('pull.ff_large_finished')
     elif status == "merged" and _commit_oid(merged) and _commit_oid(expected_source) and merged != expected_source:
-        description = "Forge создал коммит слияния с двумя родителями: целевым, затем исходным."
+        description = _tr('pull.three_way_finished')
     merge = ""
     close = ""
     if (enabled and state == "open" and publication == "none" and status in ("ready", "mergeable3") and _can_write(ctx)
             and _commit_oid(expected_source) and _commit_oid(expected_target) and still_reviewed):
-        merge_label = "Создать коммит слияния" if status == "mergeable3" else "Слить изменения"
+        merge_label = _tr('pull.merge_commit') if status == "mergeable3" else _tr('pull.merge')
         merge = f'''<form id="pull-merge" class="pull-merge" action="/pulls/merge" method="post">
           {_csrf(ctx)}
           <input type="hidden" name="slug" value="{_e(slug)}">
@@ -1091,36 +1084,35 @@ def _pull_compare(ctx, pull, slug):
         close = f'''<form id="pull-close" action="/pulls/close" method="post">
           {_csrf(ctx)}
           <input type="hidden" name="slug" value="{_e(slug)}">
-          <input type="hidden" name="id" value="{_e(pull.get("id", ""))}">
-          <button type="submit" class="button button-neutral">Закрыть запрос</button>
+          <input type="hidden" name="id" value="{_e(pull.get('id', ''))}">
+          <button type="submit" class="button button-neutral">{_tr('pull.close')}</button>
         </form>'''
     actions = f'<div class="pull-actions">{merge}{close}</div>' if merge or close else ""
     metrics = _pull_metrics(ctx)
     file_changes = _pull_changes(ctx)
     commits = ctx.get("commits") or []
-    commit_note = '<p class="panel-note">Показана только часть коммитов.</p>' if ctx.get("commits_truncated") else ""
+    commit_note = f"""<p class="panel-note">{_tr('pull.commits_truncated')}</p>""" if ctx.get("commits_truncated") else ""
     commit_view = _commits(commits) if commits else ""
     commit_panel = (f'''<section class="panel pull-section" aria-labelledby="pr-commits-title">
-      <header class="panel-header"><h2 id="pr-commits-title">Коммиты в исходной ветке</h2></header>
+      <header class="panel-header"><h2 id="pr-commits-title">{_tr('pull.source_commits')}</h2></header>
       {commit_note}{commit_view}
     </section>''' if commit_view or commit_note else "")
     has_previews = any(row.get("diff_kind") == "text" and isinstance(row.get("diff"), str) and row["diff"]
                        for row in (ctx.get("changes") or ()))
     summary = ""
     if file_changes:
-        plain = "от целевого коммита к исходному."
-        instructions = "Раскройте строку файла, чтобы увидеть строки, если их сравнение доступно." if has_previews else "Список показан без построчного сравнения."
-        note = (" Это сравнение веток, а не содержимое будущего коммита слияния."
+        plain = _tr('pull.diff_direction')
+        instructions = _tr('pull.diff_open_details') if has_previews else _tr('pull.diff_summary_only')
+        note = (f" {_tr('pull.compare_not_merge')}"
                 if status == "mergeable3" or (large and status == "diverged") else "")
-        summary = f'<p class="pr-file-note">Сравнение файлов {plain} {instructions}{note}</p>'
-    patch_note = ('<p class="pr-file-note">Построчное сравнение показано не для всех файлов. '
-                  'Полное сравнение доступно в локальной копии репозитория.</p>' if ctx.get("patches_truncated") else "")
+        summary = f"""<p class="pr-file-note">{_tr('pull.compare_files')} {plain} {instructions}{note}</p>"""
+    patch_note = (f"""<p class="pr-file-note">{_tr('pull.diff_truncated')}</p>""" if ctx.get("patches_truncated") else "")
     return f'''<section class="panel pull-section" aria-labelledby="pull-comparison-title">
-      <header class="panel-header"><h2 id="pull-comparison-title">Сравнение</h2></header>
+      <header class="panel-header"><h2 id="pull-comparison-title">{_tr('pull.compare')}</h2></header>
       <div class="comparison-note {variant}">
         <strong id="pull-comparison-state">{title}</strong><p>{description}</p>
       </div>
-      {("" if large else _merge_evidence(ctx))}{metrics}{summary}{file_changes}{patch_note}{actions}
+      {('' if large else _merge_evidence(ctx))}{metrics}{summary}{file_changes}{patch_note}{actions}
     </section>{commit_panel}'''
 
 
@@ -1130,13 +1122,13 @@ def _pull_comments(ctx, pull, slug):
     for comment in ctx.get("comments") or []:
         when = _record_time(comment.get("created_at"))
         rows.append(f'''<li>
-          <div class="comment-meta"><strong>{_e(comment.get("author") or "Автор не указан")}</strong>{when}{badge(ctx,comment.get("number"))}</div>
-          <p class="pr-text" dir="auto">{_e(comment.get("body", ""))}</p>
+          <div class="comment-meta"><strong>{_e(comment.get('author') or i18n.translate('pull.no_author'))}</strong>{when}{badge(ctx, comment.get('number'), localized=True)}</div>
+          <p class="pr-text" dir="auto">{_e(comment.get('body', ''))}</p>
         </li>''')
     listing = ('<ol class="comment-list">' + "".join(rows) + "</ol>" if rows else
-               _empty("comment", "Комментариев пока нет", "Обсуждение запроса будет видно здесь."))
+               _empty("comment", i18n.translate('pull.comments_empty'), i18n.translate('pull.comments_empty_hint')))
     pager = _pull_pager(_pull_url(slug, pull.get("id")), "after", ctx.get("next_after"), comments=True)
-    clipped = ('<p class="panel-note">Показана только часть комментариев.</p>'
+    clipped = (f"""<p class="panel-note">{_tr('pull.comments_truncated')}</p>"""
                if ctx.get("comments_truncated") and not pager else "")
     comment_form = ""
     if (_pull_enabled(ctx) and pull.get("state") == "open" and pull.get("merge_state", "none") == "none"
@@ -1144,14 +1136,14 @@ def _pull_comments(ctx, pull, slug):
         comment_form = f'''<form id="pull-comment" class="pr-comment-form" action="/pulls/comment" method="post">
           {_csrf(ctx)}
           <input type="hidden" name="slug" value="{_e(slug)}">
-          <input type="hidden" name="id" value="{_e(pull.get("id", ""))}">
-          <label>Комментарий<textarea name="body" rows="3" maxlength="{_PR_COMMENT_LIMIT}" aria-describedby="pr-comment-limit" required></textarea>
-            <small id="pr-comment-limit">До 1000 знаков и 2048 байт UTF-8.</small></label>
-          {picker(ctx)}
-          <button type="submit" class="button button-neutral">Добавить комментарий</button>
+          <input type="hidden" name="id" value="{_e(pull.get('id', ''))}">
+          <label>{_tr('pull.comment')}<textarea name="body" rows="3" maxlength="{_PR_COMMENT_LIMIT}" aria-describedby="pr-comment-limit" required></textarea>
+            <small id="pr-comment-limit">{_tr('pull.comment_limit')}</small></label>
+          {picker(ctx, localized=True)}
+          <button type="submit" class="button button-neutral">{_tr('pull.add_comment')}</button>
         </form>'''
     return f'''<section class="panel pull-section" aria-labelledby="pull-comments-title">
-      <header class="panel-header"><h2 id="pull-comments-title">Обсуждение</h2></header>
+      <header class="panel-header"><h2 id="pull-comments-title">{_tr('pull.comments')}</h2></header>
       {clipped}{listing}{pager}{comment_form}
     </section>'''
 
@@ -1161,24 +1153,24 @@ def _pull_detail(ctx):
     pull = ctx.get("pull") or {}
     pr_id = pull.get("id", "")
     author = pull.get("author")
-    who = f'<span>Автор: {_e(author)}</span>' if author else ""
+    who = f"<span>{_tr('pull.author')} {_e(author)}</span>" if author else ""
     when = _record_time(pull.get("created_at"))
     description = pull.get("description")
     body = f'<p class="pr-text pull-description" dir="auto">{_e(description)}</p>' if description else ""
     refs = (
-        _pull_ref("Исходная ветка", pull.get("source", ""), pull.get("source_oid"), "source",
+        _pull_ref(_tr('code.source_branch'), pull.get("source", ""), pull.get("source_oid"), "source",
                   ctx.get("current_source_oid"))
-        + _pull_ref("Целевая ветка", pull.get("target", ""), pull.get("target_oid"), "target",
+        + _pull_ref(_tr('pull.target_branch'), pull.get("target", ""), pull.get("target_oid"), "target",
                     ctx.get("current_target_oid"))
     )
     merged = pull.get("merged_oid")
-    merged_line = f'<div class="pull-merged-head">Коммит после слияния: <code>{_e(merged)}</code></div>' if merged else ""
+    merged_line = f"""<div class="pull-merged-head">{_tr('pull.resulting_commit')} <code>{_e(merged)}</code></div>""" if merged else ""
     status = _pull_state(pull.get("state"), detail=True)
     byline = f'<p class="pull-byline"><span class="pull-id">#{_e(pr_id)}</span>{who}{when}</p>'
-    heading = repo_header(ctx, "pulls", pull.get("title") or "Запрос на слияние",
+    heading = repo_header(ctx, "pulls", pull.get("title") or i18n.translate('pull.single'),
                           item_id=pr_id, after_heading=byline + _large_pr_policy(ctx), heading_extra=status)
     return heading + f'''    <section class="panel" aria-labelledby="pr-overview-title">
-      <header class="panel-header"><h2 id="pr-overview-title">Запрос</h2></header>
+      <header class="panel-header"><h2 id="pr-overview-title">{_tr('pull.overview')}</h2></header>
       <dl class="pull-refs">{refs}</dl>{merged_line}{body}
     </section>
     {_pull_compare(ctx, pull, slug)}
@@ -1189,14 +1181,14 @@ def _repo_settings(ctx):
     if not _repo_can_admin(ctx):
         return _error("Настройки репозитория доступны только владельцу.")
     slug = ctx.get("slug", "")
-    return (repo_header(ctx, "settings", "Настройки репозитория",
-                        subtitle="Управляйте правами пользователей в этом репозитории.")
+    return (repo_header(ctx, "settings", i18n.translate("repo.settings_title"),
+                        subtitle=i18n.translate("owner.repo.lede"))
             + _repo_access(ctx, slug))
 
 
 def _role_options(selected="reader"):
     return "".join(
-        f'<option value="{role}"{" selected" if selected == role else ""}>{_ROLES[role]}</option>'
+        f'<option value="{role}"{" selected" if selected == role else ""}>{_role(role)}</option>'
         for role in ("reader", "writer")
     )
 
@@ -1210,32 +1202,32 @@ def _settings(ctx):
         if role in ("reader", "writer"):
             control = f'''<form class="role-form" method="post" action="/roles">
               {_csrf(ctx)}<input type="hidden" name="username" value="{_e(name)}">
-              <select name="role" aria-label="Роль: {_e(name)}">{_role_options(role)}</select>
-              <button type="submit" class="button button-neutral" aria-label="Сохранить роль: {_e(name)}">Сохранить</button>
+              <select name="role" aria-label="{_tr("owner.accounts.role_named", username=name)}">{_role_options(role)}</select>
+              <button type="submit" class="button button-neutral" aria-label="{_tr("owner.accounts.save_role_named", username=name)}">{_tr("owner.accounts.save")}</button>
             </form>'''
         else:
             control = f'<span class="role-tag">{_role(role)}</span>'
         rows.append(f'<li><span class="member-name">{_e(name)}</span>{control}</li>')
     listing = '<ul class="member-list">' + "".join(rows) + '</ul>' if rows else (
-        _empty("users", "Список пуст", "Создайте учётную запись, чтобы выдать доступ."))
+        _empty("users", i18n.translate("owner.accounts.empty"), i18n.translate("owner.accounts.empty_hint")))
     return f'''<header class="page-heading">
-      <h1>Доступ</h1><p class="lede">Учётные записи и права в этом пространстве.</p>
+      <h1>{_tr("nav.access")}</h1><p class="lede">{_tr("owner.accounts.lede")}</p>
     </header>
     <section class="panel" aria-labelledby="users-title"><header class="panel-header">
-      <h2 id="users-title">Пользователи</h2><span class="count">{len(rows)}</span>
+      <h2 id="users-title">{_tr("owner.accounts.users")}</h2><span class="count">{len(rows)}</span>
     </header>{listing}</section>
     <section class="panel create invite" aria-labelledby="invite-title">
-      <div class="create-copy"><h2 id="invite-title">Новый пользователь</h2>
-        <p>«Чтение» не позволяет отправлять изменения. «Запись» позволяет это только в репозиториях, где у пользователя есть уровень «Участник».</p>
-        <p>Доступ к каждому репозиторию выдаётся отдельно на его странице.</p>
+      <div class="create-copy"><h2 id="invite-title">{_tr("owner.accounts.new")}</h2>
+        <p>{_tr("owner.accounts.rules")}</p>
+        <p>{_tr("owner.accounts.each_repo")}</p>
       </div>
       <form class="invite-form" action="/users" method="post" autocomplete="off">
         {_csrf(ctx)}
-        <label>Имя пользователя<input name="username" autocapitalize="none" spellcheck="false" required maxlength="32"
-          pattern="[a-z](?:(?:[a-z0-9._]|-)){{0,31}}" title="Начните со строчной латинской буквы. Можно добавить цифры, точку, дефис или подчёркивание"></label>
-        <label>Пароль<input name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="512"></label>
-        <label>Роль<select name="role">{_role_options()}</select></label>
-        <button type="submit" class="button button-primary">{_icon("plus")}Добавить</button>
+        <label>{_tr("login.username")}<input name="username" autocapitalize="none" spellcheck="false" required maxlength="32"
+          pattern="[a-z](?:(?:[a-z0-9._]|-)){{0,31}}" title="{_tr("owner.accounts.username_rule")}"></label>
+        <label>{_tr("login.password")}<input name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="512"></label>
+        <label>{_tr("owner.accounts.role")}<select name="role">{_role_options()}</select></label>
+        <button type="submit" class="button button-primary">{_icon("plus")}{_tr("owner.accounts.add")}</button>
       </form>
     </section>'''
 
@@ -1244,8 +1236,8 @@ def _expiry(value):
     try:
         until = datetime.fromtimestamp(int(value), tz=timezone.utc)
     except (ValueError, TypeError, OverflowError, OSError):
-        return "Срок не указан"
-    expired = '<span class="record-meta expired">Срок истёк</span>' if until <= datetime.now(timezone.utc) else ""
+        return _tr("owner.pat.expiry_missing")
+    expired = f'<span class="record-meta expired">{_tr("owner.pat.expired")}</span>' if until <= datetime.now(timezone.utc) else ""
     return f'<time datetime="{until.isoformat()}">{until:%d.%m.%Y, %H:%M} UTC</time>{expired}'
 
 
@@ -1253,12 +1245,12 @@ def _token_reveal(raw):
     if not raw:
         return ""
     return f'''<section class="panel secret-panel" aria-labelledby="secret-title">
-      <header class="panel-header"><h2 id="secret-title">Токен выпущен</h2>{_icon("key")}</header>
+      <header class="panel-header"><h2 id="secret-title">{_tr("owner.pat.created")}</h2>{_icon("key")}</header>
       <div class="secret-content">
-        <p id="secret-note">Скопируйте токен сейчас. Forge не покажет его в списке.</p>
+        <p id="secret-note">{_tr("owner.pat.copy")}</p>
         <code class="token-secret" tabindex="0" aria-describedby="secret-note">{_e(raw)}</code>
-        <p>Храните его как пароль. Не добавляйте токен в URL или файлы проекта.</p>
-        <a class="button button-neutral" href="/tokens">Вернуться к токенам</a>
+        <p>{_tr("owner.pat.keep")}</p>
+        <a class="button button-neutral" href="/tokens">{_tr("owner.pat.back")}</a>
       </div>
     </section>'''
 
@@ -1266,20 +1258,20 @@ def _token_reveal(raw):
 def _issue_form(ctx, repos, scope):
     options = "".join(f'<option value="{_e(slug)}">{_e(slug)}</option>' for slug in repos)
     if scope == "both":
-        scope_field = ('<label>Доступ<select name="scope"><option value="read">Чтение</option>'
-                       '<option value="write">Чтение и запись</option></select></label>')
+        scope_field = (f'<label>{_tr("owner.pat.access")}<select name="scope"><option value="read">{_tr("owner.pat.read")}</option>'
+                       f'<option value="write">{_tr("owner.pat.write")}</option></select></label>')
     else:
         scope_field = f'<input type="hidden" name="scope" value="{scope}">'
-    name = {"read": "Выпустить токен для чтения", "write": "Выпустить токен с записью",
-            "both": "Выпустить токен"}[scope]
+    name = _tr({"read": "owner.pat.issue_read", "write": "owner.pat.issue_write",
+                "both": "owner.pat.issue"}[scope])
     layout = " scoped" if scope != "both" else ""
     return f'''<form class="token-form{layout}" action="/tokens/issue" method="post">{_csrf(ctx)}
-      <label>Репозиторий<select name="slug" required>
-         <option value="" selected disabled>Выберите репозиторий</option>{options}
+      <label>{_tr("nav.repository")}<select name="slug" required>
+         <option value="" selected disabled>{_tr("owner.pat.choose_repo")}</option>{options}
       </select></label>
       {scope_field}
-      <label>Срок, дней<input type="number" name="days" required min="1" max="90" step="1" value="30"></label>
-      <label>Название<input name="label" maxlength="64" autocomplete="off" required></label>
+      <label>{_tr("owner.pat.days")}<input type="number" name="days" required min="1" max="90" step="1" value="30"></label>
+      <label>{_tr("owner.pat.label")}<input name="label" maxlength="64" autocomplete="off" required></label>
       <button type="submit" class="button button-primary">{_icon("plus")}{name}</button>
     </form>'''
 
@@ -1287,7 +1279,7 @@ def _issue_form(ctx, repos, scope):
 def _token_issue(ctx):
     repos = ctx.get("repos") or []
     if not repos:
-        return '<p class="panel-note token-unavailable">Нет доступных репозиториев для выпуска токена.</p>'
+        return f'<p class="panel-note token-unavailable">{_tr("owner.pat.no_repos")}</p>'
     role = ctx.get("role")
     writable = set(ctx.get("writable_repos", repos if role == "owner" else ()) or ())
     can_write = [slug for slug in repos if slug in writable] if role in ("owner", "writer") else []
@@ -1299,9 +1291,9 @@ def _token_issue(ctx):
     return f'''<div class="token-issue-choices">
       {scoped_read}
       <details class="repo-disclosure token-extra">
-        <summary>{_icon("key")}<span>Токен с записью</span>{_icon("down")}</summary>
+        <summary>{_icon("key")}<span>{_tr("owner.pat.write_token")}</span>{_icon("down")}</summary>
         <div class="token-extra-content">
-          <p>В списке только репозитории, куда вы можете отправлять изменения.</p>
+          <p>{_tr("owner.pat.write_repos")}</p>
           {_issue_form(ctx, can_write, "write")}
         </div>
       </details>
@@ -1311,33 +1303,33 @@ def _token_issue(ctx):
 def _tokens(ctx):
     rows = []
     for token in ctx.get("tokens") or []:
-        label = token.get("label") or "Без названия"
+        label = token.get("label") or i18n.translate("owner.pat.no_label")
         slug = token.get("slug") or ""
-        scope = _SCOPES.get(token.get("scope"), "Неизвестный доступ")
+        scope = _tr({"read": "owner.pat.read", "write": "owner.pat.write"}.get(token.get("scope"), "owner.pat.unknown_access"))
         expiry = _expiry(token.get("expires_at"))
         rows.append(f'''<li>
           <div class="record"><span class="member-name">{_e(label)}</span>
             <span class="record-meta"><code>{_e(slug)}</code></span></div>
           <div class="token-scope">{scope}</div>
-          <span class="token-expiry"><span class="record-meta">До</span> {expiry}</span>
+          <span class="token-expiry"><span class="record-meta">{_tr("owner.pat.until")}</span> {expiry}</span>
           <form method="post" action="/tokens/revoke">{_csrf(ctx)}
             <input type="hidden" name="id" value="{_e(token.get("id", ""))}">
-            <button type="submit" class="button button-neutral" aria-label="Отозвать токен: {_e(label)}">Отозвать</button>
+            <button type="submit" class="button button-neutral" aria-label="{_tr("owner.pat.revoke_named", label=label)}">{_tr("owner.access.revoke")}</button>
           </form>
         </li>''')
     listing = '<ul class="token-list">' + "".join(rows) + '</ul>' if rows else (
-        _empty("key", "Токенов пока нет", "Выпустите токен для репозитория, если хотите использовать его вместо пароля."))
-    return f'''<header class="page-heading"><h1>Токены Git</h1>
-      <p class="lede">Используйте имя пользователя Forge и вводите токен вместо пароля при запросе Git по HTTPS. Каждый токен подходит только для одного репозитория и не расширяет ваши права.</p>
+        _empty("key", i18n.translate("owner.pat.empty"), i18n.translate("owner.pat.empty_hint")))
+    return f'''<header class="page-heading"><h1>{_tr("nav.tokens")}</h1>
+      <p class="lede">{_tr("owner.pat.lede")}</p>
     </header>
     {_token_reveal(ctx.get("issued"))}
     <section class="panel" aria-labelledby="tokens-title">
-      <header class="panel-header"><h2 id="tokens-title">Мои токены</h2><span class="count">{len(rows)}</span></header>
+      <header class="panel-header"><h2 id="tokens-title">{_tr("owner.pat.mine")}</h2><span class="count">{len(rows)}</span></header>
       {listing}
     </section>
     <section class="panel create invite" aria-labelledby="issue-title">
-      <div class="create-copy"><h2 id="issue-title">Выпустить токен</h2>
-      <p>Токен с записью можно выпустить только для репозитория, где вы вправе отправлять изменения. Любой токен можно отозвать в списке.</p></div>
+      <div class="create-copy"><h2 id="issue-title">{_tr("owner.pat.issue")}</h2>
+      <p>{_tr("owner.pat.issue_note")}</p></div>
       {_token_issue(ctx)}
     </section>'''
 
@@ -1364,8 +1356,8 @@ def render(page, context):
         return _document(i18n.translate("nav.repos"), _shell("repos", "Репозитории", _repos(ctx), {**ctx, "_ui_localized": True}))
     if page == "repo":
         ctx["_in_repo"] = True
-        title = ctx.get("slug", "Репозиторий")
-        return _document(title, _shell("repos", "Репозиторий", _repo(ctx), ctx))
+        title = ctx.get("slug") or i18n.translate("nav.repository")
+        return repo_document({**ctx, "_ui_localized": True}, "Репозиторий", title, _repo(ctx))
     if page == "large_repo":
         from forge_large_ui import render_repo
         return render_repo(ctx)
@@ -1373,7 +1365,7 @@ def render(page, context):
         from forge_large_ui import render_tags
         return render_tags(ctx)
     if page == "repo_settings":
-        title = "Настройки репозитория"
+        title = i18n.translate("repo.settings_title")
         from forge_large_ui import settings_panel
         agent_panel=""
         if ctx.get("discussions_enabled") and ctx.get("permission")=="owner" and good_slug(ctx.get("slug")):
@@ -1381,29 +1373,34 @@ def render(page, context):
             import forge_wake_ui
             wake_link=forge_wake_ui.settings_link(ctx)
             wake=(" · "+wake_link) if wake_link else ""
-            hook=(f' · <a href="{home}/webhooks">Вебхуки</a>' if ctx.get("webhook_settings_available") else '')
-            agent_panel=(f'<section class="panel"><h2>Интеграции</h2><p><a href="{home}/settings/agents">Доступ для агентов (MCP и API)</a>{wake}{hook}</p>'
-                         f'<p>Адрес MCP: <code>/repos/{ctx["slug"]}/mcp</code></p></section>')
-        return repo_document(ctx, title, title, _repo_settings(ctx)+settings_panel(ctx)+agent_panel)
+            hook=(f' · <a href="{home}/webhooks">{_tr("owner.hooks.title")}</a>' if ctx.get("webhook_settings_available") else '')
+            agent_panel=(f'<section class="panel"><h2>{_tr("owner.repo.integrations")}</h2><p><a href="{home}/settings/agents">{_tr("owner.repo.agents")}</a>{wake}{hook}</p>'
+                         f'<p>{_tr("owner.repo.mcp_address")} <code>/repos/{ctx["slug"]}/mcp</code></p></section>')
+        advanced = settings_panel(ctx)
+        if advanced and i18n.locale() == "en":
+            advanced = (f'<p class="notice" role="status" data-owner-partial>{_tr("owner.repo.large_fallback")}</p>'
+                        f'<div class="language-fallback" lang="ru">{advanced}</div>')
+        return repo_document({**ctx, "_ui_localized": True}, title, title, _repo_settings(ctx)+advanced+agent_panel)
     if page == "pulls":
-        ctx["_in_repo"] = True
-        title = "Запросы на слияние"
-        return _document(title, _shell("repos", title, _pull_list(ctx), ctx))
+        title = i18n.translate("repo.pulls")
+        return repo_document({**ctx, "_ui_localized": True}, title, title, _pull_list(ctx))
     if page == "pull":
-        ctx["_in_repo"] = True
-        title = (ctx.get("pull") or {}).get("title") or "Запрос на слияние"
-        return _document(title, _shell("repos", "Запрос на слияние", _pull_detail(ctx), ctx))
+        view = i18n.translate("repo.pull")
+        title = (ctx.get("pull") or {}).get("title") or view
+        return repo_document({**ctx, "_ui_localized": True}, view, title, _pull_detail(ctx))
     if page in ("discussions", "discussion", "discussion_audit") and ctx.get("discussions_enabled") is True:
         from forge_discussion_ui import render as render_discussion
         return render_discussion(page, ctx)
     if page in ("issues", "issue"):
         from forge_issue_ui import issue_detail, issue_list
-        title = "Задачи" if page == "issues" else (ctx.get("issue") or {}).get("title") or "Задача"
-        return repo_document(ctx, "Задачи", title, issue_list(ctx) if page == "issues" else issue_detail(ctx))
+        title = i18n.translate("repo.issues") if page == "issues" else (
+            (ctx.get("issue") or {}).get("title") or i18n.translate("repo.issue"))
+        return repo_document({**ctx, "_ui_localized": True}, i18n.translate("repo.issues"), title,
+                             issue_list(ctx) if page == "issues" else issue_detail(ctx))
     if page == "settings":
-        return _document("Доступ", _shell("settings", "Доступ", _settings(ctx), ctx))
+        return _document(i18n.translate("nav.access"), _shell("settings", "Доступ", _settings(ctx), {**ctx, "_ui_localized": True}))
     if page == "tokens":
-        return _document("Токены Git", _shell("tokens", "Токены Git", _tokens(ctx), ctx))
+        return _document(i18n.translate("nav.tokens"), _shell("tokens", "Токены Git", _tokens(ctx), {**ctx, "_ui_localized": True}))
     message = ctx.pop("message", None) or "Вернитесь на главную и попробуйте ещё раз."
     if ctx.get("username"):
         paused = ctx.get("history_paused_settings") if ctx.get("role") == "owner" else None

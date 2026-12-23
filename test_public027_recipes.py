@@ -10,7 +10,7 @@ class PublicRecipes(unittest.TestCase):
         except ImportError:
             self.skipTest("Optional PyYAML is required to check local Compose shape")
         recipes = sorted((Path(__file__).resolve().parent/"examples"/"offline").glob("*.yaml"))
-        self.assertEqual(len(recipes), 13)
+        self.assertEqual(len(recipes), 17)
         for recipe in recipes:
             with self.subTest(recipe=recipe.name):
                 data=yaml.safe_load(recipe.read_text())

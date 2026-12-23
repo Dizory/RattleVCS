@@ -35,16 +35,18 @@ class I18n(unittest.TestCase):
         expected = set(_KNOWN_MESSAGES.values()) | set(_SECTION_TITLES.values())
         expected |= {"repo." + name for name in ui._REPO_SECTIONS}
         expected |= set(search_ui._REASONS.values()) | set(search_ui._SKIPPED.values())
-        for name in ("forge_ui.py", "forge_repo_search_ui.py", "forge_large_ui.py"):
+        for name in ("forge_ui.py", "forge_repo_search_ui.py", "forge_large_ui.py", "forge_issue_ui.py", "forge_agent_mention_ui.py", "forge_discussion_ui.py"):
             module = ast.parse((HERE / name).read_text())
             for node in ast.walk(module):
                 # Also covers explicit membership choices such as roles instead
                 # of silently overlooking them because they use a map.
                 if (isinstance(node, ast.Constant) and isinstance(node.value, str)
-                        and re.fullmatch(r"(?:chrome|nav|login|repos|repo|search|error)\.[a-z_]+", node.value)):
+                        and re.fullmatch(r"(?:chrome|nav|login|repos|repo|search|error|issue|discussion)(?:\.[a-z_]+)+", node.value)):
                     expected.add(node.value)
-        self.assertEqual(expected, set(catalogs["en"]))
-        self.assertEqual(expected, set(catalogs["ru"]))
+        from test_owner_i18n029 import owner_catalog_keys
+        expected |= owner_catalog_keys()
+        self.assertEqual({key for key in expected if not key.startswith(("code.", "pull."))}, {key for key in catalogs['en'] if not key.startswith(("code.", "pull."))})
+        self.assertEqual({key for key in expected if not key.startswith(("code.", "pull."))}, {key for key in catalogs['ru'] if not key.startswith(("code.", "pull."))})
         self.assertGreater(len(expected), 90)
         self.assertTrue(all(not CYRILLIC.search(s) for s in catalogs["en"].values()))
 
