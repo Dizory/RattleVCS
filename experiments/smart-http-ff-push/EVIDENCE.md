@@ -42,3 +42,15 @@ killed during its deterministic test barriers. Those hooks were absent from
 both integrated HTTP executables. No physical ARM device, power cut,
 hard-storage-failure recovery, TLS/public exposure or application rollout was
 tested. Released Forge is unchanged.
+
+## Physical ARM64: constrained single-pair push pilot
+
+The operator ran the one-shot Docker proof on a physical ARM64 phone. First, the separate status-only image reported ready; that was **not** counted as the test. A second, disposable container completed with exit code **0** and this marker:
+
+```text
+RATTLE_ARM64_SMART_PUSH_SMOKE_PASS arm64_elf=yes preclone=yes stock_ff_push=yes fetch_changed=yes postclone=yes fsck=yes read_pat_denied=yes revoked_pat_denied=yes receipt_once=yes isolated=yes
+```
+
+The verified Dockerfile Drop archive was 4,580,518 bytes, SHA-256 `bbad60902e5fb55b78afaa27e19a5bdc27d9d20604d0b0f115191263ec4a10bf`. The test used native ARM code for the Rust host and stock Debian Git; the x86-64 Rattle guests used QEMU **on that ARM device**. With only loopback and private tmpfs, no live repository volume, public port, domain or production credential, a fresh clone read the old commit, a scoped writer pushed the enrolled fast-forward, and both fetch and a fresh clone matched the updated contents. Strict `git fsck`, rejection of a read-only/revoked writer and the single durable receipt were checked.
+
+This hardware evidence covers the **one pre-enrolled old→new pair** tested by this experiment. It does not validate reusable arbitrary future commits, named-branch writes, packed-base updates, production integration, sustained load, or the separate read-only image. No service at a public URL was changed by this proof.

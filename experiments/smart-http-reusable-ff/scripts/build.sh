@@ -10,7 +10,7 @@ readsrc=$(realpath -- "$d/../smart-http-readonly");ff=$(realpath -- "$d/../smart
 case "$out/" in "$base/"*|"$(dirname "$d")/"*) exit 2;; esac
 : "${RATTLE_HOME:?Select pinned Rattle}" "${RV_RUST_HOME:?Select pinned Rust}"
 RV_RUST_HOME=$(realpath -- "$RV_RUST_HOME"); export RV_RUST_HOME
-for pair in "$readsrc|23774dca1a5d42a15b74e6e366c5744164e2e55da43c36a8cee1532d251dbd6a" "$ff|f9419e0d722b383d3f4bc1e298c3c727471730841a0444bba10da8fb614df2b0"; do
+for pair in "$readsrc|23774dca1a5d42a15b74e6e366c5744164e2e55da43c36a8cee1532d251dbd6a" "$ff|3deb69accb3465618245d43d430388e9e2fa557b95b8da20ccb39a894e994e83"; do
  src=${pair%|*};pin=${pair##*|};(cd "$src" && printf '%s  SOURCE-FILES.sha256\n' "$pin" |sha256sum --check --status && sha256sum --strict --check --status SOURCE-FILES.sha256)
 done
 (cd "$d" && sha256sum --strict --check --status SOURCE-FILES.sha256)
