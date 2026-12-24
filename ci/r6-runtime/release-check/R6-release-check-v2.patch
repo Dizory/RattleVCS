@@ -1,0 +1,385 @@
+--- a/browser/src/issue_write.rs
++++ b/browser/src/issue_write.rs
+@@ -15,6 +15,7 @@
+ mod pat;
+ mod pat_label;
+ mod repo_acl;
++mod release_status;
+ mod agent_id;
+ mod accounts;
+ mod repo_create;
+--- a/browser/src/repo_acl.rs
++++ b/browser/src/repo_acl.rs
+@@ -150,7 +150,7 @@
+   s.push_str("<tr><th scope=\"row\">");s.push_str(&a.name);s.push_str("</th><td>");
+   s.push_str(&a.grant);s.push_str("</td><td>");s.push_str(a.effective());s.push_str("</td></tr>");
+  }
+- s.push_str("</tbody></table></main></html>");s
++ s.push_str("</tbody></table>");s.push_str(&release_status::card(l.ru));s.push_str("</main></html>");s
+ }
+ #[allow(clippy::too_many_arguments)]
+ pub fn route(stream:&mut TcpStream,initial:Vec<u8>,f:&volume::Fence,slug:&str,pending:&mut Pending,method:&str,path:&str,origin:Option<&str>,site:Option<&str>,mode:Option<&str>,dest:Option<&str>,ct:Option<&str>,len:Option<&str>,cookies:&[&str])->Reply{
+--- /dev/null
++++ b/release-check/main.rs
+@@ -0,0 +1,118 @@
++// SPDX-License-Identifier: MIT
++//! Metadata only, separately supervised sidecar. No Git/Forge volume access.
++mod status;mod json;
++use std::{ffi::{c_void,c_char,c_int,c_long},fs::{self,OpenOptions},io::{Read,Write},os::unix::fs::{MetadataExt,OpenOptionsExt},process::{Child,Command,Stdio},sync::atomic::{AtomicBool,Ordering},time::{Instant,Duration}};
++use json::Field;
++const URL:&[u8]=b"https://api.github.com/repos/Dizory/RattleVCS/releases/latest\0";
++const MAX:usize=131072;const LIMIT:Duration=Duration::from_secs(15);const DAY:Duration=Duration::from_secs(86400);
++static STOP:AtomicBool=AtomicBool::new(false);
++extern "C" fn stop(_:c_int){STOP.store(true,Ordering::Relaxed);}
++#[link(name="libcurl.so.4",kind="dylib",modifiers="+verbatim")]
++extern "C"{
++ fn curl_global_init(flags:c_long)->c_int;
++ fn curl_global_cleanup();
++ fn curl_easy_init()->*mut c_void;
++ fn curl_easy_cleanup(p:*mut c_void);
++ fn curl_easy_setopt(p:*mut c_void,o:c_int,...)->c_int;
++ fn curl_easy_perform(p:*mut c_void)->c_int;
++ fn curl_easy_getinfo(p:*mut c_void,o:c_int,...)->c_int;
++ fn signal(sig:c_int,handler:usize)->usize;
++ fn geteuid()->u32;
++}
++struct Global;impl Drop for Global{fn drop(&mut self){unsafe{curl_global_cleanup()}}}
++struct Easy(*mut c_void);impl Drop for Easy{fn drop(&mut self){unsafe{curl_easy_cleanup(self.0)}}}
++unsafe extern "C" fn write(p:*mut c_char,size:usize,n:usize,buf:*mut c_void)->usize {
++ let Some(len)=size.checked_mul(n)else{return 0};if len==0||p.is_null()||buf.is_null(){return 0}
++ let b=&mut *buf.cast::<Vec<u8>>();if len>MAX-b.len(){return 0}b.extend_from_slice(std::slice::from_raw_parts(p.cast::<u8>(),len));len
++}
++fn query()->Option<String>{unsafe{
++ if curl_global_init(3)!=0{return None}let _global=Global;let p=curl_easy_init();if p.is_null(){return None}let _guard=Easy(p);
++ let mut bytes=Vec::with_capacity(MAX);
++ // Numeric constants from curl/curl.h. Every option is checked; no redirects,
++ // no proxy, HTTPS only, TLS >=1.2, system CA bundle, hostname verification.
++ macro_rules! opt {($o:expr,$v:expr)=>{if curl_easy_setopt(p,$o,$v)!=0{return None}};}
++ opt!(10002,URL.as_ptr().cast::<c_char>());
++ opt!(10018,b"RattleVCS-release-check/1\0".as_ptr().cast::<c_char>());
++ opt!(10004,b"\0".as_ptr().cast::<c_char>());opt!(10177,b"*\0".as_ptr().cast::<c_char>());
++ opt!(10318,b"https\0".as_ptr().cast::<c_char>());
++ opt!(10065,b"/etc/ssl/certs/ca-certificates.crt\0".as_ptr().cast::<c_char>());
++ opt!(64,1 as c_long);opt!(81,2 as c_long);opt!(32,6 as c_long);
++ opt!(52,0 as c_long);opt!(99,1 as c_long);opt!(155,10000 as c_long);opt!(156,4000 as c_long);
++ opt!(20011,write as unsafe extern "C" fn(*mut c_char,usize,usize,*mut c_void)->usize);
++ opt!(10001,(&mut bytes as *mut Vec<u8>).cast::<c_void>());
++ if curl_easy_perform(p)!=0{return None}
++ let mut code: c_long=0;if curl_easy_getinfo(p,0x200002,&mut code as *mut c_long)!=0||code!=200{return None}
++ parse_release(&bytes)
++}}
++fn parse_release(b:&[u8])->Option<String>{
++ let f=json::params(b)?;let find=|k:&str|f.iter().find(|(name,_)|name==k).map(|p|&p.1);
++ if !matches!(find("draft"),Some(Field::Flag(false)))||!matches!(find("prerelease"),Some(Field::Flag(false))){return None}
++ let Field::Text(tag)=find("tag_name")? else{return None};status::version(tag)?;
++ let Field::Text(url)=find("html_url")? else{return None};
++ if status::release_url(tag)?.as_str()!=url{return None}Some(tag.clone())
++}
++fn fetch_bounded()->Option<String>{
++ if STOP.load(Ordering::Relaxed){return None}
++ let child=Command::new(std::env::current_exe().ok()?).arg("--query").env_clear().stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
++ query_child(child,LIMIT,&STOP)
++}
++fn query_child(mut child:Child,limit:Duration,stop:&AtomicBool)->Option<String>{
++ let deadline=Instant::now()+limit;
++ loop{
++  if stop.load(Ordering::Relaxed)||Instant::now()>=deadline{let _=child.kill();let _=child.wait();return None}
++  match child.try_wait(){Ok(Some(s))=>{if !s.success(){return None}let mut b=Vec::new();child.stdout.take()?.take(128).read_to_end(&mut b).ok()?;let tag=String::from_utf8(b).ok()?;status::version(&tag)?;return Some(tag)},Ok(None)=>std::thread::sleep(Duration::from_millis(100)),Err(_)=>{let _=child.kill();let _=child.wait();return None}}
++ }
++}
++fn store(s:&status::Status)->std::io::Result<()>{
++ let path=std::path::Path::new(status::DIR);let m=fs::symlink_metadata(path)?;
++ if path.canonicalize()?!=path||!m.is_dir()||m.uid()!=unsafe{geteuid()}||m.mode()&0o022!=0{return Err(std::io::ErrorKind::PermissionDenied.into())}
++ let tmp=path.join(format!(".next-{}",std::process::id()));
++ let mut f=OpenOptions::new().write(true).create_new(true).mode(0o644).open(&tmp)?;
++ let res=(||{f.write_all(s.encode().as_bytes())?;f.sync_all()?;fs::rename(&tmp,status::FILE)?;fs::File::open(path)?.sync_all()})();
++ if res.is_err(){let _=fs::remove_file(tmp);}res
++}
++fn due(last:Instant,at:Instant)->bool{at.saturating_duration_since(last)>=DAY}
++fn main(){
++ let args:Vec<_>=std::env::args().skip(1).collect();
++ if args==["--query"]{if let Some(tag)=query(){print!("{tag}");return}std::process::exit(1)}
++ let installed=match (option_env!("RV_RELEASE_VERSION"),args.as_slice()){
++  (Some(v),[]) if status::version(v).is_some()=>v,
++  _=>{eprintln!("Release checker disabled: build requires a stable RV_RELEASE_VERSION");return}
++ };
++ if unsafe{geteuid()}==0{eprintln!("Release checker must be non-root");return}
++ for sig in [2,15]{if unsafe{signal(sig,stop as usize)}==usize::MAX{return}}
++ while !STOP.load(Ordering::Relaxed){
++  let started=Instant::now();let latest=fetch_bounded();if STOP.load(Ordering::Relaxed){break}
++  if let Some(checked)=status::now(){let _=store(&status::Status{installed:installed.into(),checked,latest});}
++  while !STOP.load(Ordering::Relaxed)&&!due(started,Instant::now()){std::thread::sleep(Duration::from_secs(1))}
++ }
++}
++#[cfg(test)]mod tests{
++ use super::*;
++ fn fixture(tag:&str,pre:bool,draft:bool,url:&str)->Vec<u8>{format!("{{\"tag_name\":\"{tag}\",\"draft\":{draft},\"prerelease\":{pre},\"html_url\":\"{url}\"}}").into_bytes()}
++ #[test]fn metadata(){
++  let url="https://github.com/Dizory/RattleVCS/releases/tag/v1.1.0";
++  assert_eq!(parse_release(&fixture("v1.1.0",false,false,url)).as_deref(),Some("v1.1.0"));
++  for (tag,pre,draft,u) in [("v1.1.0",true,false,url),("v1.1.0",false,true,url),("v1.1.0-rc.1",false,false,url),("v1.1.0",false,false,"http://bad.invalid")]{assert!(parse_release(&fixture(tag,pre,draft,u)).is_none());}
++  for bad in [b"{}".as_slice(),b"{\"message\":\"rate limit\"}",b"{\"tag_name\":\"x\",\"tag_name\":\"y\"}"]{assert!(parse_release(bad).is_none());}
++  assert!(parse_release(&vec![b' ';MAX+1]).is_none());
++ }
++ #[test]fn no_retry_and_shutdown(){
++  let t=Instant::now();assert!(!due(t,t+DAY-Duration::from_secs(1)));assert!(due(t,t+DAY));
++  STOP.store(true,Ordering::Relaxed);assert!(fetch_bounded().is_none());STOP.store(false,Ordering::Relaxed);
++  fn spawn(p:&str,args:&[&str])->Child{Command::new(p).args(args).env_clear().stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap()}
++  let cancel=AtomicBool::new(false);
++  assert_eq!(query_child(spawn("/usr/bin/printf",&["v1.2.3"]),Duration::from_secs(2),&cancel).as_deref(),Some("v1.2.3"));
++  assert!(query_child(spawn("/bin/false",&[]),Duration::from_secs(2),&cancel).is_none());
++  let start=Instant::now();assert!(query_child(spawn("/bin/sleep",&["30"]),Duration::from_millis(150),&cancel).is_none());assert!(start.elapsed()<Duration::from_secs(4));
++  cancel.store(true,Ordering::Relaxed);
++  let start=Instant::now();assert!(query_child(spawn("/bin/sleep",&["30"]),Duration::from_secs(30),&cancel).is_none());assert!(start.elapsed()<Duration::from_secs(4));
++ }
++ #[test]fn bounded_callback(){
++  let mut b=vec![0u8;MAX-2];let mut bytes=[1u8,2,3];
++  let p=bytes.as_mut_ptr().cast::<c_char>();let out=(&mut b as *mut Vec<u8>).cast::<c_void>();
++  assert_eq!(unsafe{write(p,1,3,out)},0);assert_eq!(b.len(),MAX-2);
++  assert_eq!(unsafe{write(p,1,2,out)},2);assert_eq!(b.len(),MAX);
++  assert_eq!(unsafe{write(p,usize::MAX,2,out)},0);
++ }
++}
+--- /dev/null
++++ b/release-check/status.rs
+@@ -0,0 +1,53 @@
++// SPDX-License-Identifier: MIT
++//! Small shared release status protocol. No network or mutable Forge state.
++use std::{fs::OpenOptions,io::Read,os::unix::fs::OpenOptionsExt,time::{SystemTime,UNIX_EPOCH}};
++pub const DIR:&str="/run/rattlevcs-release-check";
++pub const FILE:&str="/run/rattlevcs-release-check/release.status";
++pub const RELEASES:&str="https://github.com/Dizory/RattleVCS/releases";
++pub fn now()->Option<u64>{Some(SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs())}
++pub fn version(raw:&str)->Option<[u32;3]> {
++ let s=raw.strip_prefix('v').unwrap_or(raw);
++ if s.len()>32{return None}
++ let mut v=[0;3];let mut parts=s.split('.');
++ for c in &mut v {let p=parts.next()?;if p.is_empty()||p.len()>10||!p.bytes().all(|b|b.is_ascii_digit())||p.len()>1&&p.starts_with('0'){return None}*c=p.parse().ok()?;}
++ if parts.next().is_some(){return None}Some(v)
++}
++pub fn utc(epoch:u64)->Option<String>{
++ if epoch>253402300799{return None}
++ // Gregorian civil date from days since Unix epoch.
++ let z=(epoch/86400) as i64+719468;let era=z/146097;let doe=z-era*146097;
++ let yoe=(doe-doe/1460+doe/36524-doe/146096)/365;let y=yoe+era*400;
++ let doy=doe-(365*yoe+yoe/4-yoe/100);let mp=(5*doy+2)/153;
++ let d=doy-(153*mp+2)/5+1;let m=mp+if mp<10{3}else{-9};let y=y+if m<=2{1}else{0};
++ Some(format!("{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02} UTC",(epoch%86400)/3600,(epoch%3600)/60,epoch%60))
++}
++pub fn release_url(tag:&str)->Option<String>{version(tag)?;Some(format!("{RELEASES}/tag/{tag}"))}
++#[derive(Clone,Debug,PartialEq,Eq)]
++pub struct Status{pub installed:String,pub checked:u64,pub latest:Option<String>}
++impl Status {
++ pub fn parse(b:&[u8])->Option<Self>{
++  if b.len()>256{return None}
++  let s=std::str::from_utf8(b).ok()?;let mut l=s.split_terminator('\n');
++  if l.next()? != "RV-RELEASE-1"{return None}
++  let installed=l.next()?.to_owned();version(&installed)?;
++  let t=l.next()?;if t.len()>20||!t.bytes().all(|x|x.is_ascii_digit()){return None}
++  let checked:u64=t.parse().ok()?;if checked==0||utc(checked).is_none(){return None}
++  let latest=match l.next()?{"-"=>None,x=>{version(x)?;Some(x.to_owned())}};
++  if l.next().is_some(){return None}Some(Self{installed,checked,latest})
++ }
++ pub fn encode(&self)->String{format!("RV-RELEASE-1\n{}\n{}\n{}\n",self.installed,self.checked,self.latest.as_deref().unwrap_or("-"))}
++ pub fn update(&self)->bool { self.latest.as_ref().and_then(|x|version(x)).zip(version(&self.installed)).is_some_and(|(a,b)|a>b) }
++}
++pub fn read()->Option<Status>{
++ #[cfg(target_arch="x86_64")]let nofollow=0o400000;
++ #[cfg(target_arch="aarch64")]let nofollow=0o100000;
++ let f=OpenOptions::new().read(true).custom_flags(nofollow|0o4000|0o2000000).open(FILE).ok()?;
++ let m=f.metadata().ok()?;if !m.is_file()||m.len()>256{return None}
++ let mut b=Vec::new();f.take(257).read_to_end(&mut b).ok()?;Status::parse(&b)
++}
++#[cfg(test)]mod tests{
++ use super::*;
++ #[test]fn versions(){assert!(version("v1.10.0")>version("1.9.9"));for a in ["1.0","1.0.0-rc.1","v1.0.0+build","1.01.0","1.0.0/","javascript:"," 1.0.0"]{assert!(version(a).is_none());}}
++ #[test]fn utc_dates(){assert_eq!(utc(0).as_deref(),Some("1970-01-01 00:00:00 UTC"));assert_eq!(utc(951782400).as_deref(),Some("2000-02-29 00:00:00 UTC"));assert_eq!(utc(253402300799).as_deref(),Some("9999-12-31 23:59:59 UTC"));assert!(utc(u64::MAX).is_none());}
++ #[test]fn status(){for latest in [None,Some("v1.1.0".to_owned()),Some("0.9.0".to_owned())]{let x=Status{installed:"1.0.0".into(),checked:123,latest};assert_eq!(Status::parse(x.encode().as_bytes()),Some(x.clone()));assert_eq!(x.update(),x.latest.as_deref()==Some("v1.1.0"));}assert!(Status::parse(b"RV-RELEASE-1\n1.0.0\n123\n<script>\n").is_none());}
++}
+--- /dev/null
++++ b/release-check/json.rs
+@@ -0,0 +1,151 @@
++// SPDX-License-Identifier: MIT
++//! Strict bounded request reader, plus response JSON string escaping.
++pub enum Field { Text(String), Int(i64), Flag(bool), Null, Object(Params), Other }
++pub type Params=Vec<(String,Field)>;
++
++struct Parser<'a>{raw:&'a[u8],pos:usize,nodes:usize}
++
++impl Parser<'_>{
++ fn peek(&self)->Option<u8>{self.raw.get(self.pos).copied()}
++ fn bump(&mut self)->Option<u8>{let b=self.peek()?;self.pos+=1;Some(b)}
++ fn space(&mut self){while matches!(self.peek(),Some(b' '|b'\n'|b'\r'|b'\t')){self.pos+=1;}}
++ fn take(&mut self,byte:u8)->bool{
++  if self.peek()==Some(byte){self.pos+=1;true}else{false}
++ }
++ fn expect(&mut self,byte:u8)->Option<()>{self.take(byte).then_some(())}
++ fn literal(&mut self,s:&[u8])->Option<()>{
++  if !self.raw[self.pos..].starts_with(s){return None} self.pos+=s.len();Some(())
++ }
++ fn quad(&mut self)->Option<u32>{
++  let mut val=0;
++  for _ in 0..4{
++   let c=self.bump()?;
++   let b=match c{b'0'..=b'9'=>c-b'0',b'a'..=b'f'=>c-b'a'+10,b'A'..=b'F'=>c-b'A'+10,_=>return None};
++   val=val*16+b as u32;
++  }
++  Some(val)
++ }
++ fn string(&mut self)->Option<String>{
++  self.expect(b'"')?;
++  let mut data=Vec::new();
++  loop {
++   match self.bump()?{
++    b'"'=>return String::from_utf8(data).ok(),
++    b'\\'=>match self.bump()?{
++     c @ (b'"'|b'\\'|b'/')=>data.push(c),
++     b'b'=>data.push(8),
++     b'f'=>data.push(12),
++     b'n'=>data.push(10),
++     b'r'=>data.push(13),
++     b't'=>data.push(9),
++     b'u'=>{
++      let first=self.quad()?;
++      let scalar=if (0xd800..=0xdbff).contains(&first){
++       self.literal(b"\\u")?;
++       let second=self.quad()?;
++       if !(0xdc00..=0xdfff).contains(&second){return None}
++       0x10000+(first-0xd800)*1024+(second-0xdc00)
++      }else{first};
++      let ch=char::from_u32(scalar)?;
++      let mut buf=[0u8;4];
++      data.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
++     }
++     _=>return None,
++    },
++    c if c>=32=>data.push(c),
++    _=>return None,
++   }
++  }
++ }
++ fn digits(&mut self)->usize{
++  let start=self.pos;
++  while matches!(self.peek(),Some(b'0'..=b'9')){self.pos+=1;}
++  self.pos-start
++ }
++ fn number(&mut self)->Option<()>{
++  let start=self.pos;self.take(b'-');
++  if !self.take(b'0') && self.digits()==0{return None}
++  let mut frac=false;
++  if self.take(b'.'){frac=true;if self.digits()==0{return None}}
++  if self.take(b'e')||self.take(b'E'){
++   frac=true;
++   if !self.take(b'+'){self.take(b'-');}
++   if self.digits()==0{return None}
++  }
++  let s=std::str::from_utf8(&self.raw[start..self.pos]).ok()?;
++  if frac {
++   s.parse::<f64>().ok()?.is_finite().then_some(())
++  }else{
++   let n=s.parse::<i64>().ok()?;
++   (-9007199254740991..=9007199254740991).contains(&n).then_some(())
++  }
++ }
++ fn tick(&mut self,depth:usize)->Option<()>{
++  self.nodes+=1;
++  (depth<=16&&self.nodes<=2048).then_some(())
++ }
++ fn object(&mut self,depth:usize)->Option<Params>{
++  self.tick(depth)?;
++  self.expect(b'{')?;self.space();
++  let mut data:Params=Vec::new();
++  if self.take(b'}'){return Some(data)}
++  loop{
++   self.tick(depth+1)?;
++   let key=self.string()?;
++   if data.iter().any(|(seen,_)|*seen==key){return None}
++   self.space();self.expect(b':')?;self.space();
++   let value=self.value(depth+1)?;
++   data.push((key,value));
++   self.space();
++   if self.take(b'}'){return Some(data)}
++   self.expect(b',')?;self.space();
++  }
++ }
++ fn value(&mut self,depth:usize)->Option<Field>{
++  match self.peek()?{
++   b'{'=>Some(Field::Object(self.object(depth)?)),
++   b'['=>{
++    self.tick(depth)?;self.bump()?;self.space();
++    if self.take(b']'){return Some(Field::Other)}
++    loop {
++     self.value(depth+1)?;self.space();
++     if self.take(b']'){return Some(Field::Other)}
++     self.expect(b',')?;self.space();
++    }
++   }
++   b'"'=>{self.tick(depth)?;Some(Field::Text(self.string()?))}
++   b't'=>{self.tick(depth)?;self.literal(b"true")?;Some(Field::Flag(true))}
++   b'f'=>{self.tick(depth)?;self.literal(b"false")?;Some(Field::Flag(false))}
++   b'n'=>{self.tick(depth)?;self.literal(b"null")?;Some(Field::Null)}
++   _=>{self.tick(depth)?;let pos=self.pos;self.number()?;let n=std::str::from_utf8(&self.raw[pos..self.pos]).ok()?.parse::<i64>();Some(match n{Ok(v)=>Field::Int(v),Err(_)=>Field::Other})}
++  }
++ }
++}
++pub fn params(bytes:&[u8])->Option<Params>{
++ if bytes.len()>131072{return None}
++ std::str::from_utf8(bytes).ok()?;
++ let mut p=Parser{raw:bytes,pos:0,nodes:0};
++ p.space();let obj=p.object(0)?;p.space();
++ (p.pos==bytes.len()).then_some(obj)
++}
++
++pub fn escape(out:&mut String,value:&str){
++ out.push('"');
++ for ch in value.chars(){
++  match ch{
++   '"'=>out.push_str("\\\""),
++   '\\'=>out.push_str("\\\\"),
++   '\n'=>out.push_str("\\n"),
++   '\r'=>out.push_str("\\r"),
++   '\t'=>out.push_str("\\t"),
++   _ if ch as u32 <=31=>{
++    let c=ch as usize;let h=b"0123456789abcdef";
++    out.push_str("\\u00");out.push(h[c/16] as char);out.push(h[c%16] as char);
++   },
++   _=>out.push(ch),
++  }
++ }
++ out.push('"');
++}
++
++pub fn quote(t:&str)->String{let mut s=String::new();escape(&mut s,t);s}
+--- /dev/null
++++ b/browser/src/release_status.rs
+@@ -0,0 +1,17 @@
++// SPDX-License-Identifier: MIT
++#[path="../../release-check/status.rs"]mod status;
++pub fn card(ru:bool)->String{
++ let t=|r:&'static str,e:&'static str|if ru{r}else{e};
++ let mut s=format!("<section class=\"panel\" id=\"server-release-check\"><h2>{}</h2><p>{}</p>",t("Обновления сервера","Server updates"),t("Ежедневная проверка стабильных релизов. Автоустановки нет.","Daily stable release check. No automatic installation."));
++ let installed=option_env!("RV_RELEASE_VERSION").filter(|v|status::version(v).is_some());
++ if let Some(v)=installed {s.push_str(&format!("<p>{}: <code>{v}</code></p>",t("Установлено","Installed")));}
++ else {s.push_str(t("<p>Версия сборки не задана.</p>","<p>Build version not configured.</p>"));}
++ if let Some(r)=status::read().filter(|x|Some(x.installed.as_str())==installed&&status::now().is_some_and(|n|x.checked<=n&&n-x.checked<=172800)){
++  s.push_str(&format!("<p>{}: {}</p>",t("Последняя проверка","Last check"),status::utc(r.checked).unwrap()));
++  if let Some(tag)=r.latest.as_ref(){
++   let url=status::release_url(tag).unwrap();
++   s.push_str(&format!("<p>{}: <a href=\"{url}\" rel=\"noreferrer\">{tag}</a> — {}</p>",t("Последний стабильный релиз","Latest stable release"),if r.update(){t("Доступна новая версия","Update available")}else{t("Новой версии нет","No newer version")}));
++  }else{s.push_str(t("<p>Проверка недоступна.</p>","<p>Check unavailable.</p>"));}
++ }else{s.push_str(t("<p>Нет свежего подтверждённого результата.</p>","<p>No recent verified result.</p>"));}
++ s.push_str("</section>");s
++}
+--- /dev/null
++++ b/release-check/Cargo.toml
+@@ -0,0 +1,10 @@
++[package]
++name="rv-release-check"
++version="0.1.0"
++edition="2021"
++rust-version="1.85"
++license="MIT"
++[[bin]]
++name="rv-release-check"
++path="main.rs"
++[workspace]

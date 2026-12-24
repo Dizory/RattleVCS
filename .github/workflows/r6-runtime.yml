@@ -1,0 +1,111 @@
+name: R6 isolated runtime gates
+on:
+  push:
+    branches: [ci/r6-candidate]
+    paths:
+      - '.github/workflows/r6-runtime.yml'
+      - 'ci/r6-runtime/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: r6-isolated-runtime-gates
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.repository == 'Dizory/RattleVCS' && github.ref == 'refs/heads/ci/r6-candidate' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        lane: [paired-read, classic-large-write, peer-read-and-local-wake, release-check]
+    env:
+      CARGO_NET_OFFLINE: 'true'
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '2'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      LANE: ${{ matrix.lane }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Seal test inputs and independent source tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          ci="$GITHUB_WORKSPACE/ci/r6-runtime"
+          (cd "$ci"; sha256sum --strict -c SHA256SUMS)
+          src=RattleVCS-Rust-R6-Joint-Component-Preview1.zip
+          deltas=RattleVCS-R6-Independent-Source-Deltas1.zip
+          printf '%s  %s\n' c474975ae6ea9b20ba3da72032f497537d647e1532c1a400789cf641b6bf5a9e "$src" 536551458711a703d1580f4a050b3f5e3d39a6cc2bcf7f61e5665020c68a7ea3 "$deltas" | sha256sum --strict -c -
+          work="$(mktemp -d "$RUNNER_TEMP/r6-gate.XXXXXX")"
+          unzip -q "$src" -d "$work"
+          cd "$work/RattleVCS-Rust"
+          sha256sum --strict -c SOURCE-FILES.sha256 --quiet
+          case "$LANE" in
+            paired-read) ;;
+            classic-large-write|peer-read-and-local-wake)
+              unzip -p "$GITHUB_WORKSPACE/$deltas" "$LANE.patch" > "$work/changes"
+              git apply --no-index --check "$work/changes"
+              git apply --no-index "$work/changes"
+              unzip -p "$GITHUB_WORKSPACE/$deltas" "$LANE.selected-sha256" | sha256sum --strict -c - --quiet ;;
+            release-check)
+              p="$ci/release-check/R6-release-check-v2.patch"
+              printf '%s  %s\n' cc192248dab6d7e45e04212655c2511580f960bf7e13a34a734a8093f7884aaa "$p" | sha256sum --strict -c -
+              git apply --no-index --check "$p"
+              git apply --no-index "$p"
+              sha256sum --strict -c "$ci/release-check/R6-release-check-v2.selected-sha256" --quiet ;;
+            *) exit 2 ;;
+          esac
+          printf 'RV_SOURCE=%s\nCARGO_TARGET_DIR=%s\nRV_CI=%s\n' "$PWD" "$work/target" "$ci" >> "$GITHUB_ENV"
+          rustup toolchain install 1.85.1 --profile minimal
+          rustc +1.85.1 -Vv
+      - name: Independent paired owners + stock Git and official MCP SDK
+        if: matrix.lane == 'paired-read'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RV_SOURCE"
+          cargo +1.85.1 build --locked --offline --workspace --bins
+          venv="$RUNNER_TEMP/rv-mcp-sdk"
+          python3 -m venv "$venv"
+          timeout 180s "$venv/bin/python" -m pip --isolated install --disable-pip-version-check --only-binary=:all: --index-url https://pypi.org/simple --timeout 15 --retries 1 -c "$RV_CI/mcp/sdk-constraints.txt" mcp==1.29.0 httpx==0.28.1
+          "$venv/bin/python" -m pip check
+          # Actual runtime fixture stays loopback-only, in fresh private mount/net namespaces.
+          timeout --kill-after=5s 300s unshare --user --map-user="$(id -u)" --map-group="$(id -g)" --keep-caps --mount --net --pid --fork --kill-child=SIGKILL --mount-proc --propagation private "$venv/bin/python" -B "$RV_CI/mcp/native_paired_smoke.py" "$CARGO_TARGET_DIR/debug"
+          echo "Two independent fixture pairs; read-only SDK and stock Git. NOT combined 25 tools x2, push, LFS, TLS or .29 rollback." >> "$GITHUB_STEP_SUMMARY"
+      - name: Independent Classic Large write overlay - full/thin pack and stock oracle
+        if: matrix.lane == 'classic-large-write'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash "$RV_CI/large/run.sh"
+          echo "Targeted Classic write guards and Large core stock Git proof only. No combined owner HTTP or production CAS." >> "$GITHUB_STEP_SUMMARY"
+      - name: Independent peer/Wake overlay - native signer and isolated receiver
+        if: matrix.lane == 'peer-read-and-local-wake'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RV_SOURCE"
+          cargo +1.85.1 build --locked --offline --workspace --bins
+          bash "$RV_CI/wake/run-wake.sh" "$RV_SOURCE" "$CARGO_TARGET_DIR/debug"
+          echo "Peer route guard; native signer/TLS/receiver/harness with mock owner API. No durable sender DB or external agent." >> "$GITHUB_STEP_SUMMARY"
+      - name: Daily release checker - separate native source-only integration
+        if: matrix.lane == 'release-check'
+        shell: bash
+        env:
+          RV_RELEASE_VERSION: '0.0.0'
+        run: |
+          set -euo pipefail
+          cd "$RV_SOURCE"
+          # Synthetic compile-time version for tests ONLY; not the released version.
+          cargo +1.85.1 generate-lockfile --manifest-path release-check/Cargo.toml --offline
+          cargo +1.85.1 test --manifest-path release-check/Cargo.toml --offline --locked -- --test-threads=1
+          cargo +1.85.1 build --manifest-path release-check/Cargo.toml --offline --locked
+          cargo +1.85.1 build --workspace --locked --offline -p rv-browser --bin rv-browser
+          test -x "$CARGO_TARGET_DIR/debug/rv-browser"
+          test -x "$CARGO_TARGET_DIR/debug/rv-release-check"
+          echo "Release checker & actual browser link. Offline metadata/timeout/cancel/older-version tests only. No GitHub metadata fetch, Docker deployment, or automatic installation." >> "$GITHUB_STEP_SUMMARY"
