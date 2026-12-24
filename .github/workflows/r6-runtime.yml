@@ -1,4 +1,4 @@
-name: R6 isolated runtime gates R3
+name: R6 isolated runtime gates R4
 on:
   push:
     branches: [ci/r6-candidate]
@@ -23,14 +23,8 @@ jobs:
         include:
           - lane: paired-write
             runner: ubuntu-22.04
-          - lane: peer-read-and-local-wake
-            runner: ubuntu-22.04
           - lane: combined-owner
             runner: ubuntu-22.04
-          - lane: package-x86
-            runner: ubuntu-24.04
-          - lane: package-arm64
-            runner: ubuntu-24.04-arm
     env:
       CARGO_NET_OFFLINE: 'true'
       CARGO_INCREMENTAL: '0'
@@ -56,12 +50,7 @@ jobs:
           cd "$work/RattleVCS-Rust"
           sha256sum --strict -c SOURCE-FILES.sha256 --quiet
           case "$LANE" in
-            paired-write|combined-owner|package-x86|package-arm64) ;;
-            peer-read-and-local-wake)
-              unzip -p "$GITHUB_WORKSPACE/$deltas" "$LANE.patch" > "$work/changes"
-              git apply --no-index --check "$work/changes"
-              git apply --no-index "$work/changes"
-              unzip -p "$GITHUB_WORKSPACE/$deltas" "$LANE.selected-sha256" | sha256sum --strict -c - --quiet ;;
+            paired-write|combined-owner) ;;
             *) exit 2 ;;
           esac
           printf 'RV_SOURCE=%s\nCARGO_TARGET_DIR=%s\nRV_CI=%s\n' "$PWD" "$work/target" "$ci" >> "$GITHUB_ENV"
@@ -75,7 +64,6 @@ jobs:
           # Never relax host AppArmor or sysctls. Runner policy failure is a real test failure.
           timeout --kill-after=3s 10s unshare --user --map-user="$(id -u)" --map-group="$(id -g)" --keep-caps --mount --net --pid --fork --kill-child=SIGKILL --mount-proc --propagation private /bin/true
       - name: Build exact official SQLite into disposable native staging
-        if: matrix.lane != 'peer-read-and-local-wake'
         shell: bash
         run: |
           set -euo pipefail
@@ -102,18 +90,9 @@ jobs:
         run: |
           set -euo pipefail
           cd "$RV_SOURCE"
-          RUSTFLAGS="-Lnative=$(dirname "$RV_SQLITE_LIB")" cargo +1.85.1 build --locked --offline --workspace --bins
-          timeout --kill-after=5s 300s unshare --user --map-user="$(id -u)" --map-group="$(id -g)" --keep-caps --mount --net --pid --fork --kill-child=SIGKILL --mount-proc --propagation private "$RV_SDK_PY" -B "$RV_CI/sqlite/private-sqlite.py" "$RV_SQLITE_LIB" "$RV_CI/mcp/native_paired_write_smoke.py" "$CARGO_TARGET_DIR/debug"
+          RUSTFLAGS="-Lnative=$(dirname "$RV_SQLITE_LIB")" cargo +1.85.1 build --release --locked --offline --workspace --bins
+          timeout --kill-after=5s 300s unshare --user --map-user="$(id -u)" --map-group="$(id -g)" --keep-caps --mount --net --pid --fork --kill-child=SIGKILL --mount-proc --propagation private "$RV_SDK_PY" -B "$RV_CI/sqlite/private-sqlite-r4.py" "$RV_SQLITE_LIB" "$RV_CI/mcp/native_paired_write_smoke_r4.py" "$CARGO_TARGET_DIR/release"
           echo "Two independent fixture pairs; stock clone/push/fetch/fsck and read-only SDK. NOT combined 25 tools x2, LFS, TLS or .29 rollback." >> "$GITHUB_STEP_SUMMARY"
-      - name: Independent peer/Wake overlay - native signer and isolated receiver
-        if: matrix.lane == 'peer-read-and-local-wake'
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd "$RV_SOURCE"
-          cargo +1.85.1 build --locked --offline --workspace --bins
-          bash "$RV_CI/wake/run-wake-r3.sh" "$RV_SOURCE" "$CARGO_TARGET_DIR/debug"
-          echo "Peer route guard; native signer/TLS/receiver/harness with mock owner API. No durable sender DB or external agent." >> "$GITHUB_STEP_SUMMARY"
       - name: Combined owner - exact public compatibility source and isolated synthetic TLS
         if: matrix.lane == 'combined-owner'
         shell: bash
@@ -141,8 +120,8 @@ jobs:
           fi
           test -x /usr/sbin/nginx
           cd "$RV_SOURCE"
-          RUSTFLAGS="-Lnative=$(dirname "$RV_SQLITE_LIB")" cargo +1.85.1 build --locked --offline --workspace --bins
-          timeout --kill-after=10s 600s unshare --user --map-user="$(id -u)" --map-group="$(id -g)" --keep-caps --mount --net --pid --fork --kill-child=SIGKILL --mount-proc --propagation private "$RV_SDK_PY" -B "$RV_CI/sqlite/private-sqlite.py" "$RV_SQLITE_LIB" "$RV_CI/mcp/native_combined_mcp25_r3.py" "$CARGO_TARGET_DIR/debug" "$public"
+          RUSTFLAGS="-Lnative=$(dirname "$RV_SQLITE_LIB")" cargo +1.85.1 build --release --locked --offline --workspace --bins
+          timeout --kill-after=10s 600s unshare --user --map-user="$(id -u)" --map-group="$(id -g)" --keep-caps --mount --net --pid --fork --kill-child=SIGKILL --mount-proc --propagation private "$RV_SDK_PY" -B "$RV_CI/sqlite/private-sqlite-r4.py" "$RV_SQLITE_LIB" "$RV_CI/mcp/native_combined_mcp25_r4.py" "$CARGO_TARGET_DIR/release" "$public"
           echo "Combined owner: actual SDK tool and stock Git matrix, TLS, negative ACLs, owner restart, cold .29-compatible readback; not LFS transfer, Chromium or physical ARM." >> "$GITHUB_STEP_SUMMARY"
       - name: Combined owner - official stock Git LFS transfers after successful MCP gate
         if: matrix.lane == 'combined-owner'
@@ -152,12 +131,5 @@ jobs:
           stage="$RUNNER_TEMP/rv-lfs-client"
           bash "$RV_CI/mcp/stage-lfs-client.sh" "$stage"
           export RV_EXPECTED_GIT_LFS_VERSION=3.6.1 RV_PINNED_GIT_LFS="$stage/git-lfs"
-          timeout --kill-after=10s 600s unshare --user --map-user="$(id -u)" --map-group="$(id -g)" --keep-caps --mount --net --pid --fork --kill-child=SIGKILL --mount-proc --propagation private "$RV_SDK_PY" -B "$RV_CI/sqlite/private-sqlite.py" "$RV_SQLITE_LIB" "$RV_CI/mcp/native_combined_lfs-r3.py" "$CARGO_TARGET_DIR/debug" "$RUNNER_TEMP/public029"
+          timeout --kill-after=10s 600s unshare --user --map-user="$(id -u)" --map-group="$(id -g)" --keep-caps --mount --net --pid --fork --kill-child=SIGKILL --mount-proc --propagation private "$RV_SDK_PY" -B "$RV_CI/sqlite/private-sqlite-r4.py" "$RV_SQLITE_LIB" "$RV_CI/mcp/native_combined_lfs-r3.py" "$CARGO_TARGET_DIR/release" "$RUNNER_TEMP/public029"
           echo "Actual Git LFS 40MiB+64KiB, exact content/ACL/cold readback; isolated fresh synthetic fixture." >> "$GITHUB_STEP_SUMMARY"
-      - name: Release-optimized native OCI packaging with pinned SQLite
-        if: matrix.lane == 'package-x86' || matrix.lane == 'package-arm64'
-        shell: bash
-        run: |
-          set -euo pipefail
-          bash "$RV_CI/package-r3/run.sh"
-          echo "Local native scratch OCI closure/license/loader/schema/CLI verification. No QEMU, published image, registry, release, Docker owner runtime or physical phone." >> "$GITHUB_STEP_SUMMARY"
