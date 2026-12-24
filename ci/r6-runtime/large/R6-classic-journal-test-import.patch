@@ -1,0 +1,11 @@
+--- a/owner/custody/src/journal_fd.rs
++++ b/owner/custody/src/journal_fd.rs
+@@ -64,7 +64,7 @@
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+-    use crate::write_journal::RefWitness;
++    use super::super::write_journal::RefWitness;
+     use std::os::unix::fs::DirBuilderExt;
+ 
+     struct Scratch(std::path::PathBuf);

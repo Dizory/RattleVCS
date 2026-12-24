@@ -1,4 +1,4 @@
-name: R6 isolated runtime gates
+name: R6 isolated runtime gates R2
 on:
   push:
     branches: [ci/r6-candidate]
@@ -14,13 +14,23 @@ concurrency:
 jobs:
   verify:
     if: github.repository == 'Dizory/RattleVCS' && github.ref == 'refs/heads/ci/r6-candidate' && github.event.repository.private == false
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 22
     strategy:
       fail-fast: false
       max-parallel: 2
       matrix:
-        lane: [paired-read, classic-large-write, peer-read-and-local-wake, release-check]
+        include:
+          - lane: paired-write
+            runner: ubuntu-22.04
+          - lane: classic-large-write
+            runner: ubuntu-24.04
+          - lane: peer-read-and-local-wake
+            runner: ubuntu-22.04
+          - lane: combined-owner
+            runner: ubuntu-22.04
+          - lane: package-x86
+            runner: ubuntu-24.04
     env:
       CARGO_NET_OFFLINE: 'true'
       CARGO_INCREMENTAL: '0'
@@ -46,43 +56,53 @@ jobs:
           cd "$work/RattleVCS-Rust"
           sha256sum --strict -c SOURCE-FILES.sha256 --quiet
           case "$LANE" in
-            paired-read) ;;
+            paired-write|combined-owner|package-x86) ;;
             classic-large-write|peer-read-and-local-wake)
               unzip -p "$GITHUB_WORKSPACE/$deltas" "$LANE.patch" > "$work/changes"
               git apply --no-index --check "$work/changes"
               git apply --no-index "$work/changes"
               unzip -p "$GITHUB_WORKSPACE/$deltas" "$LANE.selected-sha256" | sha256sum --strict -c - --quiet ;;
-            release-check)
-              p="$ci/release-check/R6-release-check-v2.patch"
-              printf '%s  %s\n' cc192248dab6d7e45e04212655c2511580f960bf7e13a34a734a8093f7884aaa "$p" | sha256sum --strict -c -
-              git apply --no-index --check "$p"
-              git apply --no-index "$p"
-              sha256sum --strict -c "$ci/release-check/R6-release-check-v2.selected-sha256" --quiet ;;
             *) exit 2 ;;
           esac
           printf 'RV_SOURCE=%s\nCARGO_TARGET_DIR=%s\nRV_CI=%s\n' "$PWD" "$work/target" "$ci" >> "$GITHUB_ENV"
           rustup toolchain install 1.85.1 --profile minimal
           rustc +1.85.1 -Vv
-      - name: Independent paired owners + stock Git and official MCP SDK
-        if: matrix.lane == 'paired-read'
+      - name: Fail-closed private namespace capability preflight
+        if: matrix.runner == 'ubuntu-22.04'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Never relax host AppArmor or sysctls. Runner policy failure is a real test failure.
+          timeout --kill-after=3s 10s unshare --user --map-user="$(id -u)" --map-group="$(id -g)" --keep-caps --mount --net --pid --fork --kill-child=SIGKILL --mount-proc --propagation private /bin/true
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        if: matrix.lane == 'paired-write' || matrix.lane == 'combined-owner'
+        with:
+          python-version: '3.12'
+      - name: Install official SDK test-only pinned dependency set
+        if: matrix.lane == 'paired-write' || matrix.lane == 'combined-owner'
+        shell: bash
+        run: |
+          set -euo pipefail
+          venv="$RUNNER_TEMP/rv-mcp-sdk"
+          python -m venv "$venv"
+          timeout 180s "$venv/bin/python" -m pip --isolated install --disable-pip-version-check --only-binary=:all: --index-url https://pypi.org/simple --timeout 15 --retries 1 -c "$RV_CI/mcp/sdk-constraints.txt" mcp==1.29.0 httpx==0.28.1
+          "$venv/bin/python" -m pip check
+          printf 'RV_SDK_PY=%s\n' "$venv/bin/python" >> "$GITHUB_ENV"
+      - name: Independent paired owners + stock Git clone push fetch and official MCP SDK
+        if: matrix.lane == 'paired-write'
         shell: bash
         run: |
           set -euo pipefail
           cd "$RV_SOURCE"
           cargo +1.85.1 build --locked --offline --workspace --bins
-          venv="$RUNNER_TEMP/rv-mcp-sdk"
-          python3 -m venv "$venv"
-          timeout 180s "$venv/bin/python" -m pip --isolated install --disable-pip-version-check --only-binary=:all: --index-url https://pypi.org/simple --timeout 15 --retries 1 -c "$RV_CI/mcp/sdk-constraints.txt" mcp==1.29.0 httpx==0.28.1
-          "$venv/bin/python" -m pip check
-          # Actual runtime fixture stays loopback-only, in fresh private mount/net namespaces.
-          timeout --kill-after=5s 300s unshare --user --map-user="$(id -u)" --map-group="$(id -g)" --keep-caps --mount --net --pid --fork --kill-child=SIGKILL --mount-proc --propagation private "$venv/bin/python" -B "$RV_CI/mcp/native_paired_smoke.py" "$CARGO_TARGET_DIR/debug"
-          echo "Two independent fixture pairs; read-only SDK and stock Git. NOT combined 25 tools x2, push, LFS, TLS or .29 rollback." >> "$GITHUB_STEP_SUMMARY"
+          timeout --kill-after=5s 300s unshare --user --map-user="$(id -u)" --map-group="$(id -g)" --keep-caps --mount --net --pid --fork --kill-child=SIGKILL --mount-proc --propagation private "$RV_SDK_PY" -B "$RV_CI/mcp/native_paired_write_smoke.py" "$CARGO_TARGET_DIR/debug"
+          echo "Two independent fixture pairs; stock clone/push/fetch/fsck and read-only SDK. NOT combined 25 tools x2, LFS, TLS or .29 rollback." >> "$GITHUB_STEP_SUMMARY"
       - name: Independent Classic Large write overlay - full/thin pack and stock oracle
         if: matrix.lane == 'classic-large-write'
         shell: bash
         run: |
           set -euo pipefail
-          bash "$RV_CI/large/run.sh"
+          bash "$RV_CI/large/run-r2.sh"
           echo "Targeted Classic write guards and Large core stock Git proof only. No combined owner HTTP or production CAS." >> "$GITHUB_STEP_SUMMARY"
       - name: Independent peer/Wake overlay - native signer and isolated receiver
         if: matrix.lane == 'peer-read-and-local-wake'
@@ -91,21 +111,42 @@ jobs:
           set -euo pipefail
           cd "$RV_SOURCE"
           cargo +1.85.1 build --locked --offline --workspace --bins
-          bash "$RV_CI/wake/run-wake.sh" "$RV_SOURCE" "$CARGO_TARGET_DIR/debug"
+          bash "$RV_CI/wake/run-wake-r2.sh" "$RV_SOURCE" "$CARGO_TARGET_DIR/debug"
           echo "Peer route guard; native signer/TLS/receiver/harness with mock owner API. No durable sender DB or external agent." >> "$GITHUB_STEP_SUMMARY"
-      - name: Daily release checker - separate native source-only integration
-        if: matrix.lane == 'release-check'
+      - name: Combined owner - exact public compatibility source and isolated synthetic TLS
+        if: matrix.lane == 'combined-owner'
         shell: bash
-        env:
-          RV_RELEASE_VERSION: '0.0.0'
         run: |
           set -euo pipefail
+          # Public source-only Git checkout; no access credentials or user data.
+          public="$RUNNER_TEMP/public029"
+          git init -q "$public"
+          GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -C "$public" -c credential.helper= fetch --no-tags --no-recurse-submodules --depth=1 https://github.com/Dizory/RattleVCS.git 22d9ffda167a86373f1d55cfdaffe9b46722c77c
+          git -C "$public" checkout -q --detach FETCH_HEAD
+          test "$(git -C "$public" rev-parse HEAD)" = 22d9ffda167a86373f1d55cfdaffe9b46722c77c
+          printf '%s  %s\n' 18e7a9073a290249aeaa765c6e28665b0b336c21e3e1fcff76105e86deb4e283 "$public/forge_auth.py" | sha256sum --strict -c -
+          if ! test -x /usr/sbin/nginx; then
+            # Install signed Ubuntu package on disposable hosted runner only.
+            # Block package autostart, preserving any existing runner policy.
+            owned=0
+            if ! sudo test -e /usr/sbin/policy-rc.d; then
+              printf '#!/bin/sh\nexit 101\n' | sudo tee /usr/sbin/policy-rc.d >/dev/null
+              sudo chmod 755 /usr/sbin/policy-rc.d
+              owned=1
+            fi
+            trap 'if test "$owned" = 1; then sudo rm -f /usr/sbin/policy-rc.d; fi' EXIT
+            sudo apt-get -qq update
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends nginx-light
+          fi
+          test -x /usr/sbin/nginx
           cd "$RV_SOURCE"
-          # Synthetic compile-time version for tests ONLY; not the released version.
-          cargo +1.85.1 generate-lockfile --manifest-path release-check/Cargo.toml --offline
-          cargo +1.85.1 test --manifest-path release-check/Cargo.toml --offline --locked -- --test-threads=1
-          cargo +1.85.1 build --manifest-path release-check/Cargo.toml --offline --locked
-          cargo +1.85.1 build --workspace --locked --offline -p rv-browser --bin rv-browser
-          test -x "$CARGO_TARGET_DIR/debug/rv-browser"
-          test -x "$CARGO_TARGET_DIR/debug/rv-release-check"
-          echo "Release checker & actual browser link. Offline metadata/timeout/cancel/older-version tests only. No GitHub metadata fetch, Docker deployment, or automatic installation." >> "$GITHUB_STEP_SUMMARY"
+          cargo +1.85.1 build --locked --offline --workspace --bins
+          timeout --kill-after=10s 600s unshare --user --map-user="$(id -u)" --map-group="$(id -g)" --keep-caps --mount --net --pid --fork --kill-child=SIGKILL --mount-proc --propagation private "$RV_SDK_PY" -B "$RV_CI/mcp/native_combined_mcp25.py" "$CARGO_TARGET_DIR/debug" "$public"
+          echo "Combined owner: actual SDK tool and stock Git matrix, TLS, negative ACLs, owner restart, cold .29-compatible readback; not LFS transfer, Chromium or physical ARM." >> "$GITHUB_STEP_SUMMARY"
+      - name: Release-optimized local OCI packaging - x86-64 only
+        if: matrix.lane == 'package-x86'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash "$RV_CI/package/run.sh"
+          echo "Local scratch OCI native x86 closure/license/CLI verification. No published image, registry, release, owner service acceptance or ARM runtime." >> "$GITHUB_STEP_SUMMARY"
