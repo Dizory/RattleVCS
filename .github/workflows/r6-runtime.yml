@@ -1,4 +1,4 @@
-name: R6 unified runtime acceptance R9 - official LFS only
+name: R6 production authority and cold preflight candidate 1
 on:
   push:
     branches: [ci/r6-candidate]
@@ -15,14 +15,18 @@ jobs:
   verify:
     if: github.repository == 'Dizory/RattleVCS' && github.ref == 'refs/heads/ci/r6-candidate' && github.event.repository.private == false
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 22
+    timeout-minutes: 35
     strategy:
       fail-fast: false
-      max-parallel: 1
+      max-parallel: 3
       matrix:
         include:
-          - lane: lfs-only
+          - lane: production-source
+            runner: ubuntu-24.04
+          - lane: production-ingress
             runner: ubuntu-22.04
+          - lane: production-preflight-oci
+            runner: ubuntu-24.04-arm
     env:
       CARGO_NET_OFFLINE: 'true'
       CARGO_INCREMENTAL: '0'
@@ -61,8 +65,18 @@ jobs:
           mf="$ci/combined-future/R6-unified-r6.full-source.sha256"
           printf '%s  %s\n' edd3be4e5f037b5b2ee52ecbb4844594ea82a7d10a124ca3afb6e198b88c8ae3 "$mf" | sha256sum --strict -c -
           sha256sum --strict -c "$mf" --quiet
+          # Two new independently reviewed source patches; no automatic
+          # deployment or migration. Keep exact proven R6 base checks above.
+          for p in canonical-authority-combined cold-pair-preflight; do
+            git apply --no-index --check "$ci/production-future/$p.patch"
+            git apply --no-index "$ci/production-future/$p.patch"
+            sha256sum --strict -c "$ci/production-future/$p.selected-sha256" --quiet
+          done
+          mf="$ci/production-future/R6-production-candidate1.full-source.sha256"
+          printf '%s  %s\n' 399da8be23b60d36a2ebad20465ab540b7613f858dac60315159f011b02182c8 "$mf" | sha256sum --strict -c -
+          sha256sum --strict -c "$mf" --quiet
           cp "$mf" SOURCE-FILES.sha256
-          test "$(find . -type f | wc -l)" = 363
+          test "$(find . -type f | wc -l)" = 364
           printf 'RV_SOURCE=%s\nCARGO_TARGET_DIR=%s\nRV_CI=%s\n' "$PWD" "$work/target" "$ci" >> "$GITHUB_ENV"
           rustup toolchain install 1.85.1 --profile minimal
           rustc +1.85.1 -Vv
@@ -120,7 +134,7 @@ jobs:
             sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends nginx-light
           fi
           test -x /usr/sbin/nginx
-      - name: Native optimized unified ordinary/Classic/Wake owner binaries
+      - name: Native optimized patched public ingress owner binaries
         id: native_build
         if: matrix.runner == 'ubuntu-22.04'
         shell: bash
@@ -129,16 +143,36 @@ jobs:
           cd "$RV_SOURCE"
           export RUSTFLAGS="-Lnative=$(dirname "$RV_SQLITE_LIB")"
           cargo +1.85.1 build --release --locked --offline --workspace --bins
-          # Exact unified source manifest is unchanged from R6, whose actual
-          # native unborn source tests and both package jobs already passed.
+          # Exact reviewed production candidate source manifest after patches.
           sha256sum --strict -c SOURCE-FILES.sha256 --quiet
-      - name: Combined owner - official stock Git LFS two isolated repositories
-        if: matrix.lane == 'lfs-only'
+      - name: Actual synthetic canonical HTTPS443 ingress and scoped owner
+        if: matrix.lane == 'production-ingress'
         shell: bash
         run: |
           set -euo pipefail
           stage="$RUNNER_TEMP/rv-lfs-client"
           bash "$RV_CI/mcp/stage-lfs-client.sh" "$stage"
           export RV_EXPECTED_GIT_LFS_VERSION=3.6.1 RV_PINNED_GIT_LFS="$stage/git-lfs"
-          timeout --kill-after=10s 600s unshare --user --map-user="$(id -u)" --map-group="$(id -g)" --keep-caps --mount --net --pid --fork --kill-child=SIGKILL --mount-proc --propagation private "$RV_SDK_PY" -B "$RV_CI/sqlite/private-sqlite-r4.py" "$RV_SQLITE_LIB" "$RV_CI/mcp/native_combined_lfs_r9.py" "$CARGO_TARGET_DIR/release" "$RUNNER_TEMP/public029"
-          echo "Actual official Git LFS40MiB+64KiB content/ACL; old .29 LFS store readback + independent stock refs/pointers/fsck, not legacy native browser." >> "$GITHUB_STEP_SUMMARY"
+          timeout --kill-after=10s 600s unshare --user --map-user="$(id -u)" --map-group="$(id -g)" --keep-caps --mount --net --pid --fork --kill-child=SIGKILL --mount-proc --propagation private "$RV_SDK_PY" -B "$RV_CI/sqlite/private-sqlite-r4.py" "$RV_SQLITE_LIB" "$RV_CI/production-future/canonical-ingress-runtime-r2.py" "$CARGO_TARGET_DIR/release" "$RUNNER_TEMP/public029"
+          echo "Actual synthetic production-equivalent canonical public DNS/443 TLS boundary, stock Git/SDK/LFS/browser and negative controls; no real domain, no physical phone/external agent." >> "$GITHUB_STEP_SUMMARY"
+      - name: Production candidate native source all-targets and release links
+        if: matrix.lane == 'production-source'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash "$RV_CI/production-future/run-source-check.sh"
+      - name: Independent pure operator launch contract parser checks (not a launcher)
+        if: matrix.lane == 'production-source'
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustc +1.85.1 --edition=2021 --test "$RV_CI/production-future/launch_contract.rs" -C debuginfo=0 -o "$RUNNER_TEMP/rv-pure-launch-contract-tests"
+          "$RUNNER_TEMP/rv-pure-launch-contract-tests" --nocapture
+          echo "Pure launch contract checks; no executable launcher, no live permit file or clean-handback proof." >> "$GITHUB_STEP_SUMMARY"
+      - name: Native ARM64 OCI cold-pair preflight and actual owner read epochs
+        if: matrix.lane == 'production-preflight-oci'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash "$RV_CI/production-future/run-production-oci.sh"
+          echo "Fresh synthetic positive/negative read-only preflight, actual separately admitted native owner in ARM64 scratch OCI. Not migrated actual data, not PID1 launcher or physical phone." >> "$GITHUB_STEP_SUMMARY"

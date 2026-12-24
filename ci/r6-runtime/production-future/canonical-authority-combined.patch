@@ -1,0 +1,321 @@
+--- /dev/null
++++ b/authority_policy.rs
+@@ -0,0 +1,67 @@
++// SPDX-License-Identifier: MIT
++//! Canonical, operator-configured HTTPS authority. No URL, DNS lookup, or
++//! request-derived trust. TLS certificate/name verification belongs to the
++//! TLS terminating proxy and its clients, not the private plaintext edge.
++pub fn dns_name(h: &str) -> bool {
++    // Reject numeric endings (including browser legacy IPv4 forms) rather
++    // than accepting a name interpreted as a different host by another URL parser.
++    h.len() <= 253 && h.contains('.') &&
++        h.rsplit('.').next().is_some_and(|x| x.bytes().any(|b| b.is_ascii_lowercase())) &&
++        h.split('.').all(|x| !x.is_empty() && x.len() <= 63 &&
++            !x.starts_with('-') && !x.ends_with('-') &&
++            x.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'))
++        && !h.rsplit('.').next().is_some_and(|x| x.strip_prefix("0x").is_some_and(
++            |v| v.bytes().all(|b| b.is_ascii_hexdigit())))
++}
++pub fn canonical(s: &str) -> bool {
++    let (h,p) = s.split_once(':').map_or((s,None), |(h,p)| (h,Some(p)));
++    dns_name(h) && p.is_none_or(|p| !p.starts_with('0') && p != "443" &&
++        p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok_and(|n| n > 0))
++}
++pub fn worker(s: &str) -> bool {
++    canonical(s) && s.split_once(':').is_some_and(|(h,p)|
++        h.ends_with(".invalid") && p.parse::<u16>().is_ok_and(|n| n >= 1024))
++}
++pub fn for_port(host: &str, port: u16) -> Option<String> {
++    if !dns_name(host) || port == 0 { return None; }
++    Some(if port == 443 { host.to_owned() } else { format!("{host}:{port}") })
++}
++pub fn tuple(public: &str, browser: Option<&str>, lfs: Option<(&str,&str)>) -> bool {
++    canonical(public) && browser.is_none_or(|b| b == public) &&
++        lfs.is_none_or(|(h,p)| !p.starts_with('0') && p.bytes().all(|b| b.is_ascii_digit()) &&
++            p.parse::<u16>().ok().and_then(|n| for_port(h,n)).as_deref() == Some(public))
++}
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test] fn public_and_internal_are_separate() {
++        for h in ["git.example.org","git.example.org:8443","fixture.invalid:8443","xn--80a.example.org"] {
++            assert!(canonical(h),"{h}");
++        }
++        for h in ["https://git.example.org","git.example.org:443","git.example.org:0",
++            "git.example.org:+8443","git.example.org:08443","git.example.org:65536",
++            "GIT.example.org","git.example.org.","git..example.org","-git.example.org",
++            "user@git.example.org","git.example.org/path","git.example.org?x","git.example.org#x",
++            "git.example.org%00","git.example.org\\x","127.0.0.1","127.1","0x7f.0x1",
++            "[::1]","git.example.org:8443:1234","example.123","localhost","git.example.org\n"] {
++            assert!(!canonical(h),"{h}");
++        }
++        assert!(worker("worker.example.invalid:8443"));
++        for h in ["worker.example.org:8443","worker.example.invalid","worker.example.invalid:443",
++            "worker.example.invalid:80","worker.example.invalid:+8443","worker.invalid:08443"] {
++            assert!(!worker(h),"{h}");
++        }
++    }
++    #[test] fn public_tuple_and_canonical_lfs() {
++        assert_eq!(for_port("git.example.org",443).as_deref(),Some("git.example.org"));
++        assert_eq!(for_port("fixture.invalid",8443).as_deref(),Some("fixture.invalid:8443"));
++        assert!(tuple("git.example.org",Some("git.example.org"),Some(("git.example.org","443"))));
++        assert!(tuple("fixture.invalid:8443",Some("fixture.invalid:8443"),Some(("fixture.invalid","8443"))));
++        assert!(tuple("git.example.org",None,None));
++        for (h,p) in [("bad.example.org","443"),("git.example.org","8443"),("git.example.org","+443"),("git.example.org","0443")] {
++            assert!(!tuple("git.example.org",None,Some((h,p))));
++        }
++        assert!(!tuple("git.example.org",Some("git.example.org:443"),None));
++        assert!(!tuple("git.example.org",Some("bad.example.org"),None));
++    }
++}
+--- a/browser/src/volume.rs
++++ b/browser/src/volume.rs
+@@ -134,17 +134,9 @@
+   Some(())
+  }
+ }
+-pub fn authority(v:&str)->bool{
+- if v.len()>259{return false}
+- let (name,port)=match v.split_once(':'){Some((n,p))=>(n,Some(p)),None=>(v,None)};
+- if name.len()<3||name.len()>253||!name.contains('.')||name.bytes().all(|b|b.is_ascii_digit()||b==b'.'){return false}
+- if name.split('.').any(|p|p.is_empty()||p.len()>63||p.starts_with('-')||p.ends_with('-')||
+-    !p.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||b==b'-')){return false}
+- if let Some(p)=port{
+-  if p.starts_with('0')||p=="443"||decimal(p).and_then(|x|u16::try_from(x).ok()).is_none(){return false}
+- }
+- true
+-}
++#[allow(dead_code)]
++#[path="../../authority_policy.rs"] mod authority_policy;
++pub fn authority(v:&str)->bool{authority_policy::canonical(v)}
+ 
+ pub fn private_path(p:&Path)->bool{p.to_str().is_some_and(path_ok)}
+ pub struct Fence{
+--- a/collab/src/volume.rs
++++ b/collab/src/volume.rs
+@@ -134,17 +134,9 @@
+   Some(())
+  }
+ }
+-pub fn authority(v:&str)->bool{
+- if v.len()>259{return false}
+- let (name,port)=match v.split_once(':'){Some((n,p))=>(n,Some(p)),None=>(v,None)};
+- if name.len()<3||name.len()>253||!name.contains('.')||name.bytes().all(|b|b.is_ascii_digit()||b==b'.'){return false}
+- if name.split('.').any(|p|p.is_empty()||p.len()>63||p.starts_with('-')||p.ends_with('-')||
+-    !p.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||b==b'-')){return false}
+- if let Some(p)=port{
+-  if p.starts_with('0')||p=="443"||decimal(p).and_then(|x|u16::try_from(x).ok()).is_none(){return false}
+- }
+- true
+-}
++#[allow(dead_code)]
++#[path="../../authority_policy.rs"] mod authority_policy;
++pub fn authority(v:&str)->bool{authority_policy::canonical(v)}
+ 
+ pub struct Fence{
+  wake:Option<(File,Vec<u8>)>,
+--- a/edge/src/main.rs
++++ b/edge/src/main.rs
+@@ -13,11 +13,9 @@
+ fn fail()->io::Error{io::Error::new(io::ErrorKind::InvalidData,"edge refused")}
+ fn left(t:Instant)->io::Result<Duration>{t.checked_duration_since(Instant::now()).filter(|x|!x.is_zero()).ok_or_else(fail)}
+ fn private(ip:Ipv4Addr)->bool{ip.is_loopback()||ip.is_private()}
+-fn host(s:&str)->bool{
+- let (h,p)=s.split_once(':').map_or((s,None),|(a,b)|(a,Some(b)));
+- h.len()<=253&&h.contains('.')&&h.split('.').all(|w|!w.is_empty()&&w.len()<=63&&!w.starts_with('-')&&!w.ends_with('-')&&w.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||b==b'-'))&&
+- p.is_none_or(|p|p.parse::<u16>().is_ok_and(|v|v>0)&&!p.starts_with('0')&&p!="443")
+-}
++#[allow(dead_code)]
++#[path="../../authority_policy.rs"] mod authority_policy;
++fn host(v:&str)->bool{authority_policy::canonical(v)}
+ fn parse_config()->io::Result<Config>{
+  let mut a=std::env::args().skip(1);let mut m=BTreeMap::new();
+  while let Some(k)=a.next(){if !["--bind","--trusted-peer","--owner","--host","--mcp-key","--browser-key","--spool"].contains(&k.as_str())||m.insert(k,a.next().ok_or_else(fail)?).is_some(){return Err(fail())}}
+@@ -162,6 +160,22 @@
+ }
+ #[cfg(test)]mod tests{
+  use super::*;use std::io::Cursor;
++ #[test]fn production_https_origin_is_exact(){
++ let configured="git.example.org";
++ let req=|h:&str,p:&str,o:&str,x:&str|read_request(&mut Cursor::new(format!("POST /repos/alpha/mcp HTTP/1.1\r\nHost: {h}\r\nX-Forwarded-Proto: {p}\r\nOrigin: {o}\r\n{x}\r\n")),configured);
++ assert!(req(configured,"https","https://git.example.org","").is_ok());
++ assert!(req(configured,"https","https://git.example.org","X-Forwarded-Host: git.example.org\r\n").is_ok());
++ for (h,p,o,x) in [("bad.example.org","https","https://git.example.org",""),
++  ("git.example.org:443","https","https://git.example.org",""),
++  ("git.example.org","http","https://git.example.org",""),
++  ("git.example.org","https","https://git.example.org:443",""),
++  ("git.example.org","https","https://bad.example.org",""),
++  ("git.example.org","https","https://git.example.org","X-Forwarded-Host: bad.example.org\r\n"),
++  ("git.example.org","https","https://git.example.org","X-Rattle-Edge-Key: fake\r\n"),
++  ("git.example.org","https","https://git.example.org","Origin: https://git.example.org\r\n")]{
++  assert!(req(h,p,o,x).is_err());
++ }
++ }
+  fn parse(s:&str)->io::Result<Request>{read_request(&mut Cursor::new(s),"git.example.invalid")}
+  #[test]fn framing(){for h in ["Content-Length: 4\r\nTransfer-Encoding: chunked\r\n","Content-Length: 4\r\nContent-Length: 4\r\n","Host: duplicate\r\n","X-Rattle-Edge-Key: fake\r\n","Connection: X-Forwarded-Proto\r\n","Upgrade: x\r\n","Origin: https://bad.invalid\r\n","Content-Length: +4\r\n"]{assert!(parse(&format!("POST /git/test.git/git-receive-pack HTTP/1.1\r\nHost: git.example.invalid\r\nX-Forwarded-Proto: https\r\n{h}\r\n")).is_err(),"{h}")}
+  assert!(parse("GET / HTTP/1.1\r\nHost: git.example.invalid\r\n\r\n").is_err());
+--- a/owner/bridge/src/roster_write.rs
++++ b/owner/bridge/src/roster_write.rs
+@@ -1,5 +1,7 @@
+ // SPDX-License-Identifier: MIT
+ //! Native Rust-only process custody. The native child authenticates each RPC afresh.
++#[allow(dead_code)]
++#[path="../../../authority_policy.rs"] mod authority_policy;
+ use crate::{guest::{self,Guest},linux};
+ use rv_owner_custody::{Admission,PublishGate,RosterMember,RosterSelector};
+ use std::{fs::File,io,os::{fd::AsRawFd,unix::{fs::{MetadataExt},net::UnixStream,process::CommandExt}},path::{Path,PathBuf},time::Instant};
+@@ -25,7 +27,7 @@
+ pub struct Lane{guest:Guest,authority:String,cwd:PathBuf,dir:File,files:Vec<(Vec<u8>,linux::Witness)>,selected:RosterSelector}
+ impl Lane{
+  pub fn open(claim:&Admission,g:&PublishGate<'_>,cwd:&Path,exe:Guest,authority:&str,write_mask:i64,api_mask:i64,rest_profile:bool,extended:bool,stop:Instant)->io::Result<Self>{
+-  if !authority.split_once(':').is_some_and(|(h,p)|h.ends_with(".invalid")&&p.parse::<u16>().is_ok_and(|n|n>=1024))||
++  if !authority_policy::worker(authority)||
+     cwd.canonicalize()?!=cwd{return Err(bad());}
+   let (dir,files)=snapshot(cwd)?;
+   let selected=claim.roster_boot_selector(g)?;
+--- a/owner/lfs/src/batch.rs
++++ b/owner/lfs/src/batch.rs
+@@ -1,5 +1,7 @@
+ // SPDX-License-Identifier: MIT
+ //! Bounded Git LFS Basic protocol; no process boundary or guest bytecode.
++#[allow(dead_code)]
++#[path="../../../authority_policy.rs"] mod authority_policy;
+ use crate::{auth,store,lfs_json::{self,Params,Value},Fail,Result};
+ use std::fmt::Write as _;
+ 
+@@ -15,14 +17,8 @@
+ pub struct Origin(String);
+ impl Origin {
+  pub fn new(host:&str,port:u16)->Result<Self> {
+-  if !(port!=0 && !host.is_empty() && host.len()<=253
+-      && host.split('.').all(|label| !label.is_empty() && label.len()<=63
+-                    && label.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+-                    && label.as_bytes().last().is_some_and(u8::is_ascii_alphanumeric)
+-                    && label.bytes().all(|c|c.is_ascii_alphanumeric()||c==b'-'))) {
+-   return Err(Fail(503));
+-  }
+-  Ok(Self(format!("https://{host}:{port}")))
++  let authority=authority_policy::for_port(host,port).ok_or(Fail(503))?;
++  Ok(Self(format!("https://{authority}")))
+  }
+ }
+ fn word<'a>(row:&'a Params,key:&str)->Option<&'a Value>{
+@@ -133,7 +129,7 @@
+   let origin=Origin::new("git-test.example.invalid",443).unwrap();
+   let good=render(&batch,&[ObjectState::Present],"alpha",&origin).unwrap();
+   let text=String::from_utf8(good).unwrap();
+-  assert!(text.contains(&format!("https://git-test.example.invalid:443/git/alpha.git/info/lfs/objects/{}","0".repeat(64))));
++  assert!(text.contains(&format!("https://git-test.example.invalid/git/alpha.git/info/lfs/objects/{}","0".repeat(64))));
+   assert!(text.contains(r#""authenticated":false"#));
+   let missing=String::from_utf8(render(&batch,&[ObjectState::Missing],"alpha",&origin).unwrap()).unwrap();
+   assert!(missing.contains(r#""code":404"#)&&!missing.contains("href"));
+--- a/owner/service/src/main.rs
++++ b/owner/service/src/main.rs
+@@ -1,6 +1,8 @@
+ // SPDX-License-Identifier: MIT
+ #![cfg(target_os="linux")]
+ mod epoch;mod linux;mod auth;mod guest;mod gitread;mod http;mod wire;mod wire_rules;mod push;mod refs;mod packed;mod kernel_core;mod service;mod browser;mod live_hook;mod multi;mod classic_shared;
++#[allow(dead_code)]
++#[path="../../../authority_policy.rs"] mod authority_policy;
+ use std::{collections::BTreeMap,io,path::{Path,PathBuf},sync::Arc,time::{Instant,Duration}};
+ use rv_owner_custody::{self as fence,NamedRecovery};
+ use rv_owner_bridge::{OwnerLanes,pin::Program};
+@@ -21,6 +23,17 @@
+ fn run()->io::Result<()>{
+  let options=config()?;let get=|key:&str|options.get(key).map(|s|s.as_str()).ok_or_else(bad);
+  let path=|key:&str|Ok::<PathBuf,io::Error>(Path::new(get(key)?).to_owned());
++ // The public authority is operator-pinned independently of the local
++ // worker's reserved .invalid pseudo-origin; all advertised public lanes
++ // must agree before leases or child processes are opened.
++ let public=get("--mcp-authority")?;
++ let worker=get("--worker-authority")?;
++ let lfs=match (options.get("--lfs-public-host"),options.get("--lfs-public-port")){
++  (None,None)=>None,(Some(h),Some(p))=>Some((h.as_str(),p.as_str())),_=>return Err(bad())
++ };
++ if !authority_policy::tuple(public,options.get("--browser-authority").map(String::as_str),lfs)
++    ||!authority_policy::canonical(worker)
++    ||options.contains_key("--writer-trust")&&!authority_policy::worker(worker){return Err(bad())}
+  let slug=get("--slug")?.to_owned();
+  let count=options.get("--requests").map(|v|v.parse::<usize>().map_err(|_|bad())).transpose()?.unwrap_or(192);
+  let port=options.get("--port").map(|v|v.parse::<u16>().map_err(|_|bad())).transpose()?.unwrap_or(0);
+--- a/owner/service/src/service.rs
++++ b/owner/service/src/service.rs
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: MIT
+ //! One bounded native ingress for already-enrolled Git and MCP.
+ //! The operator, not HTTP, chooses repository, workers and release pins.
++use crate::authority_policy;
+ use rv_mcp_gateway::{Gateway,Reply,bearer,route,reader_socket::ReaderSocket};
+ use rv_owner_bridge::{OwnerLanes,pin::Program};
+ use rv_owner_custody::Admission;
+@@ -14,12 +15,7 @@
+ #[derive(Clone,Copy,PartialEq,Eq)]
+ struct Stamp(u64,u64,u64,i64,i64);
+ fn stamp(m:&std::fs::Metadata)->Stamp{Stamp(m.dev(),m.ino(),m.len(),m.ctime(),m.ctime_nsec())}
+-fn authority(s:&str)->bool{
+- let (n,p)=s.split_once(':').map_or((s,None),|(n,p)|(n,Some(p)));
+- n.len()<=253&&n.contains('.')&&n.parse::<std::net::Ipv4Addr>().is_err()&&n.split('.').all(|x|
+- !x.is_empty()&&x.len()<=63&&!x.starts_with('-')&&!x.ends_with('-')&&x.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||b==b'-'))&&
+- p.is_none_or(|x|!x.starts_with('0')&&x!="443"&&x.bytes().all(|b|b.is_ascii_digit())&&x.parse::<u16>().is_ok_and(|v|v>0))
+-}
++fn authority(v:&str)->bool{authority_policy::canonical(v)}
+ pub struct Key{value:String}
+ impl Drop for Key{fn drop(&mut self){unsafe{self.value.as_mut_vec().fill(0)}}}
+ impl Key{
+--- a/owner/supervisor/src/main.rs
++++ b/owner/supervisor/src/main.rs
+@@ -1,6 +1,8 @@
+ // SPDX-License-Identifier: MIT
+ #![cfg(all(target_os="linux",any(target_arch="x86_64",target_arch="aarch64")))]
+ mod linux;mod pin;mod edge;
++#[allow(dead_code)]
++#[path="../../../authority_policy.rs"] mod authority_policy;
+ use std::{collections::BTreeSet,fs::File,io::{self,Read,Write},net::{Ipv4Addr,TcpListener},os::{fd::AsRawFd,unix::{net::UnixStream,process::CommandExt}},path::PathBuf,process::{Child,Stdio},time::{Duration,Instant}};
+ use linux::invalid;
+ const READY_TIMEOUT:Duration=Duration::from_secs(60);
+@@ -24,7 +26,7 @@
+  if v.is_empty()||v.len()>1024||v.chars().any(|c|c.is_control()){return Err(invalid())}
+  if PATHS.contains(&k){if std::path::Path::new(v).is_absolute(){return Ok(())}}
+  else if DIGESTS.contains(&k){hex(v)?;return Ok(())}
+- else if AUTHORITY.contains(&k){if v.len()<=255&&v.bytes().all(|c|c.is_ascii_alphanumeric()||b"-_.:[]".contains(&c)){return Ok(())}}
++ else if AUTHORITY.contains(&k){if if k=="--lfs-public-host"{authority_policy::dns_name(v)}else{authority_policy::canonical(v)}{return Ok(())}}
+  else if BOOLEANS.contains(&k){if (k=="--local-hook-register"&&v=="0")||(k!="--local-hook-register"&&matches!(v,"0"|"1")){return Ok(())}}
+  else if NUMBERS.contains(&k){if let Ok(n)=v.parse::<u16>(){if k=="--requests"{if (1..=192).contains(&n){return Ok(())}}else if k!="--lfs-public-port"||n>0{return Ok(())}}}
+  else if matches!(k,"--slug"|"--classic-large-write")&&v.len()<=128&&v.bytes().all(|c|c.is_ascii_alphanumeric()||b"-_.".contains(&c)){return Ok(())}
+@@ -33,6 +35,13 @@
+ fn parse(raw:impl IntoIterator<Item=String>)->io::Result<Config>{let mut a=raw.into_iter();let mut path=None;let mut digest=None;let mut port=None;let mut epochs=None;let mut edge_args=std::collections::BTreeMap::new();
+  loop{match a.next().as_deref(){Some("--")=>break,Some(k) if edge::NAMES.contains(&k)=>{if edge_args.insert(k.to_owned(),a.next().ok_or_else(invalid)?).is_some(){return Err(invalid())}},Some("--service") if path.is_none()=>path=Some(PathBuf::from(a.next().ok_or_else(invalid)?)),Some("--service-sha") if digest.is_none()=>digest=Some(hex(&a.next().ok_or_else(invalid)?)?),Some("--port") if port.is_none()=>port=Some(a.next().ok_or_else(invalid)?.parse::<u16>().map_err(|_|invalid())?),Some("--max-epochs") if epochs.is_none()=>{let n=a.next().ok_or_else(invalid)?.parse::<u32>().map_err(|_|invalid())?;if !(1..=1_000_000).contains(&n){return Err(invalid())}epochs=Some(n)},_=>return Err(invalid())}}
+  let mut opts=Vec::new();let mut seen=BTreeSet::new();while let Some(k)=a.next(){let v=a.next().ok_or_else(invalid)?;validate(&k,&v)?;if !seen.insert(k.clone()){return Err(invalid())}opts.extend([k,v]);}
++ let val=|k:&str|opts.chunks_exact(2).find(|kv|kv[0]==k).map(|kv|kv[1].as_str());
++ let lfs=match (val("--lfs-public-host"),val("--lfs-public-port")){
++  (None,None)=>None,(Some(h),Some(p))=>Some((h,p)),_=>return Err(invalid())
++ };
++ if !val("--mcp-authority").is_some_and(|h|authority_policy::tuple(h,val("--browser-authority"),lfs))
++    ||!val("--worker-authority").is_some_and(authority_policy::canonical)
++    ||val("--writer-trust").is_some()&&!val("--worker-authority").is_some_and(authority_policy::worker){return Err(invalid())}
+  if opts.is_empty(){return Err(invalid())}let edge=edge::Config::parse(edge_args,&opts)?;Ok(Config{service:path.ok_or_else(invalid)?,digest:digest.ok_or_else(invalid)?,port:port.ok_or_else(invalid)?,epochs,options:opts,edge})
+ }
+ #[derive(Copy,Clone,PartialEq,Eq)]enum Phase{Starting,Ready,Done}
+--- a/reader/native/edge.rs
++++ b/reader/native/edge.rs
+@@ -178,17 +178,9 @@
+  }
+ }
+ 
+-pub fn canonical_authority(value:&str)->bool{
+- if value.len()>259{return false}
+- let (name,port)=match value.split_once(':'){Some((n,p))=>(n,Some(p)),None=>(value,None)};
+- if name.len()<3||name.len()>253||!name.contains('.')||name.parse::<std::net::Ipv4Addr>().is_ok(){return false}
+- if name.split('.').any(|part|part.is_empty()||part.len()>63||part.starts_with('-')||part.ends_with('-')||
+-   !part.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||b==b'-')){return false}
+- if let Some(p)=port{
+-  if p.is_empty()||p.starts_with('0')||!p.bytes().all(|b|b.is_ascii_digit())||p.parse::<u16>().ok().is_none()||p=="443"{return false}
+- }
+- true
+-}
++#[allow(dead_code)]
++#[path="../../authority_policy.rs"] mod authority_policy;
++pub fn canonical_authority(value:&str)->bool{authority_policy::canonical(value)}
+ 
+ pub struct Fence{
+  cwd:File,key_file:File,manifest_file:File,manifest_bytes:Vec<u8>,plan:Plan,held:Live,repo:storage::Repo,

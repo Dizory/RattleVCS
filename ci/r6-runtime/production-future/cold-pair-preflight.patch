@@ -1,0 +1,74 @@
+--- a/owner/custody/src/pair_setup.rs
++++ b/owner/custody/src/pair_setup.rs
+@@ -18,7 +18,10 @@
+ fn persist_empty(f:&File,n:&str)->io::Result<()>{let k=files::at(f,n,files::WR|files::CREATE|files::EXCL)?;k.sync_all()?;f.sync_all()}
+ fn fmt(i:Id)->String{format!("{} {}",i.0,i.1)}
+ fn ctl_file(f:&File,n:&str,v:&[u8])->io::Result<()>{let mut o=files::at(f,n,files::WR|files::CREATE|files::EXCL)?;o.write_all(v)?;o.sync_all()?;f.sync_all()}
+-pub fn enroll_ordinary_pair(source:&Path,target:&Path,state:&Path,control:&Path,slug:&str,until:Instant)->io::Result<()>{
++// Retain the same two exclusive Forge leases throughout verification and,
++// only for the explicit enroll operation, publication of the side records.
++struct Prepared { a:Volume, b:Volume, journal:File, ctl:File, jm:u64, cm:u64, binding:String, plan:String }
++fn prepare_ordinary_pair(source:&Path,target:&Path,state:&Path,control:&Path,slug:&str,until:Instant)->io::Result<Prepared>{
+  unsafe extern "C"{fn geteuid()->u32;}
+  if unsafe{geteuid()}==0||!safe_slug(slug.as_bytes()){return Err(bad())}
+  if deployment::selected(source,target){if !deployment::permitted(source,target,state,control){return Err(bad())}}
+@@ -41,8 +44,23 @@
+  let binding=format!("RattleVCS Registered isolated cutover v1\n{slug}\n{}\n{}\n{}\n{}\n{reg}\n{n}{old}\n",fmt(a.id),fmt(b.id),fmt(id(&r)?),fmt(Id::of(&db.metadata()?)));
+  let plan=format!("RATTLE-LOCAL-CATALOGUE-PLAN-V1\n{}\n{}\n{slug}\nowner-catalogue-v2\n{}\n{}\n{}\n{}\n{}\n",source.display(),target.display(),fmt(a.id),fmt(b.id),fmt(Id::of(&db.metadata()?)),fmt(id(&a.lease)?),fmt(id(&b.lease)?));
+  a.verify()?;b.verify()?;mount_roles(source,a.mid,target,b.mid)?;
+- persist_empty(&journal,GATE)?;persist_empty(&journal,INNER)?;files::mkdir(&journal,RECEIPTS,jm)?;
+- files::write_once(&journal,"binding",jm,binding.as_bytes())?;files::mkdir(&ctl,"native-enrolled-v2",cm)?;
+- ctl_file(&ctl,".rv-native-catalogue-plan",plan.as_bytes())?;
+- ctl_file(&ctl,".rv-native-registered-binding",binding.as_bytes())?;journal.sync_all()?;ctl.sync_all()
++ Ok(Prepared{a,b,journal,ctl,jm,cm,binding,plan})
+ }
++/// Exact same first-cold admission/census as enroll, with temporary leases
++/// only. No side-record publication, no SQLite mutation, no grant issuance.
++/// A successful result is not a future authorization: enroll repeats every
++/// check and cannot reuse these descriptors after they have been dropped.
++pub fn preflight_ordinary_pair(source:&Path,target:&Path,state:&Path,control:&Path,slug:&str,until:Instant)->io::Result<()>{
++ let _verified=prepare_ordinary_pair(source,target,state,control,slug,until)?;
++ Ok(())
++}
++pub fn enroll_ordinary_pair(source:&Path,target:&Path,state:&Path,control:&Path,slug:&str,until:Instant)->io::Result<()>{
++ let p=prepare_ordinary_pair(source,target,state,control,slug,until)?;
++ // A preflight is never consumed as a ticket; the live leases and exact
++ // mount roles are verified here immediately before writing side records.
++ p.a.verify()?;p.b.verify()?;mount_roles(source,p.a.mid,target,p.b.mid)?;
++ persist_empty(&p.journal,GATE)?;persist_empty(&p.journal,INNER)?;files::mkdir(&p.journal,RECEIPTS,p.jm)?;
++ files::write_once(&p.journal,"binding",p.jm,p.binding.as_bytes())?;files::mkdir(&p.ctl,"native-enrolled-v2",p.cm)?;
++ ctl_file(&p.ctl,".rv-native-catalogue-plan",p.plan.as_bytes())?;
++ ctl_file(&p.ctl,".rv-native-registered-binding",p.binding.as_bytes())?;p.journal.sync_all()?;p.ctl.sync_all()
++}
+--- a/owner/custody/src/admission.rs
++++ b/owner/custody/src/admission.rs
+@@ -333,4 +333,4 @@
+ pub use large_admission::{LargeAdmission,LargeReadGate,LargeWriteAdmission,ClassicRosterWriter};
+ #[path="pair_setup.rs"]
+ mod setup_pair;
+-pub use setup_pair::enroll_ordinary_pair;
++pub use setup_pair::{enroll_ordinary_pair,preflight_ordinary_pair};
+--- a/owner/custody/src/lib.rs
++++ b/owner/custody/src/lib.rs
+@@ -494,4 +494,4 @@
+         Some(result)
+     })().unwrap_or((NamedRecovery::Refused,false))
+ }
+-pub use admission::enroll_ordinary_pair;
++pub use admission::{enroll_ordinary_pair,preflight_ordinary_pair};
+--- a/owner/enroll/src/main.rs
++++ b/owner/enroll/src/main.rs
+@@ -36,9 +36,12 @@
+ fn sub(root:&File,k:&str,m:u64)->io::Result<File>{let f=leaf(root,k,DIRECTORY)?;check(&f,true,0)?;ok(mid(&f)?==m)?;Ok(f)}
+ fn clean(auth:&File)->io::Result<()>{for f in ["auth.sqlite3-journal","auth.sqlite3-shm","auth.sqlite3-wal"]{match leaf(auth,f,0){Err(e) if e.kind()==io::ErrorKind::NotFound=>(),_=>return Err(bad())}}Ok(())}
+ fn run()->io::Result<()>{
+- let a:Vec<String>=std::env::args().skip(1).collect();if a.as_slice()==["--help"]{println!("rv-enroll ro READONLY_FORGE TRUST REPOSITORY\nrv-enroll rw READONLY_FORGE WRITABLE_AUTH_ALIAS TRUST REPOSITORY\nrv-enroll pair READONLY_LEGACY WRITABLE_COPY EMPTY_JOURNAL EMPTY_CONTROL REPOSITORY\nrv-enroll edge-key READER_TRUST REPOSITORY\nrv-enroll pr READONLY_LEGACY WRITABLE_COPY JOURNAL CONTROL EXTERNAL_PR_TRUST REPOSITORY open|open-and-ff-merge\nRun offline as the service account. Creates only an exclusive mode-0600 manifest outside the Forge. Does not create API tokens, mounts or permissions.");return Ok(())}
++ let a:Vec<String>=std::env::args().skip(1).collect();if a.as_slice()==["--help"]{println!("rv-enroll ro READONLY_FORGE TRUST REPOSITORY\nrv-enroll rw READONLY_FORGE WRITABLE_AUTH_ALIAS TRUST REPOSITORY\nrv-enroll preflight-pair READONLY_LEGACY WRITABLE_COPY EMPTY_JOURNAL EMPTY_CONTROL REPOSITORY\nrv-enroll pair READONLY_LEGACY WRITABLE_COPY EMPTY_JOURNAL EMPTY_CONTROL REPOSITORY\nrv-enroll edge-key READER_TRUST REPOSITORY\nrv-enroll pr READONLY_LEGACY WRITABLE_COPY JOURNAL CONTROL EXTERNAL_PR_TRUST REPOSITORY open|open-and-ff-merge\nRun offline as the service account. Creates only an exclusive mode-0600 manifest outside the Forge. Does not create API tokens, mounts or permissions.");return Ok(())}
+  if let [op,trust,slug]=a.as_slice(){if op=="edge-key"{operations::edge(Path::new(trust),slug)?;println!("Stored a new private edge credential. Its value is not displayed.");return Ok(())}}
+  if let [op,a,b,state,ctl,trust,slug,mode]=a.as_slice(){if op=="pr"{operations::pr(Path::new(a),Path::new(b),Path::new(state),Path::new(ctl),Path::new(trust),slug,mode)?;println!("Recorded the selected PR lane for this repository only. No account or agent permissions were granted.");return Ok(())}}
++ if let [op,a,b,state,ctl,slug]=a.as_slice(){if op=="preflight-pair"{
++  rv_owner_custody::preflight_ordinary_pair(Path::new(a),Path::new(b),Path::new(state),Path::new(ctl),slug,std::time::Instant::now()+std::time::Duration::from_secs(30))?;
++  println!("Cold pair preflight passed. No persistent records written; enrollment must independently repeat all checks.");return Ok(())}}
+  if let [op,a,b,state,ctl,slug]=a.as_slice(){if op=="pair"{
+   rv_owner_custody::enroll_ordinary_pair(Path::new(a),Path::new(b),Path::new(state),Path::new(ctl),slug,std::time::Instant::now()+std::time::Duration::from_secs(30))?;let holders=rv_owner_custody::Admission::cold_registry(Path::new(a),Path::new(b),Path::new(state),Path::new(ctl),slug,std::time::Instant::now()+std::time::Duration::from_secs(30))?;ok(holders.len()==1&&holders[0].slug()==slug)?;holders[0].verify()?;drop(holders);println!("Registered matching offline source and independent working copy; neither Forge was modified.");return Ok(())}}
+  let (rw,ro,rwp,tp,slug)=match a.as_slice(){[op,ro,tr,slug]if op=="ro"=>(false,Path::new(ro),None,Path::new(tr),slug),[op,ro,rw,tr,slug]if op=="rw"=>(true,Path::new(ro),Some(Path::new(rw)),Path::new(tr),slug),_=>return Err(bad())};
