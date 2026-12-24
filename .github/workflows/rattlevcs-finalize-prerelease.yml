@@ -1,0 +1,71 @@
+# Draft only: separate exact finalize plan requires separate root authorization.
+# No automatic trigger from delivery, no latest, no tag API, no create/delete/overwrite.
+name: RattleVCS 0.30.0 exact independently approved prerelease finalization
+'on':
+  push:
+    branches:
+    - release/0.30.0-candidate
+    paths:
+    - ci/r6-release/finalize-plan.json
+permissions:
+  contents: read
+concurrency:
+  group: rattlevcs-0300-explicit-draft-delivery
+  cancel-in-progress: false
+jobs:
+  finalize:
+    if: github.repository == 'Dizory/RattleVCS' && github.ref == 'refs/heads/release/0.30.0-candidate' && github.event.repository.private
+      == false && github.event_name == 'push' && github.event.created == false && github.event.deleted == false && github.event.forced
+      == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      contents: write
+    steps:
+    - name: Anonymous exact public checkout (no persisted credentials)
+      shell: bash
+      run: |
+        set -euo pipefail
+        test "$GITHUB_REPOSITORY" = Dizory/RattleVCS
+        test "$GITHUB_REF" = refs/heads/release/0.30.0-candidate
+        test "$GITHUB_EVENT_NAME" = push
+        [[ "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]]
+        test "$(realpath "$GITHUB_WORKSPACE")" = "$GITHUB_WORKSPACE"
+        test -z "$(ls -A "$GITHUB_WORKSPACE")"
+        unset GITHUB_TOKEN GH_TOKEN
+        export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
+        git init -q "$GITHUB_WORKSPACE"
+        git -C "$GITHUB_WORKSPACE" -c credential.helper= -c http.extraHeader= remote add origin https://github.com/Dizory/RattleVCS.git
+        timeout 90s git -C "$GITHUB_WORKSPACE" -c credential.helper= -c http.extraHeader= fetch --no-tags --depth=5 origin "$GITHUB_SHA"
+        git -C "$GITHUB_WORKSPACE" checkout -q --detach FETCH_HEAD
+        test "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)" = "$GITHUB_SHA"
+        test -z "$(git -C "$GITHUB_WORKSPACE" config --local --get-regexp '^(http\..*extraheader|credential\..*)$' || true)"
+    - name: Verify exact sole finalize plan, successful delivery jobs and materialized source
+      id: plan
+      shell: bash
+      run: |
+        set -euo pipefail
+        ci="$GITHUB_WORKSPACE/ci/r6-runtime"
+        p="$ci/production-future"
+        printf '%s  %s\n' 117d6b36c08a3a923652ec8c789154a0afd5828075bb213bba1b48ce971be137 "$p/release-delivery-push-inputs-r2.sha256" | sha256sum --strict -c -
+        (cd "$ci"; sha256sum --strict -c "$p/release-delivery-push-inputs-r2.sha256" --quiet)
+        python3 -B "$p/verify-materialized-candidate-r2.py" "$GITHUB_WORKSPACE" "$GITHUB_SHA" "$p/R6-production-candidate6-compilefix-materialized-git-blobs.tsv"
+        result="$RUNNER_TEMP/rv-finalize-plan-verified.json"
+        python3 -B "$p/finalize-source-snapshot-r2.py" --verify "$GITHUB_WORKSPACE" "$GITHUB_SHA" > "$result"
+        python3 - "$result" "$GITHUB_OUTPUT" <<'PYCODE'
+        import json,re,sys
+        from pathlib import Path
+        r=json.loads(Path(sys.argv[1]).read_text())
+        assert set(r)=={"source_commit","plan_sha256","draft_id"} and re.fullmatch("[a-f0-9]{40}",r["source_commit"]) and re.fullmatch("[a-f0-9]{64}",r["plan_sha256"]) and re.fullmatch("[1-9][0-9]{0,18}",r["draft_id"])
+        with Path(sys.argv[2]).open("a") as out:out.write("plan_sha="+r["plan_sha256"]+"\n")
+        PYCODE
+    - name: Final step only - publish exact existing prerelease with all twelve approved assets, never latest
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+        PLAN_SHA: ${{ steps.plan.outputs.plan_sha }}
+      run: |
+        set -euo pipefail
+        p="$GITHUB_WORKSPACE/ci/r6-runtime/production-future"
+        printf '%s  %s\n' 15b70c02fe3f9a3e92f1e4c8d8d9cce1496d66211b6ac5f7708f3dc645775180 "$p/finalize-source-snapshot-r2.py" | sha256sum --strict -c -
+        python3 -B "$p/finalize-source-snapshot-r2.py" --publish "$GITHUB_WORKSPACE" "$GITHUB_SHA" "$PLAN_SHA"
