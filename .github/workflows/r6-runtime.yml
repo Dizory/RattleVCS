@@ -1,4 +1,4 @@
-name: R6 native full V2 ordinary anchored one-step branch acceptance
+name: R6 native full V2 manual clean handback rebind inspector acceptance
 on:
   push:
     branches: [ci/r6-candidate]
@@ -15,7 +15,7 @@ jobs:
   verify:
     if: github.repository == 'Dizory/RattleVCS' && github.ref == 'refs/heads/ci/r6-candidate' && github.event.repository.private == false
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 35
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       max-parallel: 2
@@ -33,6 +33,7 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: '0'
       LANE: ${{ matrix.lane }}
       RV_RELEASE_VERSION: 0.30.0
+      RV_LOCAL_EXPORT: '0' # local only, no registry/artifact/public release
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -163,8 +164,26 @@ jobs:
           mf="$p/R6-production-candidate5-one-step.full-source.sha256"
           printf '%s  %s\n' 296085ba5580850d6fb1996d7c6a8a323cd30ae3d7515d5f410b8846ff1a23c0 "$mf" | sha256sum --strict -c -
           sha256sum --strict -c "$mf" --quiet
+          # Exact independently integrated stopped inspector including terminal PR proof;
+          # source-only patch against sealed Prod5, no grant or durable authorization.
+          merged="$p/inspect-stop-state-prod5-combined-pr-r2.patch"
+          printf '%s  %s\n' fe21eae8d36282d9b20a63f4d7af4a2266d35131e89d1ab9e278e0b8002d758a "$merged" 1e7d38ddfed95e005eba15f66dd2390037502340bf7f18a76ad8af8904039584 "$p/inspect-stop-state-prod5-combined-pr-r2.selected-sha256" | sha256sum --strict -c -
+          git apply --no-index --check "$merged"
+          git apply --no-index "$merged"
+          sha256sum --strict -c "$p/inspect-stop-state-prod5-combined-pr-r2.selected-sha256" --quiet
+          mf="$p/R6-production-candidate6-inspector-pr.full-source.sha256"
+          printf '%s  %s\n' b5148cb18aee66d9d5bb4bed333d504fcd14e32eac34ea4b2bd78e06eaa00e75 "$mf" | sha256sum --strict -c -
+          sha256sum --strict -c "$mf" --quiet
+          diagnostic="$p/inspect-stop-state-prod6-diagnostics-r1.patch"
+          printf '%s  %s\n' 49f4718d5a6f1e037cb7ba9af4984ee873212b7e7fa7b1e7940668db705df93e "$diagnostic" 91f01ce15a860e8ecc25c4d41b3c7d87908e56bc68a7dbf5d6be897e98ff3d53 "$p/inspect-stop-state-prod6-diagnostics-r1.selected-sha256" | sha256sum --strict -c -
+          git apply --no-index --check "$diagnostic"
+          git apply --no-index "$diagnostic"
+          sha256sum --strict -c "$p/inspect-stop-state-prod6-diagnostics-r1.selected-sha256" --quiet
+          mf="$p/R6-production-candidate6-inspector-pr-diag.full-source.sha256"
+          printf '%s  %s\n' 017900e28f885be852d01b216cdcd066e4d61cf1313a36f8da7bad1db30fd235 "$mf" | sha256sum --strict -c -
+          sha256sum --strict -c "$mf" --quiet
           cp "$mf" SOURCE-FILES.sha256
-          test "$(find . -type f | wc -l)" = 372
+          test "$(find . -type f | wc -l)" = 377
           printf 'RV_SOURCE=%s\nCARGO_TARGET_DIR=%s\nRV_CI=%s\n' "$PWD" "$work/target" "$ci" >> "$GITHUB_ENV"
           rustup toolchain install 1.85.1 --profile minimal
           rustc +1.85.1 -Vv
@@ -210,7 +229,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          bash "$RV_CI/production-future/run-source-check-r5.sh"
+          bash "$RV_CI/production-future/run-source-check-rebind-r2.sh"
       - name: Stage exact native stock Git LFS client
         shell: bash
         run: |
@@ -218,10 +237,21 @@ jobs:
           stage="$RUNNER_TEMP/rv-lfs-client-native"
           bash "$RV_CI/production-future/stage-lfs-native-r1.sh" "$stage"
           printf 'RV_PINNED_GIT_LFS=%s/git-lfs\n' "$stage" >> "$GITHUB_ENV"
-      - name: Actual full V2 default PID1 stock one-step new branch and strict denials
+      - name: Actual full V2 manual clean handback, native stopped inspector and fresh namespace
         shell: bash
         run: |
           set -euo pipefail
           export RV_OCI_PROFILE="$LANE"
-          bash "$RV_CI/production-future/run-production-oci-full-v2-one-step-r3.sh"
-          echo "Native full V2 default server with entirely detached operator trust installation, real browser login, MCP/PR and stock Git/LFS, PID1 verified stop; one-step new branch+objects, independent clone/fsck and explicit orphan/malformed/stale/collision/deletion denials. No mount_setattr, real user data, physical phone, deployment or provider." >> "$GITHUB_STEP_SUMMARY"
+          bash "$RV_CI/production-future/run-production-oci-full-v2-rebind-r2.sh"
+          echo "Native full V2 synthetic manual rebind: real previous exit0 and native verified stop, detached stopped-state inspector, exact fresh RO trust/namespace permits, same scope PAT stock Git clone/fsck and LFS SHA, second exit0 verified stop and equal native inspector digest. No durable production restart authorization, real data, registry, artifact upload, external provider, physical phone or deployment." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Native separate release-check sidecar, isolated HTTPS and SIGTERM
+        shell: bash
+        run: |
+          set -euo pipefail
+          export RV_EXPECTED_UNIFIED_MANIFEST_SHA256=017900e28f885be852d01b216cdcd066e4d61cf1313a36f8da7bad1db30fd235
+          r="$RV_CI/release-check"
+          p="$RV_CI/production-future"
+          printf '%s  %s\n' e1f5d8db90639e289bec4bed5a88187d1ddf83d7c5aa7d59e413ea4a6d5c9a51 "$r/run-native-sidecar-release-r1.sh" b2580cf59716a58c97eced47e5857fc687e27b5929c4bd6ec25a6b9529def247 "$r/package-sidecar-r4.sh" 9fb2b38fa5bf068aee5b5b42ae6f92465d7016dd9111ecc9f931fdf9ffd99ff3 "$r/run-packaged-release-https-r1.sh" 63f53fbb4d8e1cf807110e257282b63f5c3a6724fdbf4fcde5e2af257c93434d "$r/docker-release-https-r3.py" 95d6264301cd5862858800498f4d2d9c300aae267200da9e2e08771c07946ae1 "$p/export-tested-image-v3.sh" c81d29c3b04553c50d8f02295fb20da0669b1833096f8022b593857a6988a05b "$p/verify-saved-image-r1.py" | sha256sum --strict -c -
+          bash "$r/run-native-sidecar-release-r1.sh"
+          echo "Separate native release-check scratch image: network-none failure, synthetic private HTTPS success/negative cases, daily status record and SIGTERM. No external API or real server data." >> "$GITHUB_STEP_SUMMARY"

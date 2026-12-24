@@ -1,0 +1,151 @@
+diff --git a/owner/custody/src/inspect_stop.rs b/owner/custody/src/inspect_stop.rs
+--- a/owner/custody/src/inspect_stop.rs
++++ b/owner/custody/src/inspect_stop.rs
+@@ -85,6 +85,25 @@
+  }
+  d.done()
+ }
++// Only fixed categories are exported. Never propagate an underlying path,
++// SQLite message, row, IO detail or credential to diagnostic output.
++#[derive(Clone,Copy,Debug,PartialEq,Eq)]
++enum StopStage{MountScope,Admission,ReceiptPrRow,BaselineGraph,Database,Census,Lfs,Deadline}
++impl StopStage{
++ fn label(self)->&'static str{match self{
++  Self::MountScope=>"mount-scope",Self::Admission=>"admission",Self::ReceiptPrRow=>"receipt-pr-row",
++  Self::BaselineGraph=>"baseline-graph",Self::Database=>"database",Self::Census=>"census",Self::Lfs=>"lfs",Self::Deadline=>"deadline",
++ }}
++}
++impl std::fmt::Display for StopStage{fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{f.write_str(self.label())}}
++impl std::error::Error for StopStage{}
++/// Static allowlisted category for full stopped-inspector errors only.
++pub fn full_stopped_inspection_stage(error:&io::Error)->Option<&'static str>{
++ error.get_ref()?.downcast_ref::<StopStage>().map(|stage|stage.label())
++}
++fn classified<T>(profile:Profile,stage:StopStage,result:io::Result<T>)->io::Result<T>{
++ result.map_err(|e|if matches!(profile,Profile::FullAnchor)&&full_stopped_inspection_stage(&e).is_none(){io::Error::other(stage)}else{e})
++}
+ #[derive(Clone,Copy)]
+ enum Profile{Minimal,FullAnchor}
+ impl Profile{
+@@ -112,17 +131,20 @@
+  let d=Digest::new(b"RATTLE-STOPPED-FULL-ANCHOR-V1\0")?;d.add(&forge)?;d.add(&lfs)?;d.done()
+ }
+ fn with_scoped_inspection<T>(source:&Path,target:&Path,state:&Path,control:&Path,slug:&str,deadline:Instant,profile:Profile,consume:impl FnOnce(&Admission,[u8;32])->io::Result<T>)->io::Result<T>{
++ use StopStage::*;
+  let until=deadline.min(Instant::now()+Duration::from_secs(30));
+  let paths=[source,target,state,control];
+- if paths!=["/srv/rattlevcs/legacy","/srv/rattlevcs/active","/srv/rattlevcs/journal","/srv/rattlevcs/control"].map(Path::new){return Err(bad());}
+- profile.scope(control)?;
+- let owners=Admission::cold_registry_named_existing(source,target,state,control,slug,until)?;
+- if owners.len()!=1{return Err(bad());}let claim=&owners[0];
+- if claim.slug()!=slug||claim.dynamic_new()||claim.initial_main()||claim.followup_main(){return Err(bad());}
+- let gate=claim.enter_read()?;profile.scope(control)?;
+- let fixture=Fixture::open(claim)?;let guest=Core::open()?;let policy=Policy::open()?;
+- let packs=PackedObjects::open(fixture.objects(),until)?;
+- let old=fixture.original_snapshot(&guest,&policy,until)?;
++ let refuse=|stage|classified(profile,stage,Err::<T,_>(bad()));
++ if paths!=["/srv/rattlevcs/legacy","/srv/rattlevcs/active","/srv/rattlevcs/journal","/srv/rattlevcs/control"].map(Path::new){return refuse(MountScope);}
++ classified(profile,MountScope,profile.scope(control))?;
++ let owners=classified(profile,Admission,crate::Admission::cold_registry_named_existing(source,target,state,control,slug,until))?;
++ if owners.len()!=1{return refuse(Admission);}let claim=&owners[0];
++ if claim.slug()!=slug||claim.dynamic_new()||claim.initial_main()||claim.followup_main(){return refuse(Admission);}
++ let gate=classified(profile,Admission,claim.enter_read())?;classified(profile,MountScope,profile.scope(control))?;
++ let fixture=classified(profile,Admission,Fixture::open(claim))?;
++ let guest=classified(profile,BaselineGraph,Core::open())?;let policy=classified(profile,BaselineGraph,Policy::open())?;
++ let packs=classified(profile,BaselineGraph,PackedObjects::open(fixture.objects(),until))?;
++ let old=classified(profile,BaselineGraph,fixture.original_snapshot(&guest,&policy,until))?;
+  let ledger=Journal{f:&fixture,guest:&guest,policy:&policy,packs:&packs,until};
+  // Hold each SQLite snapshot only while querying typed rows under the
+  // lifetime/read/inner fences. Close it before raw DB hashing: closing
+@@ -130,36 +152,51 @@
+  let inspect=||->io::Result<_>{
+   match profile{
+    Profile::Minimal=>Ok((ledger.inspect_ordinary_complete(&old)?,crate::stop_pr_history::History::default())),
+-   Profile::FullAnchor=>with_database(target,until,|db|ledger.inspect_full_ordinary_complete(&old,db,slug)),
++   Profile::FullAnchor=>classified(profile,Database,with_database(target,until,|db|classified(profile,ReceiptPrRow,ledger.inspect_full_ordinary_complete(&old,db,slug)))),
+   }
+  };
+  let (snap,history)=inspect()?;
+- claim.receipts_complete_read(&gate,packs.pin(),until)?;
+- if pack_baseline(source,slug,until)?!=pack_baseline(target,slug,until)?{return Err(bad());}
+- let tip=snap.tip("main").ok_or_else(bad)?.value;
+- let proof=graph::check(fixture.objects(),fixture.mid,snap.refs.values().map(|r|r.value),[0;20],tip,&guest,&packs,until)?;
++ classified(profile,ReceiptPrRow,claim.receipts_complete_read(&gate,packs.pin(),until))?;
++ if classified(profile,BaselineGraph,pack_baseline(source,slug,until))?!=classified(profile,BaselineGraph,pack_baseline(target,slug,until))?{return refuse(BaselineGraph);}
++ let tip=classified(profile,BaselineGraph,snap.tip("main").ok_or_else(bad))?.value;
++ let proof=classified(profile,BaselineGraph,graph::check(fixture.objects(),fixture.mid,snap.refs.values().map(|r|r.value),[0;20],tip,&guest,&packs,until))?;
+  match profile{
+   Profile::Minimal=>{database(source,until)?;database(target,until)?;}
+-  Profile::FullAnchor=>with_database(source,until,|db|{
++  Profile::FullAnchor=>classified(profile,Database,with_database(source,until,|db|{
+    // Legacy merged history needs a separate immutable baseline proof.
+    if db.integer(b"SELECT count(*) FROM main.pull_requests WHERE status='merged'\0")!=Some(0){return Err(bad());}Ok(())
+-  })?,
+- }
+- let digest=census(paths,packs.pin(),until)?;
+- if census(paths,packs.pin(),until)?!=digest{return Err(bad());}
+- let (again,again_history)=inspect()?;if again!=snap||again_history!=history{return Err(bad());}
+- packs.verify_live(fixture.objects(),until)?;
+- proof.recheck(fixture.objects(),fixture.mid,[0;20],tip,&packs,until)?;
+- profile.scope(control)?;claim.verify()?;gate.verify()?;core::time(until)?;
+- let result=consume(claim,digest)?;
++  }))?,
++ }
++ let digest=classified(profile,Census,census(paths,packs.pin(),until))?;
++ if classified(profile,Census,census(paths,packs.pin(),until))?!=digest{return refuse(Census);}
++ let (again,again_history)=inspect()?;if again!=snap||again_history!=history{return refuse(ReceiptPrRow);}
++ classified(profile,BaselineGraph,packs.verify_live(fixture.objects(),until))?;
++ classified(profile,BaselineGraph,proof.recheck(fixture.objects(),fixture.mid,[0;20],tip,&packs,until))?;
++ classified(profile,MountScope,profile.scope(control))?;classified(profile,Admission,claim.verify())?;classified(profile,Admission,gate.verify())?;classified(profile,Deadline,core::time(until))?;
++ let result=classified(profile,Lfs,consume(claim,digest))?;
+  if matches!(profile,Profile::FullAnchor){
+-  profile.scope(control)?;claim.verify()?;gate.verify()?;fixture.verify()?;
+-  if census(paths,packs.pin(),until)?!=digest{return Err(bad());}
+-  let (again,again_history)=inspect()?;if again!=snap||again_history!=history{return Err(bad());}
+-  core::time(until)?;
++  classified(profile,MountScope,profile.scope(control))?;classified(profile,Admission,claim.verify())?;classified(profile,Admission,gate.verify())?;classified(profile,Admission,fixture.verify())?;
++  if classified(profile,Census,census(paths,packs.pin(),until))?!=digest{return refuse(Census);}
++  let (again,again_history)=inspect()?;if again!=snap||again_history!=history{return refuse(ReceiptPrRow);}
++  classified(profile,Deadline,core::time(until))?;
+  }
+  Ok(result)
+ }
++
+ pub fn inspect_stop_state(source:&Path,target:&Path,state:&Path,control:&Path,slug:&str,deadline:Instant)->io::Result<[u8;32]>{
+  with_inspected_stop_state(source,target,state,control,slug,deadline,Ok)
+ }
++
++#[cfg(test)]mod stage_tests{
++ use super::*;
++ #[test]fn stage_errors_are_allowlisted_and_inner_stage_preserved(){
++  let detailed=io::Error::other("sensitive path must never be shown");
++  let full=classified(Profile::FullAnchor,StopStage::ReceiptPrRow,Err::<(),_>(detailed)).unwrap_err();
++  assert_eq!(full_stopped_inspection_stage(&full),Some("receipt-pr-row"));
++  assert_eq!(full.to_string(),"receipt-pr-row");
++  let outer=classified(Profile::FullAnchor,StopStage::Database,Err::<(),_>(full)).unwrap_err();
++  assert_eq!(full_stopped_inspection_stage(&outer),Some("receipt-pr-row"));
++  let minimal=classified(Profile::Minimal,StopStage::ReceiptPrRow,Err::<(),_>(bad())).unwrap_err();
++  assert_eq!(full_stopped_inspection_stage(&minimal),None);
++ }
++}
+diff --git a/owner/custody/src/lib.rs b/owner/custody/src/lib.rs
+--- a/owner/custody/src/lib.rs
++++ b/owner/custody/src/lib.rs
+@@ -22,7 +22,7 @@
+ mod inspect_stop;
+ mod stop_full_scope;
+ mod stop_pr_history;
+-pub use inspect_stop::{inspect_stop_state,with_inspected_stop_state,with_inspected_full_anchor_state,combine_stopped_full_anchor_digests};
++pub use inspect_stop::{inspect_stop_state,with_inspected_stop_state,with_inspected_full_anchor_state,combine_stopped_full_anchor_digests,full_stopped_inspection_stage};
+ mod copy_push;
+ pub use copy_push::{PushLane,Action as PushAction,WakeError};
+ mod cold_mcp_acl;
+diff --git a/owner/enroll/src/main.rs b/owner/enroll/src/main.rs
+--- a/owner/enroll/src/main.rs
++++ b/owner/enroll/src/main.rs
+@@ -104,4 +104,4 @@
+  let mut f=leaf(&t,name,1|0o100|0o200)?;f.write_all(raw.as_bytes())?;f.sync_all()?;t.sync_all()?;
+  println!("Created private enrollment. No Forge data or network endpoints were changed.");Ok(())
+ }
+-fn main()->ExitCode{match run(){Ok(())=>ExitCode::SUCCESS,Err(_)=>{eprintln!("Offline enrollment refused; check the selected mounts, existing grants and ownership.");ExitCode::FAILURE}}}
++fn main()->ExitCode{match run(){Ok(())=>ExitCode::SUCCESS,Err(e)=>{if let Some(stage)=rv_owner_custody::full_stopped_inspection_stage(&e){eprintln!("Offline stopped inspection refused: {stage}.");}else{eprintln!("Offline enrollment refused; check the selected mounts, existing grants and ownership.");}ExitCode::FAILURE}}}

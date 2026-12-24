@@ -1,0 +1,826 @@
+diff --git a/owner/custody/src/inspect_stop.rs b/owner/custody/src/inspect_stop.rs
+new file mode 100644
+--- /dev/null
++++ b/owner/custody/src/inspect_stop.rs
+@@ -0,0 +1,165 @@
++// SPDX-License-Identifier: MIT
++//! Candidate stopped-state witness for ONE bounded ordinary anchor only.
++//! No receipt or rebind is written. Calling this does not prove a trusted
++//! stop signal, dead PID or operator fence; those are separate requirements.
++use crate::{Admission,Anchor,Db,ROW,DONE,TEXT,core::{self,Core},files::{self,bad},graph,ledger::Journal,packed::PackedObjects,policy::Policy,refs::Fixture,stop_census::{Budget,Digest}};
++use std::{ffi::c_void,fs::File,io::{self,Read},os::unix::fs::MetadataExt,path::Path,time::{Duration,Instant}};
++extern "C"{fn sqlite3_progress_handler(db:*mut c_void,n:i32,callback:Option<extern "C" fn(*mut c_void)->i32>,ctx:*mut c_void);}
++extern "C" fn expired(p:*mut c_void)->i32{ i32::from(Instant::now()>=unsafe{*(p.cast::<Instant>())}) }
++struct Progress<'a>(&'a Db);
++impl Drop for Progress<'_>{fn drop(&mut self){unsafe{sqlite3_progress_handler(self.0.0,0,None,std::ptr::null_mut())}}}
++fn with_database<T>(root:&Path,until:Instant,consume:impl FnOnce(&Db)->io::Result<T>)->io::Result<T>{
++ core::time(until)?;
++ let home=files::bare_dir(root)?;let mid=files::mount(&home)?;
++ let auth=files::directory(&home,"auth",mid)?;
++ {let f=files::at(&auth,"auth.sqlite3",files::RD)?;let m=files::owned(&f,false,mid)?;
++ if m.mode()&0o7777!=0o600||!(100..=8*1024*1024).contains(&m.len()){return Err(bad());}}
++ let anchor=Anchor::open(root.join("auth/auth.sqlite3")).ok_or_else(bad)?;
++ let db=crate::open_guard(&anchor,false).ok_or_else(bad)?;
++ db.signed_id().ok_or_else(bad)?;
++ unsafe{sqlite3_progress_handler(db.0,1000,Some(expired),(&until as *const Instant).cast_mut().cast())};
++ let progress=Progress(&db);
++ let check=db.query(b"PRAGMA integrity_check\0").ok_or_else(bad)?;
++ if check.step()!=ROW||check.field(0,TEXT,64).as_deref()!=Some(b"ok")||check.step()!=DONE{return Err(bad());}
++ check.finish().ok_or_else(bad)?;
++ let fk=db.query(b"PRAGMA foreign_key_check\0").ok_or_else(bad)?;
++ if fk.step()!=DONE{return Err(bad());}fk.finish().ok_or_else(bad)?;
++ for sql in [
++  b"SELECT count(*) FROM main.pull_request_merges\0".as_slice(),
++  b"SELECT count(*) FROM main.forge_merge_event_gates\0",
++  b"SELECT count(*) FROM main.forge_wake_subscriptions WHERE disabled_at IS NULL\0",
++  b"SELECT count(*) FROM main.forge_wake_jobs WHERE state IN ('pending','leased')\0",
++  b"SELECT count(*) FROM main.forge_webhooks WHERE enabled=1\0",
++  b"SELECT count(*) FROM main.forge_webhook_deliveries WHERE state IN ('queued','leased')\0",
++ ]{
++  core::time(until)?;if db.integer(sql)!=Some(0){return Err(bad());}
++ }
++ let result=consume(&db)?;
++ db.signed_id().ok_or_else(bad)?;
++ drop(progress);crate::finish(&anchor,db).ok_or_else(bad)?;
++ Ok(result)
++}
++fn database(root:&Path,until:Instant)->io::Result<()>{
++ with_database(root,until,|_|Ok(()))
++}
++
++fn control_scope(control:&Path)->io::Result<()>{
++ let c=files::bare_dir(control)?;let mid=files::mount(&c)?;
++ if files::list(&c,4)?!=[".rv-native-catalogue-plan",".rv-native-registered-binding","native-enrolled-v2","native-journals-v2"]{return Err(bad());}
++ for name in ["native-enrolled-v2","native-journals-v2"]{if !files::list(&files::directory(&c,name,mid)?,1)?.is_empty(){return Err(bad());}}
++ Ok(())
++}
++fn scope(control:&Path)->io::Result<()>{
++ control_scope(control)?;
++ // Refuse runtime mounts belonging to LFS, PR writers, external Wake
++ // recipients, or an unrecognized profile. This is intentionally narrow.
++ let mut mounts=String::new();File::open("/proc/self/mountinfo")?.take(1024*1024+1).read_to_string(&mut mounts)?;
++ if mounts.len()>1024*1024{return Err(bad());}
++ for line in mounts.lines(){let path=line.split_whitespace().nth(4).ok_or_else(bad)?;
++  if let Some(sub)=path.strip_prefix("/srv/rattlevcs/"){
++   if !matches!(sub,"legacy"|"active"|"journal"|"control"|"active-ro"|"reader-trust"|"trust-setup"){return Err(bad());}
++  }
++ }
++ Ok(())
++}
++fn pack_baseline(root:&Path,slug:&str,until:Instant)->io::Result<[u8;32]>{
++ let top=files::bare_dir(root)?;let mid=files::mount(&top)?;
++ let repos=files::directory(&top,"repos",mid)?;
++ if files::list(&repos,1)?!=[format!("{slug}.git")]{return Err(bad());}
++ let repo=files::directory(&repos,&format!("{slug}.git"),mid)?;
++ let names=files::list(&repo,6)?;
++ if [".rv-forge-registration","HEAD","config","objects","refs"].iter().any(|name|!names.iter().any(|n|n==name))||
++  names.iter().any(|n|!matches!(n.as_str(),".rv-forge-registration"|"HEAD"|"config"|"objects"|"refs"|"packed-refs")){return Err(bad());}
++ let objects=files::directory(&repo,"objects",mid)?;
++ let d=Digest::new(b"RATTLE-STOP-PACK-BASELINE-V1\0")?;let mut budget=Budget::default();
++ for name in ["info","pack"] {let f=files::directory(&objects,name,mid)?;super::stop_census::subtree(&d,&f,mid,name,false,&mut budget,until)?;}
++ if let Some(f)=files::optional(&repo,"packed-refs")?{d.add(b"packed\0")?;super::stop_census::subtree(&d,&f,mid,"packed-refs",false,&mut budget,until)?;}else{d.add(b"none\0")?;}
++ d.done()
++}
++fn census(paths:[&Path;4],pin:[u8;32],until:Instant)->io::Result<[u8;32]>{
++ let d=Digest::new(b"RATTLE-STOPPED-ORDINARY-STATE-V1\0")?;d.add(&pin)?;let mut budget=Budget::default();
++ for (path,label) in paths.into_iter().zip(["legacy","active","journal","control"]){
++  let root=files::bare_dir(path)?;let mid=files::mount(&root)?;let id=files::inode(&root,true,mid)?;
++  super::stop_census::subtree(&d,&root,mid,label,true,&mut budget,until)?;
++  if files::inode(&files::bare_dir(path)?,true,mid)?!=id{return Err(bad());}
++ }
++ d.done()
++}
++#[derive(Clone,Copy)]
++enum Profile{Minimal,FullAnchor}
++impl Profile{
++ fn scope(self,control:&Path)->io::Result<()>{
++  match self{Self::Minimal=>scope(control),Self::FullAnchor=>{control_scope(control)?;crate::stop_full_scope::verify()}}
++ }
++}
++/// Inspect a detached, ordinary single anchor under existing admission, both
++/// lifetime leases, read gate and inner lock. The callback runs WHILE fenced
++/// and must not mutate any inspected path, launch a process or release leases.
++/// Requires externally excluded noncooperating writers and a verified stop.
++/// A returned digest is not itself a durable handback or operator permit.
++pub fn with_inspected_stop_state<T>(source:&Path,target:&Path,state:&Path,control:&Path,slug:&str,deadline:Instant,consume:impl FnOnce([u8;32])->io::Result<T>)->io::Result<T>{
++ with_scoped_inspection(source,target,state,control,slug,deadline,Profile::Minimal,|_,digest|consume(digest))
++}
++/// Exact detached full-anchor scope. No fallback to minimal or grant of
++/// authority. The trusted callback may acquire LFS leases (Forge -> LFS)
++/// and check its existing binding and READY witness before combining digests.
++/// Old ephemeral plan/trust evidence and durable receipt are independent.
++pub fn with_inspected_full_anchor_state<T>(source:&Path,target:&Path,state:&Path,control:&Path,slug:&str,deadline:Instant,consume:impl FnOnce(&Admission,[u8;32])->io::Result<T>)->io::Result<T>{
++ with_scoped_inspection(source,target,state,control,slug,deadline,Profile::FullAnchor,consume)
++}
++/// Versioned, fixed-width composition; this function alone proves nothing.
++pub fn combine_stopped_full_anchor_digests(forge:[u8;32],lfs:[u8;32])->io::Result<[u8;32]>{
++ let d=Digest::new(b"RATTLE-STOPPED-FULL-ANCHOR-V1\0")?;d.add(&forge)?;d.add(&lfs)?;d.done()
++}
++fn with_scoped_inspection<T>(source:&Path,target:&Path,state:&Path,control:&Path,slug:&str,deadline:Instant,profile:Profile,consume:impl FnOnce(&Admission,[u8;32])->io::Result<T>)->io::Result<T>{
++ let until=deadline.min(Instant::now()+Duration::from_secs(30));
++ let paths=[source,target,state,control];
++ if paths!=["/srv/rattlevcs/legacy","/srv/rattlevcs/active","/srv/rattlevcs/journal","/srv/rattlevcs/control"].map(Path::new){return Err(bad());}
++ profile.scope(control)?;
++ let owners=Admission::cold_registry_named_existing(source,target,state,control,slug,until)?;
++ if owners.len()!=1{return Err(bad());}let claim=&owners[0];
++ if claim.slug()!=slug||claim.dynamic_new()||claim.initial_main()||claim.followup_main(){return Err(bad());}
++ let gate=claim.enter_read()?;profile.scope(control)?;
++ let fixture=Fixture::open(claim)?;let guest=Core::open()?;let policy=Policy::open()?;
++ let packs=PackedObjects::open(fixture.objects(),until)?;
++ let old=fixture.original_snapshot(&guest,&policy,until)?;
++ let ledger=Journal{f:&fixture,guest:&guest,policy:&policy,packs:&packs,until};
++ // Hold each SQLite snapshot only while querying typed rows under the
++ // lifetime/read/inner fences. Close it before raw DB hashing: closing
++ // an ordinary same-process FD would otherwise drop SQLite fcntl locks.
++ let inspect=||->io::Result<_>{
++  match profile{
++   Profile::Minimal=>Ok((ledger.inspect_ordinary_complete(&old)?,crate::stop_pr_history::History::default())),
++   Profile::FullAnchor=>with_database(target,until,|db|ledger.inspect_full_ordinary_complete(&old,db,slug)),
++  }
++ };
++ let (snap,history)=inspect()?;
++ claim.receipts_complete_read(&gate,packs.pin(),until)?;
++ if pack_baseline(source,slug,until)?!=pack_baseline(target,slug,until)?{return Err(bad());}
++ let tip=snap.tip("main").ok_or_else(bad)?.value;
++ let proof=graph::check(fixture.objects(),fixture.mid,snap.refs.values().map(|r|r.value),[0;20],tip,&guest,&packs,until)?;
++ match profile{
++  Profile::Minimal=>{database(source,until)?;database(target,until)?;}
++  Profile::FullAnchor=>with_database(source,until,|db|{
++   // Legacy merged history needs a separate immutable baseline proof.
++   if db.integer(b"SELECT count(*) FROM main.pull_requests WHERE status='merged'\0")!=Some(0){return Err(bad());}Ok(())
++  })?,
++ }
++ let digest=census(paths,packs.pin(),until)?;
++ if census(paths,packs.pin(),until)?!=digest{return Err(bad());}
++ let (again,again_history)=inspect()?;if again!=snap||again_history!=history{return Err(bad());}
++ packs.verify_live(fixture.objects(),until)?;
++ proof.recheck(fixture.objects(),fixture.mid,[0;20],tip,&packs,until)?;
++ profile.scope(control)?;claim.verify()?;gate.verify()?;core::time(until)?;
++ let result=consume(claim,digest)?;
++ if matches!(profile,Profile::FullAnchor){
++  profile.scope(control)?;claim.verify()?;gate.verify()?;fixture.verify()?;
++  if census(paths,packs.pin(),until)?!=digest{return Err(bad());}
++  let (again,again_history)=inspect()?;if again!=snap||again_history!=history{return Err(bad());}
++  core::time(until)?;
++ }
++ Ok(result)
++}
++pub fn inspect_stop_state(source:&Path,target:&Path,state:&Path,control:&Path,slug:&str,deadline:Instant)->io::Result<[u8;32]>{
++ with_inspected_stop_state(source,target,state,control,slug,deadline,Ok)
++}
+diff --git a/owner/custody/src/ledger.rs b/owner/custody/src/ledger.rs
+--- a/owner/custody/src/ledger.rs
++++ b/owner/custody/src/ledger.rs
+@@ -175,7 +175,8 @@
+   self.packs.verify_live(self.f.objects(),self.until)?;
+   Ok(snap)
+  }
+- fn select(&self,n:u32)->io::Result<(Intent,Option<u8>)>{
++ fn select(&self,n:u32)->io::Result<(Intent,Option<u8>)>{self.select_mode(n,true)}
++ fn select_mode(&self,n:u32,sync:bool)->io::Result<(Intent,Option<u8>)>{
+   let base=&self.f.ledger;let mid=self.f.state_mid;
+   let file=files::at(base,&filename(n,b'i'),files::RD)?;
+   use std::os::unix::fs::MetadataExt;
+@@ -186,13 +187,13 @@
+   if self.f.initial_main()&&(
+    r.branch!="main"||!matches!(&r.actor,Actor::Git(_))||
+    match r.n{1=>r.old.is_some(),2=>!self.f.followup_main()||r.old.is_none(),_=>true}){return Err(bad());}
+-  file.sync_all()?;
++  if sync{file.sync_all()?;}
+   let mut pending=None;
+   for phase in [b'p',b'a']{
+    if let Some(f)=files::optional(base,&filename(n,phase))?{
+     if pending.is_some()||files::owned(&f,false,mid)?.mode()&0o7777!=0o400
+      ||files::content(&f,RECORD+1,mid)?.0!=r.terminal(phase){return Err(bad());}
+-    f.sync_all()?;
++    if sync{f.sync_all()?;}
+     pending=Some(phase);
+    }
+   }
+@@ -209,6 +210,52 @@
+   let (dir,leaf)=self.f.parent(&r.branch,false)?;
+   if files::inode(&dir,true,self.f.mid)?!=r.parent{return Err(bad());}
+   files::unlink_same(&dir,&format!("{leaf}.lock"),self.f.mid,r.new.inode)
++ }
++ /// Strictly stopped, already seeded ordinary anchor only. Check every
++ /// terminal and the complete branch lineage against the immutable original
++ /// baseline. Unlike recover/select this never fsyncs, repairs or removes.
++ pub(crate) fn inspect_ordinary_complete(&self,baseline:&Snapshot)->io::Result<Snapshot>{
++  self.inspect_complete(baseline,None).map(|(snap,_)|snap)
++ }
++ pub(crate) fn inspect_full_ordinary_complete(&self,baseline:&Snapshot,db:&crate::Db,slug:&str)->io::Result<(Snapshot,crate::stop_pr_history::History)>{
++  self.inspect_complete(baseline,Some((db,slug)))
++ }
++ fn inspect_complete(&self,baseline:&Snapshot,pr:Option<(&crate::Db,&str)>)->io::Result<(Snapshot,crate::stop_pr_history::History)>{
++  if self.f.dynamic_new()||self.f.initial_main()||self.f.followup_main()||!baseline.locks.is_empty(){return Err(bad())}
++  let snap=self.snapshot()?;if !snap.locks.is_empty(){return Err(bad())}
++  let listed=files::list(&self.f.ledger,2*LIMIT as usize)?;
++  if listed.len()%2!=0{return Err(bad())}
++  let count=(listed.len()/2) as u32;
++  let mut expected=baseline.ready();
++  let mut history=crate::stop_pr_history::History::default();
++  let mut tips=BTreeMap::<String,(Option<Ref>,Id)>::new();
++  for n in 1..=count{
++   core::time(self.until)?;
++   let (r,state)=self.select_mode(n,false)?;
++   if expected.get(&r.branch).copied()!=r.old.map(|v|v.value){return Err(bad())}
++   if let Actor::Pr(txn)=&r.actor{
++    let (db,slug)=pr.ok_or_else(bad)?;
++    let row=crate::pr_sql::row(db,slug,txn.number).flatten().ok_or_else(bad)?;
++    if !self.policy.good(&row.source,self.until)?{return Err(bad())}
++    history.published(txn.number,&txn.attempt,&r.branch,r.old.map(|v|v.value),r.new.value,state,&row,&expected)?;
++   }
++   if tips.get(&r.branch).is_some_and(|(old,parent)|*old!=r.old||*parent!=r.parent){return Err(bad())}
++   let result=match state{Some(b'p')=>{expected.insert(r.branch.clone(),r.new.value);Some(r.new)},
++    Some(b'a')=>r.old,_=>return Err(bad())};
++   tips.insert(r.branch,(result,r.parent));
++  }
++  if snap.ready()!=expected{return Err(bad())}
++  for (branch,(witness,parent)) in tips{
++   if snap.tip(&branch)!=witness{return Err(bad())}
++   let (dir,_)=self.f.parent(&branch,false)?;
++   if files::inode(&dir,true,self.f.mid)?!=parent{return Err(bad())}
++  }
++  if files::list(&self.f.ledger,2*LIMIT as usize)?!=listed||self.snapshot()?!=snap{return Err(bad())}
++  if let Some((db,_))=pr{
++   // One physically anchored catalogue; no unreceipted historical merges.
++   if db.integer(b"SELECT count(*) FROM main.pull_requests WHERE status='merged'\0")!=Some(history.len() as i64){return Err(bad())}
++  }
++  Ok((snap,history))
+  }
+  pub fn recover(&self,offline_abort:bool)->io::Result<Result<Current,NamedRecovery>>{
+   enum Plan{Finish(Intent),Abort(Intent,bool),Wait}
+diff --git a/owner/custody/src/lib.rs b/owner/custody/src/lib.rs
+--- a/owner/custody/src/lib.rs
++++ b/owner/custody/src/lib.rs
+@@ -18,6 +18,11 @@
+ mod refs;
+ mod policy;
+ mod ledger;
++mod stop_census;
++mod inspect_stop;
++mod stop_full_scope;
++mod stop_pr_history;
++pub use inspect_stop::{inspect_stop_state,with_inspected_stop_state,with_inspected_full_anchor_state,combine_stopped_full_anchor_digests};
+ mod copy_push;
+ pub use copy_push::{PushLane,Action as PushAction,WakeError};
+ mod cold_mcp_acl;
+diff --git a/owner/custody/src/refs.rs b/owner/custody/src/refs.rs
+--- a/owner/custody/src/refs.rs
++++ b/owner/custody/src/refs.rs
+@@ -105,9 +105,9 @@
+   }
+   if files::optional(&root,"packed-refs.lock")?.is_some(){return Err(bad());}Ok(())
+  }
+- fn packed(&self,guest:&Core,until:Instant,out:&mut Snapshot)->io::Result<()>{
+-  let Some(file)=files::optional(&self.root,"packed-refs")? else{return Ok(());};
+-  let (raw,stamp)=files::content(&file,MAX_PACKED,self.mid)?;
++ fn packed(root:&File,mid:u64,guest:&Core,until:Instant,out:&mut Snapshot)->io::Result<()>{
++  let Some(file)=files::optional(root,"packed-refs")? else{return Ok(());};
++  let (raw,stamp)=files::content(&file,MAX_PACKED,mid)?;
+   let checked=guest.call(b"F",&raw,MAX_PACKED,until)?;
+   // The unchanged Rattle F guest validates all records, ignores tags.
+   // This fixture must *refuse* anything outside heads, not ignore it.
+@@ -131,7 +131,7 @@
+   out.packed=Some(stamp);
+   Ok(())
+  }
+- fn walk(&self,dir:&File,prefix:&str,depth:usize,out:&mut Snapshot,until:Instant)->io::Result<()>{
++ fn walk(mid:u64,dir:&File,prefix:&str,depth:usize,out:&mut Snapshot,until:Instant)->io::Result<()>{
+   for leaf in files::list(dir,MAX_NAMESPACE.saturating_sub(out.entries))?{
+    core::time(until)?;
+    if out.entries>=MAX_NAMESPACE{return Err(bad());}
+@@ -142,12 +142,12 @@
+    let file=files::at(dir,&leaf,files::RD)?;
+    if file.metadata()?.is_dir(){
+     if locked||depth>=8||joined.len()>=191{return Err(bad());}
+-    out.dirs.insert(joined.clone(),files::inode(&file,true,self.mid)?);
+-    self.walk(&file,&joined,depth+1,out,until)?;
++    out.dirs.insert(joined.clone(),files::inode(&file,true,mid)?);
++    Self::walk(mid,&file,&joined,depth+1,out,until)?;
+    }else if locked{
+-    out.locks.insert(joined,candidate(&file,self.mid)?);
++    out.locks.insert(joined,candidate(&file,mid)?);
+    }else{
+-    if out.refs.insert(joined,candidate(&file,self.mid)?).is_some_and(|r|r.loose)||out.refs.len()>MAX_REFS{return Err(bad());}
++    if out.refs.insert(joined,candidate(&file,mid)?).is_some_and(|r|r.loose)||out.refs.len()>MAX_REFS{return Err(bad());}
+    }
+   }
+   if out.entries>MAX_NAMESPACE{return Err(bad());}
+@@ -156,8 +156,8 @@
+  pub fn snapshot(&self,guest:&Core,policy:&Policy,until:Instant)->io::Result<Snapshot>{
+   self.verify()?;
+   let mut snap=Snapshot::default();
+-  self.packed(guest,until,&mut snap)?;
+-  self.walk(&self.heads,"",1,&mut snap,until)?;
++  Self::packed(&self.root,self.mid,guest,until,&mut snap)?;
++  Self::walk(self.mid,&self.heads,"",1,&mut snap,until)?;
+   if self.initial_main()||(self.dynamic_new()&&!self.named_dynamic()){ 
+    if (self.followup_main()&&snap.refs.is_empty())||snap.packed.is_some()||!snap.dirs.is_empty()||
+       snap.refs.keys().any(|n|n!="main")||snap.locks.keys().any(|n|n!="main"){return Err(bad());}
+@@ -175,6 +175,27 @@
+   self.verify()?;
+   Ok(snap)
+  }
++ /// Independently parse immutable original refs using the same ordinary
++ /// grammar and bounded native decoder; never borrow active inode witnesses
++ /// as original identity. Admission has already verified the full source hash.
++ pub(crate) fn original_snapshot(&self,guest:&Core,policy:&Policy,until:Instant)->io::Result<Snapshot>{
++  self.verify()?;
++  let path=self.claim.source_forge_path().join("repos").join(format!("{}.git",self.claim.slug()));
++  let root=files::bare_dir(&path)?;let mid=files::mount(&root)?;
++  if files::get(&root,".rv-forge-registration",160,mid)?.0!=self.claim.registration()||
++     files::get(&root,"HEAD",64,mid)?.0!=b"ref: refs/heads/main\n"||
++     files::get(&root,"config",128,mid)?.0!=CONFIG||
++     files::optional(&root,"packed-refs.lock")?.is_some(){return Err(bad())}
++  let refs=files::directory(&root,"refs",mid)?;let heads=files::directory(&refs,"heads",mid)?;
++  for name in files::list(&refs,2)?{if name!="heads"&&(name!="tags"||!files::list(&files::directory(&refs,"tags",mid)?,1)?.is_empty()){return Err(bad())}}
++  let mut snap=Snapshot::default();Self::packed(&root,mid,guest,until,&mut snap)?;
++  Self::walk(mid,&heads,"",1,&mut snap,until)?;
++  if !snap.refs.contains_key("main")||!snap.locks.is_empty(){return Err(bad())}
++  let names=snap.refs.keys().map(String::as_str).collect::<Vec<_>>();
++  let dirs=snap.dirs.keys().map(String::as_str).collect::<Vec<_>>();
++  if !policy.inventory(&names,&dirs,until)?{return Err(bad())}
++  self.verify()?;Ok(snap)
++ }
+  pub fn parent(&self,branch:&str,create:bool)->io::Result<(File,String)>{
+   // Caller has verified canonical Rattle grammar before acquiring this path.
+   let mut dir=self.heads.try_clone()?;
+diff --git a/owner/custody/src/stop_census.rs b/owner/custody/src/stop_census.rs
+new file mode 100644
+--- /dev/null
++++ b/owner/custody/src/stop_census.rs
+@@ -0,0 +1,81 @@
++// SPDX-License-Identifier: MIT
++//! Bounded, streaming, read-only census. The caller must fence ALL writers.
++use crate::{core,files::{self,bad,Stamp}};
++use std::{ffi::c_void,fs::File,io::{self,Read},os::unix::fs::MetadataExt,time::Instant};
++const MAX_NODES:usize=4096;
++const MAX_FILE:u64=8*1024*1024;
++const MAX_BYTES:u64=32*1024*1024;
++extern "C" {
++ fn EVP_MD_CTX_new()->*mut c_void;
++ fn EVP_MD_CTX_free(ctx:*mut c_void);
++ fn EVP_sha256()->*const c_void;
++ fn EVP_DigestInit_ex(ctx:*mut c_void,md:*const c_void,engine:*mut c_void)->i32;
++ fn EVP_DigestUpdate(ctx:*mut c_void,data:*const c_void,len:usize)->i32;
++ fn EVP_DigestFinal_ex(ctx:*mut c_void,data:*mut u8,len:*mut u32)->i32;
++}
++pub(crate) struct Digest(*mut c_void);
++impl Drop for Digest{fn drop(&mut self){unsafe{EVP_MD_CTX_free(self.0)}}}
++impl Digest {
++ pub(crate) fn new(domain:&[u8])->io::Result<Self>{
++  let ctx=unsafe{EVP_MD_CTX_new()};if ctx.is_null(){return Err(bad());}
++  let d=Self(ctx);if unsafe{EVP_DigestInit_ex(ctx,EVP_sha256(),std::ptr::null_mut())}!=1{return Err(bad());}
++  d.add(domain)?;Ok(d)
++ }
++ pub(crate) fn add(&self,data:&[u8])->io::Result<()>{
++  if unsafe{EVP_DigestUpdate(self.0,data.as_ptr().cast(),data.len())}!=1{Err(bad())}else{Ok(())}
++ }
++ fn value(&self,n:u64)->io::Result<()>{self.add(&n.to_be_bytes())}
++ pub(crate) fn done(self)->io::Result<[u8;32]>{
++  let mut result=[0;32];let mut len=0;
++  if unsafe{EVP_DigestFinal_ex(self.0,result.as_mut_ptr(),&mut len)}!=1||len!=32{return Err(bad());}Ok(result)
++ }
++}
++#[derive(Default)]
++pub(crate) struct Budget{nodes:usize,bytes:u64}
++fn visit(d:&Digest,f:&File,mid:u64,path:&str,gid:u32,identity:bool,b:&mut Budget,depth:usize,until:Instant)->io::Result<()>{
++ core::time(until)?;
++ if depth>16||path.len()>1024||b.nodes>=MAX_NODES{return Err(bad());}b.nodes+=1;
++ let dir=f.metadata()?.is_dir();let m=files::owned(f,dir,mid)?;
++ let stamp=Stamp::of(&m);let mode=m.mode()&0o7777;
++ if m.gid()!=gid||(!dir&&!matches!(mode,0o400|0o600)){return Err(bad());}
++ d.value(path.len() as u64)?;d.add(path.as_bytes())?;d.value(u64::from(dir))?;d.value(mode as u64)?;
++ if identity{
++  for v in [m.dev(),m.ino(),m.nlink(),m.uid() as u64,m.gid() as u64,m.ctime() as u64,m.ctime_nsec() as u64,m.mtime() as u64,m.mtime_nsec() as u64,m.len()]{d.value(v)?;}
++ }
++ if dir {
++  let names=files::list(f,MAX_NODES-b.nodes)?;
++  d.value(names.len() as u64)?;
++  for name in &names{
++   if name.is_empty()||name=="."||name==".."||!name.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'.'|b'-'|b'_')){return Err(bad());}
++   let child=files::at(f,name,files::RD)?; let child_before=Stamp::of(&child.metadata()?);
++   visit(d,&child,mid,&format!("{path}/{name}"),gid,identity,b,depth+1,until)?;
++   let reopen=files::at(f,name,files::RD)?;
++   if files::mount(&reopen)?!=mid||Stamp::of(&reopen.metadata()?)!=child_before{return Err(bad());}
++  }
++  if names!=files::list(f,MAX_NODES)?{return Err(bad());}
++ }else{
++  if m.len()>MAX_FILE||m.len()>MAX_BYTES-b.bytes{return Err(bad());}b.bytes+=m.len();d.value(m.len())?;
++  let mut left=m.len();let mut reader=f;let mut buf=[0;65536];
++  while left!=0{core::time(until)?;let n=left.min(buf.len() as u64) as usize; reader.read_exact(&mut buf[..n])?;d.add(&buf[..n])?;left-=n as u64;}
++  if reader.read(&mut buf[..1])?!=0{return Err(bad());}
++ }
++ let after=files::owned(f,dir,mid)?;
++ if Stamp::of(&after)!=stamp||after.mode()!=m.mode()||after.uid()!=m.uid()||after.gid()!=gid||after.nlink()!=m.nlink(){return Err(bad());}
++ Ok(())
++}
++pub(crate) fn subtree(d:&Digest,root:&File,mid:u64,label:&str,identity:bool,b:&mut Budget,until:Instant)->io::Result<()>{
++ visit(d,root,mid,label,root.metadata()?.gid(),identity,b,0,until)
++}
++#[cfg(test)]
++mod tests{
++ use super::*; use std::{path::{Path,PathBuf},os::unix::fs::{PermissionsExt,symlink},time::{Duration,SystemTime,UNIX_EPOCH}};
++ struct Temp(PathBuf);impl Temp{fn new()->Self{let p=std::env::temp_dir().join(format!("rv-stop-census-{}-{}",std::process::id(),SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));std::fs::create_dir(&p).unwrap();std::fs::set_permissions(&p,std::fs::Permissions::from_mode(0o700)).unwrap();Self(p)}}
++ impl Drop for Temp{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
++ fn file(p:&Path,bytes:&[u8]){std::fs::write(p,bytes).unwrap();std::fs::set_permissions(p,std::fs::Permissions::from_mode(0o600)).unwrap();}
++ fn hash(p:&Path,identity:bool)->io::Result<[u8;32]>{let f=files::bare_dir(p)?;let d=Digest::new(b"CENSUS\0")?;subtree(&d,&f,files::mount(&f)?,"root",identity,&mut Budget::default(),Instant::now()+Duration::from_secs(5))?;d.done()}
++ #[test]fn stable_and_mutation(){let a=Temp::new();let p=a.0.join("x");file(&p,b"abc");let v=hash(&a.0,true).unwrap();assert_eq!(v,hash(&a.0,true).unwrap());file(&p,b"def");assert_ne!(v,hash(&a.0,true).unwrap());}
++ #[test]fn content_vs_identity(){let a=Temp::new();let b=Temp::new();file(&a.0.join("x"),b"abc");file(&b.0.join("x"),b"abc");assert_eq!(hash(&a.0,false).unwrap(),hash(&b.0,false).unwrap());assert_ne!(hash(&a.0,true).unwrap(),hash(&b.0,true).unwrap());}
++ #[test]fn refuses_symlinks_and_oversize(){let a=Temp::new();let p=a.0.join("x");file(&p,b"a");let q=a.0.join("y");symlink("x",&q).unwrap();assert!(hash(&a.0,true).is_err());std::fs::remove_file(&q).unwrap();std::fs::OpenOptions::new().write(true).open(p).unwrap().set_len(MAX_FILE+1).unwrap();assert!(hash(&a.0,true).is_err());}
++ #[test]fn refuses_hardlinks(){let a=Temp::new();let p=a.0.join("x");file(&p,b"a");let q=a.0.join("y");std::fs::hard_link(&p,&q).unwrap();assert!(hash(&a.0,true).is_err());}
++
++}
+diff --git a/owner/custody/src/stop_full_scope.rs b/owner/custody/src/stop_full_scope.rs
+new file mode 100644
+--- /dev/null
++++ b/owner/custody/src/stop_full_scope.rs
+@@ -0,0 +1,71 @@
++// SPDX-License-Identifier: MIT
++//! Exact detached operator namespace for one Forge and one LFS pair.
++//! No old trust aliases; old grant digests are a separate receipt obligation.
++use crate::files::{self,bad,Id};
++use std::{fs::File,io::{self,Read},path::Path};
++pub(crate) const PATHS:[&str;7]=["/srv/rattlevcs/legacy","/srv/rattlevcs/active","/srv/rattlevcs/journal","/srv/rattlevcs/control","/srv/rattlevcs/lfs-original","/srv/rattlevcs/lfs-copy","/srv/rattlevcs/lfs-enrollment"];
++#[derive(Clone,PartialEq,Eq)]
++struct Row<'a>{id:u64,device:&'a str,backing:&'a Path,point:&'a Path,ro:bool}
++fn parsed(text:&str,ids:[u64;7])->io::Result<()>{
++ if text.len()>1024*1024{return Err(bad());}
++ let mut all=Vec::new();let mut selected=Vec::new();
++ for line in text.lines(){
++  if all.len()>=4096{return Err(bad());}
++  let columns=line.split_ascii_whitespace().take(6).collect::<Vec<_>>();
++  if columns.len()!=6{return Err(bad());}
++  let id=columns[0].parse().map_err(|_|bad())?;
++  if all.iter().any(|r:&Row<'_>|r.id==id){return Err(bad());}
++  let flags=columns[5].split(',').collect::<Vec<_>>();
++  let ro=flags.contains(&"ro");if ro==flags.contains(&"rw"){return Err(bad());}
++  let row=Row{id,device:columns[2],backing:Path::new(columns[3]),point:Path::new(columns[4]),ro};
++  if row.point.starts_with("/srv/rattlevcs"){
++   let i=PATHS.iter().position(|p|row.point==Path::new(p)).ok_or_else(bad)?;
++   if id!=ids[i]||ro!=(i==0||i==4)||selected.iter().any(|r:&Row<'_>|r.point==row.point){return Err(bad());}
++   selected.push(row.clone());
++  }
++  all.push(row);
++ }
++ if selected.len()!=7{return Err(bad());}
++ // Refuse overlap with any other same-filesystem mount, including aliases
++ // outside our fixed service directory. Escaped paths are not interpreted.
++ for r in &selected{
++  if !r.backing.is_absolute()||r.backing.to_str().ok_or_else(bad)?.contains('\\')||r.backing.components().any(|c|matches!(c,std::path::Component::ParentDir|std::path::Component::CurDir)){return Err(bad());}
++  for q in &all{
++   if r.id==q.id||r.device!=q.device{continue;}
++   if !q.backing.is_absolute()||q.backing.to_str().ok_or_else(bad)?.contains('\\')||q.backing.starts_with(r.backing)||r.backing.starts_with(q.backing){return Err(bad());}
++  }
++ }
++ Ok(())
++}
++pub(crate) fn verify()->io::Result<()>{
++ let before=read_mounts()?;let mut mids=[0;7];let mut nodes=Vec::<Id>::new();let mut handles=Vec::new();
++ for (i,p) in PATHS.iter().enumerate(){
++  let f=files::bare_dir(Path::new(p))?;let id=files::inode(&f,true,files::mount(&f)?)?;let mid=files::mount(&f)?;
++  if mids[..i].contains(&mid)||nodes.contains(&id){return Err(bad());}mids[i]=mid;nodes.push(id);handles.push(f);
++ }
++ parsed(&before,mids)?;
++ for (i,p) in PATHS.iter().enumerate(){
++  let f=files::bare_dir(Path::new(p))?;if files::inode(&f,true,mids[i])?!=nodes[i]||files::inode(&handles[i],true,mids[i])?!=nodes[i]{return Err(bad());}
++ }
++ if before!=read_mounts()?{return Err(bad());}
++ Ok(())
++}
++fn read_mounts()->io::Result<String>{let mut text=String::new();File::open("/proc/self/mountinfo")?.take(1024*1024+1).read_to_string(&mut text)?;if text.len()>1024*1024{return Err(bad());}Ok(text)}
++#[cfg(test)]
++mod tests{
++ use super::*;
++ fn fixture()->String{PATHS.iter().enumerate().map(|(i,p)|format!("{} 1 0:42 /fixture/v{} {p} {} - ext4 /dev/f rw\n",i+10,i,if i==0||i==4{"ro,nodev"}else{"rw,nodev"})).collect()}
++ const IDS:[u64;7]=[10,11,12,13,14,15,16];
++ #[test]fn exact_namespace(){assert!(parsed(&fixture(),IDS).is_ok());}
++ #[test]fn refuses_aliases_and_wrong_mount_roles(){
++  let t=fixture();for bad in [
++   t.replace("/fixture/v5","/fixture/v4"),t.replace("/fixture/v5","/fixture/v4/sub"),
++   t.replace("lfs-original ro","lfs-original rw"),
++   format!("{t}99 1 0:42 /fixture/v4 /outside rw - ext4 /dev/f rw\n"),
++   format!("{t}99 1 0:99 /other /srv/rattlevcs/reader-trust ro - ext4 /dev/f ro\n"),
++   format!("{t}99 1 0:99 /other /srv/rattlevcs/lfs-copy/sub rw - ext4 /dev/f rw\n"),
++   t.lines().take(6).collect::<Vec<_>>().join("\n"),
++  ]{assert!(parsed(&bad,IDS).is_err());}
++  assert!(parsed(&t,[10,11,12,13,14,16,15]).is_err());
++ }
++}
+diff --git a/owner/custody/src/stop_pr_history.rs b/owner/custody/src/stop_pr_history.rs
+new file mode 100644
+--- /dev/null
++++ b/owner/custody/src/stop_pr_history.rs
+@@ -0,0 +1,52 @@
++// SPDX-License-Identifier: MIT
++//! A historical terminal PR is not inferred from tip equality. Require a
++//! unique exact RPP1 report plus matching finalized SQL row and source/target
++//! tips from chronological replay of all receipts. No recovery or writes.
++use crate::{files::bad,pr_sql::Row,Oid};
++use std::{collections::{BTreeMap,BTreeSet},io};
++#[derive(Clone,Debug,PartialEq,Eq)]
++struct Verified {
++ attempt:String,source:String,target:String,from:Oid,base:Oid,merged_by:String,
++}
++#[derive(Default,Debug,PartialEq,Eq)]
++pub(crate) struct History{numbers:BTreeMap<u32,Verified>,attempts:BTreeSet<String>}
++impl History{
++ pub(crate) fn len(&self)->usize{self.numbers.len()}
++ pub(crate) fn published(&mut self,number:u32,attempt:&str,branch:&str,old:Option<Oid>,new:Oid,terminal:Option<u8>,row:&Row,prior:&BTreeMap<String,Oid>)->io::Result<()>{
++  let author=row.merged_by.as_ref().filter(|s|!s.is_empty()).ok_or_else(bad)?;
++  if terminal!=Some(b'p')||number==0||attempt.len()!=22||!attempt.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'-'|b'_'))||
++    row.source==row.target||row.target!=branch||row.from!=new||Some(row.base)!=old||row.status!="merged"||row.merged!=Some(new)||
++    old==Some(new)||new==[0;20]||old==Some([0;20])||
++    prior.get(&row.source).copied()!=Some(new)||prior.get(branch).copied()!=old||
++    self.numbers.contains_key(&number)||self.attempts.contains(attempt){return Err(bad());}
++  self.numbers.insert(number,Verified{attempt:attempt.to_owned(),source:row.source.clone(),target:row.target.clone(),from:row.from,base:row.base,merged_by:author.clone()});
++  self.attempts.insert(attempt.to_owned());Ok(())
++ }
++}
++#[cfg(test)]
++mod tests{
++ use super::*;
++ fn row()->Row{Row{source:"topic".into(),target:"main".into(),from:[2;20],base:[1;20],status:"merged".into(),merged:Some([2;20]),merged_by:Some("owner".into())}}
++ fn prior()->BTreeMap<String,Oid>{BTreeMap::from([("topic".into(),[2;20]),("main".into(),[1;20])])}
++ const ATTEMPT:&str="abcdefghijklmnopqrstuv";
++ fn record(h:&mut History,n:u32,a:&str,r:&Row,terminal:Option<u8>,p:&BTreeMap<String,Oid>)->io::Result<()>{h.published(n,a,"main",Some([1;20]),[2;20],terminal,r,p)}
++ #[test]fn exact_completed_publication_and_unique_attempt(){
++  let mut h=History::default();assert!(record(&mut h,1,ATTEMPT,&row(),Some(b'p'),&prior()).is_ok());
++  assert!(record(&mut h,2,ATTEMPT,&row(),Some(b'p'),&prior()).is_err());
++  assert!(record(&mut h,1,"bcdefghijklmnopqrstuvw",&row(),Some(b'p'),&prior()).is_err());assert_eq!(h.len(),1);
++ }
++ #[test]fn refuses_missing_or_aborted_terminal(){
++  for t in [None,Some(b'a')]{assert!(record(&mut History::default(),1,ATTEMPT,&row(),t,&prior()).is_err());}
++ }
++ #[test]fn refuses_wrong_rows_and_source_history(){
++  let mut wrong=row();wrong.source="main".into();
++  let mut stale=row();stale.from=[3;20];
++  let mut base=row();base.base=[3;20];
++  let mut status=row();status.status="open".into();
++  let mut merged=row();merged.merged=None;
++  let mut author=row();author.merged_by=Some("".into());
++  let mut target=row();target.target="other".into();
++  for r in [wrong,stale,base,status,merged,author,target]{assert!(record(&mut History::default(),1,ATTEMPT,&r,Some(b'p'),&prior()).is_err());}
++  let mut p=prior();p.insert("topic".into(),[3;20]);assert!(record(&mut History::default(),1,ATTEMPT,&row(),Some(b'p'),&p).is_err());
++ }
++}
+diff --git a/owner/enroll/src/main.rs b/owner/enroll/src/main.rs
+--- a/owner/enroll/src/main.rs
++++ b/owner/enroll/src/main.rs
+@@ -37,7 +37,7 @@
+ fn sub(root:&File,k:&str,m:u64)->io::Result<File>{let f=leaf(root,k,DIRECTORY)?;check(&f,true,0)?;ok(mid(&f)?==m)?;Ok(f)}
+ fn clean(auth:&File)->io::Result<()>{for f in ["auth.sqlite3-journal","auth.sqlite3-shm","auth.sqlite3-wal"]{match leaf(auth,f,0){Err(e) if e.kind()==io::ErrorKind::NotFound=>(),_=>return Err(bad())}}Ok(())}
+ fn run()->io::Result<()>{
+- let a:Vec<String>=std::env::args().skip(1).collect();if a.as_slice()==["--help"]{println!("rv-enroll ro READONLY_FORGE TRUST REPOSITORY\nrv-enroll rw READONLY_FORGE WRITABLE_AUTH_ALIAS TRUST REPOSITORY\nrv-enroll copy-fresh READONLY_FRESH EMPTY_WRITABLE_COPY EMPTY_JOURNAL EMPTY_CONTROL REPOSITORY\nrv-enroll preflight-pair READONLY_LEGACY WRITABLE_COPY EMPTY_JOURNAL EMPTY_CONTROL REPOSITORY\nrv-enroll pair READONLY_LEGACY WRITABLE_COPY EMPTY_JOURNAL EMPTY_CONTROL REPOSITORY\nrv-enroll edge-key READER_TRUST REPOSITORY\nrv-enroll edge-key-rw SOURCE WORKING JOURNAL CONTROL READONLY_COPY WRITABLE_AUTH_ALIAS TRUST ANCHOR\nrv-enroll roster-writer SOURCE WORKING JOURNAL CONTROL READONLY_COPY WRITABLE_AUTH_ALIAS WRITER_TRUST ANCHOR MCP_MASK API_MASK\nrv-enroll copy-fresh-lfs SOURCE WORKING JOURNAL CONTROL ORIGINAL_LFS EMPTY_COPY_LFS ANCHOR\nrv-enroll lfs READONLY_LEGACY WRITABLE_COPY JOURNAL CONTROL ORIGINAL_LFS COPY_LFS EMPTY_LFS_TRUST ANCHOR\nrv-enroll pr READONLY_LEGACY WRITABLE_COPY JOURNAL CONTROL EXTERNAL_PR_TRUST REPOSITORY open|open-and-ff-merge\nrv-enroll emit-ro READONLY_FORGE READONLY_READER_TRUST REPOSITORY\nrv-enroll emit-rw READONLY_FORGE WRITABLE_AUTH_ALIAS READONLY_WRITER_OR_BROWSER_TRUST REPOSITORY\nrv-enroll install-emitted WRITABLE_FIXED_TRUST REPOSITORY < RECORD\nrv-enroll install-emitted-grant KIND WRITABLE_FIXED_TRUST REPOSITORY < RECORD\nrv-enroll inspect-cold-ordinary SOURCE EMPTY_WORKING EMPTY_JOURNAL EMPTY_CONTROL ORIGINAL_LFS EMPTY_COPY_LFS ANCHOR\nrv-enroll copy-cold-ordinary SOURCE EMPTY_WORKING EMPTY_JOURNAL EMPTY_CONTROL ORIGINAL_LFS EMPTY_COPY_LFS ANCHOR\nrv-enroll emit-roster-writer SOURCE WORKING JOURNAL CONTROL READONLY_COPY WRITABLE_AUTH_ALIAS WRITER_TRUST ANCHOR MCP_MASK API_MASK\nrv-enroll emit-pr SOURCE WORKING JOURNAL CONTROL PR_TRUST ANCHOR open|open-and-ff-merge\nrv-enroll emit-browser-pr-merge-issue SOURCE WORKING JOURNAL CONTROL READONLY_COPY WRITABLE_AUTH_ALIAS BROWSER_TRUST PR_TRUST ANCHOR allow-mcp-pr-merge-issuance\nRun offline as the service account. Explicit copies only write new independent empty working stores; emit only returns verified nonsecret records; installs create only approved private external records. Does not create API tokens, mounts or permissions.");return Ok(())}
++ let a:Vec<String>=std::env::args().skip(1).collect();if a.as_slice()==["--help"]{println!("rv-enroll ro READONLY_FORGE TRUST REPOSITORY\nrv-enroll rw READONLY_FORGE WRITABLE_AUTH_ALIAS TRUST REPOSITORY\nrv-enroll copy-fresh READONLY_FRESH EMPTY_WRITABLE_COPY EMPTY_JOURNAL EMPTY_CONTROL REPOSITORY\nrv-enroll preflight-pair READONLY_LEGACY WRITABLE_COPY EMPTY_JOURNAL EMPTY_CONTROL REPOSITORY\nrv-enroll pair READONLY_LEGACY WRITABLE_COPY EMPTY_JOURNAL EMPTY_CONTROL REPOSITORY\nrv-enroll edge-key READER_TRUST REPOSITORY\nrv-enroll edge-key-rw SOURCE WORKING JOURNAL CONTROL READONLY_COPY WRITABLE_AUTH_ALIAS TRUST ANCHOR\nrv-enroll roster-writer SOURCE WORKING JOURNAL CONTROL READONLY_COPY WRITABLE_AUTH_ALIAS WRITER_TRUST ANCHOR MCP_MASK API_MASK\nrv-enroll copy-fresh-lfs SOURCE WORKING JOURNAL CONTROL ORIGINAL_LFS EMPTY_COPY_LFS ANCHOR\nrv-enroll lfs READONLY_LEGACY WRITABLE_COPY JOURNAL CONTROL ORIGINAL_LFS COPY_LFS EMPTY_LFS_TRUST ANCHOR\nrv-enroll pr READONLY_LEGACY WRITABLE_COPY JOURNAL CONTROL EXTERNAL_PR_TRUST REPOSITORY open|open-and-ff-merge\nrv-enroll emit-ro READONLY_FORGE READONLY_READER_TRUST REPOSITORY\nrv-enroll emit-rw READONLY_FORGE WRITABLE_AUTH_ALIAS READONLY_WRITER_OR_BROWSER_TRUST REPOSITORY\nrv-enroll install-emitted WRITABLE_FIXED_TRUST REPOSITORY < RECORD\nrv-enroll install-emitted-grant KIND WRITABLE_FIXED_TRUST REPOSITORY < RECORD\nrv-enroll inspect-cold-ordinary SOURCE EMPTY_WORKING EMPTY_JOURNAL EMPTY_CONTROL ORIGINAL_LFS EMPTY_COPY_LFS ANCHOR\nrv-enroll copy-cold-ordinary SOURCE EMPTY_WORKING EMPTY_JOURNAL EMPTY_CONTROL ORIGINAL_LFS EMPTY_COPY_LFS ANCHOR\nrv-enroll emit-roster-writer SOURCE WORKING JOURNAL CONTROL READONLY_COPY WRITABLE_AUTH_ALIAS WRITER_TRUST ANCHOR MCP_MASK API_MASK\nrv-enroll emit-pr SOURCE WORKING JOURNAL CONTROL PR_TRUST ANCHOR open|open-and-ff-merge\nrv-enroll emit-browser-pr-merge-issue SOURCE WORKING JOURNAL CONTROL READONLY_COPY WRITABLE_AUTH_ALIAS BROWSER_TRUST PR_TRUST ANCHOR allow-mcp-pr-merge-issuance\nrv-enroll inspect-stop-state-full SOURCE WORKING JOURNAL CONTROL ORIGINAL_LFS COPY_LFS ENROLL_LFS ANCHOR\nRun offline as the service account. Explicit copies only write new independent empty working stores; emit only returns verified nonsecret records; installs create only approved private external records. The stopped-state inspector writes nothing and outputs only a digest. Does not create API tokens, mounts or permissions.");return Ok(())}
+  if let [op,a,b,state,ctl,original_lfs,copy_lfs,slug]=a.as_slice(){if op=="copy-fresh-lfs"{
+   operations::copy_fresh_lfs(Path::new(a),Path::new(b),Path::new(state),Path::new(ctl),Path::new(original_lfs),Path::new(copy_lfs),slug)?;
+   println!("Copied the verified pristine immutable LFS store into an independent empty working volume. No LFS binding, ready record or grants were created.");return Ok(())}}
+@@ -71,6 +71,17 @@
+   println!("Cold pair preflight passed. No persistent records written; enrollment must independently repeat all checks.");return Ok(())}}
+  if let [op,a,b,state,ctl,slug]=a.as_slice(){if op=="pair"{
+   rv_owner_custody::enroll_ordinary_pair(Path::new(a),Path::new(b),Path::new(state),Path::new(ctl),slug,std::time::Instant::now()+std::time::Duration::from_secs(30))?;let holders=rv_owner_custody::Admission::cold_registry(Path::new(a),Path::new(b),Path::new(state),Path::new(ctl),slug,std::time::Instant::now()+std::time::Duration::from_secs(30))?;ok(holders.len()==1&&holders[0].slug()==slug)?;holders[0].verify()?;drop(holders);println!("Registered matching offline source and independent working copy; neither Forge was modified.");return Ok(())}}
++ // Read-only detached full-anchor inspection. No fallback or output
++ // inside either lock-bearing callback. Never issue grants or receipts.
++ if let [op,a,b,state,ctl,original_lfs,copy_lfs,enrollment,slug]=a.as_slice(){if op=="inspect-stop-state-full"{
++  let until=std::time::Instant::now()+std::time::Duration::from_secs(30);
++  let digest=rv_owner_custody::with_inspected_full_anchor_state(Path::new(a),Path::new(b),Path::new(state),Path::new(ctl),slug,until,|claim,forge|{
++   rv_owner_lfs::with_stopped_lfs_proof(claim,Path::new(original_lfs),Path::new(copy_lfs),Path::new(enrollment),until,|lfs|{
++    rv_owner_custody::combine_stopped_full_anchor_digests(forge,lfs)
++   })
++  })?;
++  let hex=digest.iter().map(|b|format!("{b:02x}")).collect::<String>();
++  writeln!(std::io::stdout().lock(),"{hex}")?;return Ok(())}}
+  let (rw,emit,ro,rwp,tp,slug)=match a.as_slice(){[op,ro,tr,slug]if op=="ro"||op=="emit-ro"=>(false,op=="emit-ro",Path::new(ro),None,Path::new(tr),slug),[op,ro,rw,tr,slug]if op=="rw"||op=="emit-rw"=>(true,op=="emit-rw",Path::new(ro),Some(Path::new(rw)),Path::new(tr),slug),_=>return Err(bad())};
+  ok(unsafe{geteuid()}!=0&&distinct(tp,ro)&&!slug.is_empty()&&slug.len()<=63&&!slug.starts_with('-')&&!slug.ends_with('-')&&slug.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||b==b'-'))?;
+  let t=exact_dir(tp)?;let r=exact_dir(ro)?;let rm=mid(&r)?;let tm=mid(&t)?;let m=rows()?;let left=exact_mount(&m,rm,ro,true)?;non_alias(left,m.get(&tm).ok_or_else(bad)?,tp)?;
+diff --git a/owner/lfs/src/lib.rs b/owner/lfs/src/lib.rs
+--- a/owner/lfs/src/lib.rs
++++ b/owner/lfs/src/lib.rs
+@@ -364,3 +364,11 @@
+ pub fn copy_fresh_store(claim:&Admission,original:&Path,target:&Path)->io::Result<()>{
+  store::copy_fresh_store(claim,original,target).map_err(|_|io::Error::other("fresh LFS copy refused"))
+ }
++
++/// Bounded, read-only proof for a stopped single-anchor installation.
++/// Requires pre-existing LFS enrollment/READY and a held cold Forge Admission.
++/// Both LFS writer leases remain held across the callback and recheck.
++pub fn with_stopped_lfs_proof<T>(claim:&Admission,original:&Path,active:&Path,enrollment:&Path,until:Instant,
++ consume:impl FnOnce([u8;32])->io::Result<T>)->io::Result<T>{
++ store::with_stopped_lfs_proof(claim,original,active,enrollment,until,consume)
++}
+diff --git a/owner/lfs/src/stopped.rs b/owner/lfs/src/stopped.rs
+new file mode 100644
+--- /dev/null
++++ b/owner/lfs/src/stopped.rs
+@@ -0,0 +1,199 @@
++// SPDX-License-Identifier: MIT
++//! Bounded stopped-state LFS proof. No runtime boot, READY creation, repair,
++//! credentials, or data output. Existing cold Forge admission is borrowed.
++use super::*;
++const MAX_FILES:usize=64; // physical files across ORIGINAL + ACTIVE
++const MAX_BYTES:u64=64*MIB;
++const MAX_TIME:Duration=Duration::from_secs(30);
++const SOURCE:&str="/srv/rattlevcs/legacy";
++const WORK:&str="/srv/rattlevcs/active";
++const ORIGINAL:&str="/srv/rattlevcs/lfs-original";
++const ACTIVE:&str="/srv/rattlevcs/lfs-copy";
++const ENROLL:&str="/srv/rattlevcs/lfs-enrollment";
++fn bounded(a:&Quota,b:&Quota)->Result<()>{
++ if a.files.checked_add(b.files).is_none_or(|n|n>MAX_FILES)||
++    a.bytes.checked_add(b.bytes).is_none_or(|n|n>MAX_BYTES){return Err(Fail(503))}
++ Ok(())
++}
++fn exact_mounts(paths:&[&Path],fds:&[&File])->Result<String>{
++ let mut info=String::new();File::open("/proc/self/mountinfo")?.take(1_048_577).read_to_string(&mut info)?;
++ if info.len()>1_048_576||paths.len()!=5||fds.len()!=5{return Err(Fail(503))}
++ let mut found:Vec<(usize,&str,&Path)>=vec![];
++ let mids=fds.iter().map(|f|files::mount(f)).collect::<io::Result<Vec<_>>>()?;
++ for (i,x) in mids.iter().enumerate(){if mids[..i].contains(x){return Err(Fail(503))}}
++ for line in info.lines(){
++  let col=line.split_ascii_whitespace().collect::<Vec<_>>();if col.len()<10{return Err(Fail(503))}
++  for (i,p) in paths.iter().enumerate(){
++   let point=Path::new(col[4]);
++   if point==*p{
++    let ro=i==0||i==2;let backing=Path::new(col[3]);let opts=col[5].split(',').collect::<Vec<_>>();
++    if col[0].parse::<u64>().ok()!=Some(mids[i])||opts.contains(&"ro")!=ro||opts.contains(&"rw")==ro||
++       !backing.is_absolute()||col[3].contains('\\')||backing.components().any(|c|matches!(c,std::path::Component::ParentDir))||
++       found.iter().any(|(j,dev,b)|*j==i||(*dev==col[2]&&(b.starts_with(backing)||backing.starts_with(b)))){return Err(Fail(503))}
++    found.push((i,col[2],backing));
++   }else if point.starts_with(p){return Err(Fail(503))}
++  }
++ }
++ if found.len()!=5{return Err(Fail(503))}
++ Ok(info)
++}
++fn only_anchor(claim:&Admission,forge:&File,mid:u64)->Result<()>{
++ let repos=files::directory(forge,"repos",mid)?;
++ let names=files::list(&repos,1)?;
++ if names!=[format!("{}.git",claim.slug())]{return Err(Fail(503))}
++ Ok(())
++}
++fn anchor_lfs(v:&Layout,slug:&str)->Result<Vec<String>>{
++ exact(&v.stage,vec![])?;
++ let names=files::list(&v.repos,1)?;
++ if names.iter().any(|n|n!=slug){return Err(Fail(503))}
++ Ok(names)
++}
++// Domain-separated, unambiguous length-framed witness. Do not include
++// atime (reads may update it) or ephemeral namespace mount IDs. Mounts are
++// independently checked and held stable throughout each proof invocation.
++fn entry(w:&mut Vec<u8>,name:&str,m:&std::fs::Metadata,content:Option<&str>)->Result<()>{
++ let len=u16::try_from(name.len()).map_err(|_|Fail(503))?;
++ if name.len()>256||w.len()>65_536{return Err(Fail(503))}
++ w.extend(len.to_be_bytes());w.extend_from_slice(name.as_bytes());w.push(if m.is_dir(){b'D'}else if m.is_file(){b'F'}else{return Err(Fail(503))});
++ for n in [m.dev(),m.ino(),m.len(),m.nlink(),m.mode() as u64,m.uid() as u64,m.gid() as u64]{w.extend(n.to_be_bytes());}
++ for n in [m.ctime(),m.ctime_nsec(),m.mtime(),m.mtime_nsec()]{w.extend(n.to_be_bytes());}
++ if let Some(h)=content{if !m.is_file()||!good_oid(h){return Err(Fail(503))}w.extend_from_slice(h.as_bytes())}else if !m.is_dir(){return Err(Fail(503))}
++ Ok(())
++}
++fn directory_entry(w:&mut Vec<u8>,name:&str,f:&File,mid:u64)->Result<()>{
++ let m=files::owned(f,true,mid)?;entry(w,name,&m,None)
++}
++fn file_entry(w:&mut Vec<u8>,path:&str,d:&File,n:&str,mid:u64,mode:u32,cap:usize)->Result<Vec<u8>>{
++ let (f,stamp)=leaf(d,n,mode,1,mid)?;
++ let (raw,before)=files::content(&f,cap,mid)?;
++ let meta=files::owned(&f,false,mid)?;
++ if before!=stamp||Stamp::of(&meta)!=stamp||meta.mode()&0o7777!=mode{return Err(Fail(503))}
++ let hash=core::hex(&auth::sha256(&raw).ok_or(Fail(503))?.0);
++ entry(w,path,&meta,Some(&hash))?;
++ // A name must still refer to the exact inode just read.
++ if leaf(d,n,mode,1,mid)?.1!=stamp{return Err(Fail(503))}
++ Ok(raw)
++}
++fn object_entry(w:&mut Vec<u8>,path:&str,repo:&File,key:&str,mid:u64,deadline:Instant,spent:&mut Quota)->Result<u64>{
++ check_time(deadline)?;
++ if !good_oid(key){return Err(Fail(503))}
++ let (mut f,s)=leaf(repo,key,0o400,1,mid)?;
++ spent.files=spent.files.checked_add(1).ok_or(Fail(503))?;
++ spent.bytes=spent.bytes.checked_add(s.1).ok_or(Fail(503))?;
++ bounded(spent,&Quota::default())?;
++ if s.1>LIMIT||digest_stream(s.1,deadline,|p|Ok(f.read(p)?),None)?!=key{return Err(Fail(503))}
++ let mut eof=[0u8;1];
++ if f.read(&mut eof)?!=0{return Err(Fail(503))}
++ let m=files::owned(&f,false,mid)?;
++ if Stamp::of(&m)!=s||m.mode()&0o7777!=0o400||leaf(repo,key,0o400,1,mid)?.1!=s{return Err(Fail(503))}
++ entry(w,path,&m,Some(key))?;Ok(s.1)
++}
++fn volume(w:&mut Vec<u8>,tag:&str,v:&Volume,locked:&Layout,slug:&str,end:Instant,spent:&mut Quota)->Result<Quota>{
++ let live=v.layout()?;
++ for (a,b) in [(&live.lock,&locked.lock),(&live.repos,&locked.repos),(&live.stage,&locked.stage)]{
++  if id(a)?!=id(b)?{return Err(Fail(503))}
++ }
++ let names=anchor_lfs(&live,slug)?;
++ let m=v.mid;
++ for(name,fd)in [("root",&v.root),("store",&v.store),("repos",&live.repos),("stage",&live.stage)]{
++  directory_entry(w,&format!("{tag}/{name}"),fd,m)?;
++ }
++ file_entry(w,&format!("{tag}/binding-marker"),&v.root,LFS_MARK,m,0o600,128)?;
++ let marker=file_entry(w,&format!("{tag}/store-marker"),&v.store,STORE_MARK,m,0o400,128)?;
++ if marker!=MARK||!file_entry(w,&format!("{tag}/writer-lock"),&v.store,WRITER,m,0o600,0)?.is_empty(){return Err(Fail(503))}
++ let mut q=Quota::default();
++ for name in names{
++  let dir=files::directory(&live.repos,&name,m)?;
++  directory_entry(w,&format!("{tag}/repo/{name}"),&dir,m)?;
++  let keys=files::list(&dir,MAX_FILES)?;
++  let dir_stamp=Stamp::of(&dir.metadata()?);
++  for key in &keys{
++   q.files+=1;
++   let size=object_entry(w,&format!("{tag}/repo/{name}/{key}"),&dir,key,m,end,spent)?;
++   q.bytes=q.bytes.checked_add(size).ok_or(Fail(503))?;
++   bounded(&q,&Quota::default())?;
++  }
++  if Stamp::of(&dir.metadata()?)!=dir_stamp||files::list(&dir,MAX_FILES)?!=keys||
++     id(&files::directory(&live.repos,&name,m)?)?!=id(&dir)?{return Err(Fail(503))}
++ }
++ anchor_lfs(&v.layout()?,slug)?;
++ Ok(q)
++}
++fn snapshot(p:&CheckedPair,claim:&Admission,enrolled:&Path,end:Instant)->Result<[u8;32]>{
++ check_time(end)?;claim.verify()?;markers(claim,&p.old,&p.new)?;p.gate.id()?;
++ let current=files::bare_dir(enrolled)?;
++ if files::mount(&current)?!=p.emid||id(&current)?!=id(&p.e)?{return Err(Fail(503))}
++ exact(&p.e,vec!["binding",READY])?;
++ if ready(&p.e,p.emid,&p.bound)?!=id(&leaf(&p.e,READY,0o400,1,p.emid)?.0)?{return Err(Fail(503))}
++ let a=inventory(&p.orig,None,end)?;let b=inventory(&p.live,None,end)?;bounded(&a,&b)?;
++ let mut w=b"RattleVCS stopped LFS witness v1\0".to_vec();
++ directory_entry(&mut w,"enrollment",&p.e,p.emid)?;
++ if file_entry(&mut w,"enrollment/binding",&p.e,"binding",p.emid,0o600,512)?!=p.bound||
++ file_entry(&mut w,"enrollment/ready",&p.e,READY,p.emid,0o400,160)?!=ready_data(&p.bound)?{return Err(Fail(503))}
++ let mut spent=Quota::default();
++ let x=volume(&mut w,"original",&p.old,&p.orig,claim.slug(),end,&mut spent)?;
++ let y=volume(&mut w,"active",&p.new,&p.live,claim.slug(),end,&mut spent)?;
++ bounded(&x,&y)?;
++ if (a.files,a.bytes,b.files,b.bytes)!=(x.files,x.bytes,y.files,y.bytes){return Err(Fail(503))}
++ check_time(end)?;
++ Ok(auth::sha256(&w).ok_or(Fail(503))?.0)
++}
++fn run<T>(claim:&Admission,original:&Path,active:&Path,enrollment:&Path,until:Instant,
++ consume:impl FnOnce([u8;32])->io::Result<T>)->io::Result<T>{
++ let end=until.min(Instant::now()+MAX_TIME);
++ let refusal=|_:Fail|io::Error::other("stopped LFS proof refused");
++ let prep=(||->Result<_>{
++  if claim.dynamic_new()||claim.named_dynamic()||
++     [claim.source_forge_path(),claim.copy_forge_path(),original,active,enrollment]!=
++     [Path::new(SOURCE),Path::new(WORK),Path::new(ORIGINAL),Path::new(ACTIVE),Path::new(ENROLL)]{return Err(Fail(503))}
++  check_time(end)?;claim.verify()?;
++  let old=files::bare_dir(claim.source_forge_path())?;
++  let new=files::bare_dir(claim.copy_forge_path())?;
++  only_anchor(claim,&old,files::mount(&old)?)?;
++  only_anchor(claim,&new,files::mount(&new)?)?;
++  let p=checked_pair(claim,original,active,enrollment)?;
++  let paths=[claim.source_forge_path(),claim.copy_forge_path(),original,active,enrollment];
++  let witness=exact_mounts(&paths,&[&old,&new,&p.old.root,&p.new.root,&p.e])?;
++  anchor_lfs(&p.orig,claim.slug())?;anchor_lfs(&p.live,claim.slug())?;
++  exact(&p.e,vec!["binding",READY])?;
++  if read_small(&p.e,"binding",p.emid,512)?!=p.bound{return Err(Fail(503))}
++  ready(&p.e,p.emid,&p.bound)?;
++  let a=inventory(&p.orig,None,end)?;let b=inventory(&p.live,None,end)?;bounded(&a,&b)?;
++  let known=std::collections::BTreeSet::from([claim.slug()]);
++  same_archive(&p.orig,&p.live,&known,false,end)?;
++  let digest=snapshot(&p,claim,enrollment,end)?;
++  Ok((p,old,new,witness,digest))
++ })().map_err(refusal)?;
++ let (p,old,new,witness,first)=prep;
++ // All original/active LFS locks remain held across this callback.
++ // Callers must not use the digest externally until this function succeeds.
++ let value=consume(first)?;
++ (||->Result<()>{
++  let paths=[claim.source_forge_path(),claim.copy_forge_path(),original,active,enrollment];
++  if exact_mounts(&paths,&[&old,&new,&p.old.root,&p.new.root,&p.e])?!=witness||
++      snapshot(&p,claim,enrollment,end)?!=first{return Err(Fail(503))}
++  only_anchor(claim,&old,files::mount(&old)?)?;
++  only_anchor(claim,&new,files::mount(&new)?)?;
++  claim.verify()?;check_time(end)
++ })().map_err(refusal)?;
++ Ok(value)
++}
++/// Borrow a previously acquired stopped single-anchor Forge proof. Both LFS
++/// leases are held until after the callback and second identical witness.
++/// No repairs and no writes. No response should be published by the callback.
++pub fn with_stopped_lfs_proof<T>(claim:&Admission,original:&Path,active:&Path,enrollment:&Path,until:Instant,
++ consume:impl FnOnce([u8;32])->io::Result<T>)->io::Result<T>{
++ run(claim,original,active,enrollment,until,consume)
++}
++#[cfg(test)]mod tests{
++ use super::*;
++ #[test]fn aggregate_budget_counts_physical_objects(){
++  let a=Quota{files:32,bytes:32*MIB,..Quota::default()};
++  let b=Quota{files:32,bytes:32*MIB,..Quota::default()};
++  assert!(bounded(&a,&b).is_ok());
++  assert!(bounded(&a,&Quota{files:33,..Quota::default()}).is_err());
++  assert!(bounded(&a,&Quota{bytes:32*MIB+1,..Quota::default()}).is_err());
++  assert!(bounded(&a,&Quota{bytes:u64::MAX,..Quota::default()}).is_err());
++ }
++}
+diff --git a/owner/lfs/src/store.rs b/owner/lfs/src/store.rs
+--- a/owner/lfs/src/store.rs
++++ b/owner/lfs/src/store.rs
+@@ -585,3 +585,6 @@
+   }
+  }
+ }
++
++#[path="stopped.rs"]mod stopped;
++pub use stopped::with_stopped_lfs_proof;
