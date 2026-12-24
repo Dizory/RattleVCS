@@ -1,0 +1,101 @@
+{
+  "format": "rattlevcs-finalize-plan-v1",
+  "authorization": "PUBLISH_EXISTING_PRERELEASE_ONLY",
+  "repository": "Dizory/RattleVCS",
+  "branch": "refs/heads/release/0.30.0-candidate",
+  "tag": "v0.30.0-rc.1",
+  "source_commit": "eb45a7e0a2062137e4784afc25a4937373b78dc5",
+  "source_manifest": "1f0705ad8a6016eb12cc63d848eaac6d2ca2b96d5609f1e4a695ec2da602780c",
+  "blob_inventory": "c6ca0add873c5eb148cde90c9430f358f795888c999a93bc66d820684a01444f",
+  "delivery_head": "5b0d4ae7c64783a38c5909b1a89a4075c2957d1a",
+  "delivery_run": "51530290342",
+  "delivery_jobs": [
+    {
+      "id": 159254752082,
+      "name": "create"
+    },
+    {
+      "id": 159254861803,
+      "name": "deliver (full-arm64, arm64, ubuntu-24.04-arm)"
+    },
+    {
+      "id": 159254861960,
+      "name": "deliver (full-amd64, amd64, ubuntu-24.04)"
+    }
+  ],
+  "draft_id": "495736207",
+  "assets": [
+    {
+      "id": 932891534,
+      "name": "RattleVCS-release-check-0.30.0-linux-amd64.docker.tar.gz",
+      "sha256": "1d6b2f8c1c3f4cd1f8e06d404301f0e6af611063b69d5b9621c1b29a5b92a226",
+      "size": 8755952
+    },
+    {
+      "id": 932891682,
+      "name": "RattleVCS-release-check-0.30.0-linux-amd64.notices.tar.gz",
+      "sha256": "241a9aaac61c74f824b602a859a833c66bb9430df38917043c4293184ef48389",
+      "size": 143828
+    },
+    {
+      "id": 932891789,
+      "name": "RattleVCS-release-check-0.30.0-linux-amd64.SHA256SUMS",
+      "sha256": "f9981251bb7df6523aadb8e55551e6ca3518d381bff49b267e0ae004c483d5fc",
+      "size": 247
+    },
+    {
+      "id": 932888616,
+      "name": "RattleVCS-release-check-0.30.0-linux-arm64.docker.tar.gz",
+      "sha256": "81f457a71282a551384311be194854d43b7c6ef29169c6a4b9aef5e09c163761",
+      "size": 8271922
+    },
+    {
+      "id": 932888769,
+      "name": "RattleVCS-release-check-0.30.0-linux-arm64.notices.tar.gz",
+      "sha256": "8ff17ac3516b970ad3f94ff922f185dd9c41d087163ce50febefb6f090e13a8a",
+      "size": 143818
+    },
+    {
+      "id": 932888894,
+      "name": "RattleVCS-release-check-0.30.0-linux-arm64.SHA256SUMS",
+      "sha256": "7891966a4af73177f79d5200f6bcd204010e1b303b720bc7986155a8374a2aad",
+      "size": 247
+    },
+    {
+      "id": 932891131,
+      "name": "RattleVCS-server-0.30.0-linux-amd64.docker.tar.gz",
+      "sha256": "f8a8acd465de09e29cb5790e6db9421d4e8aa6854cf052c2a89327e5da5a51bc",
+      "size": 11818402
+    },
+    {
+      "id": 932891295,
+      "name": "RattleVCS-server-0.30.0-linux-amd64.notices.tar.gz",
+      "sha256": "e924440beaf6f7afcd582c2dd0c0c4e78fb1265eaae042e7e6b5f912bc5c023c",
+      "size": 51830
+    },
+    {
+      "id": 932891415,
+      "name": "RattleVCS-server-0.30.0-linux-amd64.SHA256SUMS",
+      "sha256": "bd196a01d43e1771063ac695732972091de1ae3a2e239c588defa40180dd53a2",
+      "size": 233
+    },
+    {
+      "id": 932888231,
+      "name": "RattleVCS-server-0.30.0-linux-arm64.docker.tar.gz",
+      "sha256": "26211c1aa06d8503c8b99dbb1a4b78567401971e635868d37392d926014da0e1",
+      "size": 10813216
+    },
+    {
+      "id": 932888379,
+      "name": "RattleVCS-server-0.30.0-linux-arm64.notices.tar.gz",
+      "sha256": "50eab7294820b1dcdcdd6b5d545ff31e62678bf71e77b323d19b82bd21faf48d",
+      "size": 51821
+    },
+    {
+      "id": 932888503,
+      "name": "RattleVCS-server-0.30.0-linux-arm64.SHA256SUMS",
+      "sha256": "0eca1d89f95b043f7235ec32487366d6cd9b32f34d93282e68a79eff05c9460c",
+      "size": 233
+    }
+  ]
+}
