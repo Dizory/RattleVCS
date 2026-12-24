@@ -1,4 +1,4 @@
-name: R6 packaged stable-release checker HTTPS gate
+name: R6 native full V2 protected detached enrollment and cold migration
 on:
   push:
     branches: [ci/r6-candidate]
@@ -18,11 +18,13 @@ jobs:
     timeout-minutes: 35
     strategy:
       fail-fast: false
-      max-parallel: 3
+      max-parallel: 2
       matrix:
         include:
-          - lane: release-check-https
+          - lane: full-amd64
             runner: ubuntu-24.04
+          - lane: full-arm64
+            runner: ubuntu-24.04-arm
     env:
       CARGO_NET_OFFLINE: 'true'
       CARGO_INCREMENTAL: '0'
@@ -122,21 +124,95 @@ jobs:
           mf="$p/R6-production-candidate3-stop.full-source.sha256"
           printf '%s  %s\n' 6cdc28f922ed81fed85c9cea37a55e9253e62ac6c212639a5f08cbdff7c36e22 "$mf" | sha256sum --strict -c -
           sha256sum --strict -c "$mf" --quiet
+          # Cold ordinary explicit bounded migration: independently generated
+          # source diff with no automatic enroll/repair. Merge CLI later.
+          git apply --no-index --check --exclude=owner/enroll/src/main.rs "$p/copy-cold-ordinary-r1.patch"
+          git apply --no-index --exclude=owner/enroll/src/main.rs "$p/copy-cold-ordinary-r1.patch"
+          grep -v '  owner/enroll/src/main.rs$' "$p/copy-cold-ordinary-r1.selected-sha256" | sha256sum --strict -c - --quiet
+          # Add separate browser trust and explicit new V2 startup contract,
+          # preserving the previous minimal and V1 code paths.
+          for x in browser-external-trust-r1 anchor-full-launch-v2-r1; do
+            git apply --no-index --check "$p/$x.patch"
+            git apply --no-index "$p/$x.patch"
+            sha256sum --strict -c "$p/$x.selected-sha256" --quiet
+          done
+          # Existing-only cold admission alters early methods in two custody
+          # files whose independent later changes were already verified.
+          git apply --no-index --check --exclude=owner/enroll/src/main.rs "$p/emit-roster-pr-r1.patch"
+          git apply --no-index --exclude=owner/enroll/src/main.rs "$p/emit-roster-pr-r1.patch"
+          grep -vE '  (owner/enroll/src/main.rs|owner/custody/src/(admission|dynamic_admission).rs)$' "$p/emit-roster-pr-r1.selected-sha256" | sha256sum --strict -c - --quiet
+          for x in emit-browser-merge-r1 emit-trust-r1 install-emitted-grants-r1; do
+            git apply --no-index --check --exclude=owner/enroll/src/main.rs "$p/$x.patch"
+            git apply --no-index --exclude=owner/enroll/src/main.rs "$p/$x.patch"
+            grep -v '  owner/enroll/src/main.rs$' "$p/$x.selected-sha256" | sha256sum --strict -c - --quiet
+          done
+          # Exact merged CLI: every old verb plus approved new emit/install
+          # and narrow migration commands; verify overlapping custody files.
+          git apply --no-index --check "$p/combined-enroll-v2-main-r1.patch"
+          git apply --no-index "$p/combined-enroll-v2-main-r1.patch"
+          sha256sum --strict -c "$p/combined-enroll-v2-main-r1.selected-sha256" --quiet
+          mf="$p/R6-production-candidate4-provisional.full-source.sha256"
+          printf '%s  %s\n' 9598a9f2e5f51ea643d87cdb5406aaa5349e0ee831bfa7d14e07f3db6cc82d35 "$mf" | sha256sum --strict -c -
+          sha256sum --strict -c "$mf" --quiet
           cp "$mf" SOURCE-FILES.sha256
-          test "$(find . -type f | wc -l)" = 368
+          test "$(find . -type f | wc -l)" = 372
           printf 'RV_SOURCE=%s\nCARGO_TARGET_DIR=%s\nRV_CI=%s\n' "$PWD" "$work/target" "$ci" >> "$GITHUB_ENV"
           rustup toolchain install 1.85.1 --profile minimal
           rustc +1.85.1 -Vv
-      - name: Actual packaged native daily checker and synthetic HTTPS success and denials
-        if: matrix.lane == 'release-check-https'
+      - name: Build exact official SQLite into disposable native staging
         shell: bash
         run: |
           set -euo pipefail
-          cd "$RV_SOURCE"
-          # The sidecar is its own workspace, not a package in the core.
-          # Reuse the exact previous native sidecar PASS build procedure.
-          cargo +1.85.1 generate-lockfile --manifest-path release-check/Cargo.toml --offline
-          cargo +1.85.1 test --manifest-path release-check/Cargo.toml --offline --locked -- --test-threads=1
-          cargo +1.85.1 build --manifest-path release-check/Cargo.toml --release --offline --locked
-          bash "$RV_CI/release-check/package-sidecar-r3.sh" amd64 "$RV_SOURCE" "$CARGO_TARGET_DIR/release/rv-release-check" "$RV_RELEASE_VERSION"
-          echo "Exact native packaged daily checker, private synthetic HTTPS to fixed API URL, version/status and TLS/metadata denials. No actual GitHub metadata fetch, no auto-install." >> "$GITHUB_STEP_SUMMARY"
+          stage="$RUNNER_TEMP/rv-sqlite355"
+          bash "$RV_CI/sqlite/build-pinned-sqlite.sh" "$stage"
+          printf 'RV_SQLITE_LIB=%s\nRV_SQLITE_PROVENANCE=%s\n' "$stage/libsqlite3.so.0" "$stage/LICENSE.sqlite.txt" >> "$GITHUB_ENV"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Install official SDK test-only pinned dependency set
+        shell: bash
+        run: |
+          set -euo pipefail
+          venv="$RUNNER_TEMP/rv-mcp-sdk"
+          python -m venv "$venv"
+          timeout 180s "$venv/bin/python" -m pip --isolated install --disable-pip-version-check --only-binary=:all: --index-url https://pypi.org/simple --timeout 15 --retries 1 -c "$RV_CI/mcp/sdk-constraints.txt" mcp==1.29.0 httpx==0.28.1
+          "$venv/bin/python" -m pip check
+          printf 'RV_SDK_PY=%s\n' "$venv/bin/python" >> "$GITHUB_ENV"
+      - name: Local rootful Docker HTTPS fixture dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! test -x /usr/sbin/nginx; then
+            # Install signed Ubuntu package on disposable hosted runner only.
+            # Block package autostart, preserving any existing runner policy.
+            owned=0
+            if ! sudo test -e /usr/sbin/policy-rc.d; then
+              printf '#!/bin/sh\nexit 101\n' | sudo tee /usr/sbin/policy-rc.d >/dev/null
+              sudo chmod 755 /usr/sbin/policy-rc.d
+              owned=1
+            fi
+            trap 'if test "$owned" = 1; then sudo rm -f /usr/sbin/policy-rc.d; fi' EXIT
+            sudo apt-get -qq update
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends nginx-light
+          fi
+          test -x /usr/sbin/nginx
+      - name: Source all-targets and release build with exact native libraries
+        if: matrix.lane == 'full-amd64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash "$RV_CI/production-future/run-source-check-r4.sh"
+      - name: Stage exact native stock Git LFS client
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/rv-lfs-client-native"
+          bash "$RV_CI/production-future/stage-lfs-native-r1.sh" "$stage"
+          printf 'RV_PINNED_GIT_LFS=%s/git-lfs\n' "$stage" >> "$GITHUB_ENV"
+      - name: Genuine full V2 default PID1 OCI and bounded cold migration; no mount_setattr
+        shell: bash
+        run: |
+          set -euo pipefail
+          export RV_OCI_PROFILE="$LANE"
+          bash "$RV_CI/production-future/run-production-oci-full-v2-r1.sh"
+          echo "Native full V2 default server with entirely detached operator trust installation, real browser login, MCP/PR and stock Git/LFS, PID1 verified stop; independent bounded synthetic old cold ordinary copy preflight. No mount_setattr, real user data, physical phone, deployment or provider." >> "$GITHUB_STEP_SUMMARY"

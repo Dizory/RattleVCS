@@ -1,0 +1,57 @@
+--- a/owner/enroll/src/main.rs
++++ b/owner/enroll/src/main.rs
+@@ -2,6 +2,7 @@
+ //! Explicit nonroot CLI, before serving. Only private external trust state is
+ //! written; the paired volumes are opened without write access.
+ mod operations;
++mod emitted;
+ use std::{collections::BTreeMap,ffi::{c_char,CString},fs::{File,OpenOptions},io::{self,Read,Write},os::{fd::{AsRawFd,FromRawFd},unix::fs::{FileExt,MetadataExt,OpenOptionsExt}},path::{Path,PathBuf},process::ExitCode};
+ unsafe extern "C"{fn openat(dir:i32,leaf:*const c_char,flags:i32,...)->i32;fn geteuid()->u32;fn getegid()->u32;fn flock(fd:i32,op:i32)->i32;}
+ #[cfg(target_arch="x86_64")]const NOFOLLOW:i32=0o400000;
+@@ -36,7 +37,7 @@
+ fn sub(root:&File,k:&str,m:u64)->io::Result<File>{let f=leaf(root,k,DIRECTORY)?;check(&f,true,0)?;ok(mid(&f)?==m)?;Ok(f)}
+ fn clean(auth:&File)->io::Result<()>{for f in ["auth.sqlite3-journal","auth.sqlite3-shm","auth.sqlite3-wal"]{match leaf(auth,f,0){Err(e) if e.kind()==io::ErrorKind::NotFound=>(),_=>return Err(bad())}}Ok(())}
+ fn run()->io::Result<()>{
+- let a:Vec<String>=std::env::args().skip(1).collect();if a.as_slice()==["--help"]{println!("rv-enroll ro READONLY_FORGE TRUST REPOSITORY\nrv-enroll rw READONLY_FORGE WRITABLE_AUTH_ALIAS TRUST REPOSITORY\nrv-enroll copy-fresh READONLY_FRESH EMPTY_WRITABLE_COPY EMPTY_JOURNAL EMPTY_CONTROL REPOSITORY\nrv-enroll preflight-pair READONLY_LEGACY WRITABLE_COPY EMPTY_JOURNAL EMPTY_CONTROL REPOSITORY\nrv-enroll pair READONLY_LEGACY WRITABLE_COPY EMPTY_JOURNAL EMPTY_CONTROL REPOSITORY\nrv-enroll edge-key READER_TRUST REPOSITORY\nrv-enroll edge-key-rw SOURCE WORKING JOURNAL CONTROL READONLY_COPY WRITABLE_AUTH_ALIAS TRUST ANCHOR\nrv-enroll roster-writer SOURCE WORKING JOURNAL CONTROL READONLY_COPY WRITABLE_AUTH_ALIAS WRITER_TRUST ANCHOR MCP_MASK API_MASK\nrv-enroll copy-fresh-lfs SOURCE WORKING JOURNAL CONTROL ORIGINAL_LFS EMPTY_COPY_LFS ANCHOR\nrv-enroll lfs READONLY_LEGACY WRITABLE_COPY JOURNAL CONTROL ORIGINAL_LFS COPY_LFS EMPTY_LFS_TRUST ANCHOR\nrv-enroll pr READONLY_LEGACY WRITABLE_COPY JOURNAL CONTROL EXTERNAL_PR_TRUST REPOSITORY open|open-and-ff-merge\nRun offline as the service account. Only copy-fresh and copy-fresh-lfs write new empty working stores; other commands create private external records. Does not create API tokens, mounts or permissions.");return Ok(())}
++ let a:Vec<String>=std::env::args().skip(1).collect();if a.as_slice()==["--help"]{println!("rv-enroll ro READONLY_FORGE TRUST REPOSITORY\nrv-enroll rw READONLY_FORGE WRITABLE_AUTH_ALIAS TRUST REPOSITORY\nrv-enroll copy-fresh READONLY_FRESH EMPTY_WRITABLE_COPY EMPTY_JOURNAL EMPTY_CONTROL REPOSITORY\nrv-enroll preflight-pair READONLY_LEGACY WRITABLE_COPY EMPTY_JOURNAL EMPTY_CONTROL REPOSITORY\nrv-enroll pair READONLY_LEGACY WRITABLE_COPY EMPTY_JOURNAL EMPTY_CONTROL REPOSITORY\nrv-enroll edge-key READER_TRUST REPOSITORY\nrv-enroll edge-key-rw SOURCE WORKING JOURNAL CONTROL READONLY_COPY WRITABLE_AUTH_ALIAS TRUST ANCHOR\nrv-enroll roster-writer SOURCE WORKING JOURNAL CONTROL READONLY_COPY WRITABLE_AUTH_ALIAS WRITER_TRUST ANCHOR MCP_MASK API_MASK\nrv-enroll copy-fresh-lfs SOURCE WORKING JOURNAL CONTROL ORIGINAL_LFS EMPTY_COPY_LFS ANCHOR\nrv-enroll lfs READONLY_LEGACY WRITABLE_COPY JOURNAL CONTROL ORIGINAL_LFS COPY_LFS EMPTY_LFS_TRUST ANCHOR\nrv-enroll pr READONLY_LEGACY WRITABLE_COPY JOURNAL CONTROL EXTERNAL_PR_TRUST REPOSITORY open|open-and-ff-merge\nrv-enroll emit-ro READONLY_FORGE READONLY_READER_TRUST REPOSITORY\nrv-enroll emit-rw READONLY_FORGE WRITABLE_AUTH_ALIAS READONLY_WRITER_OR_BROWSER_TRUST REPOSITORY\nrv-enroll install-emitted WRITABLE_FIXED_TRUST REPOSITORY < RECORD\nrv-enroll install-emitted-grant KIND WRITABLE_FIXED_TRUST REPOSITORY < RECORD\nrv-enroll inspect-cold-ordinary SOURCE EMPTY_WORKING EMPTY_JOURNAL EMPTY_CONTROL ORIGINAL_LFS EMPTY_COPY_LFS ANCHOR\nrv-enroll copy-cold-ordinary SOURCE EMPTY_WORKING EMPTY_JOURNAL EMPTY_CONTROL ORIGINAL_LFS EMPTY_COPY_LFS ANCHOR\nrv-enroll emit-roster-writer SOURCE WORKING JOURNAL CONTROL READONLY_COPY WRITABLE_AUTH_ALIAS WRITER_TRUST ANCHOR MCP_MASK API_MASK\nrv-enroll emit-pr SOURCE WORKING JOURNAL CONTROL PR_TRUST ANCHOR open|open-and-ff-merge\nrv-enroll emit-browser-pr-merge-issue SOURCE WORKING JOURNAL CONTROL READONLY_COPY WRITABLE_AUTH_ALIAS BROWSER_TRUST PR_TRUST ANCHOR allow-mcp-pr-merge-issuance\nRun offline as the service account. Explicit copies only write new independent empty working stores; emit only returns verified nonsecret records; installs create only approved private external records. Does not create API tokens, mounts or permissions.");return Ok(())}
+  if let [op,a,b,state,ctl,original_lfs,copy_lfs,slug]=a.as_slice(){if op=="copy-fresh-lfs"{
+   operations::copy_fresh_lfs(Path::new(a),Path::new(b),Path::new(state),Path::new(ctl),Path::new(original_lfs),Path::new(copy_lfs),slug)?;
+   println!("Copied the verified pristine immutable LFS store into an independent empty working volume. No LFS binding, ready record or grants were created.");return Ok(())}}
+@@ -49,6 +50,17 @@
+  if let [op,a,b,state,ctl,ro,rw,trust,slug,mcp,api]=a.as_slice(){if op=="roster-writer"{
+   operations::roster_writer(Path::new(a),Path::new(b),Path::new(state),Path::new(ctl),Path::new(ro),Path::new(rw),Path::new(trust),slug,mcp,api)?;
+   println!("Recorded the requested paired-anchor writer masks. No bearer credentials or account permissions were created.");return Ok(())}}
++ if let [op,trust,slug]=a.as_slice(){if op=="install-emitted"{emitted::install(Path::new(trust),slug)?;println!("Installed approved private enrollment and generated an internal edge credential. Its value is not displayed.");return Ok(())}}
++ if let [op,kind,trust,slug]=a.as_slice(){if op=="install-emitted-grant"{emitted::install_grant(kind,Path::new(trust),slug)?;println!("Installed approved private grant. No edge credential was generated or changed.");return Ok(())}}
++ if let [op,a,b,state,ctl,original_lfs,copy_lfs,slug]=a.as_slice(){if op=="inspect-cold-ordinary"||op=="copy-cold-ordinary"{
++  let print=rv_owner_custody::cold_ordinary(Path::new(a),Path::new(b),Path::new(state),Path::new(ctl),Path::new(original_lfs),Path::new(copy_lfs),slug,op=="copy-cold-ordinary",std::time::Instant::now()+std::time::Duration::from_secs(30))?;
++  if let Some(record)=print{print!("{record}");}else{println!("Verified cold ordinary copy and independent pair preflight. No enrollment or grants created. LFS store remains untouched.");}return Ok(())}}
++ if let [op,a,b,state,ctl,ro,rw,trust,slug,mcp,api]=a.as_slice(){if op=="emit-roster-writer"{
++  operations::emit_roster_writer(Path::new(a),Path::new(b),Path::new(state),Path::new(ctl),Path::new(ro),Path::new(rw),Path::new(trust),slug,mcp,api)?;return Ok(())}}
++ if let [op,a,b,state,ctl,trust,slug,mode]=a.as_slice(){if op=="emit-pr"{
++  operations::emit_pr(Path::new(a),Path::new(b),Path::new(state),Path::new(ctl),Path::new(trust),slug,mode)?;return Ok(())}}
++ if let [op,a,b,state,ctl,ro,rw,browser,pr,slug,request]=a.as_slice(){if op=="emit-browser-pr-merge-issue"{
++  operations::emit_browser_pr_merge_issue(Path::new(a),Path::new(b),Path::new(state),Path::new(ctl),Path::new(ro),Path::new(rw),Path::new(browser),Path::new(pr),slug,request)?;return Ok(())}}
+  if let [op,trust,slug]=a.as_slice(){if op=="edge-key"{operations::edge(Path::new(trust),slug)?;println!("Stored a new private edge credential. Its value is not displayed.");return Ok(())}}
+  if let [op,a,b,state,ctl,trust,slug,mode]=a.as_slice(){if op=="pr"{operations::pr(Path::new(a),Path::new(b),Path::new(state),Path::new(ctl),Path::new(trust),slug,mode)?;println!("Recorded the selected PR lane for this repository only. No account or agent permissions were granted.");return Ok(())}}
+  if let [op,a,b,state,ctl,slug]=a.as_slice(){if op=="copy-fresh"{
+@@ -59,9 +71,10 @@
+   println!("Cold pair preflight passed. No persistent records written; enrollment must independently repeat all checks.");return Ok(())}}
+  if let [op,a,b,state,ctl,slug]=a.as_slice(){if op=="pair"{
+   rv_owner_custody::enroll_ordinary_pair(Path::new(a),Path::new(b),Path::new(state),Path::new(ctl),slug,std::time::Instant::now()+std::time::Duration::from_secs(30))?;let holders=rv_owner_custody::Admission::cold_registry(Path::new(a),Path::new(b),Path::new(state),Path::new(ctl),slug,std::time::Instant::now()+std::time::Duration::from_secs(30))?;ok(holders.len()==1&&holders[0].slug()==slug)?;holders[0].verify()?;drop(holders);println!("Registered matching offline source and independent working copy; neither Forge was modified.");return Ok(())}}
+- let (rw,ro,rwp,tp,slug)=match a.as_slice(){[op,ro,tr,slug]if op=="ro"=>(false,Path::new(ro),None,Path::new(tr),slug),[op,ro,rw,tr,slug]if op=="rw"=>(true,Path::new(ro),Some(Path::new(rw)),Path::new(tr),slug),_=>return Err(bad())};
++ let (rw,emit,ro,rwp,tp,slug)=match a.as_slice(){[op,ro,tr,slug]if op=="ro"||op=="emit-ro"=>(false,op=="emit-ro",Path::new(ro),None,Path::new(tr),slug),[op,ro,rw,tr,slug]if op=="rw"||op=="emit-rw"=>(true,op=="emit-rw",Path::new(ro),Some(Path::new(rw)),Path::new(tr),slug),_=>return Err(bad())};
+  ok(unsafe{geteuid()}!=0&&distinct(tp,ro)&&!slug.is_empty()&&slug.len()<=63&&!slug.starts_with('-')&&!slug.ends_with('-')&&slug.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||b==b'-'))?;
+  let t=exact_dir(tp)?;let r=exact_dir(ro)?;let rm=mid(&r)?;let tm=mid(&t)?;let m=rows()?;let left=exact_mount(&m,rm,ro,true)?;non_alias(left,m.get(&tm).ok_or_else(bad)?,tp)?;
++ if emit{emitted::check_emit(rw,ro,rwp,tp,&t,&m)?;}
+  let auth=sub(&r,"auth",rm)?;let repos=sub(&r,"repos",rm)?;let repo=sub(&repos,&format!("{slug}.git"),rm)?;
+  // Require a genuine idle Forge: no competing owner may be bootstrapping,
+  // writing the DB, or changing the catalogue during enrollment.
+@@ -76,6 +89,7 @@
+  }else{(format!("RATTLE-FORGE029-RO-ENROLLMENT-V1\n{slug}\n{}\n{rm}\n{}\n{}\n{}\n{}\n{}\n{value}\n",ro.display(),id(&r)?,id(&auth)?,id(&db)?,id(&repos)?,id(&repo)?),".rv-cutover-enrollment")};
+  // Freeze registered directories/metadata across the manifest snapshot.
+  ok(m==rows()?&&id(&t)?==id(&exact_dir(tp)?)?&&id(&r)?==id(&exact_dir(ro)?)?)?;clean(&auth)?;
++ if emit{return emitted::emit(rw,ro,rwp,tp,&t,&m,slug,raw.as_bytes())}
+  let mut f=leaf(&t,name,1|0o100|0o200)?;f.write_all(raw.as_bytes())?;f.sync_all()?;t.sync_all()?;
+  println!("Created private enrollment. No Forge data or network endpoints were changed.");Ok(())
+ }

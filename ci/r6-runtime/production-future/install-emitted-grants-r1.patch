@@ -1,0 +1,133 @@
+--- a/owner/enroll/src/emitted.rs
++++ b/owner/enroll/src/emitted.rs
+@@ -123,6 +123,90 @@
+  })();
+  key.fill(0);wire.fill(0);result
+ }
++// A later non-bearer grant is a distinct, explicit operator act. Never
++// generate, reveal, modify or replace the already installed edge credential.
++fn grant_role(kind:&str,tp:&Path)->Option<(&'static str,&'static str,bool)>{
++ match (kind,tp.to_str()?){
++ ("roster-writer","/srv/rattlevcs/writer-trust")=>Some(("writer",".rv-roster-write-v1",true)),
++ ("pr","/srv/rattlevcs/pr-trust")=>Some(("pr",".rv-rust-pr-lane-v1",false)),
++ ("browser-pr-merge-issue","/srv/rattlevcs/browser-trust")=>Some(("browser",".rv-browser-pr-merge-issue-v1",true)),
++ _=>None,
++ }
++}
++fn valid_grant<'a>(raw:&'a [u8],name:&str,kind:&str)->Option<&'a str>{
++ if !slug(name)||raw.len()>512{return None}
++ let text=std::str::from_utf8(raw).ok()?.strip_suffix('\n')?;
++ let p=text.split('\n').collect::<Vec<_>>();
++ let reg=match kind{
++  "roster-writer" if p.len()==5&&p[0]=="RATTLE-RUST-COLLAB-WRITER-V1"&&p[1]=="paired-anchor"=>{
++   // Match the owner ABI exactly; no scope expansion in the installer.
++   let m=p[3].parse::<i64>().ok()?;let a=p[4].parse::<i64>().ok()?;
++   if m<0||a<0||m|a==0||m&!rv_owner_custody::OWNER_WRITE!=0||a&!rv_owner_custody::API_WRITE!=0||
++      m.to_string()!=p[3]||a.to_string()!=p[4]{return None}
++   p[2]
++  },
++  "pr" if p.len()==6&&p[0]=="RV-RUST-REGISTERED-PR-V1"&&p[1]==name&&hex64(p[3])&&p[4]=="1"&&matches!(p[5],"0"|"1")=>p[2],
++  "browser-pr-merge-issue" if p.len()==3&&p[0]=="RATTLE-RUST-BROWSER-PR-MERGE-ISSUE-V1"&&p[1]==name=>p[2],
++  _=>return None,
++ };
++ reg.strip_prefix(&format!("{name}:")).filter(|x|hex64(x)).map(|_|reg)
++}
++fn grant_permit(uid:u32,gid:u32,role:&str,kind:&str,p:&Path,d:&str,name:&str,hash:&str,prior:&str,key:bool)->String{
++ format!("RATTLEVCS-RUST-INSTALL-GRANT-V1\nuid {uid}\ngid {gid}\nrole {role}\nkind {kind}\npath {}\nidentity {d}\nslug {name}\nrecord-sha256 {hash}\nprior-record-sha256 {prior}\nedge-key {}\n",p.display(),if key{"preserve"}else{"absent"})
++}
++fn entries(t:&File,expected:&[&str])->io::Result<()>{
++ let mut names=vec![];
++ for e in std::fs::read_dir(format!("/proc/self/fd/{}",t.as_raw_fd()))?{
++  ok(names.len()<expected.len())?;names.push(e?.file_name().into_string().map_err(|_|bad())?);
++ }
++ names.sort();let mut want=expected.to_vec();want.sort_unstable();ok(names==want)
++}
++fn bytes(t:&File,n:&str,tm:u64,max:usize)->io::Result<Vec<u8>>{
++ let f=readfile(t,n,tm,max as u64)?;let mut v=vec![];
++ (&f).take(max as u64+1).read_to_end(&mut v)?;ok(v.len()<=max)?;Ok(v)
++}
++fn stamp(f:&File)->io::Result<(u64,u64,u64,i64,i64,i64,i64)>{
++ let m=f.metadata()?;Ok((m.dev(),m.ino(),m.len(),m.ctime(),m.ctime_nsec(),m.mtime(),m.mtime_nsec()))
++}
++struct Prior{record:Vec<u8>,record_stamp:(u64,u64,u64,i64,i64,i64,i64),key_stamp:(u64,u64,u64,i64,i64,i64,i64)}
++fn prior(t:&File,tm:u64,name:&str,reg:&str)->io::Result<Prior>{
++ let mf=readfile(t,".rv-collab-rw-enrollment",tm,4096)?;
++ let key=readfile(t,".rv-edge-key",tm,65)?;
++ let a=stamp(&mf)?;let b=stamp(&key)?;
++ let record=bytes(t,".rv-collab-rw-enrollment",tm,4096)?;
++ ok(valid_record(&record,name,true)&&std::str::from_utf8(&record).ok().and_then(|v|v.lines().last())==Some(reg))?;
++ let mut k=bytes(t,".rv-edge-key",tm,65)?;
++ let good=k.len()==65&&k[64]==b'\n'&&std::str::from_utf8(&k[..64]).ok().is_some_and(hex64);
++ k.fill(0);ok(good)?;
++ ok(stamp(&readfile(t,".rv-collab-rw-enrollment",tm,4096)?)?==a&&stamp(&readfile(t,".rv-edge-key",tm,65)?)?==b)?;
++ Ok(Prior{record,record_stamp:a,key_stamp:b})
++}
++pub(super) fn install_grant(kind:&str,tp:&Path,name:&str)->io::Result<()>{
++ ok(unsafe{geteuid()}!=0&&slug(name))?;admin_dirs()?;
++ let (role,filename,keep)=grant_role(kind,tp).ok_or_else(bad)?;
++ let t=exact_dir(tp)?;let tm=mid(&t)?;let tab=rows()?;
++ exact_mount(&tab,tm,tp,false)?;ok(unsafe{flock(t.as_raw_fd(),2|4)}==0)?;
++ let d=id(&t)?;let mut raw=Vec::new();
++ io::stdin().lock().take(513).read_to_end(&mut raw)?;
++ let reg=valid_grant(&raw,name,kind).ok_or_else(bad)?;
++ let initial=if keep{vec![".rv-collab-rw-enrollment",".rv-edge-key"]}else{vec![]};
++ entries(&t,&initial)?;
++ let pin=if keep{Some(prior(&t,tm,name,reg)?)}else{None};
++ let hash=if let Some(p)=&pin{digest(&p.record)?}else{"none".to_owned()};
++ let perm=grant_permit(unsafe{geteuid()},unsafe{getegid()},role,kind,tp,&d,name,&digest(&raw)?,&hash,keep);
++ let verify=||->io::Result<()>{
++  approved(perm.as_bytes())?;let live=exact_dir(tp)?;
++  ok(id(&live)?==d&&mid(&live)?==tm&&rows()?==tab)?;
++  exact_mount(&tab,tm,tp,false)?;
++  if let Some(p)=&pin{let q=prior(&t,tm,name,reg)?;
++   ok(p.record==q.record&&p.record_stamp==q.record_stamp&&p.key_stamp==q.key_stamp)?;
++  }Ok(())
++ };
++ verify()?;entries(&t,&initial)?;
++ store(&t,filename,tm,&raw)?;
++ verify()?;let mut final_entries=initial;final_entries.push(filename);
++ entries(&t,&final_entries)
++}
+ #[cfg(test)]mod tests{
+  use super::*;
+  #[test]fn canonical_and_no_bearer(){
+@@ -139,4 +223,19 @@
+   assert!(role(Path::new("/srv/rattlevcs/control")).is_none());
+   assert_eq!(digest(b"abc").unwrap(),"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+  }
+-}
++ #[test]fn later_grants_exact_and_no_scope_expansion(){
++  let r=format!("fixture:{}","a".repeat(64));
++  let writer=format!("RATTLE-RUST-COLLAB-WRITER-V1\npaired-anchor\n{r}\n340\n340\n");
++  assert_eq!(valid_grant(writer.as_bytes(),"fixture","roster-writer"),Some(r.as_str()));
++  for n in ["341","512","-1","0340"]{assert!(valid_grant(writer.replace("340",n).as_bytes(),"fixture","roster-writer").is_none());}
++  let pr=format!("RV-RUST-REGISTERED-PR-V1\nfixture\n{r}\n{}\n1\n1\n","b".repeat(64));
++  assert_eq!(valid_grant(pr.as_bytes(),"fixture","pr"),Some(r.as_str()));
++  assert!(valid_grant(pr.replace("\n1\n1\n","\n0\n1\n").as_bytes(),"fixture","pr").is_none());
++  let browser=format!("RATTLE-RUST-BROWSER-PR-MERGE-ISSUE-V1\nfixture\n{r}\n");
++  assert_eq!(valid_grant(browser.as_bytes(),"fixture","browser-pr-merge-issue"),Some(r.as_str()));
++  assert!(valid_grant(browser.as_bytes(),"fixture","pr").is_none());
++  assert!(grant_role("roster-writer",Path::new("/srv/rattlevcs/browser-trust")).is_none());
++  assert_eq!(grant_role("pr",Path::new("/srv/rattlevcs/pr-trust")),Some(("pr",".rv-rust-pr-lane-v1",false)));
++ }
++
++}
+--- a/owner/enroll/src/main.rs
++++ b/owner/enroll/src/main.rs
+@@ -37,7 +37,7 @@
+ fn sub(root:&File,k:&str,m:u64)->io::Result<File>{let f=leaf(root,k,DIRECTORY)?;check(&f,true,0)?;ok(mid(&f)?==m)?;Ok(f)}
+ fn clean(auth:&File)->io::Result<()>{for f in ["auth.sqlite3-journal","auth.sqlite3-shm","auth.sqlite3-wal"]{match leaf(auth,f,0){Err(e) if e.kind()==io::ErrorKind::NotFound=>(),_=>return Err(bad())}}Ok(())}
+ fn run()->io::Result<()>{
+- let a:Vec<String>=std::env::args().skip(1).collect();if a.as_slice()==["--help"]{println!("rv-enroll ro READONLY_FORGE TRUST REPOSITORY\nrv-enroll rw READONLY_FORGE WRITABLE_AUTH_ALIAS TRUST REPOSITORY\nrv-enroll emit-ro READONLY_FORGE READONLY_READER_TRUST REPOSITORY\nrv-enroll emit-rw READONLY_FORGE WRITABLE_AUTH_ALIAS READONLY_WRITER_OR_BROWSER_TRUST REPOSITORY\nrv-enroll install-emitted WRITABLE_FIXED_TRUST REPOSITORY < RECORD\nrv-enroll copy-fresh READONLY_FRESH EMPTY_WRITABLE_COPY EMPTY_JOURNAL EMPTY_CONTROL REPOSITORY\nrv-enroll preflight-pair READONLY_LEGACY WRITABLE_COPY EMPTY_JOURNAL EMPTY_CONTROL REPOSITORY\nrv-enroll pair READONLY_LEGACY WRITABLE_COPY EMPTY_JOURNAL EMPTY_CONTROL REPOSITORY\nrv-enroll edge-key READER_TRUST REPOSITORY\nrv-enroll edge-key-rw SOURCE WORKING JOURNAL CONTROL READONLY_COPY WRITABLE_AUTH_ALIAS TRUST ANCHOR\nrv-enroll roster-writer SOURCE WORKING JOURNAL CONTROL READONLY_COPY WRITABLE_AUTH_ALIAS WRITER_TRUST ANCHOR MCP_MASK API_MASK\nrv-enroll lfs READONLY_LEGACY WRITABLE_COPY JOURNAL CONTROL ORIGINAL_LFS COPY_LFS EMPTY_LFS_TRUST ANCHOR\nrv-enroll pr READONLY_LEGACY WRITABLE_COPY JOURNAL CONTROL EXTERNAL_PR_TRUST REPOSITORY open|open-and-ff-merge\nRun offline as the service account. Only copy-fresh writes a new empty active Forge; other commands create private external records. Does not create API tokens, mounts or permissions.");return Ok(())}
++ let a:Vec<String>=std::env::args().skip(1).collect();if a.as_slice()==["--help"]{println!("rv-enroll ro READONLY_FORGE TRUST REPOSITORY\nrv-enroll rw READONLY_FORGE WRITABLE_AUTH_ALIAS TRUST REPOSITORY\nrv-enroll emit-ro READONLY_FORGE READONLY_READER_TRUST REPOSITORY\nrv-enroll emit-rw READONLY_FORGE WRITABLE_AUTH_ALIAS READONLY_WRITER_OR_BROWSER_TRUST REPOSITORY\nrv-enroll install-emitted WRITABLE_FIXED_TRUST REPOSITORY < RECORD\nrv-enroll install-emitted-grant KIND WRITABLE_FIXED_TRUST REPOSITORY < RECORD\nrv-enroll copy-fresh READONLY_FRESH EMPTY_WRITABLE_COPY EMPTY_JOURNAL EMPTY_CONTROL REPOSITORY\nrv-enroll preflight-pair READONLY_LEGACY WRITABLE_COPY EMPTY_JOURNAL EMPTY_CONTROL REPOSITORY\nrv-enroll pair READONLY_LEGACY WRITABLE_COPY EMPTY_JOURNAL EMPTY_CONTROL REPOSITORY\nrv-enroll edge-key READER_TRUST REPOSITORY\nrv-enroll edge-key-rw SOURCE WORKING JOURNAL CONTROL READONLY_COPY WRITABLE_AUTH_ALIAS TRUST ANCHOR\nrv-enroll roster-writer SOURCE WORKING JOURNAL CONTROL READONLY_COPY WRITABLE_AUTH_ALIAS WRITER_TRUST ANCHOR MCP_MASK API_MASK\nrv-enroll lfs READONLY_LEGACY WRITABLE_COPY JOURNAL CONTROL ORIGINAL_LFS COPY_LFS EMPTY_LFS_TRUST ANCHOR\nrv-enroll pr READONLY_LEGACY WRITABLE_COPY JOURNAL CONTROL EXTERNAL_PR_TRUST REPOSITORY open|open-and-ff-merge\nRun offline as the service account. Only copy-fresh writes a new empty active Forge; other commands create private external records. Does not create API tokens, mounts or permissions.");return Ok(())}
+  if let [op,a,b,state,ctl,original_lfs,copy_lfs,trust,slug]=a.as_slice(){if op=="lfs"{
+   operations::lfs(Path::new(a),Path::new(b),Path::new(state),Path::new(ctl),Path::new(original_lfs),Path::new(copy_lfs),Path::new(trust),slug)?;
+   println!("Recorded a new private LFS binding for the verified cold roster and exactly matching isolated stores. No credentials or ready marker were written.");return Ok(())}}
+@@ -47,6 +47,7 @@
+  if let [op,a,b,state,ctl,ro,rw,trust,slug,mcp,api]=a.as_slice(){if op=="roster-writer"{
+   operations::roster_writer(Path::new(a),Path::new(b),Path::new(state),Path::new(ctl),Path::new(ro),Path::new(rw),Path::new(trust),slug,mcp,api)?;
+   println!("Recorded the requested paired-anchor writer masks. No bearer credentials or account permissions were created.");return Ok(())}}
++ if let [op,kind,trust,slug]=a.as_slice(){if op=="install-emitted-grant"{emitted::install_grant(kind,Path::new(trust),slug)?;println!("Installed approved private grant. No edge credential was generated or changed.");return Ok(())}}
+  if let [op,trust,slug]=a.as_slice(){if op=="install-emitted"{emitted::install(Path::new(trust),slug)?;println!("Installed approved private enrollment and generated an internal edge credential. Its value is not displayed.");return Ok(())}}
+  if let [op,trust,slug]=a.as_slice(){if op=="edge-key"{operations::edge(Path::new(trust),slug)?;println!("Stored a new private edge credential. Its value is not displayed.");return Ok(())}}
+  if let [op,a,b,state,ctl,trust,slug,mode]=a.as_slice(){if op=="pr"{operations::pr(Path::new(a),Path::new(b),Path::new(state),Path::new(ctl),Path::new(trust),slug,mode)?;println!("Recorded the selected PR lane for this repository only. No account or agent permissions were granted.");return Ok(())}}

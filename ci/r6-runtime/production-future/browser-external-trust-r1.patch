@@ -1,0 +1,340 @@
+--- /dev/null
++++ b/browser/src/external_trust.rs
+@@ -0,0 +1,96 @@
++// SPDX-License-Identifier: MIT
++//! Explicit fixed production browser trust separated from mutable catalogue.
++//! Shared by native owner and pinned browser worker. No enrollment/writes.
++use std::{fs::{self,File,OpenOptions},io::Read,os::{fd::AsRawFd,unix::fs::{MetadataExt,OpenOptionsExt}},path::Path};
++pub const TRUST:&str="/srv/rattlevcs/browser-trust";
++pub const CONTROL:&str="/srv/rattlevcs/control";
++#[cfg(target_arch="x86_64")]const NOFOLLOW:i32=0o400000;
++#[cfg(target_arch="aarch64")]const NOFOLLOW:i32=0o100000;
++#[cfg(target_arch="x86_64")]const DIRECTORY:i32=0o200000;
++#[cfg(target_arch="aarch64")]const DIRECTORY:i32=0o040000;
++unsafe extern "C"{fn geteuid()->u32;fn getegid()->u32;}
++fn number(s:&str)->Option<u64>{
++ if s.is_empty()||s.len()>20||s.len()>1&&s.starts_with('0')||!s.bytes().all(|b|b.is_ascii_digit()){return None} s.parse().ok()
++}
++fn limited(path:&str,cap:usize)->Option<String>{
++ let mut t=String::new();File::open(path).ok()?.take(cap as u64+1).read_to_string(&mut t).ok()?;(t.len()<=cap).then_some(t)
++}
++#[derive(Clone,Copy,Debug,Eq,PartialEq)]
++pub struct Witness{pub dev:u64,pub ino:u64,pub mid:u64}
++impl Witness{
++ pub fn from_file(f:&File)->Option<Self>{
++  let m=f.metadata().ok()?;
++  if !m.is_dir()||m.uid()!=unsafe{geteuid()}||m.gid()!=unsafe{getegid()}||m.mode()&0o7777!=0o700{return None}
++  let text=limited(&format!("/proc/self/fdinfo/{}",f.as_raw_fd()),4096)?;
++  let mut rows=text.lines().filter_map(|s|s.strip_prefix("mnt_id:"));
++  let mid=number(rows.next()?.trim())?;
++  (rows.next().is_none()&&mid>0&&m.ino()!=0).then_some(Self{dev:m.dev(),ino:m.ino(),mid})
++ }
++ fn parse(v:&[String])->Option<Self>{
++  if v.len()!=3{return None}let d=number(&v[0])?;let i=number(&v[1])?;let m=number(&v[2])?;(i!=0&&m!=0).then_some(Self{dev:d,ino:i,mid:m})
++ }
++ fn args(self)->[String;3]{[self.dev.to_string(),self.ino.to_string(),self.mid.to_string()]}
++}
++#[derive(Clone,Copy,Debug,Eq,PartialEq)]
++pub struct External{pub control:Witness,pub trust:Witness}
++impl External{
++ pub fn parse(v:&[String])->Option<Self>{
++  if v.len()!=6{return None}let c=Witness::parse(&v[..3])?;let t=Witness::parse(&v[3..])?;distinct(c,t).then_some(Self{control:c,trust:t})
++ }
++ pub fn args(self)->Vec<String>{self.control.args().into_iter().chain(self.trust.args()).collect()}
++}
++fn distinct(a:Witness,b:Witness)->bool{(a.dev,a.ino)!=(b.dev,b.ino)&&a.mid!=b.mid}
++fn fixed_dir(path:&str)->Option<File>{
++ if !matches!(path,TRUST|CONTROL)||unsafe{geteuid()}==0||Path::new(path).canonicalize().ok()!=Some(Path::new(path).to_owned()){return None}
++ for p in ["/","/srv","/srv/rattlevcs"]{let m=fs::symlink_metadata(p).ok()?;if !m.is_dir()||m.uid()!=0||m.mode()&0o022!=0{return None}}
++ OpenOptions::new().read(true).custom_flags(DIRECTORY|NOFOLLOW|0o4000|0o2000000).open(path).ok()
++}
++fn path(s:&str)->bool{s=="/"||s.len()<=3072&&s.starts_with('/')&&s[1..].split('/').all(|c|!c.is_empty()&&c!="."&&c!=".."&&c.bytes().all(|b|b.is_ascii_alphanumeric()||b"._+-".contains(&b)))}
++fn overlap(a:&str,b:&str)->bool{Path::new(a).starts_with(b)||Path::new(b).starts_with(a)}
++fn mode(s:&str,ro:bool)->bool{s.split(',').any(|v|v==if ro{"ro"}else{"rw"})&&!s.split(',').any(|v|v==if ro{"rw"}else{"ro"})}
++pub fn sealed_mounts(text:&str,e:External)->Option<()>{
++ if text.len()>1<<20||!distinct(e.control,e.trust){return None}
++ let mut trust=None;let mut control=None;
++ for r in text.lines(){let f:Vec<_>=r.split_ascii_whitespace().collect();if f.len()<10{return None}
++  if f[4]==TRUST{if number(f[0])?!=e.trust.mid||!mode(f[5],true)||!path(f[3])||trust.replace((f[2],f[3])).is_some(){return None}}
++  else if Path::new(f[4]).starts_with(TRUST){return None}
++  if f[4]==CONTROL{if number(f[0])?!=e.control.mid||!mode(f[5],false)||!path(f[3])||control.replace((f[2],f[3])).is_some(){return None}}
++  else if Path::new(f[4]).starts_with(CONTROL){return None}
++ }
++ let t=trust?;let c=control?;
++ if t.0==c.0&&overlap(t.1,c.1){return None}
++ for r in text.lines(){let f:Vec<_>=r.split_ascii_whitespace().collect();
++  // Reject writable aliases/ancestors and separately protected mounted
++  // Forge roots even if their mounts are read-only.
++  let protected=matches!(f[4],"/srv/rattlevcs/legacy"|"/srv/rattlevcs/active"|"/srv/rattlevcs/active-ro"|"/srv/rattlevcs/journal"|CONTROL);
++  if f[2]==t.0&&(f[5].split(',').any(|v|v=="rw")||protected)&&(!path(f[3])||overlap(f[3],t.1)){return None}
++ }
++ Some(())
++}
++impl External{
++ /// Owner creates this witness only from a real custody-derived control
++ /// identity and a freshly checked dedicated RO trust. Browser receives no
++ /// caller-selected path and independently verifies both fixed dir identities.
++ pub fn observe(control:Witness)->Option<Self>{
++  let trust=Witness::from_file(&fixed_dir(TRUST)?)?;let e=Self{control,trust};e.live()?;Some(e)
++ }
++ pub fn live(self)->Option<()>{
++  let c=fixed_dir(CONTROL)?;let t=fixed_dir(TRUST)?;
++  if Witness::from_file(&c)?!=self.control||Witness::from_file(&t)?!=self.trust{return None}
++  sealed_mounts(&limited("/proc/self/mountinfo",1<<20)?,self)
++ }
++ pub fn matches_trust(self,f:&File)->Option<()>{self.live()?;(Witness::from_file(f)?==self.trust).then_some(())}
++ pub fn matches_control(self,f:&File)->Option<()>{self.live()?;(Witness::from_file(f)?==self.control).then_some(())}
++}
++#[cfg(test)]mod tests{
++ use super::*;
++ fn e()->External{External{control:Witness{dev:42,ino:10,mid:100},trust:Witness{dev:42,ino:20,mid:101}}}
++ fn table()->String{format!("100 1 0:42 /vol/control {CONTROL} rw - ext4 /dev/f rw\n101 1 0:42 /vol/trust {TRUST} ro - ext4 /dev/f rw\n")}
++ #[test]fn exact_external_pair_and_alias_refusals(){let x=table();assert!(sealed_mounts(&x,e()).is_some());
++  for y in [x.replace("/vol/trust","/vol/control"),x.replace("101 1","102 1"),x.replace(&format!("{TRUST} ro"),&format!("{TRUST} rw")),
++    format!("{x}150 1 0:42 /vol /unsafe rw - ext4 /dev/f rw\n"),format!("{x}150 1 0:42 /vol/trust /unsafe rw - ext4 /dev/f rw\n"),
++    format!("{x}150 1 0:44 /data {TRUST}/nested ro - ext4 /dev/f ro\n"),format!("{x}150 1 0:42 /vol/trust /srv/rattlevcs/legacy ro - ext4 /dev/f ro\n")]{
++   assert!(sealed_mounts(&y,e()).is_none());}}
++ #[test]fn fixed_witness_wire(){assert_eq!(External::parse(&e().args()),Some(e()));let mut x=e().args();x[3]="042".into();assert!(External::parse(&x).is_none());
++  let x=["42","10","100","42","10","101"].map(String::from);assert!(External::parse(&x).is_none());}
++}
+--- a/browser/src/issue_write.rs
++++ b/browser/src/issue_write.rs
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: MIT
+ mod owned_fd;
++mod external_trust;
+ mod merge_issue_grant;
+ mod repo_facts;
+ mod repo_pages;
+@@ -529,14 +530,14 @@
+  };
+  if let Some(a)=asset{frontend::send_asset(stream,a)}else{send(stream,code,&body,auth_head,receipt)}complete(stream);
+ }
+-fn serve_owned_fd(slug:&str,authority:&str,channel:&str,hot:&[String],merge:Option<copy_lease::MergeConfig<'_>>)->bool{
++fn serve_owned_fd(slug:&str,authority:&str,channel:&str,hot:&[String],merge:Option<copy_lease::MergeConfig<'_>>,external:Option<external_trust::External>)->bool{
+  use std::os::{fd::FromRawFd,unix::net::UnixDatagram};
+  unsafe extern "C"{fn fcntl(fd:i32,cmd:i32,...)->i32;}
+  let Some(fd)=copy_lease::decimal(channel).and_then(|v|i32::try_from(v).ok()).filter(|v|*v>=3)else{return false};
+  if hot.iter().take(3).any(|s|s==channel)||unsafe{fcntl(fd,2,1)}<0{return false}
+  let c=unsafe{UnixDatagram::from_raw_fd(fd)};
+  if !c.local_addr().is_ok_and(|a|a.as_pathname().is_none())||!c.peer_addr().is_ok_and(|a|a.as_pathname().is_none()){return false}
+- let Some(f)=volume::Fence::start_mode(slug,authority,Some(hot),merge)else{return false};
++ let Some(f)=volume::Fence::start_mode(slug,authority,Some(hot),merge,external)else{return false};
+  let Some(h)=f.maintenance()else{return false};
+  let cookie={let Some(_gate)=h.hot_gate()else{return false};let Some(n)=schema_cookie(&f)else{return false};if repo_create::ready(&f).is_none(){return false}n};
+  if c.set_read_timeout(Some(Duration::from_millis(200))).is_err()||c.set_write_timeout(Some(Duration::from_secs(2))).is_err()||c.send(b"RVB1").ok()!=Some(4){return false}
+@@ -575,13 +576,25 @@
+ fn main()->ExitCode{
+  let a:Vec<String>=std::env::args().collect();
+  unsafe{volume::umask(0o077);}
++ // The external profile is paired-anchor only. Fresh trust and the
++ // durable catalogue are separate fixed production directories.
++ if a.len()==25&&a[1]=="--borrow-owner-service-catalogue-fd-external-pr-merge-v1"{
++  let Some(external)=external_trust::External::parse(&a[5..11])else{return ExitCode::from(3)};
++  let open=match a[13].as_str(){"0"=>false,"1"=>true,_=>return ExitCode::from(3)};
++  let config=copy_lease::MergeConfig{trust:std::path::Path::new(&a[11]),pack:&a[12],open,fingerprint:&a[14]};
++  return if serve_owned_fd(&a[2],&a[3],&a[4],&a[15..],Some(config),Some(external)){ExitCode::SUCCESS}else{ExitCode::from(3)};
++ }
++ if a.len()==21&&a[1]=="--borrow-owner-service-catalogue-fd-external-v1"{
++  let Some(external)=external_trust::External::parse(&a[5..11])else{return ExitCode::from(3)};
++  return if serve_owned_fd(&a[2],&a[3],&a[4],&a[11..],None,Some(external)){ExitCode::SUCCESS}else{ExitCode::from(3)};
++ }
+  if (19..=26).contains(&a.len())&&a[1]=="--borrow-owner-service-catalogue-fd-pr-merge-v1"{
+   let open=match a[7].as_str(){"0"=>false,"1"=>true,_=>return ExitCode::from(3)};
+   let config=copy_lease::MergeConfig{trust:std::path::Path::new(&a[5]),pack:&a[6],open,fingerprint:&a[8]};
+-  return if serve_owned_fd(&a[2],&a[3],&a[4],&a[9..],Some(config)){ExitCode::SUCCESS}else{ExitCode::from(3)};
++  return if serve_owned_fd(&a[2],&a[3],&a[4],&a[9..],Some(config),None){ExitCode::SUCCESS}else{ExitCode::from(3)};
+  }
+  if a.len()>=15&&a[1]=="--borrow-owner-service-catalogue-fd-v1"{
+-  return if serve_owned_fd(&a[2],&a[3],&a[4],&a[5..],None){ExitCode::SUCCESS}else{ExitCode::from(3)};
++  return if serve_owned_fd(&a[2],&a[3],&a[4],&a[5..],None,None){ExitCode::SUCCESS}else{ExitCode::from(3)};
+  }
+  if a.len()>=14&&a[1]=="--borrow-owner-service-catalogue"{
+   return if serve(&a[2],&a[3],0,Some(&a[4..])){ExitCode::SUCCESS}else{ExitCode::from(3)};
+--- a/browser/src/volume.rs
++++ b/browser/src/volume.rs
+@@ -140,17 +140,20 @@
+ 
+ pub fn private_path(p:&Path)->bool{p.to_str().is_some_and(path_ok)}
+ pub struct Fence{
+- handoff:Option<super::copy_lease::Handoff>,
++ handoff:Option<super::copy_lease::Handoff>,external:Option<super::external_trust::External>,
+  cwd:File,manifest:File,key:File,db:File,reg:File,
+  manifest_raw:Vec<u8>,key_raw:Vec<u8>,plan:Plan,held:Live,
+  pub slug:String,pub host:String,pub origin:String,pub db_name:Vec<u8>
+ }
+ impl Fence{
+- pub fn start(slug:&str,host:&str,hot:Option<&[String]>)->Option<Self>{Self::start_mode(slug,host,hot,None)}
+- pub(super) fn start_mode(slug:&str,host:&str,hot:Option<&[String]>,merge:Option<super::copy_lease::MergeConfig<'_>>)->Option<Self>{
++ pub fn start(slug:&str,host:&str,hot:Option<&[String]>)->Option<Self>{Self::start_mode(slug,host,hot,None,None)}
++ pub(super) fn start_mode(slug:&str,host:&str,hot:Option<&[String]>,merge:Option<super::copy_lease::MergeConfig<'_>>,external:Option<super::external_trust::External>)->Option<Self>{
+   if unsafe{geteuid()}==0||!authority(host)||merge.is_some()&&hot.is_none(){return None}
+   let cwd=open(Path::new("."),DIRECTORY).ok()?;let cmid=fdmid(&cwd)?;dir_ok(&cwd,cmid)?;
+   let trust=std::fs::canonicalize(".").ok()?;if !path_ok(trust.to_str()?){return None}
++  if let Some(e)=external{
++   if hot.is_none()||trust!=Path::new(super::external_trust::TRUST){return None}e.matches_trust(&cwd)?;
++  }else if trust==Path::new(super::external_trust::TRUST){return None}
+   let manifest=at(&cwd,".rv-collab-rw-enrollment",0).ok()?;let manifest_raw=stable_bytes(&manifest,8192)?;
+   let plan=Plan::take(&manifest_raw,slug)?;
+   if !no_overlap(&plan.ro,&plan.rw)||!no_overlap(&trust,&plan.ro)||!no_overlap(&trust,&plan.rw){return None}
+@@ -165,14 +168,15 @@
+   let db=at(&held.rw,"auth.sqlite3",0).ok()?;if fdmid(&db)?!=plan.rwid{return None}
+   let reg=at(&held.repo,".rv-forge-registration",0).ok()?;if fdmid(&reg)?!=plan.roid{return None}
+   let mut db_name=plan.rw.join("auth.sqlite3").to_str()?.as_bytes().to_vec();db_name.push(0);
+-  let mut out=Self{handoff:None,cwd,manifest,key,db,reg,manifest_raw,key_raw,plan,held,slug:slug.to_string(),
++  let mut out=Self{handoff:None,external,cwd,manifest,key,db,reg,manifest_raw,key_raw,plan,held,slug:slug.to_string(),
+    host:host.to_string(),origin:format!("https://{}",host),db_name};
+-  out.handoff=Some(super::copy_lease::Handoff::start(&out,hot,merge)?);
++  out.handoff=Some(super::copy_lease::Handoff::start(&out,hot,merge,external)?);
+   out.live()?;Some(out)
+  }
+  pub fn live(&self)->Option<()>{
+   let cwd=open(Path::new("."),DIRECTORY).ok()?;let mid=fdmid(&cwd)?;dir_ok(&cwd,mid)?;same(&self.cwd,&cwd)?;
+   let trust=std::fs::canonicalize(".").ok()?;
++  if let Some(e)=self.external{if trust!=Path::new(super::external_trust::TRUST){return None}e.matches_trust(&cwd)?;}
+   mounts(&self.plan,&trust,mid)?;
+   kept(&self.manifest,&cwd,".rv-collab-rw-enrollment",8192,&self.manifest_raw)?;
+   kept(&self.key,&cwd,".rv-edge-key",65,&self.key_raw)?;
+--- a/browser/src/copy_lease.rs
++++ b/browser/src/copy_lease.rs
+@@ -240,14 +240,20 @@
+  source:File,_source_lock:File,_dest_lock:File,
+  source_mid:u64,copy_mid:u64,source_id:(u64,u64),dest_id:(u64,u64),
+  source_lock:(u64,u64),dest_lock:(u64,u64),
+- binding:File,record:Vec<u8>,receipt:Vec<u8>,cwd:File,
++ binding:File,record:Vec<u8>,receipt:Vec<u8>,cwd:File,control_path:PathBuf,external:Option<super::external_trust::External>,
+  pub registry:File,pub anchor:String,forge_id:Vec<u8>,hot:Option<Hot>,merge:Option<merge_issue_grant::Evidence>,
+ }
+ impl Handoff{
+- pub fn start(f:&volume::Fence,args:Option<&[String]>,merge:Option<MergeConfig<'_>>)->Option<Self>{
++ pub fn start(f:&volume::Fence,args:Option<&[String]>,merge:Option<MergeConfig<'_>>,external:Option<super::external_trust::External>)->Option<Self>{
+   let (dst_id,repo_id,db_id,reg,dest_lock)=f.copy_binding()?;
+   // Read a privately pre-approved, path-bound, explicitly selected operation.
+-  let cwd=path_dir(&std::fs::canonicalize(".").ok()?)?;
++  let trust_path=std::fs::canonicalize(".").ok()?;
++  let control_path=if let Some(e)=external{
++   if args.is_none()||trust_path!=Path::new(super::external_trust::TRUST){return None}
++   e.live()?;PathBuf::from(super::external_trust::CONTROL)
++  }else{trust_path.clone()};
++  let cwd=path_dir(&control_path)?;
++  if let Some(e)=external{e.matches_control(&cwd)?;}
+   let plan=read(&cwd,STABLE,4096)?;
+   let binding=open(&cwd,STABLE,0)?;
+   let p=str::from_utf8(&plan).ok()?;
+@@ -266,12 +272,12 @@
+   // This is deliberately a disposable-only lab, not an admin program that
+   // can be pointed at a user's mounted data or a normal private instance.
+   if host_layout::selected(&src,&dst){
+-   if !host_layout::permitted(&src,&dst,Path::new(host_layout::STATE),&std::fs::canonicalize(".").ok()?){return None}
++   if !host_layout::permitted(&src,&dst,Path::new(host_layout::STATE),&control_path){return None}
+   }else{
+   let fixture=dst.parent()?;let test=fixture.parent()?;
+   if test.parent()!=Some(Path::new("/tmp"))||!test.file_name()?.to_str()?.starts_with("rv-newrepo-")||
+      fixture.file_name()?.to_str()? !="fixture"||src!=fixture.join("original")||dst!=fixture.join("copy")||
+-     std::fs::canonicalize(".").ok()?!=test.join("control"){return None}
++     external.is_some()||control_path!=test.join("control"){return None}
+   }
+   let source=path_dir(&src)?;let root=path_dir(&dst)?;
+   let source_mid=mount(&source)?;let copy_mid=mount(&root)?;
+@@ -283,6 +289,7 @@
+    None=>(None,lease(&source,source_lock)?,lease(&root,dest_lock)?),
+    Some(x)=>{let (h,a,b)=Hot::open(x,source_lock,dest_lock,&dst,&src,merge.is_some())?;(Some(h),a,b)},
+   };
++  if external.is_some(){let h=hot.as_ref()?;if h.allowed.len()!=1||!h.peers.is_empty()||h.allowed[0].0!=anchor{return None}}
+   let forge_id=read(&source,".rv-forge-v1",128)?;
+   let suffix=forge_id.strip_prefix(b"RattleVCS Forge v1\n")?.strip_suffix(b"\n")?;
+   if !code(suffix){return None}
+@@ -300,12 +307,13 @@
+    None=>None,
+    Some(config)=>{
+     let h=hot.as_ref()?;if h.allowed.len()!=1||h.allowed[0].0!=anchor{return None}
+-    let control=std::fs::canonicalize(".").ok()?;let proof=merge_issue_grant::Evidence::open(&control,config.trust,anchor,reg,config.pack,config.open).ok()?;
++    // The operator merge-issue marker is part of the fresh browser trust.
++    let proof=merge_issue_grant::Evidence::open(&trust_path,config.trust,anchor,reg,config.pack,config.open).ok()?;
+     if proof.fingerprint().ok()?.as_str()!=config.fingerprint{return None}Some(proof)
+    }
+   };
+   let out=Self{src,dst,root,repos,source,_source_lock:first,_dest_lock:second,source_mid,copy_mid,source_id:src_id,dest_id:dst_id,
+-      source_lock,dest_lock,binding,record:plan.clone(),receipt:receipt.clone(),cwd,registry,anchor:anchor.to_string(),forge_id,hot,merge};
++      source_lock,dest_lock,binding,record:plan.clone(),receipt:receipt.clone(),cwd,control_path,external,registry,anchor:anchor.to_string(),forge_id,hot,merge};
+   out.live(dest_lock)?;Some(out)
+  }
+  /// A display/read witness, never an agent token or a mutation grant.
+@@ -335,7 +343,10 @@
+  pub fn owner_alive(&self)->bool{self.hot.as_ref().is_none_or(|h|h.live().is_some())}
+  pub fn is_hot(&self)->bool{self.hot.is_some()}
+  pub fn live(&self,from_ro_lock:(u64,u64))->Option<()>{
+-  if host_layout::selected(&self.src,&self.dst)&&!host_layout::permitted(&self.src,&self.dst,Path::new(host_layout::STATE),&std::fs::canonicalize(".").ok()?){return None}
++  let control=path_dir(&self.control_path)?;
++  if fid(&control)?!=fid(&self.cwd)?||mount(&control)?!=mount(&self.cwd)?{return None}
++  if let Some(e)=self.external{e.matches_control(&control)?;}
++  if host_layout::selected(&self.src,&self.dst)&&!host_layout::permitted(&self.src,&self.dst,Path::new(host_layout::STATE),&self.control_path){return None}
+   if let Some(h)=&self.hot{h.live()?;has_lease(&self._source_lock,self.source_lock)?;has_lease(&self._dest_lock,self.dest_lock)?;}
+   if from_ro_lock!=self.dest_lock{return None}
+   let s=path_dir(&self.src)?;let d=path_dir(&self.dst)?;
+--- a/owner/service/src/browser.rs
++++ b/owner/service/src/browser.rs
+@@ -4,6 +4,7 @@
+ //! its original parser, Host/Origin/cookie/CSRF checks and response bytes.
+ #[path="../../../browser/src/owned_fd.rs"]mod fd;
+ #[path="../../../browser/src/merge_issue_grant.rs"]mod grant;
++#[path="../../../browser/src/external_trust.rs"]mod external_trust;
+ use rv_owner_bridge::pin::Program;
+ use rv_owner_custody::Admission;
+ use std::{fs::File,io::{self},net::TcpStream,os::{fd::AsRawFd,unix::fs::MetadataExt,unix::{net::{UnixStream,UnixDatagram},process::CommandExt}},path::Path,process::{Child,Stdio},sync::Arc,time::{Instant,Duration}};
+@@ -29,13 +30,20 @@
+    peer.roster_boot_selector(&gate)?;
+   }
+   if !trust.is_absolute()||trust.canonicalize()?!=trust||!grant::masks(mcp_mask,api_mask,merge.is_some()){return Err(bad())}
+-  let(old,copy,side,values,merge_proof)={let g=claim.enter()?;let(old,copy,side,values)=claim.catalogue_browser_bundle(&g)?;
++  let separated=trust==Path::new(external_trust::TRUST);
++  if separated&&!members.is_empty(){return Err(bad())}
++  let(old,copy,side,values,merge_proof,external)={let g=claim.enter()?;let(old,copy,side,values)=claim.catalogue_browser_bundle(&g)?;
++   let external=if separated{
++    let (control,values)=claim.catalogue_browser_control_witness(&g)?;
++    if control!=Path::new(external_trust::CONTROL){return Err(bad())}
++    Some(external_trust::External::observe(external_trust::Witness{dev:values[0],ino:values[1],mid:values[2]}).ok_or_else(bad)?)
++   }else{None};
+    let proof=merge.and_then(|m|{
+     let pack=m.pack_pin.iter().map(|n|format!("{n:02x}")).collect::<String>();
+     let p=grant::Evidence::open(trust,m.trust,claim.slug(),claim.registration(),&pack,m.open).ok()?;
+     if !p.matches_pr(m.expected){return None}let fingerprint=p.fingerprint().ok()?;
+     Some((m.trust.to_owned(),pack,m.open,fingerprint,p))
+-   });(old,copy,side,values,proof)};
++   });(old,copy,side,values,proof,external)};
+   // Old grant stays unchanged if either extra protected marker or the live
+   // exact PR grant does not match the operator's earlier admitted witness.
+   let mcp_mask=if merge_proof.is_some(){mcp_mask}else{mcp_mask&grant::OLD_MASK};
+@@ -43,8 +51,13 @@
+   let(life,peer)=UnixStream::pair()?;let(channel,child_channel)=UnixDatagram::pair()?;
+   let keep=[child_channel.as_raw_fd(),old.as_raw_fd(),copy.as_raw_fd(),peer.as_raw_fd()];
+   let mut cmd=program.command()?;
+-  let mode=if merge_proof.is_some(){"--borrow-owner-service-catalogue-fd-pr-merge-v1"}else{"--borrow-owner-service-catalogue-fd-v1"};
++  let mode=match(external.is_some(),merge_proof.is_some()){
++   (true,true)=>"--borrow-owner-service-catalogue-fd-external-pr-merge-v1",
++   (true,false)=>"--borrow-owner-service-catalogue-fd-external-v1",
++   (false,true)=>"--borrow-owner-service-catalogue-fd-pr-merge-v1",
++   (false,false)=>"--borrow-owner-service-catalogue-fd-v1"};
+   cmd.env_clear().current_dir(trust).arg(mode).arg(claim.slug()).arg(host).arg(keep[0].to_string());
++  if let Some(e)=external{e.live().ok_or_else(bad)?;cmd.args(e.args());}
+   if let Some((pr,pack,open,fingerprint,proof))=&merge_proof{
+    if !proof.live(){return Err(bad())}
+    cmd.arg(pr).arg(pack).arg(if *open{"1"}else{"0"}).arg(fingerprint);
+--- a/owner/custody/src/dynamic_admission.rs
++++ b/owner/custody/src/dynamic_admission.rs
+@@ -207,6 +207,15 @@
+   Ok((self.original.lease.try_clone()?,self.copy.lease.try_clone()?,r.old_side.clone(),
+       [r.old_mid,r.old_side_id.0,r.old_side_id.1,r.gate.0,r.gate.1]))
+  }
++ /// Browser split-trust ABI may only receive the already-admitted control
++ /// directory witness under the same live paired-anchor publication gate.
++ pub fn catalogue_browser_control_witness(&self,g:&PublishGate<'_>)->io::Result<(PathBuf,[u64;3])>{
++  if self.roster_boot_selector(g)?.member!=RosterMember::PairedAnchor{return Err(bad())}
++  let r=self.dynamic.as_deref().ok_or_else(bad)?;
++  let ctrl=files::bare_dir(&r.control)?;
++  if id(&ctrl)?!=r.control_id||files::mount(&ctrl)?!=r.control_mid{return Err(bad())}
++  Ok((r.control.clone(),[r.control_id.0,r.control_id.1,r.control_mid]))
++ }
+  pub fn roster_write_bundle(&self,g:&PublishGate<'_>)->io::Result<(File,File,File,PathBuf,[u64;15],String)>{
+   self.roster_boot_selector(g)?;
+   let d=self.dynamic.as_deref().ok_or_else(bad)?;

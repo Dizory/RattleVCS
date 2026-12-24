@@ -1,0 +1,114 @@
+--- a/owner/enroll/src/main.rs
++++ b/owner/enroll/src/main.rs
+@@ -36,7 +36,7 @@
+ fn sub(root:&File,k:&str,m:u64)->io::Result<File>{let f=leaf(root,k,DIRECTORY)?;check(&f,true,0)?;ok(mid(&f)?==m)?;Ok(f)}
+ fn clean(auth:&File)->io::Result<()>{for f in ["auth.sqlite3-journal","auth.sqlite3-shm","auth.sqlite3-wal"]{match leaf(auth,f,0){Err(e) if e.kind()==io::ErrorKind::NotFound=>(),_=>return Err(bad())}}Ok(())}
+ fn run()->io::Result<()>{
+- let a:Vec<String>=std::env::args().skip(1).collect();if a.as_slice()==["--help"]{println!("rv-enroll ro READONLY_FORGE TRUST REPOSITORY\nrv-enroll rw READONLY_FORGE WRITABLE_AUTH_ALIAS TRUST REPOSITORY\nrv-enroll copy-fresh READONLY_FRESH EMPTY_WRITABLE_COPY EMPTY_JOURNAL EMPTY_CONTROL REPOSITORY\nrv-enroll preflight-pair READONLY_LEGACY WRITABLE_COPY EMPTY_JOURNAL EMPTY_CONTROL REPOSITORY\nrv-enroll pair READONLY_LEGACY WRITABLE_COPY EMPTY_JOURNAL EMPTY_CONTROL REPOSITORY\nrv-enroll edge-key READER_TRUST REPOSITORY\nrv-enroll edge-key-rw SOURCE WORKING JOURNAL CONTROL READONLY_COPY WRITABLE_AUTH_ALIAS TRUST ANCHOR\nrv-enroll roster-writer SOURCE WORKING JOURNAL CONTROL READONLY_COPY WRITABLE_AUTH_ALIAS WRITER_TRUST ANCHOR MCP_MASK API_MASK\nrv-enroll emit-roster-writer SOURCE WORKING JOURNAL CONTROL READONLY_COPY WRITABLE_AUTH_ALIAS WRITER_TRUST ANCHOR MCP_MASK API_MASK\nrv-enroll emit-pr SOURCE WORKING JOURNAL CONTROL PR_TRUST ANCHOR open|open-and-ff-merge\nrv-enroll copy-fresh-lfs SOURCE WORKING JOURNAL CONTROL ORIGINAL_LFS EMPTY_COPY_LFS ANCHOR\nrv-enroll lfs READONLY_LEGACY WRITABLE_COPY JOURNAL CONTROL ORIGINAL_LFS COPY_LFS EMPTY_LFS_TRUST ANCHOR\nrv-enroll pr READONLY_LEGACY WRITABLE_COPY JOURNAL CONTROL EXTERNAL_PR_TRUST REPOSITORY open|open-and-ff-merge\nRun offline as the service account. Only copy-fresh and copy-fresh-lfs write new empty working stores; other commands create private external records. Does not create API tokens, mounts or permissions.");return Ok(())}
++ let a:Vec<String>=std::env::args().skip(1).collect();if a.as_slice()==["--help"]{println!("rv-enroll ro READONLY_FORGE TRUST REPOSITORY\nrv-enroll rw READONLY_FORGE WRITABLE_AUTH_ALIAS TRUST REPOSITORY\nrv-enroll copy-fresh READONLY_FRESH EMPTY_WRITABLE_COPY EMPTY_JOURNAL EMPTY_CONTROL REPOSITORY\nrv-enroll preflight-pair READONLY_LEGACY WRITABLE_COPY EMPTY_JOURNAL EMPTY_CONTROL REPOSITORY\nrv-enroll pair READONLY_LEGACY WRITABLE_COPY EMPTY_JOURNAL EMPTY_CONTROL REPOSITORY\nrv-enroll edge-key READER_TRUST REPOSITORY\nrv-enroll edge-key-rw SOURCE WORKING JOURNAL CONTROL READONLY_COPY WRITABLE_AUTH_ALIAS TRUST ANCHOR\nrv-enroll roster-writer SOURCE WORKING JOURNAL CONTROL READONLY_COPY WRITABLE_AUTH_ALIAS WRITER_TRUST ANCHOR MCP_MASK API_MASK\nrv-enroll emit-roster-writer SOURCE WORKING JOURNAL CONTROL READONLY_COPY WRITABLE_AUTH_ALIAS WRITER_TRUST ANCHOR MCP_MASK API_MASK\nrv-enroll emit-pr SOURCE WORKING JOURNAL CONTROL PR_TRUST ANCHOR open|open-and-ff-merge\nrv-enroll emit-browser-pr-merge-issue SOURCE WORKING JOURNAL CONTROL READONLY_COPY WRITABLE_AUTH_ALIAS BROWSER_TRUST PR_TRUST ANCHOR allow-mcp-pr-merge-issuance\nrv-enroll copy-fresh-lfs SOURCE WORKING JOURNAL CONTROL ORIGINAL_LFS EMPTY_COPY_LFS ANCHOR\nrv-enroll lfs READONLY_LEGACY WRITABLE_COPY JOURNAL CONTROL ORIGINAL_LFS COPY_LFS EMPTY_LFS_TRUST ANCHOR\nrv-enroll pr READONLY_LEGACY WRITABLE_COPY JOURNAL CONTROL EXTERNAL_PR_TRUST REPOSITORY open|open-and-ff-merge\nRun offline as the service account. Only copy-fresh and copy-fresh-lfs write new empty working stores; other commands create private external records. Does not create API tokens, mounts or permissions.");return Ok(())}
+  if let [op,a,b,state,ctl,original_lfs,copy_lfs,slug]=a.as_slice(){if op=="copy-fresh-lfs"{
+   operations::copy_fresh_lfs(Path::new(a),Path::new(b),Path::new(state),Path::new(ctl),Path::new(original_lfs),Path::new(copy_lfs),slug)?;
+   println!("Copied the verified pristine immutable LFS store into an independent empty working volume. No LFS binding, ready record or grants were created.");return Ok(())}}
+@@ -53,6 +53,8 @@
+   operations::emit_roster_writer(Path::new(a),Path::new(b),Path::new(state),Path::new(ctl),Path::new(ro),Path::new(rw),Path::new(trust),slug,mcp,api)?;return Ok(())}}
+  if let [op,a,b,state,ctl,trust,slug,mode]=a.as_slice(){if op=="emit-pr"{
+   operations::emit_pr(Path::new(a),Path::new(b),Path::new(state),Path::new(ctl),Path::new(trust),slug,mode)?;return Ok(())}}
++ if let [op,a,b,state,ctl,ro,rw,browser,pr,slug,request]=a.as_slice(){if op=="emit-browser-pr-merge-issue"{
++  operations::emit_browser_pr_merge_issue(Path::new(a),Path::new(b),Path::new(state),Path::new(ctl),Path::new(ro),Path::new(rw),Path::new(browser),Path::new(pr),slug,request)?;return Ok(())}}
+  if let [op,trust,slug]=a.as_slice(){if op=="edge-key"{operations::edge(Path::new(trust),slug)?;println!("Stored a new private edge credential. Its value is not displayed.");return Ok(())}}
+  if let [op,a,b,state,ctl,trust,slug,mode]=a.as_slice(){if op=="pr"{operations::pr(Path::new(a),Path::new(b),Path::new(state),Path::new(ctl),Path::new(trust),slug,mode)?;println!("Recorded the selected PR lane for this repository only. No account or agent permissions were granted.");return Ok(())}}
+  if let [op,a,b,state,ctl,slug]=a.as_slice(){if op=="copy-fresh"{
+--- a/owner/enroll/src/operations.rs
++++ b/owner/enroll/src/operations.rs
+@@ -331,3 +331,91 @@
+   table.insert(4,row("9:1","/private/trust","ro"));assert!(no_write_alias(&table,&anchor));
+  }
+ }
++
++// Separate operator permission to ISSUE a single MCP pr.merge credential.
++// The runtime PR lane still independently controls each actual merge and
++// the web owner must explicitly confirm issuance. No API scope or token is
++// generated here. The external trust is read-only throughout.
++const FIXED_BROWSER:&str="/srv/rattlevcs/browser-trust";
++const MERGE_ISSUE_REQUEST:&str="allow-mcp-pr-merge-issuance";
++fn merge_issue_record(name:&str,registration:&[u8])->io::Result<Vec<u8>>{
++ let reg=std::str::from_utf8(registration).map_err(|_|bad())?;
++ ok(slug(name)&&reg.strip_prefix(&format!("{name}:")).is_some_and(hex64))?;
++ Ok(format!("RATTLE-RUST-BROWSER-PR-MERGE-ISSUE-V1\n{name}\n{reg}\n").into_bytes())
++}
++fn single_roster(control:&Path)->io::Result<()>{
++ existing_journals(control)?;
++ let c=privdir(control)?;let m=mid(&c)?;
++ names_exact(&sub(&c,"native-enrolled-v2",m)?,&[])?;
++ names_exact(&sub(&c,"native-journals-v2",m)?,&[])
++}
++type RecordStamp=(u64,u64,u64,u32,u32,u32,u64,i64,i64,i64,i64);
++fn mark_stamp(m:&std::fs::Metadata)->RecordStamp{
++ (m.dev(),m.ino(),m.len(),m.uid(),m.gid(),m.mode(),m.nlink(),m.ctime(),m.ctime_nsec(),m.mtime(),m.mtime_nsec())
++}
++fn current_pr_mark(trust:&File,expected:&[u8])->io::Result<(File,RecordStamp)>{
++ let f=readfile(trust,".rv-rust-pr-lane-v1",mid(trust)?,512)?;
++ let w=mark_stamp(&f.metadata()?);
++ ok(bounded(&f,512)?==expected&&mark_stamp(&f.metadata()?)==w)?;
++ let again=readfile(trust,".rv-rust-pr-lane-v1",mid(trust)?,512)?;
++ ok(mark_stamp(&again.metadata()?)==w)?;
++ Ok((f,w))
++}
++pub fn emit_browser_pr_merge_issue(source:&Path,working:&Path,journal:&Path,ctl:&Path,ro:&Path,rw:&Path,browser:&Path,pr:&Path,name:&str,request:&str)->io::Result<()>{
++ use rv_owner_custody::PackedObjects;use std::time::{Duration,Instant};
++ production_pair(source,working,journal,ctl)?;
++ ok(request==MERGE_ISSUE_REQUEST&&ro==Path::new(FIXED_RO)&&rw==Path::new(FIXED_RW)&&browser==Path::new(FIXED_BROWSER)&&pr==Path::new(FIXED_PR))?;
++ single_roster(ctl)?;
++ let b=privdir(browser)?;let p=privdir(pr)?;
++ let browser_names=[".rv-collab-rw-enrollment",".rv-edge-key"];
++ let pr_names=[".rv-rust-pr-lane-v1"];
++ sealed_trust(browser,FIXED_BROWSER,&b)?;names_exact(&b,&browser_names)?;
++ sealed_trust(pr,FIXED_PR,&p)?;names_exact(&p,&pr_names)?;
++ ok(distinct(browser,pr)&&id(&b)?!=id(&p)?)?;
++ // Same paired cold owner + exclusive publication gate as native writer;
++ // one exact anchor only, no copy-born or arbitrary registration.
++ with_paired_rw(source,working,journal,ctl,ro,rw,browser,name,false,true,|claim,rw_proof,recheck|{
++  single_roster(ctl)?;ok(id(&b)?==rw_proof.identity)?;
++  sealed_trust(browser,FIXED_BROWSER,&b)?;names_exact(&b,&browser_names)?;
++  sealed_trust(pr,FIXED_PR,&p)?;names_exact(&p,&pr_names)?;
++  let table=rows()?;let a=backing(&table,browser,&b)?;let other=backing(&table,pr,&p)?;
++  ok(a.0!=other.0||distinct(&a.1,&other.1))?;
++  // PR trust must not alias any Forge, mutable control, or journal
++  // backing, including via a different read-only mount of the same inode.
++  for path in [source,working,journal,ctl]{
++   let f=exact_dir(path)?;let x=backing(&table,path,&f)?;
++   ok(distinct(pr,path)&&id(&p)?!=id(&f)?&&(x.0!=other.0||distinct(&x.1,&other.1)))?;
++  }
++  let end=Instant::now()+Duration::from_secs(30);
++  let repo=exact_dir(claim.repo_path())?;let objects=sub(&repo,"objects",mid(&repo)?)?;
++  let packs=PackedObjects::open(&objects,end)?;
++  let pin=packs.pin().iter().map(|b|format!("{b:02x}")).collect::<String>();
++  let ident=std::str::from_utf8(claim.registration()).map_err(|_|bad())?;
++  let expected=pr_record(name,ident,&pin,1,1)?;
++  let (held,w)=current_pr_mark(&p,expected.as_bytes())?;
++  let raw=merge_issue_record(name,claim.registration())?;
++  let mut key=existing_edge(&b)?;
++  let checked=(||{
++   recheck()?;single_roster(ctl)?;packs.verify_live(&objects,end)?;
++   sealed_trust(browser,FIXED_BROWSER,&b)?;names_exact(&b,&browser_names)?;
++   sealed_trust(pr,FIXED_PR,&p)?;names_exact(&p,&pr_names)?;
++   let (_,again)=current_pr_mark(&p,expected.as_bytes())?;
++   ok(again==w&&mark_stamp(&held.metadata()?)==w&&table==rows()?)?;
++   let mut second=existing_edge(&b)?;let same=key==second;second.fill(0);ok(same)
++  })();
++  key.fill(0);checked?;
++  emit_bytes(&raw)
++ })
++}
++#[cfg(test)]mod merge_issue_emit_tests{
++ use super::*;
++ #[test]fn exact_registration_bound_issue_record(){
++  let reg=format!("anchor:{}","a".repeat(64));
++  assert_eq!(merge_issue_record("anchor",reg.as_bytes()).unwrap(),
++   format!("RATTLE-RUST-BROWSER-PR-MERGE-ISSUE-V1\nanchor\n{reg}\n").into_bytes());
++  assert!(merge_issue_record("other",reg.as_bytes()).is_err());
++  assert!(merge_issue_record("anchor",b"anchor:bad").is_err());
++  assert!(merge_issue_record("../anchor",reg.as_bytes()).is_err());
++  assert_eq!(MERGE_ISSUE_REQUEST,"allow-mcp-pr-merge-issuance");
++ }
++}

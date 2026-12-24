@@ -1,0 +1,236 @@
+--- a/owner/enroll/src/main.rs
++++ b/owner/enroll/src/main.rs
+@@ -36,7 +36,7 @@
+ fn sub(root:&File,k:&str,m:u64)->io::Result<File>{let f=leaf(root,k,DIRECTORY)?;check(&f,true,0)?;ok(mid(&f)?==m)?;Ok(f)}
+ fn clean(auth:&File)->io::Result<()>{for f in ["auth.sqlite3-journal","auth.sqlite3-shm","auth.sqlite3-wal"]{match leaf(auth,f,0){Err(e) if e.kind()==io::ErrorKind::NotFound=>(),_=>return Err(bad())}}Ok(())}
+ fn run()->io::Result<()>{
+- let a:Vec<String>=std::env::args().skip(1).collect();if a.as_slice()==["--help"]{println!("rv-enroll ro READONLY_FORGE TRUST REPOSITORY\nrv-enroll rw READONLY_FORGE WRITABLE_AUTH_ALIAS TRUST REPOSITORY\nrv-enroll copy-fresh READONLY_FRESH EMPTY_WRITABLE_COPY EMPTY_JOURNAL EMPTY_CONTROL REPOSITORY\nrv-enroll preflight-pair READONLY_LEGACY WRITABLE_COPY EMPTY_JOURNAL EMPTY_CONTROL REPOSITORY\nrv-enroll pair READONLY_LEGACY WRITABLE_COPY EMPTY_JOURNAL EMPTY_CONTROL REPOSITORY\nrv-enroll edge-key READER_TRUST REPOSITORY\nrv-enroll edge-key-rw SOURCE WORKING JOURNAL CONTROL READONLY_COPY WRITABLE_AUTH_ALIAS TRUST ANCHOR\nrv-enroll roster-writer SOURCE WORKING JOURNAL CONTROL READONLY_COPY WRITABLE_AUTH_ALIAS WRITER_TRUST ANCHOR MCP_MASK API_MASK\nrv-enroll copy-fresh-lfs SOURCE WORKING JOURNAL CONTROL ORIGINAL_LFS EMPTY_COPY_LFS ANCHOR\nrv-enroll lfs READONLY_LEGACY WRITABLE_COPY JOURNAL CONTROL ORIGINAL_LFS COPY_LFS EMPTY_LFS_TRUST ANCHOR\nrv-enroll pr READONLY_LEGACY WRITABLE_COPY JOURNAL CONTROL EXTERNAL_PR_TRUST REPOSITORY open|open-and-ff-merge\nRun offline as the service account. Only copy-fresh and copy-fresh-lfs write new empty working stores; other commands create private external records. Does not create API tokens, mounts or permissions.");return Ok(())}
++ let a:Vec<String>=std::env::args().skip(1).collect();if a.as_slice()==["--help"]{println!("rv-enroll ro READONLY_FORGE TRUST REPOSITORY\nrv-enroll rw READONLY_FORGE WRITABLE_AUTH_ALIAS TRUST REPOSITORY\nrv-enroll copy-fresh READONLY_FRESH EMPTY_WRITABLE_COPY EMPTY_JOURNAL EMPTY_CONTROL REPOSITORY\nrv-enroll preflight-pair READONLY_LEGACY WRITABLE_COPY EMPTY_JOURNAL EMPTY_CONTROL REPOSITORY\nrv-enroll pair READONLY_LEGACY WRITABLE_COPY EMPTY_JOURNAL EMPTY_CONTROL REPOSITORY\nrv-enroll edge-key READER_TRUST REPOSITORY\nrv-enroll edge-key-rw SOURCE WORKING JOURNAL CONTROL READONLY_COPY WRITABLE_AUTH_ALIAS TRUST ANCHOR\nrv-enroll roster-writer SOURCE WORKING JOURNAL CONTROL READONLY_COPY WRITABLE_AUTH_ALIAS WRITER_TRUST ANCHOR MCP_MASK API_MASK\nrv-enroll emit-roster-writer SOURCE WORKING JOURNAL CONTROL READONLY_COPY WRITABLE_AUTH_ALIAS WRITER_TRUST ANCHOR MCP_MASK API_MASK\nrv-enroll emit-pr SOURCE WORKING JOURNAL CONTROL PR_TRUST ANCHOR open|open-and-ff-merge\nrv-enroll copy-fresh-lfs SOURCE WORKING JOURNAL CONTROL ORIGINAL_LFS EMPTY_COPY_LFS ANCHOR\nrv-enroll lfs READONLY_LEGACY WRITABLE_COPY JOURNAL CONTROL ORIGINAL_LFS COPY_LFS EMPTY_LFS_TRUST ANCHOR\nrv-enroll pr READONLY_LEGACY WRITABLE_COPY JOURNAL CONTROL EXTERNAL_PR_TRUST REPOSITORY open|open-and-ff-merge\nRun offline as the service account. Only copy-fresh and copy-fresh-lfs write new empty working stores; other commands create private external records. Does not create API tokens, mounts or permissions.");return Ok(())}
+  if let [op,a,b,state,ctl,original_lfs,copy_lfs,slug]=a.as_slice(){if op=="copy-fresh-lfs"{
+   operations::copy_fresh_lfs(Path::new(a),Path::new(b),Path::new(state),Path::new(ctl),Path::new(original_lfs),Path::new(copy_lfs),slug)?;
+   println!("Copied the verified pristine immutable LFS store into an independent empty working volume. No LFS binding, ready record or grants were created.");return Ok(())}}
+@@ -49,6 +49,10 @@
+  if let [op,a,b,state,ctl,ro,rw,trust,slug,mcp,api]=a.as_slice(){if op=="roster-writer"{
+   operations::roster_writer(Path::new(a),Path::new(b),Path::new(state),Path::new(ctl),Path::new(ro),Path::new(rw),Path::new(trust),slug,mcp,api)?;
+   println!("Recorded the requested paired-anchor writer masks. No bearer credentials or account permissions were created.");return Ok(())}}
++ if let [op,a,b,state,ctl,ro,rw,trust,slug,mcp,api]=a.as_slice(){if op=="emit-roster-writer"{
++  operations::emit_roster_writer(Path::new(a),Path::new(b),Path::new(state),Path::new(ctl),Path::new(ro),Path::new(rw),Path::new(trust),slug,mcp,api)?;return Ok(())}}
++ if let [op,a,b,state,ctl,trust,slug,mode]=a.as_slice(){if op=="emit-pr"{
++  operations::emit_pr(Path::new(a),Path::new(b),Path::new(state),Path::new(ctl),Path::new(trust),slug,mode)?;return Ok(())}}
+  if let [op,trust,slug]=a.as_slice(){if op=="edge-key"{operations::edge(Path::new(trust),slug)?;println!("Stored a new private edge credential. Its value is not displayed.");return Ok(())}}
+  if let [op,a,b,state,ctl,trust,slug,mode]=a.as_slice(){if op=="pr"{operations::pr(Path::new(a),Path::new(b),Path::new(state),Path::new(ctl),Path::new(trust),slug,mode)?;println!("Recorded the selected PR lane for this repository only. No account or agent permissions were granted.");return Ok(())}}
+  if let [op,a,b,state,ctl,slug]=a.as_slice(){if op=="copy-fresh"{
+--- a/owner/enroll/src/operations.rs
++++ b/owner/enroll/src/operations.rs
+@@ -17,18 +17,28 @@
+  ok(id(&exact_dir(trust)?)?==id(&d)?)?;let result=store(&d,".rv-edge-key",&wire);wire.fill(0);bytes.fill(0);result
+ }
+ pub fn pr(source:&Path,working:&Path,journal:&Path,ctl:&Path,trust:&Path,name:&str,mode:&str)->io::Result<()>{
++ pr_checked(source,working,journal,ctl,trust,name,mode,false,|td,raw|store(td,".rv-rust-pr-lane-v1",raw))
++}
++fn pr_checked(source:&Path,working:&Path,journal:&Path,ctl:&Path,trust:&Path,name:&str,mode:&str,existing_only:bool,
++ deliver:impl FnOnce(&File,&[u8])->io::Result<()>)->io::Result<()> {
+  use rv_owner_custody::{Admission,PackedObjects};use std::time::{Duration,Instant};
+  ok(slug(name))?;let (op,ff)=match mode{"open"=>(1,0),"open-and-ff-merge"=>(1,1),_=>return Err(bad())};
+  let td=privdir(trust)?;let table=rows()?;let t=backing(&table,trust,&td)?;
+  for where_ in [source,working,journal,ctl]{ok(distinct(trust,where_))?;let f=exact_dir(where_)?;let x=backing(&table,where_,&f)?;ok(t.0!=x.0||distinct(&t.1,&x.1))?}
+- let end=Instant::now()+Duration::from_secs(30);let owners=Admission::cold_registry(source,working,journal,ctl,name,end)?;
++ let end=Instant::now()+Duration::from_secs(30);let owners=if existing_only{Admission::cold_registry_named_existing(source,working,journal,ctl,name,end)?}else{Admission::cold_registry(source,working,journal,ctl,name,end)?};
+  ok(owners.len()==1&&owners[0].slug()==name)?;let claim=&owners[0];let g=claim.enter_read()?;
+  let repo=exact_dir(claim.repo_path())?;let m=mid(&repo)?;let objects=sub(&repo,"objects",m)?;let packs=PackedObjects::open(&objects,end)?;
+  let pin=packs.pin().iter().map(|b|format!("{b:02x}")).collect::<String>();let ident=std::str::from_utf8(claim.registration()).map_err(|_|bad())?;
+- let text=format!("RV-RUST-REGISTERED-PR-V1\n{name}\n{ident}\n{pin}\n{op}\n{ff}\n");
++ let text=pr_record(name,ident,&pin,op,ff)?;
+  packs.verify_live(&objects,end)?;g.verify()?;ok(id(&exact_dir(trust)?)?==id(&td)?&&table==rows()?)?;
+- store(&td,".rv-rust-pr-lane-v1",text.as_bytes())
+-}
++ deliver(&td,text.as_bytes())
++}
++fn pr_record(name:&str,ident:&str,pin:&str,op:u8,ff:u8)->io::Result<String>{
++ let reg=ident.strip_prefix(&format!("{name}:")).ok_or_else(bad)?;
++ ok(slug(name)&&hex64(reg)&&hex64(pin)&&op==1&&ff<=1)?;
++ Ok(format!("RV-RUST-REGISTERED-PR-V1\n{name}\n{ident}\n{pin}\n{op}\n{ff}\n"))
++}
++fn hex64(s:&str)->bool{s.len()==64&&s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))}
+ 
+ /// Offline-only: the cold registry must already exist and prove every member.
+ /// Separate filesystem backing (not only different lexical paths), no
+@@ -132,12 +142,14 @@
+  claim.verify()?;
+  Ok(RwProof{identity:id(&td)?,dir:td,manifest:expected})
+ }
+-fn with_paired_rw<T>(source:&Path,working:&Path,journal:&Path,ctl:&Path,ro:&Path,rw:&Path,trust:&Path,name:&str,allow_control:bool,
++fn with_paired_rw<T>(source:&Path,working:&Path,journal:&Path,ctl:&Path,ro:&Path,rw:&Path,trust:&Path,name:&str,allow_control:bool,existing_only:bool,
+  op:impl FnOnce(&rv_owner_custody::Admission,&RwProof,&dyn Fn()->io::Result<()>)->io::Result<T>)->io::Result<T>{
+  use rv_owner_custody::{Admission,RosterMember};use std::time::{Duration,Instant};
+  ok(slug(name)&&unsafe{geteuid()}!=0)?;
+  existing_journals(ctl)?;
+- let owners=Admission::cold_registry_named(source,working,journal,ctl,name,Instant::now()+Duration::from_secs(30))?;
++ let end=Instant::now()+Duration::from_secs(30);
++ let owners=if existing_only{Admission::cold_registry_named_existing(source,working,journal,ctl,name,end)?}
++            else{Admission::cold_registry_named(source,working,journal,ctl,name,end)?};
+  let claim=owners.iter().find(|c|c.slug()==name&&!c.dynamic_new()).ok_or_else(bad)?;
+  let g=claim.enter()?;let selected=claim.roster_boot_selector(&g)?;
+  ok(selected.member==RosterMember::PairedAnchor)?;
+@@ -167,7 +179,7 @@
+ }
+ pub fn roster_writer(source:&Path,working:&Path,journal:&Path,ctl:&Path,ro:&Path,rw:&Path,trust:&Path,name:&str,mcp:&str,api:&str)->io::Result<()>{
+  let (m,a)=masks(mcp,api)?;
+- with_paired_rw(source,working,journal,ctl,ro,rw,trust,name,false,|claim,p,recheck|{
++ with_paired_rw(source,working,journal,ctl,ro,rw,trust,name,false,false,|claim,p,recheck|{
+   let mut key=existing_edge(&p.dir)?;
+   let raw=roster_record(claim.registration(),m,a)?;
+   recheck()?;
+@@ -179,7 +191,7 @@
+ pub fn edge_rw(source:&Path,working:&Path,journal:&Path,ctl:&Path,ro:&Path,rw:&Path,trust:&Path,name:&str)->io::Result<()>{
+  // RW browser control is an explicit exception to external writer trust:
+  // the browser already uses the control directory, not the Forge volume.
+- with_paired_rw(source,working,journal,ctl,ro,rw,trust,name,true,|_,p,recheck|{
++ with_paired_rw(source,working,journal,ctl,ro,rw,trust,name,true,false,|_,p,recheck|{
+   let mut entropy=[0u8;32];File::open("/dev/urandom")?.read_exact(&mut entropy)?;
+   let mut wire=[0u8;65];for (i,n) in entropy.iter().enumerate(){wire[2*i]=b"0123456789abcdef"[(n>>4) as usize];wire[2*i+1]=b"0123456789abcdef"[(n&15) as usize];}wire[64]=b'\n';
+   let result=recheck().and_then(|_|store(&p.dir,".rv-edge-key",&wire));
+@@ -230,3 +242,92 @@
+  rv_owner_lfs::copy_fresh_store(&owners[0],origin,target)?;
+  verify()
+ }
++
++// Detached, old-kernel-compatible grant emission. A protected operator may
++// capture these NONSECRET records and install them outside the container.
++// Runtime still checks every grant, lease, registration, and mount witness.
++const FIXED_PAIR:[&str;4]=["/srv/rattlevcs/legacy","/srv/rattlevcs/active","/srv/rattlevcs/journal","/srv/rattlevcs/control"];
++const FIXED_RO:&str="/srv/rattlevcs/active-ro";
++const FIXED_RW:&str="/srv/rattlevcs/active-auth-rw";
++const FIXED_WRITER:&str="/srv/rattlevcs/writer-trust";
++const FIXED_PR:&str="/srv/rattlevcs/pr-trust";
++fn production_pair(source:&Path,working:&Path,journal:&Path,ctl:&Path)->io::Result<()>{
++ ok([source,working,journal,ctl]==FIXED_PAIR.map(Path::new))
++}
++fn clean_backing(p:&Path)->bool{
++ if p==Path::new("/"){return true}
++ p.to_str().is_some_and(|s|s.starts_with('/')&&s.len()<=3072&&s[1..].split('/').all(|c|
++  !c.is_empty()&&c!="."&&c!=".."&&c.bytes().all(|b|b.is_ascii_alphanumeric()||b"._+-".contains(&b))))
++}
++fn no_write_alias(table:&BTreeMap<u64,Row>,anchor:&Row)->bool{
++ clean_backing(&anchor.backing)&&table.values().all(|r|
++  r.fsdev!=anchor.fsdev||!r.opts.split(',').any(|o|o=="rw")||
++  clean_backing(&r.backing)&&distinct(&r.backing,&anchor.backing))
++}
++fn sealed_trust(path:&Path,fixed:&str,held:&File)->io::Result<()>{
++ ok(path==Path::new(fixed))?;
++ let table=rows()?;let here=exact_dir(path)?;
++ ok(id(&here)?==id(held)?&&mid(&here)?==mid(held)?)?;
++ let r=exact_mount(&table,mid(held)?,path,true)?;
++ ok(no_write_alias(&table,r)&&rows()?==table)
++}
++fn names_exact(dir:&File,want:&[&str])->io::Result<()>{
++ let mut names=Vec::new();
++ for x in std::fs::read_dir(format!("/proc/self/fd/{}",dir.as_raw_fd()))?{
++  ok(names.len()<want.len())?;names.push(x?.file_name().into_string().map_err(|_|bad())?);
++ }
++ names.sort();ok(names.iter().map(String::as_str).eq(want.iter().copied()))
++}
++fn emit_bytes(bytes:&[u8])->io::Result<()>{
++ let mut out=io::stdout().lock();out.write_all(bytes)?;out.flush()
++}
++pub fn emit_roster_writer(source:&Path,working:&Path,journal:&Path,ctl:&Path,ro:&Path,rw:&Path,trust:&Path,name:&str,mcp:&str,api:&str)->io::Result<()>{
++ production_pair(source,working,journal,ctl)?;
++ ok(ro==Path::new(FIXED_RO)&&rw==Path::new(FIXED_RW)&&trust==Path::new(FIXED_WRITER))?;
++ let (m,a)=masks(mcp,api)?;
++ let td=privdir(trust)?;sealed_trust(trust,FIXED_WRITER,&td)?;
++ let want=[".rv-collab-rw-enrollment",".rv-edge-key"];
++ names_exact(&td,&want)?;
++ with_paired_rw(source,working,journal,ctl,ro,rw,trust,name,false,true,|claim,p,recheck|{
++  ok(id(&td)?==p.identity)?;
++  sealed_trust(trust,FIXED_WRITER,&p.dir)?;names_exact(&p.dir,&want)?;
++  let raw=roster_record(claim.registration(),m,a)?;
++  let mut key=existing_edge(&p.dir)?;
++  let checked=(||{
++   recheck()?;sealed_trust(trust,FIXED_WRITER,&p.dir)?;names_exact(&p.dir,&want)?;
++   let mut second=existing_edge(&p.dir)?;let same=key==second;second.fill(0);ok(same)
++  })();
++  key.fill(0);checked?;
++  emit_bytes(&raw)
++ })
++}
++pub fn emit_pr(source:&Path,working:&Path,journal:&Path,ctl:&Path,trust:&Path,name:&str,mode:&str)->io::Result<()>{
++ production_pair(source,working,journal,ctl)?;
++ ok(trust==Path::new(FIXED_PR))?;
++ existing_journals(ctl)?;
++ let td=privdir(trust)?;sealed_trust(trust,FIXED_PR,&td)?;names_exact(&td,&[])?;
++ pr_checked(source,working,journal,ctl,trust,name,mode,true,|dir,raw|{
++  ok(id(dir)?==id(&td)?)?;sealed_trust(trust,FIXED_PR,dir)?;names_exact(dir,&[])?;
++  emit_bytes(raw)
++ })
++}
++#[cfg(test)]mod emit_grant_tests{
++ use super::*;
++ #[test]fn emit_pr_exact_format(){
++  let ident=format!("test:{}", "a".repeat(64));let pin="b".repeat(64);
++  assert_eq!(pr_record("test",&ident,&pin,1,1).unwrap(),format!("RV-RUST-REGISTERED-PR-V1\ntest\n{ident}\n{pin}\n1\n1\n"));
++  assert_eq!(pr_record("test",&ident,&pin,1,0).unwrap().lines().last(),Some("0"));
++  for (n,r,p,o,f) in [("other",ident.as_str(),pin.as_str(),1,1),("test",ident.as_str(),"bad",1,1),("test",ident.as_str(),pin.as_str(),0,1),("test",ident.as_str(),pin.as_str(),1,2)]{assert!(pr_record(n,r,p,o,f).is_err());}
++ }
++ #[test]fn fixed_paths_and_no_writable_alias(){
++  assert!(production_pair(Path::new(FIXED_PAIR[0]),Path::new(FIXED_PAIR[1]),Path::new(FIXED_PAIR[2]),Path::new(FIXED_PAIR[3])).is_ok());
++  assert!(production_pair(Path::new("/tmp/legacy"),Path::new(FIXED_PAIR[1]),Path::new(FIXED_PAIR[2]),Path::new(FIXED_PAIR[3])).is_err());
++  let row=|dev:&str,back:&str,opts:&str|Row{fsdev:dev.into(),backing:back.into(),point:"/irrelevant".into(),opts:opts.into()};
++  let anchor=row("9:1","/private/trust","ro,nosuid");let mut table=BTreeMap::from([(1,anchor.clone()),(2,row("9:1","/private/other","rw")),(3,row("9:2","/","rw"))]);
++  assert!(no_write_alias(&table,&anchor));
++  for p in ["/private/trust","/private/trust/sub","/private","/","/private/unsafe\\040name"]{
++   table.insert(4,row("9:1",p,"rw"));assert!(!no_write_alias(&table,&anchor));
++  }
++  table.insert(4,row("9:1","/private/trust","ro"));assert!(no_write_alias(&table,&anchor));
++ }
++}
+--- a/owner/custody/src/admission.rs
++++ b/owner/custody/src/admission.rs
+@@ -140,10 +140,18 @@
+ }
+ impl Admission{
+  pub fn cold_registry(source:&Path,target:&Path,state:&Path,control:&Path,anchor:&str,until:Instant)->io::Result<Vec<Self>>{
+-  dynamic_admission::Root::load(source,target,state,control,anchor,until)
++  dynamic_admission::Root::load(source,target,state,control,anchor,until,false)
+  }
+  pub fn cold_registry_named(source:&Path,target:&Path,state:&Path,control:&Path,anchor:&str,until:Instant)->io::Result<Vec<Self>>{
+   let mut claims=Self::cold_registry(source,target,state,control,anchor,until)?;
++  for claim in &mut claims{claim.named_dynamic=claim.dynamic_new();}
++  Ok(claims)
++ }
++ /// Exact cold named roster admission with no journal initialization.
++ /// Intended for detached operator grant emission; all missing state is
++ /// refused even if it disappears between an outer check and lease entry.
++ pub fn cold_registry_named_existing(source:&Path,target:&Path,state:&Path,control:&Path,anchor:&str,until:Instant)->io::Result<Vec<Self>>{
++  let mut claims=dynamic_admission::Root::load(source,target,state,control,anchor,until,true)?;
+   for claim in &mut claims{claim.named_dynamic=claim.dynamic_new();}
+   Ok(claims)
+  }
+--- a/owner/custody/src/dynamic_admission.rs
++++ b/owner/custody/src/dynamic_admission.rs
+@@ -23,7 +23,7 @@
+  registry_id:Id, journals_id:Id, slots:BTreeMap<String,Member>,
+ }
+ impl Root{
+- pub(super) fn load(source:&Path,target:&Path,old_state:&Path,control:&Path,anchor:&str,until:Instant)
++ pub(super) fn load(source:&Path,target:&Path,old_state:&Path,control:&Path,anchor:&str,until:Instant,existing_only:bool)
+  ->io::Result<Vec<Admission>>{
+   if !safe_slug(anchor.as_bytes())||[source,target,old_state,control].iter().enumerate().any(|(i,a)|
+        [source,target,old_state,control].iter().enumerate().any(|(j,b)|i!=j&&a.starts_with(b))){return Err(bad());}
+@@ -82,7 +82,7 @@
+   let expected=slots.keys().map(|n|format!("{n}.git")).collect::<Vec<_>>();
+   exact(&copy.repo_parent()?,expected.iter().map(String::as_str).collect())?;
+   let journalroot=match files::directory(&ctl,JOURNALS,control_mid){
+-   Ok(f)=>f,Err(e) if e.kind()==io::ErrorKind::NotFound=>files::mkdir(&ctl,JOURNALS,control_mid)?,
++   Ok(f)=>f,Err(e) if !existing_only&&e.kind()==io::ErrorKind::NotFound=>files::mkdir(&ctl,JOURNALS,control_mid)?,
+    Err(e)=>return Err(e)
+   };
+   let fresh_names=files::list(&journalroot,MAX-1)?;
+@@ -103,7 +103,7 @@
+    let path=if is_old{old_state.to_owned()}else{control.join(JOURNALS).join(slug)};
+    let side=if is_old{files::bare_dir(&path)?}else{match files::directory(&journalroot,slug,control_mid){
+     Ok(f)=>f,
+-    Err(e) if e.kind()==io::ErrorKind::NotFound=>{
++    Err(e) if !existing_only&&e.kind()==io::ErrorKind::NotFound=>{
+      assert_unborn_source(&r.copy.selected_repo(slug)?,r.copy.mid)?;
+      let f=files::mkdir(&journalroot,slug,control_mid)?;
+      files::write_once(&f,"binding",control_mid,&signature)?;
