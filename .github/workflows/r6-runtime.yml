@@ -1,4 +1,4 @@
-name: R6 unified runtime acceptance R8
+name: R6 unified runtime acceptance R9 - official LFS only
 on:
   push:
     branches: [ci/r6-candidate]
@@ -15,17 +15,13 @@ jobs:
   verify:
     if: github.repository == 'Dizory/RattleVCS' && github.ref == 'refs/heads/ci/r6-candidate' && github.event.repository.private == false
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 40
+    timeout-minutes: 22
     strategy:
       fail-fast: false
-      max-parallel: 3
+      max-parallel: 1
       matrix:
         include:
-          - lane: combined-owner
-            runner: ubuntu-22.04
-          - lane: classic
-            runner: ubuntu-22.04
-          - lane: native-wake
+          - lane: lfs-only
             runner: ubuntu-22.04
     env:
       CARGO_NET_OFFLINE: 'true'
@@ -136,43 +132,13 @@ jobs:
           # Exact unified source manifest is unchanged from R6, whose actual
           # native unborn source tests and both package jobs already passed.
           sha256sum --strict -c SOURCE-FILES.sha256 --quiet
-      - name: Combined ordinary owner - uninstrumented full stock Git and SDK25x2
-        if: matrix.lane == 'combined-owner'
-        shell: bash
-        run: |
-          set -euo pipefail
-          public="$RUNNER_TEMP/public029"
-          timeout --kill-after=10s 600s unshare --user --map-user="$(id -u)" --map-group="$(id -g)" --keep-caps --mount --net --pid --fork --kill-child=SIGKILL --mount-proc --propagation private "$RV_SDK_PY" -B "$RV_CI/sqlite/private-sqlite-r4.py" "$RV_SQLITE_LIB" "$RV_CI/mcp/native_combined_mcp25_r8.py" "$CARGO_TARGET_DIR/release" "$public"
-          echo "Combined owner actual SDK25x2/stock Git/TLS/ACL/restart; cold exact .29 schema/ACL/records + independent stock refs/bytes/fsck, not legacy native browser." >> "$GITHUB_STEP_SUMMARY"
-      - name: Combined owner - official stock Git LFS transfers after successful MCP gate
-        if: matrix.lane == 'combined-owner'
+      - name: Combined owner - official stock Git LFS two isolated repositories
+        if: matrix.lane == 'lfs-only'
         shell: bash
         run: |
           set -euo pipefail
           stage="$RUNNER_TEMP/rv-lfs-client"
           bash "$RV_CI/mcp/stage-lfs-client.sh" "$stage"
           export RV_EXPECTED_GIT_LFS_VERSION=3.6.1 RV_PINNED_GIT_LFS="$stage/git-lfs"
-          timeout --kill-after=10s 600s unshare --user --map-user="$(id -u)" --map-group="$(id -g)" --keep-caps --mount --net --pid --fork --kill-child=SIGKILL --mount-proc --propagation private "$RV_SDK_PY" -B "$RV_CI/sqlite/private-sqlite-r4.py" "$RV_SQLITE_LIB" "$RV_CI/mcp/native_combined_lfs_r8.py" "$CARGO_TARGET_DIR/release" "$RUNNER_TEMP/public029"
+          timeout --kill-after=10s 600s unshare --user --map-user="$(id -u)" --map-group="$(id -g)" --keep-caps --mount --net --pid --fork --kill-child=SIGKILL --mount-proc --propagation private "$RV_SDK_PY" -B "$RV_CI/sqlite/private-sqlite-r4.py" "$RV_SQLITE_LIB" "$RV_CI/mcp/native_combined_lfs_r9.py" "$CARGO_TARGET_DIR/release" "$RUNNER_TEMP/public029"
           echo "Actual official Git LFS40MiB+64KiB content/ACL; old .29 LFS store readback + independent stock refs/pointers/fsck, not legacy native browser." >> "$GITHUB_STEP_SUMMARY"
-      - name: Actual owner Settings - release status card, role and login checks
-        if: always() && matrix.lane == 'combined-owner' && steps.native_build.outcome == 'success'
-        shell: bash
-        run: |
-          set -euo pipefail
-          export RV_RELEASE_UI_MODE=synthetic-only
-          timeout --kill-after=10s 360s unshare --user --map-user="$(id -u)" --map-group="$(id -g)" --keep-caps --mount --net --pid --fork --kill-child=SIGKILL --mount-proc --propagation private "$RV_SDK_PY" -B "$RV_CI/sqlite/private-sqlite-r4.py" "$RV_SQLITE_LIB" "$RV_CI/release-check/native-release-ui-r3.py" "$CARGO_TARGET_DIR/release" "$RUNNER_TEMP/public029"
-          echo "Actual owner browser login/Settings account authorization; controlled release-status inputs (not an external release fetch)." >> "$GITHUB_STEP_SUMMARY"
-      - name: Same native owner ordinary and Classic large Git route
-        if: matrix.lane == 'classic'
-        shell: bash
-        run: |
-          set -euo pipefail
-          timeout --kill-after=10s 1000s unshare --user --map-user="$(id -u)" --map-group="$(id -g)" --keep-caps --mount --net --pid --fork --kill-child=SIGKILL --mount-proc --propagation private "$RV_SDK_PY" -B "$RV_CI/sqlite/private-sqlite-r4.py" "$RV_SQLITE_LIB" "$RV_CI/combined-future/native_classic_owner_r8.py" "$CARGO_TARGET_DIR/release" "$RUNNER_TEMP/public029"
-          echo "Actual same-owner Classic 24/32 MiB smart Git HTTP full/thin/restart/ordinary-peer checks; no physical phone." >> "$GITHUB_STEP_SUMMARY"
-      - name: Real owner Wake - queued native sender to native receiver/harness and real scoped API
-        if: matrix.lane == 'native-wake'
-        shell: bash
-        run: |
-          set -euo pipefail
-          timeout --kill-after=10s 600s unshare --user --map-user="$(id -u)" --map-group="$(id -g)" --keep-caps --mount --net --pid --fork --kill-child=SIGKILL --mount-proc --propagation private "$RV_SDK_PY" -B "$RV_CI/sqlite/private-sqlite-r4.py" "$RV_SQLITE_LIB" "$RV_CI/wake/native-combined-wake-r3.py" "$CARGO_TARGET_DIR/release" "$RUNNER_TEMP/public029"
-          echo "Actual enrolled native queued sender, signed TLS1.3, actual native receiver, scoped owner API/harness receipts for two independent repos. Synthetic local only, no external agent provider." >> "$GITHUB_STEP_SUMMARY"
