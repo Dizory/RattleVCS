@@ -1,0 +1,14 @@
+[workspace]
+resolver = "2"
+members = ["kernel", "git", "cli", "ui", "browser", "reader", "server", "collab", "transport/writer", "transport/host", "harness", "webhook", "gateway", "large", "owner/bridge", "owner/pr", "owner/custody", "owner/service", "owner/init", "owner/enroll", "owner/large-bridge", "owner/lfs", "owner/supervisor", "owner/live-webhook", "edge"]
+
+[profile.release]
+strip="symbols"
+lto=false
+panic="abort"
+
+[profile.release.package.rv-owner-service]
+overflow-checks=true
+
+[profile.release.package.rv-owner-supervisor]
+overflow-checks=true

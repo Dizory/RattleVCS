@@ -1,0 +1,11 @@
+[package]
+name="rv-owner-large-bridge"
+version="0.1.0"
+license="MIT"
+edition="2021"
+publish=false
+rust-version="1.85"
+
+[dependencies]
+rv-owner-custody={path="../custody"}
+rv-large={path="../../large"}

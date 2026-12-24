@@ -1,0 +1,22 @@
+[package]
+name = "rv-owner-service"
+edition = "2021"
+version = "0.1.0"
+license = "MIT"
+rust-version = "1.85"
+publish = false
+
+[dependencies]
+rv-owner-custody = {path="../custody"}
+rv-owner-bridge = {path="../bridge"}
+rv-owner-pr = {path="../pr"}
+rv-owner-lfs = {path="../lfs"}
+rv-large = {path="../../large"}
+rv-owner-large-bridge = {path="../large-bridge"}
+rv-mcp-gateway = {path="../../gateway"}
+rv-kernel = {path="../../kernel"}
+
+[profile.release]
+panic = "abort"
+strip = true
+overflow-checks = true

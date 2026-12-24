@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: MIT
+use rv_ui::*;
+fn slug(s:&str)->Slug<'_>{Slug::from_catalog(s).unwrap()}
+fn session(role:Role)->Session<'static>{
+    Session{actor:Account{name:"<script>alert(1)</script>",role},
+        csrf:Csrf::from_session("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap()}
+}
+fn c<'a>(role:Role,repos:&'a[Slug<'a>])->Chrome<'a>{Chrome{locale:Locale::En,session:session(role),visible_repos:repos,query:"",notice:None}}
+#[test] fn exact_login_contract(){
+    for l in [Locale::Ru,Locale::En]{
+        let page=login(l,Some(Notice{text:r#"<img src=x onerror=alert(1)> & "bad""#,russian_fallback:false}));
+        assert!(page.contains(r#"class="auth-card signin-wrap""#));
+        assert!(page.contains(r#"aria-describedby="signin-feedback""#));
+        assert!(page.contains(r#"action="/login" method="post""#));
+        assert!(page.contains(r#"autocomplete="current-password""#));
+        assert!(page.contains(r#"name="return_to" value="/login""#));
+        assert!(!page.contains("<img src"));
+        assert!(!page.contains("name=\"csrf\""));
+        assert!(page.contains("&lt;img src=x onerror=alert(1)&gt; &amp; &quot;bad&quot;"));
+    }
+    assert!(std::str::from_utf8(CSS).unwrap().contains(".forge-signin"));
+    assert!(HTML_HEADERS.contains(&("Cache-Control","no-store")));
+    assert!(HTML_HEADERS.contains(&("Referrer-Policy","same-origin")));
+}
+#[test] fn malformed_csrf_and_slug_are_refused(){
+    for bad in [""," short ","abc<script>", "Aééé", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA!"]{assert!(Csrf::from_session(bad).is_none());}
+    for bad in ["","-x","X","x-","x/y","x%2Fy","x?y","x;y","<x>","x\n"]{assert!(Slug::from_catalog(bad).is_none());}
+}
+#[test] fn catalogue_visibility_is_not_a_presentation_fallback(){
+    let listed=[slug("field-work")];let hidden=[slug("projects")];
+    let view=c(Role::Reader,&listed);
+    assert_eq!(repositories(view,&hidden,true).unwrap_err(),Denial::UnknownRepository);
+    let html=repositories(view,&listed,true).unwrap();
+    assert!(!html.contains(r#"action="/repos""#));
+    assert!(!html.contains(r#"href="/settings""#));
+    assert!(!html.contains("<script>alert"));
+    assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+}
+#[test] fn owner_and_repository_permissions_are_both_required(){
+    let list=[slug("field-work")];
+    let mut repo=RepoChrome{slug:list[0],active:RepoTab::Settings,features:RepoFeatures::default(),detail:false,branch:None};
+    let u=Account{name:"writer",role:Role::Writer};
+    assert_eq!(repository_access(c(Role::Owner,&list),repo,&[u],&[]).unwrap_err(),Denial::NotOwner);
+    repo.features.admin=true;
+    assert_eq!(repository_access(c(Role::Reader,&list),repo,&[u],&[]).unwrap_err(),Denial::NotOwner);
+    assert_eq!(accounts(c(Role::Writer,&list),&[u]).unwrap_err(),Denial::NotOwner);
+    let out=repository_access(c(Role::Owner,&list),repo,&[u],&[RepositoryGrant{user:u,grant:Grant::Contributor}]).unwrap();
+    assert!(out.contains(r#"action="/access""#));
+    assert!(out.contains(r#"name="slug" value="field-work""#));
+    assert!(out.contains(r#"name="level" value="none""#));
+    assert!(out.contains(r#"name="csrf" value="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA""#));
+}
+#[test] fn pat_issue_uses_authoritative_writable_subset_and_secret_is_ephemeral(){
+    let repos=[slug("field-work"),slug("projects")];let allowed=&repos[..1];
+    let token=Pat{id:PatId::from_store("Abcdefgh-ijkl_mnopqrsA").unwrap(),label:"\"><img src=x>",slug:repos[0],scope:Scope::Write,expires_at:951_868_799};
+    let blocked=tokens(c(Role::Reader,&repos),&[token],&repos,0,None);
+    assert!(!blocked.contains(r#"name="scope" value="write""#));
+    let out=tokens(c(Role::Writer,&repos),&[token],allowed,951_868_799,Some(IssuedPat("fake<&>")));
+    assert!(out.contains(r#"name="scope" value="write""#));
+    assert_eq!(out.matches(r#"<option value="projects">projects</option>"#).count(),1);
+    assert_eq!(out.matches("fake&lt;&amp;&gt;").count(),1);
+    assert!(out.contains("2000-02-29T23:59:59+00:00"));
+    assert!(out.contains(r#"action="/tokens/revoke""#));
+    assert!(out.contains(r#"name="id" value="Abcdefgh-ijkl_mnopqrsA""#));
+    assert!(!out.contains("<img src=x>"));
+    let plain=tokens(c(Role::Writer,&repos),&[token],allowed,0,None);
+    assert!(!plain.contains("fake"));
+    assert!(!plain.contains("token-secret"));
+}
+fn repo<'a>(s:Slug<'a>)->RepoChrome<'a>{RepoChrome{slug:s,active:RepoTab::Code,features:RepoFeatures::default(),detail:false,branch:None}}
+#[test] fn code_tree_and_archives_escape_both_paths_and_repository_html(){
+    use rv_ui::code::*;
+    let repos=[slug("field-work")];let root=repo(repos[0]);let branches=["feature/тест"];
+    let file=Entry{name:"<x>.rs",path:"nested/#?<x>.rs",directory:false};
+    let entries=[file];let commit=Commit{oid:Oid::from_git("1234567890123456789012345678901234567890").unwrap(),subject:"<script>run</script>"};
+    let commits=[commit];
+    let request=Code{repo:root,permission:Permission::Viewer,branch:branches[0],branches:&branches,path:"",
+        node:Node::Tree{entries:&entries,omitted:false},commits:&commits,tip:None,
+        readme:ReadmeStatus::Existing(Readme{path:"README.md",preview:Node::Text("# Project\n[shown](https://example.invalid) <svg onload=alert(1)>")}),
+        tags:None,actions:Actions{named_branches:true,lfs:true,archive:true},canonical_origin:Some("https://user@attack.invalid")};
+    let html=render(c(Role::Reader,&repos),request).unwrap();
+    assert!(html.contains("path=nested%2F%23%3F%3Cx%3E.rs"));
+    assert!(html.contains("archive.zip?branch=feature%2F"));
+    assert!(html.contains("&amp;oid=1234567890123456789012345678901234567890"));
+    assert!(!html.contains("<script>"));
+    assert!(!html.contains("attack.invalid"));
+    assert!(!html.contains("example.invalid"));
+    assert!(!html.contains("<svg onload"));
+    assert!(html.contains("&lt;svg onload=alert(1)&gt;"));
+    assert!(!html.contains(r#"action="/branches""#));
+    assert!(!html.contains("git lfs track"));
+    assert!(html.contains(r#"id="clone-url" class="sr-only">/git/field-work.git"#));
+}
+#[test] fn pr_form_only_for_same_reviewed_refs_and_enabled_authorized_route(){
+    use rv_ui::{code::{Oid,Permission},pr::*};
+    let repos=[slug("field-work")];let mut r=repo(repos[0]);let a=Oid::from_git("1111111111111111111111111111111111111111").unwrap();
+    let b=Oid::from_git("2222222222222222222222222222222222222222").unwrap();
+    let p=Pull{id:42.try_into().unwrap(),author:"writer",created:0,title:"<script>title</script>",source:"feature/x",target:"main",state:State::Open};
+    let change=[Change{path:"<file>",state:ChangeState::Modified,diff:Diff::Text("@@\n+<script>bad</script>"),executable:None}];
+    let v=PullDetail{repo:r,permission:Permission::Owner,pull:p,source_oid:Some(a),target_oid:Some(b),merged_oid:None,description:"",
+        publication:Publication::None,comparison:Compare{status:Merge::Ready,current_source:Some(a),current_target:Some(b),changes:Some(&change),..Compare::default()},
+        comments:&[],comments_truncated:false,after:None,actions:Actions{create:true,merge:true,close:true,comment:true}};
+    let page=detail(c(Role::Owner,&repos),v).unwrap();
+    assert!(page.contains(r#"action="/pulls/merge""#)&&page.contains(r#"name="expected_source" value="1111111111111111111111111111111111111111""#));
+    assert!(page.contains(r#"name="return_to" value="/r/field-work/pulls/42""#));
+    assert!(!page.contains("<script>")&&page.contains("&lt;script&gt;bad&lt;/script&gt;"));
+    let stale=detail(c(Role::Owner,&repos),PullDetail{comparison:Compare{current_source:None,..v.comparison},..v}).unwrap();
+    assert!(!stale.contains(r#"action="/pulls/merge""#));
+    let pending=detail(c(Role::Owner,&repos),PullDetail{publication:Publication::Pending,..v}).unwrap();
+    assert!(!pending.contains(r#"action="/pulls/merge""#)&&!pending.contains(r#"action="/pulls/close""#)&&!pending.contains(r#"action="/pulls/comment""#));
+    let read_only=detail(c(Role::Reader,&repos),v).unwrap();
+    assert!(!read_only.contains(r#"action="/pulls/merge""#)&&!read_only.contains(r#"action="/pulls/close""#));
+    r.features.large=true;r.features.large_pr=true;
+    let large=detail(c(Role::Owner,&repos),PullDetail{repo:r,comparison:Compare{status:Merge::ThreeWay,..v.comparison},..v}).unwrap();
+    assert!(!large.contains(r#"action="/pulls/merge""#));
+}

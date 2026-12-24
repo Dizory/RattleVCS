@@ -1,0 +1,14 @@
+[package]
+name = "rv-cli"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.85"
+publish = false
+
+[[bin]]
+name = "rv"
+path = "src/main.rs"
+
+[dependencies]
+rv-kernel = { path = "../kernel" }

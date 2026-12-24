@@ -1,0 +1,9 @@
+[package]
+name="rv-instance-init"
+edition="2021"
+version="0.1.0"
+license="MIT"
+rust-version="1.85"
+
+[dependencies]
+rv-kernel={path="../../kernel"}

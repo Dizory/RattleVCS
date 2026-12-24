@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: MIT
+//! Native Rust Git repository domain. Filesystem custody, repository locks,
+//! and request authentication remain the responsibility of the caller.
+#![cfg(all(target_os="linux",any(target_arch="x86_64",target_arch="aarch64")))]
+mod branch_policy;
+mod graph_links;
+pub mod json;
+mod named_refs;
+mod oid;
+mod pack;
+mod packed_refs;
+mod printable;
+mod refs;
+mod storage;
+mod zlib;
+
+pub fn hex_id(v:&[u8])->bool{
+ v.len()==40 && v.iter().all(|c|c.is_ascii_digit() || (b'a'..=b'f').contains(c)) && v.iter().any(|&c|c!=b'0')
+}
+
+mod direct;
+pub use direct::{prepare_read,PreparedRead,ReadError,ReadOp};
+
+const MAX:usize=16*1024*1024;
+fn starts(v:&[u8],p:&[u8])->bool{v.starts_with(p)}
+fn add(o:&mut Vec<u8>,b:&[u8]){o.extend_from_slice(b);}
+fn newline(v:&[u8],start:usize)->usize{
+    v[start..].iter().position(|c|*c==b'\n').map_or(v.len(),|i|start+i)
+}
+
+pub use storage::pr::{prepare_pr,PreparedPr,PrMode};

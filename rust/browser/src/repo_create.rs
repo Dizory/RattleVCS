@@ -1,0 +1,378 @@
+// SPDX-License-Identifier: MIT
+//! One explicitly selected, empty .29 bare repo on a STOPPED registered copy.
+use super::*;
+use copy_lease as fs;
+use std::fs::File;
+use std::sync::atomic::{AtomicU8,Ordering};
+use Val::Text as T;
+
+const GUARD:&str=".rv-native-repo-maint-v1";
+const DONE:&str=".rv-native-repo-maint-done-v1";
+const STAGE:&str="repo";
+const MARK:&str=".rv-forge-registration";
+const CONFIG:&[u8]=b"[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = true\n";
+const HEAD:&[u8]=b"ref: refs/heads/main\n";
+const MAX_BODY:usize=1024;
+const PATH:&str="/repos/new";
+const PROJECTS:&str="/";
+const MAX:usize=8;
+static BREAK:AtomicU8=AtomicU8::new(0);
+unsafe extern "C"{fn RAND_bytes(buf:*mut u8,len:i32)->i32;fn kill(pid:i32,signal:i32)->i32;fn getpid()->i32;}
+
+pub fn qa_stage(n:u8)->bool{
+ if n>11{return false}
+ BREAK.store(n,Ordering::Relaxed);true
+}
+fn checkpoint(n:u8){
+ if n==BREAK.load(Ordering::Relaxed){
+  println!("RATTLE_CATALOGUE_CHECKPOINT {}",n);
+  let _=io::stdout().flush();
+  unsafe{kill(getpid(),19);}
+ }
+}
+struct Intent{slug:String,nonce:String}
+impl Intent{
+ fn new(slug:&str)->Option<Self>{
+  let mut raw=[0u8;32];if unsafe{RAND_bytes(raw.as_mut_ptr(),32)}!=1{return None}
+  let mut nonce=String::new();const A:&[u8]=b"0123456789abcdef";
+  for b in raw{nonce.push(A[(b>>4) as usize] as char);nonce.push(A[(b&15) as usize] as char);}
+  Some(Self{slug:slug.to_string(),nonce})
+ }
+ fn mark(&self)->String{format!("{}:{}",self.slug,self.nonce)}
+ fn file(&self)->String{format!("RATTLE-EMPTY-REPOSITORY-V1\n{}\n",self.mark())}
+ fn parse(b:&[u8])->Option<Self>{
+  let s=str::from_utf8(b).ok()?.strip_prefix("RATTLE-EMPTY-REPOSITORY-V1\n")?.strip_suffix('\n')?;
+  let (slug,n)=s.split_once(':')?;
+  if !fs::slug(slug)||!fs::code(n.as_bytes()){return None}
+  Some(Self{slug:slug.to_string(),nonce:n.to_string()})
+ }
+}
+pub(super) fn registered(db:&Db)->Option<Vec<String>>{
+ let q=db.prepare(b"SELECT slug FROM main.repositories ORDER BY slug COLLATE BINARY LIMIT 9\0",true)?;
+ let mut rows=Vec::new();
+ loop{match unsafe{sqlite3_step(q.0)}{
+  SQLITE_DONE=>break,
+  SQLITE_ROW=>{
+   let slug=browser_issue::text(q.0,0,63)?;
+   if !fs::slug(&slug)||rows.len()>=MAX||rows.last().is_some_and(|last:&String|last>=&slug){return None}
+   rows.push(slug);
+  },
+  _=>return None
+ }}
+ q.finish()?;Some(rows)
+}
+
+fn check_member(h:&fs::Handoff,slug:&str)->Option<()>{
+ let b=fs::read(&h.registry,slug,220)?;
+ let s=str::from_utf8(&b).ok()?.strip_suffix('\n')?;
+ let rows:Vec<_>=s.split('\n').collect();
+ if rows.len()!=3||rows[0]!="RATTLE-COLD-NATIVE-MEMBER-V2"{return None}
+ let mark=rows[1];let (key,nonce)=mark.split_once(':')?;
+ if key!=slug||!fs::code(nonce.as_bytes()){return None}
+ let f=fs::dir(&h.repos,&format!("{slug}.git"))?;
+ if fs::fid(&f)?!=fs::parse_id(rows[2])?||fs::read(&f,MARK,130)?!=mark.as_bytes(){return None}
+ Some(())
+}
+
+// The only allowed optional difference is a single known repo from our
+// currently witnessed maintenance record. Ordinary healthy opens never
+// infer a new member from an on-disk name, an HTTP Host, or a SQL row alone.
+pub(super) fn census(h:&fs::Handoff,rows:&[String],pending:Option<&str>,orphan:bool)->Option<()>{
+ if !rows.contains(&h.anchor)||pending==Some(&h.anchor){return None}
+ let mut disk=rows.iter().map(|n|format!("{n}.git")).collect::<Vec<_>>();
+ if orphan{
+  let slug=pending?;
+  if rows.iter().any(|x|x==slug){return None}
+  disk.push(format!("{slug}.git"));disk.sort();
+ }
+ if disk!=fs::names(&h.repos,MAX)?{return None}
+ let known=fs::names(&h.registry,MAX-1)?;
+ if known.iter().any(|x|!fs::slug(x)||!rows.contains(x)||x==&h.anchor){return None}
+ for n in rows{
+  if n==&h.anchor{fs::dir(&h.repos,&format!("{n}.git"))?;continue}
+  if !known.contains(n){
+   if pending!=Some(n.as_str()){return None}
+  }else{check_member(h,n)?;}
+ }
+ Some(())
+}
+
+fn record_member(h:&fs::Handoff,intent:&Intent,expect:(u64,u64))->Option<()>{
+ if intent.slug==h.anchor{return None}
+ let f=fs::dir(&h.repos,&format!("{}.git",intent.slug))?;
+ if fs::fid(&f)?!=expect{return None}
+ tree(&f,&intent.mark(),true)?;
+ let proof=format!("RATTLE-COLD-NATIVE-MEMBER-V2\n{}\n{} {}\n",intent.mark(),expect.0,expect.1);
+ if let Some(_)=fs::entry(&h.registry,&intent.slug)?{
+  if fs::read(&h.registry,&intent.slug,220)?!=proof.as_bytes(){return None}
+ }else{fs::write(&h.registry,&intent.slug,proof.as_bytes())?;}
+ fs::synced(&h.registry)?;check_member(h,&intent.slug)
+}
+
+fn marker(g:&File)->Option<Option<(u64,u64)>>{
+ if fs::entry(g,"ready")?.is_some(){
+  let b=fs::read(g,"ready",64)?;
+  Some(Some(fs::parse_id(str::from_utf8(&b).ok()?.strip_suffix('\n')?)?))
+ }else{Some(None)}
+}
+fn owner(db:&Db,f:&volume::Fence,d:&[u8;32],csrf:&str)->Option<bool>{
+ if csrf.len()!=43||!csrf.as_bytes().iter().copied().all(alnum){return Some(false)}
+ let now=browser_issue::principal(db,&f.slug,d)?;
+ Some(now.is_some_and(|a|a.access==3&&(unsafe{CRYPTO_memcmp(a.csrf.as_ptr(),csrf.as_ptr(),43)})==0))
+}
+fn current(f:&volume::Fence,d:&[u8;32])->Option<Option<browser_issue::Account>>{
+ let db=Db::open(f,false)?;db.check_schema(f,false)?;
+ let a=browser_issue::principal(&db,&f.slug,d)?.filter(|a|a.access==3);
+ human_auth::finish(f,db)?;Some(a)
+}
+pub(super) fn tree(f:&File,needle:&str,all:bool)->Option<()>{
+ let plan=[".rv-forge-registration","HEAD","config","objects","refs"];
+ let entries=fs::names(f,plan.len())?;
+ if entries.iter().any(|x|!plan.contains(&x.as_str()))||all&&entries.len()!=plan.len(){return None}
+ for (n,b) in [(MARK,needle.as_bytes()),("HEAD",HEAD),("config",CONFIG)]{
+  if fs::entry(f,n)?.is_some()&&fs::read(f,n,b.len())?!=b{return None}
+ }
+ for (parent,left,right) in [("objects","info","pack"),("refs","heads","tags")]{
+  if fs::entry(f,parent)?.is_none(){if all{return None}continue}
+  let stem=fs::dir(f,parent)?;
+  let rows=fs::names(&stem,2)?;
+  if rows.iter().any(|x|x!=left&&x!=right)||all&&rows.len()!=2{return None}
+  for leaf in rows{
+   if !fs::names(&fs::dir(&stem,&leaf)?,0)?.is_empty(){return None}
+  }
+ }
+ Some(())
+}
+fn dropped_tree(holder:&File,intent:&Intent,witness:Option<(u64,u64)>)->Option<()>{
+ let f=fs::dir(holder,STAGE)?;
+ if let Some(w)=witness{if fs::fid(&f)?!=w{return None}}
+ tree(&f,&intent.mark(),false)?;
+ for n in ["objects","refs"]{
+  if fs::entry(&f,n)?.is_none(){continue}
+  let stem=fs::dir(&f,n)?;
+  for d in fs::names(&stem,2)?{fs::remove(&stem,&d,true)?}
+  fs::synced(&stem)?;fs::remove(&f,n,true)?;
+ }
+ for n in ["config","HEAD",MARK]{
+  if fs::entry(&f,n)?.is_some(){fs::remove(&f,n,false)?}
+ }
+ fs::synced(&f)?;fs::remove(holder,STAGE,true)?;fs::synced(holder)
+}
+fn make_tree(g:&File,intent:&Intent)->Option<(u64,u64)>{
+ let f=fs::mkdir(g,STAGE)?;fs::synced(g)?;checkpoint(3);
+ for (n,k,v) in [("objects","info","pack"),("refs","heads","tags")]{
+  let dir=fs::mkdir(&f,n)?;
+  for leaf in [k,v]{fs::synced(&fs::mkdir(&dir,leaf)?)?}
+  fs::synced(&dir)?;
+ }
+ fs::write(&f,"config",CONFIG)?;fs::write(&f,"HEAD",HEAD)?;fs::write(&f,MARK,intent.mark().as_bytes())?;
+ fs::synced(&f)?;fs::synced(g)?;
+ tree(&f,&intent.mark(),true)?;let w=fs::fid(&f)?;
+ checkpoint(4);
+ Some(w)
+}
+fn terminal(h:&fs::Handoff,rows:&[String])->Option<()>{
+ let g=fs::dir(&h.root,DONE)?;
+ if fs::names(&g,2)?.iter().any(|n|!matches!(n.as_str(),"intent"|"ready")){return None}
+ census(h,rows,None,false)?;
+ if fs::entry(&g,"intent")?.is_some(){
+  let intent=Intent::parse(&fs::read(&g,"intent",180)?)?;
+  if rows.contains(&intent.slug){
+   let file=fs::dir(&h.repos,&format!("{}.git",intent.slug))?;
+   if marker(&g)?.is_some_and(|want|fs::fid(&file)!=Some(want)){return None}
+   tree(&file,&intent.mark(),true)?;
+  }
+ }else if fs::entry(&g,"ready")?.is_some(){return None}
+ if fs::entry(&g,"ready")?.is_some(){fs::remove(&g,"ready",false)?;fs::synced(&g)?}
+ checkpoint(10);
+ if fs::entry(&g,"intent")?.is_some(){fs::remove(&g,"intent",false)?;fs::synced(&g)?}
+ checkpoint(11);
+ fs::remove(&h.root,DONE,true)?;fs::synced(&h.root)
+}
+
+fn finalize(h:&fs::Handoff,rows:&[String])->Option<()>{
+ fs::absent(&h.root,DONE)?;
+ fs::move_new(&h.root,GUARD,&h.root,DONE)?;
+ fs::synced(&h.root)?;checkpoint(9);
+ terminal(h,rows)
+}
+
+pub fn recover(f:&volume::Fence)->Option<()>{
+ let h=f.maintenance()?;
+ let db=Db::open(f,true)?;db.check_schema(f,true)?;
+ let rows=registered(&db)?;
+ let guarded=fs::entry(&h.root,GUARD)?.is_some();let done=fs::entry(&h.root,DONE)?.is_some();
+ if guarded&&done{return None}
+ if done{human_auth::finish(f,db)?;return terminal(h,&rows)}
+ if !guarded{census(h,&rows,None,false)?;return human_auth::finish(f,db)}
+ let g=fs::dir(&h.root,GUARD)?;let shape=fs::names(&g,3)?;
+ if shape.iter().any(|x|!matches!(x.as_str(),"intent"|"ready"|STAGE)){return None}
+ if fs::entry(&g,"intent")?.is_none(){
+  if !shape.is_empty(){return None}
+  census(h,&rows,None,false)?;human_auth::finish(f,db)?;
+  fs::remove(&h.root,GUARD,true)?;return fs::synced(&h.root)
+ }
+ let i=Intent::parse(&fs::read(&g,"intent",180)?)?;
+ if i.slug==h.anchor{return None}
+ let w=marker(&g)?;
+ let target=format!("{}.git",i.slug);
+ let moved=fs::entry(&h.repos,&target)?.is_some();
+ let staged=fs::entry(&g,STAGE)?.is_some();
+ let present=rows.contains(&i.slug);
+ if moved&&staged{return None}
+ census(h,&rows,Some(&i.slug),moved&&!present)?;
+ if present{
+  if !moved||staged{return None}
+  record_member(h,&i,w?)?;
+  human_auth::finish(f,db)?;return finalize(h,&rows)
+ }
+ if moved{
+  let d=fs::dir(&h.repos,&target)?;
+  if !w.is_some_and(|x|fs::fid(&d)==Some(x)){return None}
+  tree(&d,&i.mark(),true)?;
+  fs::move_new(&h.repos,&target,&g,STAGE)?;
+  fs::synced(&h.repos)?;fs::synced(&g)?;
+ }
+ if staged||moved{dropped_tree(&g,&i,w)?}
+ census(h,&rows,None,false)?;
+ human_auth::finish(f,db)?;finalize(h,&rows)
+}
+
+enum Outcome{Done,Denied,Conflict,Fault}
+fn publish(f:&volume::Fence,d:&[u8;32],csrf:&str,selected:&str)->Outcome{
+ (||{
+  let h=f.maintenance()?;
+  if fs::entry(&h.root,GUARD)?.is_some()||fs::entry(&h.root,DONE)?.is_some(){return Some(Outcome::Conflict)}
+  let db=Db::open(f,true)?;db.check_schema(f,true)?;
+  if !owner(&db,f,d,csrf)?{return Some(Outcome::Denied)}
+  let mut rows=registered(&db)?;
+  census(h,&rows,None,false)?;
+  if !fs::slug(selected)||rows.len()>=MAX||rows.iter().any(|x|x==selected){return Some(Outcome::Conflict)}
+  let target=format!("{selected}.git");
+  fs::absent(&h.repos,&target)?;fs::absent(&h.registry,selected)?;
+  let i=Intent::new(selected)?;
+  let g=fs::mkdir(&h.root,GUARD)?;fs::synced(&h.root)?;
+  checkpoint(1);
+  fs::write(&g,"intent",i.file().as_bytes())?;fs::synced(&g)?;
+  checkpoint(2);
+  let id=make_tree(&g,&i)?;
+  fs::write(&g,"ready",format!("{} {}\n",id.0,id.1).as_bytes())?;fs::synced(&g)?;
+  checkpoint(5);
+  f.live()?;
+  fs::move_new(&g,STAGE,&h.repos,&target)?;
+  fs::synced(&h.repos)?;fs::synced(&g)?;
+  checkpoint(6);
+  let k=fs::dir(&h.repos,&target)?;
+  if fs::fid(&k)?!=id{return None}
+  tree(&k,&i.mark(),true)?;
+  db.exec(b"INSERT INTO main.repositories(slug) VALUES (?1)\0",&[T(selected)])?;
+  if db.number(b"SELECT changes()\0",&[])?!=1{return None}
+  checkpoint(7);
+  human_auth::check_pages(&db)?;human_auth::finish(f,db)?;
+  checkpoint(8);
+  record_member(h,&i,id)?;
+  rows.push(i.slug.clone());rows.sort();
+  finalize(h,&rows)?;Some(Outcome::Done)
+ })().unwrap_or(Outcome::Fault)
+}
+pub struct Pending(Option<([u8;32],human_auth::Ticket,Instant)>);
+impl Pending{pub fn new()->Self{Self(None)}}
+fn decode(raw:&[u8])->Option<(String,String,String)>{
+ let mut csrf=None;let mut nonce=None;let mut slug=None;
+ for pair in raw.split(|b|*b==b'&'){
+  let m=pair.iter().position(|x|*x==b'=')?;let v=&pair[m+1..];
+  match &pair[..m]{
+   b"csrf" if csrf.is_none()=>csrf=Some(browser_issue::unquote(v,43)?),
+   b"nonce" if nonce.is_none()=>nonce=Some(browser_issue::unquote(v,43)?),
+   b"slug" if slug.is_none()=>slug=Some(browser_issue::unquote(v,63)?),
+   _=>return None,
+  }
+ }
+ Some((csrf?,nonce?,slug?))
+}
+fn exact(a:&[u8],b:&[u8])->bool{a.len()==b.len()&&(unsafe{CRYPTO_memcmp(a.as_ptr(),b.as_ptr(),a.len())})==0}
+pub fn ready(f:&volume::Fence)->Option<()>{
+ let h=f.maintenance()?;
+ fs::absent(&h.root,GUARD)?;fs::absent(&h.root,DONE)?;
+ let db=Db::open(f,false)?;db.check_schema(f,false)?;
+ census(h,&registered(&db)?,None,false)?;
+ human_auth::finish(f,db)
+}
+
+fn snapshot(f:&volume::Fence,d:&[u8;32])->Option<Option<Vec<String>>>{
+ let h=f.maintenance()?;
+ let Some(who)=human_auth::live_session(f,d)? else{return Some(None)};
+ let db=Db::open(f,false)?;db.check_schema(f,false)?;
+ let rows=registered(&db)?;census(h,&rows,None,false)?;
+ let mut mine=Vec::new();
+ for slug in rows{
+  if (!h.is_hot()||slug==f.slug||h.browser_peer(&slug))&&browser_issue::principal(&db,&slug,d)?.is_some_and(|a|a.name==who.0){mine.push(slug)}
+ }
+ human_auth::finish(f,db)?;
+ if human_auth::live_session(f,d)?.as_ref()!=Some(&who){return Some(None)}
+ Some(Some(mine))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn route(stream:&mut TcpStream,tail:Vec<u8>,f:&volume::Fence,p:&mut Pending,method:&str,path:&str,origin:Option<&str>,
+ site:Option<&str>,mode:Option<&str>,dest:Option<&str>,ct:Option<&str>,len:Option<&str>,cookies:&[&str])->Reply{
+ let (path,query)=if let Some(q)=path.strip_prefix("/?q="){
+  let Some(raw)=browser_issue::unquote(q.as_bytes(),256)else{return bad_view()};
+  let trimmed=raw.trim();if trimmed.chars().count()>64||trimmed.chars().any(|c|(c as u32)<32||c as u32==127){return bad_view()}
+  (PROJECTS,trimmed.to_string())
+ }else{(path,String::new())};
+ if !matches!(path,PATH|PROJECTS|"/repos"){return not_found()}
+ if !matches!(method,"GET"|"POST")||(path==PROJECTS&&method!="GET")||(path=="/repos"&&method!="POST"){return method_denied()}
+ let l=browser_discussion::locale(cookies);
+ if mode!=Some("navigate")||dest!=Some("document")||
+  (if method=="POST"{origin.is_none()||site!=Some("same-origin")}else{!matches!(site,Some("same-origin")|Some("none"))}){return untrusted()}
+ if ready(f).is_none(){return unavailable()}
+ let d=match human_auth::cookie(cookies){Some(Some(v))=>v,Some(None) if method=="GET"&&path==PROJECTS=>return answer(303,"/login"),Some(None)=>return browser_denied_lang(l),None=>return bad_head()};
+ if method=="GET"{
+  if !tail.is_empty()||ct.is_some()||len.is_some_and(|s|s!="0"){return bad_head()}
+  if path==PROJECTS{
+   let rows=match snapshot(f,&d){Some(Some(a))=>a,Some(None)=>return browser_denied_lang(l),None=>return unavailable()};
+   let who=match frontend::actor(f,&d){Some(Some(a))=>a,Some(None)=>return answer(303,"/login"),None=>return unavailable()};
+   let Some(slugs):Option<Vec<_>>=rows.iter().map(|s|rv_ui::Slug::from_catalog(s)).collect()else{return unavailable()};
+   let Some(csrf)=rv_ui::Csrf::from_session(&who.2)else{return unavailable()};
+   let loc=if l.ru{rv_ui::Locale::Ru}else{rv_ui::Locale::En};
+   let chrome=rv_ui::Chrome{locale:loc,session:rv_ui::Session{actor:rv_ui::Account{name:&who.0,role:who.1},csrf},
+       visible_repos:&slugs,query:&query,notice:None};
+   let lower=query.to_lowercase();let matched:Vec<_>=rows.iter().zip(&slugs).filter(|(s,_)|s.contains(&lower)).map(|(_,slug)|*slug).collect();
+   let Ok(body)=rv_ui::repositories(chrome,&matched,!f.maintenance().is_some_and(|h|h.is_hot()))else{return unavailable()};
+   return match (snapshot(f,&d),frontend::actor(f,&d)){
+    (Some(Some(b)),Some(Some(s))) if b==rows&&s==who=>(200,body),
+    (Some(_),Some(_))=>browser_denied_lang(l),_=>unavailable()
+   }
+  }
+  let a=match current(f,&d){Some(Some(x))=>x,Some(None)=>return browser_denied_lang(l),None=>return unavailable()};
+  let t=l.t("Новый закрытый репозиторий","New private repository");
+  let Some(n)=human_auth::new_ticket() else{return unavailable()};
+  let page=maintenance_pages::create(l,t,&a.csrf,n.text());
+  p.0=Some((d,n,Instant::now()+Duration::from_secs(180)));
+  return match current(f,&d){Some(Some(b)) if b==a=>(200,page),Some(_)=>browser_denied_lang(l),None=>unavailable()}
+ }
+ if ct!=Some("application/x-www-form-urlencoded"){return bad_head()}
+ let Some(n)=len.and_then(|s|fs::decimal(s)).and_then(|v|usize::try_from(v).ok()) else{return bad_head()};
+ if n>MAX_BODY{return answer(413,"Form too large")}
+ let Some(raw)=input_body(stream,tail,n) else{return bad_head()};
+ if path=="/repos"{
+  let Some(fields)=frontend::fields(&raw) else{return bad_view()};
+  if fields.len()!=2{return bad_view()}
+  let(Some(csrf),Some(slug))=(fields.get("csrf"),fields.get("slug")) else{return bad_view()};
+  if !fs::slug(slug){return bad_view()}
+  return match publish(f,&d,csrf,slug){
+   Outcome::Done=>answer(303,PROJECTS),Outcome::Denied=>browser_denied_lang(l),
+   Outcome::Conflict=>answer(409,"Repository unavailable"),Outcome::Fault=>unavailable(),
+  }
+ }
+ let Some((csrf,nonce,slug))=decode(&raw) else{return bad_view()};
+ if !fs::slug(&slug){return bad_view()}
+ let Some((who,w,expires))=p.0.as_ref() else{return answer(409,"Reload form")};
+ if Instant::now()>=*expires||!exact(who,&d)||!exact(w.text().as_bytes(),nonce.as_bytes()){return answer(409,"Reload form")}
+ p.0=None;
+ match publish(f,&d,&csrf,&slug){
+  Outcome::Done=>answer(303,PROJECTS),Outcome::Denied=>browser_denied_lang(l),
+  Outcome::Conflict=>answer(409,"Repository unavailable"),Outcome::Fault=>answer(503,"Stop and inspect the maintenance journal"),
+ }
+}

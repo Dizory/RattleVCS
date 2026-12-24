@@ -1,0 +1,15 @@
+[package]
+name = "rv-mcp-gateway"
+version = "0.1.0"
+license = "MIT"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+
+[features]
+qa = []
+
+[[bin]]
+name = "rv-mcp-gateway-qa"
+path = "src/qa_main.rs"
+required-features = ["qa"]

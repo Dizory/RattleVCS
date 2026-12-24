@@ -1,0 +1,10 @@
+[package]
+name="rv-owner-bridge"
+edition="2021"
+version="0.1.0"
+license="MIT"
+rust-version="1.85"
+[dependencies]
+rv-owner-custody={path="../custody"}
+rv-mcp-gateway={path="../../gateway"}
+rv-owner-pr={path="../pr"}

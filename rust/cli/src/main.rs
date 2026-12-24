@@ -1,0 +1,146 @@
+// SPDX-License-Identifier: MIT
+mod fs;
+mod repo;
+use std::{env,ffi::{OsStr,OsString},io::{self,Read,Write},os::unix::ffi::OsStrExt,path::{Path,PathBuf},process::ExitCode};
+use fs::{invalid,Dir};
+use repo::{hex,parse_oid,Repo};
+
+fn type_name(kind:u8)->io::Result<&'static str>{
+    match kind{b'B'=>Ok("blob"),b'T'=>Ok("tree"),b'C'=>Ok("commit"),_=>Err(invalid("Unsupported type"))}
+}
+fn as_str(s:&OsStr)->io::Result<&str>{s.to_str().ok_or_else(||invalid("Invalid UTF-8 argument"))}
+
+fn init_at(base:&Path,cmd:&str,args:&[OsString],bare_global:bool)->io::Result<()>{
+    let mut at=0;let mut initial="main";let mut target=None;let mut end_flags=false;
+    while let Some(a)=args.get(at){
+        at+=1;
+        if !end_flags && a=="--"{end_flags=true;continue}
+        if !end_flags && (a=="-b" || a=="--initial-branch"){
+            initial=as_str(args.get(at).ok_or_else(||invalid("Expected branch after option"))?)?;
+            at+=1;continue
+        }
+        if !end_flags && a.as_bytes().starts_with(b"-"){return Err(invalid("Unknown init option"))}
+        if target.replace(PathBuf::from(a)).is_some(){return Err(invalid("Only one init path is supported"))}
+    }
+    let bare=cmd=="init-bare"||bare_global;
+    if let Some(target)=target{
+        let full=if target.is_absolute(){target}else{base.join(target)};
+        let name=full.file_name().ok_or_else(||invalid("Expected repository directory name"))?;
+        let parent=full.parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        repo::create_named(parent,name,bare,initial)?;
+    }else if bare{
+        return Err(invalid("An explicit new directory is required for a bare repository"))
+    }else{repo::init(Dir::from_path(base)?,false,initial)?;}
+    println!("Initialized empty RattleVCS repository");
+    Ok(())
+}
+
+fn run()->io::Result<()>{
+    let all:Vec<OsString>=env::args_os().skip(1).collect();
+    let mut pos=0;let mut base=PathBuf::from(".");let mut bare=false;
+    loop{
+        match all.get(pos).and_then(|v|v.to_str()){
+            Some("-C")=>{
+                let p=PathBuf::from(all.get(pos+1).ok_or_else(||invalid("Missing directory after -C"))?);
+                base=if p.is_absolute(){p}else{base.join(p)};pos+=2;
+            },
+            Some("--bare")=>{bare=true;pos+=1;},
+            _=>break
+        }
+    }
+    let cmd=all.get(pos).and_then(|s|s.to_str()).ok_or_else(||invalid("Usage: rv [-C DIR] [--bare] COMMAND"))?;
+    let args=&all[pos+1..];
+    if args.is_empty() {
+        if cmd=="--version" {
+            println!("rv {} (RattleVCS, native Rust)",option_env!("CARGO_PKG_VERSION").unwrap_or("0.1.0"));
+            return Ok(())
+        }
+        if matches!(cmd,"--help"|"-h"|"help") {
+            println!("Usage: rv [-C DIR] [--bare] COMMAND\n\nCommands:\n  init [-b BRANCH] [DIR]        Initialize a local repository\n  init-bare [-b BRANCH] DIR     Create a new bare repository\n  seed-bare SRC BRANCH DEST     Seed a new private bare repo\n  hash-object [-w] FILE         Get or write a Git blob ID\n  cat-file (-p|-t|-s) OID       Inspect a Git object\n  add PATH...                  Stage regular working files\n  commit -m MESSAGE            Commit the current index\n  status                       Show staged and worktree changes\n  log                          Show first-parent history\n  branch [NAME]                List or create a branch\n  switch [--detach] TARGET     Switch a clean working tree\n  checkout [--detach] TARGET   Alias for switch\n  merge [--ff-only] BRANCH     Merge a branch conservatively\n  pack-objects BRANCH          Write a complete pack to stdout\n  index-pack                   Validate a pack from stdin and write IDX");
+            return Ok(())
+        }
+    }
+    if cmd=="init"||cmd=="init-bare"{return init_at(&base,cmd,args,bare)}
+    if cmd=="seed-bare" && (args.len()==3 || (args.len()==4 && args[3]=="--source-bare")){
+        let branch=as_str(&args[1])?;
+        let source=base.join(&args[0]);let destination=base.join(&args[2]);
+        let id=repo::seed_bare(&source,args.len()==4,branch,&destination)?;
+        println!("Seeded {branch} at {}; source unchanged",hex(&id));
+        return Ok(())
+    }
+    if cmd=="index-pack" && args.is_empty(){
+        let mut bytes=Vec::new();io::stdin().take((repo::CAP+21) as u64).read_to_end(&mut bytes)?;
+        let idx=rv_kernel::pack_reader::index_packet(&bytes).ok_or_else(||invalid("Complete pack refused"))?;
+        io::stdout().write_all(&idx)?;return Ok(())
+    }
+    let r=Repo::open(Dir::from_path(&base)?,bare)?;
+    match cmd {
+        "hash-object"=>{
+            let mut write=false;let mut end_flags=false;let mut path=None;
+            for a in args {
+                if !end_flags && a=="--"{end_flags=true;continue}
+                if !end_flags && a=="-w" && !write{write=true;continue}
+                if !end_flags && a.as_bytes().starts_with(b"-"){return Err(invalid("Unknown hash-object option"))}
+                if path.replace(a.as_os_str()).is_some(){return Err(invalid("Expected exactly one file to hash"))}
+            }
+            println!("{}",hex(&r.hash_file(path.ok_or_else(||invalid("Expected a file to hash"))?,write)?));
+        },
+        "cat-file" if args.len()==2=>{
+            let (kind,body)=r.get(&parse_oid(args[1].as_bytes())?)?;
+            let ty=type_name(kind)?;
+            match as_str(&args[0])?{
+                "type"|"-t"=>println!("{ty}"),
+                "size"|"-s"=>println!("{}",body.len()),
+                "pretty"|"-p"=>{
+                    let mut out=io::stdout().lock();
+                    if kind==b'T'{
+                        for (mode,name,oid) in repo::tree_rows(&body)?{
+                            let ty=if mode==0o40000{"tree"}else{"blob"};
+                            write!(out,"{mode:o} {ty} {}\t",hex(&oid))?;
+                            out.write_all(&name)?;out.write_all(b"\n")?;
+                        }
+                    }else{out.write_all(&body)?;}
+                },
+                _=>return Err(invalid("Expected cat-file type, pretty or size"))
+            }
+        },
+        "add"=>{
+            let paths=args.strip_prefix(&[OsString::from("--")]).unwrap_or(args);
+            if args.first().is_some_and(|p|p.as_bytes().starts_with(b"-") && p!="--"){return Err(invalid("Use -- before paths beginning with '-'"))}
+            r.add(paths)?;
+        },
+        "commit" if args.len()==2 && (args[0]=="-m"||args[0]=="--message")=>{
+            println!("{}",hex(&r.commit(as_str(&args[1])?)?));
+        },
+        "log" if args.is_empty()=>{
+            for (id,msg) in r.log()?{println!("commit {}\n{}",hex(&id),String::from_utf8_lossy(&msg).trim_end_matches('\n'));}
+        },
+        "status" if args.is_empty()=>{
+            let rows=r.status()?;
+            if rows.is_empty(){println!("clean")}
+            else {
+                let mut out=io::stdout().lock();
+                for (st,path) in rows{out.write_all(&st)?;out.write_all(b" ")?;out.write_all(&path)?;out.write_all(b"\n")?;}
+            }
+        },
+        "branch" if args.is_empty()=>{
+            for (current,name) in r.branches()?{println!("{}{}",if current{"* "}else{"  "},name);}
+        },
+        "branch" if args.len()==1=>r.new_branch(as_str(&args[0])?)?,
+        "switch"|"checkout" if args.len()==1 || (args.len()==2 && args[0]=="--detach")=>{
+            let target=as_str(&args[args.len()-1])?;
+            let detach=args.len()==2 || (cmd=="checkout" && parse_oid(target.as_bytes()).is_ok() && !r.has_branch(target)?);
+            println!("{}",r.switch(target,detach,false,false)?);
+        },
+        "merge" if args.len()==1 || (args.len()==2 && args[0]=="--ff-only")=>{
+            println!("{}",r.switch(as_str(&args[args.len()-1])?,false,true,args.len()==2)?);
+        },
+        "pack-objects" if args.len()==1=>io::stdout().write_all(&r.export(as_str(&args[0])?)?)?,
+        _=>return Err(invalid("Unsupported command or arguments")),
+    }
+    Ok(())
+}
+
+fn main()->ExitCode{
+    match run(){Ok(())=>ExitCode::SUCCESS,Err(e)=>{eprintln!("rv: {e}");ExitCode::FAILURE}}
+}

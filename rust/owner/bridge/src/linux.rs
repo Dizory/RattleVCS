@@ -1,0 +1,147 @@
+use std::ffi::{CString, OsStr};
+use std::fs::File;
+use std::io::{self, Read};
+use std::os::fd::{AsRawFd, FromRawFd, RawFd};
+use std::os::linux::fs::MetadataExt;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Component, Path};
+
+const O_CLOEXEC: i32 = 0o2000000;
+// Linux AArch64 uses the ARM open flag ABI, not x86 asm-generic.
+#[cfg(target_arch = "aarch64")]
+const O_NOFOLLOW: i32 = 0o100000;
+#[cfg(target_arch = "aarch64")]
+const O_DIRECTORY: i32 = 0o040000;
+#[cfg(target_arch = "x86_64")]
+const O_NOFOLLOW: i32 = 0o400000;
+#[cfg(target_arch = "x86_64")]
+const O_DIRECTORY: i32 = 0o200000;
+const O_NONBLOCK: i32 = 0o4000;
+const F_GETFL: i32 = 3;
+const F_SETFL: i32 = 4;
+
+extern "C" {
+    fn openat(dir: i32, path: *const std::os::raw::c_char, flags: i32, ...) -> i32;
+    fn fcntl(fd: i32, op: i32, ...) -> i32;
+    fn geteuid() -> u32;
+    fn mkdirat(dir:i32,path:*const std::os::raw::c_char,mode:u32)->i32;
+    fn linkat(srcdir:i32, src:*const std::os::raw::c_char, targetdir:i32,
+              target:*const std::os::raw::c_char, flags:i32)->i32;
+}
+fn denied() -> io::Error { io::Error::new(io::ErrorKind::PermissionDenied, "fixture path refused") }
+
+fn leaf(dir: RawFd, name: &OsStr, flags: i32) -> io::Result<File> {
+    let raw = name.as_bytes();
+    if raw.is_empty() || raw.len() > 255 || raw == b"." || raw == b".." || raw.contains(&b'/') {
+        return Err(denied());
+    }
+    let name = CString::new(raw).map_err(|_| denied())?;
+    // Paths are single components. Each next open is relative to a held
+    // directory, and no open follows a symlink or waits on a FIFO.
+    let fd = unsafe { openat(dir, name.as_ptr(), flags | O_NOFOLLOW | O_NONBLOCK) };
+    if fd < 0 { return Err(io::Error::last_os_error()); }
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+fn split_abs(path: &Path) -> io::Result<(File, &OsStr)> {
+    if !path.is_absolute() || path.as_os_str().as_bytes().len() > 1024 {
+        return Err(denied());
+    }
+    let name = path.file_name().ok_or_else(denied)?;
+    let mut parent = File::open("/")?;
+    for c in path.parent().ok_or_else(denied)?.components() {
+        match c {
+            Component::RootDir => {}
+            Component::Normal(v) => parent = leaf(parent.as_raw_fd(), v, O_DIRECTORY | O_CLOEXEC)?,
+            _ => return Err(denied()),
+        }
+    }
+    Ok((parent, name))
+}
+fn owned(meta: &std::fs::Metadata) -> bool {
+    meta.st_uid() == unsafe { geteuid() } && meta.st_mode() & 0o022 == 0
+}
+pub fn repo_root(path: &Path) -> io::Result<File> {
+    let (parent, name) = split_abs(path)?;
+    let f = leaf(parent.as_raw_fd(), name, O_DIRECTORY | O_CLOEXEC)?;
+    let meta = f.metadata()?;
+    if !owned(&meta) || meta.st_mode() & 0o077 != 0 { return Err(denied()); }
+    Ok(f)
+}
+pub fn child_dir(parent: &File, name: &str, device: u64) -> io::Result<File> {
+    let f = leaf(parent.as_raw_fd(), OsStr::new(name), O_DIRECTORY | O_CLOEXEC)?;
+    let meta = f.metadata()?;
+    if !owned(&meta) || meta.st_dev() != device { return Err(denied()); }
+    Ok(f)
+}
+pub fn mount(f:&File)->io::Result<u64>{
+    let mut out=String::new();
+    File::open(format!("/proc/self/fdinfo/{}",f.as_raw_fd()))?.take(4096).read_to_string(&mut out)?;
+    out.lines().find_map(|line|line.strip_prefix("mnt_id:").and_then(|x|x.trim().parse().ok())).ok_or_else(denied)
+}
+pub fn private_directory(f:&File,expected_mount:u64)->io::Result<()>{
+    let m=f.metadata()?;
+    if !m.is_dir()||!owned(&m)||m.st_mode()&0o7777!=0o700||mount(f)?!=expected_mount{return Err(denied());}
+    Ok(())
+}
+pub fn device(f: &File) -> io::Result<u64> { Ok(f.metadata()?.st_dev()) }
+pub fn absent(parent: &File, name: &str) -> io::Result<()> {
+    match leaf(parent.as_raw_fd(), OsStr::new(name), O_CLOEXEC) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        _ => Err(denied()),
+    }
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct Witness(u64,u64,u64,u32,u32,u64,i64,i64,i64,i64);
+pub fn witness(f:&File)->io::Result<Witness> {
+    let m=f.metadata()?;
+    Ok(Witness(m.st_dev(),m.st_ino(),m.st_size(),m.st_mode(),m.st_uid(),m.st_nlink(),
+               m.st_mtime(),m.st_mtime_nsec(),m.st_ctime(),m.st_ctime_nsec()))
+}
+pub fn observed_leaf(parent:&File,name:&str,dev:u64)->io::Result<File> {
+    let f=leaf(parent.as_raw_fd(),OsStr::new(name),O_CLOEXEC)?;
+    let m=f.metadata()?;
+    if !owned(&m) || m.st_dev()!=dev || (!(m.is_file() || m.is_dir()))
+        || (m.is_file() && m.st_nlink()!=1)
+    { return Err(denied()); }
+    Ok(f)
+}
+pub fn read_observed(mut f:&File,maximum:usize)->io::Result<(Vec<u8>,Witness)> {
+    let before=witness(f)?;
+    let m=f.metadata()?;
+    if !m.is_file() || m.st_nlink()!=1 || m.st_size()>maximum as u64 { return Err(denied()); }
+    let mut body=Vec::new();
+    (&mut f).take(maximum as u64 + 1).read_to_end(&mut body)?;
+    if body.len() as u64!=before.2 || witness(f)?!=before { return Err(denied()); }
+    Ok((body,before))
+}
+pub fn read_file(parent: &File, name: &str, device: u64, maximum: usize) -> io::Result<Vec<u8>> {
+    let mut f = leaf(parent.as_raw_fd(), OsStr::new(name), O_CLOEXEC)?;
+    let before = f.metadata()?;
+    if !before.is_file() || !owned(&before) || before.st_dev() != device || before.st_nlink() != 1
+        || before.st_size() > maximum as u64
+    { return Err(denied()); }
+    let mut body = Vec::new();
+    (&mut f).take(maximum as u64 + 1).read_to_end(&mut body)?;
+    let after = f.metadata()?;
+    if body.len() as u64 != before.st_size() || after.st_size() != before.st_size()
+        || after.st_ctime() != before.st_ctime() || after.st_ctime_nsec() != before.st_ctime_nsec()
+        || after.st_nlink() != 1
+    { return Err(denied()); }
+    Ok(body)
+}
+pub fn same_directory(held:&File,path:&Path)->io::Result<()> {
+    let check=repo_root(path)?;
+    let now=check.metadata()?;
+    let before=held.metadata()?;
+    if now.st_dev()!=before.st_dev()||now.st_ino()!=before.st_ino(){return Err(denied());}
+    Ok(())
+}
+pub fn nonblocking(fd: RawFd) -> io::Result<()> {
+    let value = unsafe { fcntl(fd, F_GETFL) };
+    if value < 0 || unsafe { fcntl(fd, F_SETFL, value | O_NONBLOCK) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+// statx with mount ID plus only O_PATH witnesses; SQLite owns data FDs.

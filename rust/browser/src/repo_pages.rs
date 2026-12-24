@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: MIT
+//! Canonical scoped views. The binary's router still owns method, Host,
+//! Origin, Sec-Fetch and framing checks. Actions are default-off until their
+//! actual canonical POST route is wired; no mock mutation path.
+use super::*;
+use repo_facts as facts;
+use rv_ui::{self as ui,code,issue,discussion,pr};
+
+#[derive(Clone,Copy,Default)]
+pub struct Features{
+ pub issue_actions:issue::Actions,
+ pub discussion_actions:discussion::Actions,
+ pub pr_actions:pr::Actions,
+ pub large:bool,
+ pub large_pr:bool,
+ pub discussions:bool,
+ pub search:bool,
+ pub peer_read:bool,
+}
+fn permission(v:u8)->Option<code::Permission>{match v{1=>Some(code::Permission::Viewer),2=>Some(code::Permission::Contributor),3=>Some(code::Permission::Owner),_=>None}}
+fn issue(v:&facts::Issue)->issue::Issue<'_>{issue::Issue{number:v.id,title:&v.title,author:&v.author,created:v.created,status:v.state,comment_count:v.count}}
+fn topic(v:&facts::Topic)->discussion::Topic<'_>{discussion::Topic{number:v.id,category:&v.category,kind:v.kind,title:&v.title,author:&v.author,created:v.created,locked:v.locked,hidden:v.hidden,accepted:v.accepted,count:v.count}}
+fn pull(v:&facts::Pull)->pr::Pull<'_>{pr::Pull{id:u64::from(v.id.get()).try_into().expect("nonzero"),author:&v.author,created:v.created,title:&v.title,source:&v.source,target:&v.target,state:v.state}}
+pub(super) fn render(a:&facts::Actor,slug:&str,loc:ui::Locale,data:&facts::Data,features:Features)->Option<String>{
+ use facts::Data::*;
+ let permitted=permission(a.access)?;
+ let visible:Vec<_>=a.visible.iter().map(|s|ui::Slug::from_catalog(s)).collect::<Option<_>>()?;
+ let csrf=ui::Csrf::from_session(&a.csrf)?;
+ let slug=ui::Slug::from_catalog(slug)?;
+ let c=ui::Chrome{locale:loc,session:ui::Session{actor:ui::Account{name:&a.name,role:a.role},csrf},visible_repos:&visible,query:"",notice:None};
+ let r=ui::RepoChrome{slug,active:ui::RepoTab::Code,features:ui::RepoFeatures{search:features.search,discussions:features.discussions,large:features.large,large_pr:features.large_pr,large_tags:false,admin:!features.peer_read&&a.access==3&&a.role==ui::Role::Owner},detail:false,branch:None};
+ match data{
+ IssueList(rows,before,counts)=>{
+ let v:Vec<_>=rows.iter().map(issue).collect();
+ issue::list(c,issue::List{repo:r,permission:permitted,issues:&v,counts:Some(*counts),before:*before,actions:features.issue_actions}).ok()
+ },
+ IssueDetail(row,comments,after)=>{
+ let v:Vec<_>=comments.iter().map(|x|issue::Comment{number:x.id,author:&x.author,body:&x.body,created:x.created,mentioned:None}).collect();
+ issue::detail(c,issue::Detail{repo:r,permission:permitted,issue:issue(row),body:&row.body,closed:row.closed.as_ref().map(|(n,t)|(n.as_str(),*t)),comments:&v,after:*after,mentions:&[],actions:features.issue_actions}).ok()
+ },
+ DiscussionList(cats,topics,before,selected) if features.discussions=>{
+ let cats:Vec<_>=cats.iter().map(|x|discussion::Category{number:x.id,name:&x.name,kind:x.kind}).collect();
+ let topics:Vec<_>=topics.iter().map(topic).collect();
+ discussion::list(c,discussion::List{repo:r,permission:permitted,categories:&cats,topics:&topics,selected:*selected,before:*before,actions:features.discussion_actions}).ok()
+ },
+ DiscussionDetail(t,replies,after) if features.discussions=>{
+ let rows:Vec<_>=replies.iter().map(|x|discussion::Reply{number:x.id,parent:x.parent,depth:x.depth,author:&x.author,body:&x.body,created:x.created,hidden:x.hidden,mentioned:None}).collect();
+ discussion::detail(c,discussion::Detail{repo:r,permission:permitted,topic:topic(t),body:&t.body,replies:&rows,after:*after,mentions:&[],actions:features.discussion_actions}).ok()
+ },
+ Audit(rows,before) if features.discussions&&features.discussion_actions.audit=>{
+ let v:Vec<_>=rows.iter().map(|x|discussion::Audit{topic:x.topic,reply:x.reply,action:x.action,actor:&x.actor,created:x.created,reason:&x.reason}).collect();
+ discussion::audit(c,r,permitted,&v,*before).ok()
+ },
+ PullList(rows,before)=>{
+ let v:Vec<_>=rows.iter().map(pull).collect();let convert=before.map(|n|u64::from(n.get()).try_into().expect("nonzero"));
+ let actions=pr::Actions{create:false,..features.pr_actions}; // branch enumeration not available from SQL
+ pr::list(c,pr::PullList{repo:r,permission:permitted,branches:&[],pulls:&v,before:convert,truncated:convert.is_some(),actions}).ok()
+ },
+ PullDetail(row,comments,after)=>{
+ let v:Vec<_>=comments.iter().map(|x|pr::Comment{author:&x.author,created:x.created,body:&x.body}).collect();
+ let src=code::Oid::from_git(&row.src)?;let dst=code::Oid::from_git(&row.dst)?;
+ let merged=match &row.merged{Some(s)=>Some(code::Oid::from_git(s)?),None=>None};
+ // Real current Git refs and diff are not read by this SQL lane.
+ // The presenter must not infer readiness or offer merge without them.
+ let actions=pr::Actions{merge:false,..features.pr_actions};
+ pr::detail(c,pr::PullDetail{repo:r,permission:permitted,pull:pull(row),source_oid:Some(src),target_oid:Some(dst),merged_oid:merged,description:&row.body,
+ publication:row.publication,comparison:pr::Compare::default(),comments:&v,comments_truncated:false,after:after.map(|id|u64::from(id.get()).try_into().expect("nonzero")),actions}).ok()
+ },_=>None}
+}
+
+pub fn page(f:&volume::Fence,path:&str,cookies:&[&str],features:Features)->Reply{
+ let Some((slug,selection))=facts::parse(path)else{return not_found()};
+ if matches!(selection,facts::Page::Discussions(..)|facts::Page::Audit(..))&&!features.discussions{return not_found()}
+ let l=browser_discussion::locale(cookies);
+ let loc=if l.ru{ui::Locale::Ru}else{ui::Locale::En};
+ let d=match human_auth::cookie(cookies){Some(Some(v))=>v,Some(None)=>return not_found(),None=>return bad_head()};
+ // This only runs with the existing approved enclosure. In hot profiles
+ // hold the owner's real gate until after final authorization.
+ let Some(h)=f.maintenance()else{return unavailable()};
+ let Some(_gate)=h.hot_gate()else{return unavailable()};
+ let (actor,data)=match facts::read(f,slug,selection,&d){Some(Some(v))=>v,Some(None)=>return not_found(),None=>return unavailable()};
+ let Some(page)=render(&actor,slug,loc,&data,features)else{return not_found()};
+ if page.len()>512*1024{return unavailable()}
+ match facts::authorized(f,slug,&d,&actor){Some(true)=>(200,page),Some(false)=>not_found(),None=>unavailable()}
+}
+
+/// Feature flags belong to the owning router only.
+#[derive(Clone,Copy,Default)]
+pub struct CodeFeatures{pub lfs:bool,pub branch_create:bool,pub archive:bool,pub discussions:bool,pub search:bool,pub peer_read:bool}
+pub(super) fn render_code(a:&facts::Actor,slug:&str,loc:ui::Locale,f:&facts::CodeFacts,origin:&str,flags:CodeFeatures)->Option<String>{
+ let permission=permission(a.access)?;
+ let visible:Vec<_>=a.visible.iter().map(|s|ui::Slug::from_catalog(s)).collect::<Option<_>>()?;
+ let csrf=ui::Csrf::from_session(&a.csrf)?;
+ let slug=ui::Slug::from_catalog(slug)?;
+ let c=ui::Chrome{locale:loc,session:ui::Session{actor:ui::Account{name:&a.name,role:a.role},csrf},visible_repos:&visible,query:"",notice:None};
+ let r=ui::RepoChrome{slug,active:ui::RepoTab::Code,features:ui::RepoFeatures{search:flags.search,discussions:flags.discussions,admin:!flags.peer_read&&a.access==3&&a.role==ui::Role::Owner,..Default::default()},detail:false,branch:Some(&f.branch)};
+ let branches:Vec<_>=f.branches.iter().map(|(b,_)|b.as_str()).collect();
+ let committed:Vec<_>=f.history.iter().map(|v|Some(code::Commit{oid:code::Oid::from_git(&v.oid)?,subject:&v.subject})).collect::<Option<_>>()?;
+ let tip=match &f.tip{Some(o)=>Some(code::Oid::from_git(o)?),None=>None};
+ let entries=match &f.node{facts::CodeNode::Tree(v,_)=>v.iter().map(|e|code::Entry{name:&e.name,path:&e.path,directory:e.dir}).collect(),_=>vec![]};
+ let node=match &f.node{facts::CodeNode::Tree(_,omitted)=>code::Node::Tree{entries:&entries,omitted:*omitted},facts::CodeNode::Text(s)=>code::Node::Text(s),facts::CodeNode::Binary=>code::Node::Binary,facts::CodeNode::Limited=>code::Node::Limited};
+ let readme=if f.path.is_empty()&&f.tip.is_some(){match &f.readme{
+ Some((path,node))=>code::ReadmeStatus::Existing(code::Readme{path,preview:match node{facts::CodeNode::Text(s)=>code::Node::Text(s),facts::CodeNode::Binary=>code::Node::Binary,facts::CodeNode::Limited=>code::Node::Limited,_=>return None}}),
+ None=>code::ReadmeStatus::Missing,
+ }}else{code::ReadmeStatus::Hidden};
+ code::render(c,code::Code{repo:r,permission,branch:&f.branch,branches:&branches,path:&f.path,node,commits:&committed,tip,readme,tags:None,
+ actions:code::Actions{named_branches:flags.branch_create,lfs:flags.lfs,archive:flags.archive},canonical_origin:Some(origin)}).ok()
+}
+pub fn code_page(f:&volume::Fence,path:&str,cookies:&[&str],flags:CodeFeatures)->Reply{
+ let Some((slug,branch,path))=facts::parse_code(path)else{return bad_view()};
+ let l=browser_discussion::locale(cookies);
+ let loc=if l.ru{ui::Locale::Ru}else{ui::Locale::En};
+ let d=match human_auth::cookie(cookies){Some(Some(v))=>v,Some(None)=>return not_found(),None=>return bad_head()};
+ let Some(h)=f.maintenance()else{return unavailable()};
+ let Some(_gate)=h.hot_gate()else{return unavailable()};
+ let a=match facts::code_actor(f,slug,&d){Some(Some(a))=>a,Some(None)=>return not_found(),None=>return unavailable()};
+ let Some(view)=facts::code_facts(f,slug,branch,path,&d,&a)else{return unavailable()};
+ let Some(body)=render_code(&a,slug,loc,&view,&f.origin,flags)else{return unavailable()};
+ if body.len()>1024*1024{return unavailable()}
+ match facts::authorized(f,slug,&d,&a){Some(true)=>(200,body),Some(false)=>not_found(),None=>unavailable()}
+}
+
+/// Checked fallback only for cold, independently registered, pristine
+/// unborn repositories created via the existing factory. Never used for a
+/// branch/path query, Large Git, unreadable config or a failed ref read.
+pub(super) fn known_cold_empty(f:&volume::Fence,slug:&str,cookies:&[&str])->bool{
+ (||{
+   let h=f.maintenance()?;if h.is_hot(){return None}
+   let d=human_auth::cookie(cookies)??;
+   let a=facts::code_actor(f,slug,&d)??;
+   let dir=copy_lease::dir(&h.repos,&format!("{slug}.git"))?;
+   let reg=copy_lease::read(&dir,".rv-forge-registration",128)?;
+   let raw=std::str::from_utf8(&reg).ok()?;
+   if !reg.strip_prefix(format!("{slug}:").as_bytes()).is_some_and(copy_lease::code){return None}
+   repo_create::tree(&dir,raw,true)?;
+   facts::authorized(f,slug,&d,&a)?.then_some(())
+ })().is_some()
+}

@@ -1,0 +1,7 @@
+[package]
+name = "rv-edge"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.85"
+publish = false

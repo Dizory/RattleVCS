@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: MIT
+use crate::*;
+use crate::{approved_issue::*,collab_view::*};
+#[derive(Clone,Copy,PartialEq,Eq)]pub enum State{Open,Closed}
+#[derive(Clone,Copy)]pub struct Issue<'a>{pub number:Number,pub title:&'a str,pub author:&'a str,pub created:i64,pub status:State,pub comment_count:u32}
+#[derive(Clone,Copy)]pub struct Comment<'a>{pub number:Number,pub author:&'a str,pub created:i64,pub body:&'a str,pub mentioned:Option<&'a str>}
+#[derive(Clone,Copy,Default)]pub struct Actions{pub create:bool,pub close:bool,pub reopen:bool,pub comment:bool}
+#[derive(Clone,Copy)]pub struct List<'a>{pub repo:RepoChrome<'a>,pub permission:code::Permission,pub issues:&'a[Issue<'a>],pub counts:Option<(u32,u32)>,pub before:Option<Number>,pub actions:Actions}
+#[derive(Clone,Copy)]pub struct Detail<'a>{pub repo:RepoChrome<'a>,pub permission:code::Permission,pub issue:Issue<'a>,pub body:&'a str,pub closed:Option<(&'a str,i64)>,pub comments:&'a[Comment<'a>],pub after:Option<Number>,pub mentions:&'a[Mention<'a>],pub actions:Actions}
+fn status(s:State)->(&'static str,&'static str){match s{State::Open=>("open","issue.state.open"),State::Closed=>("closed","issue.state.closed")}}
+fn chip(l:Locale,s:State,detail:bool)->String{let (k,key)=status(s);fill(TSTATE_0,&[k,if detail{r#" id="issue-state""#}else{""},&l.tr(key)])}
+fn pager(l:Locale,r:Slug<'_>,id:Option<Number>,n:Option<Number>)->String{
+ n.map_or_else(String::new,|n|{
+  let sub=if id.is_some(){format!("?after={n}#issue-comments-title")}else{format!("?before={n}")};
+  fill(TPAGER_0,&[&l.tr(if id.is_some(){"issue.pager.comments"}else{"issue.pager.issues"}),&escape(&(route_link(r,RepoTab::Issues,id)+&sub)),&l.tr(if id.is_some(){"issue.pager.newer_comments"}else{"issue.pager.older_issues"}),&icon("chevron")])
+ })
+}
+fn limit(l:Locale,ch:&str,bytes:&str)->String{tr2(l,"issue.form.limit",("{chars}",ch),("{bytes}",bytes))}
+pub fn list(c:Chrome<'_>,s:List<'_>)->Result<String,Denial>{
+ let l=c.locale;let r=s.repo.slug;if !c.visible_repos.contains(&r){return Err(Denial::UnknownRepository)}
+ let rows=s.issues.iter().map(|p|{
+  let title=if p.title.is_empty(){l.text("issue.list.untitled")}else{p.title};
+  let author=if p.author.is_empty(){String::new()}else{fill(TISSUE_LIST_0,&[&escape(p.author)])};
+  let t=timestamp(p.created);let when=if t.is_empty(){t}else{fill(TISSUE_LIST_1,&[&t])};
+  let n=p.comment_count.to_string();let cnt=if p.comment_count>0{fill(TISSUE_LIST_2,&[&l.named("issue.list.comment_count","{count}",&n),&icon("comment"),&n])}else{String::new()};
+  fill(TISSUE_LIST_3,&[status(p.status).0,&route_link(r,RepoTab::Issues,Some(p.number)),&icon(if p.status==State::Closed{"done"}else{"issue"}),&escape(title),&p.number.to_string(),&author,&when,&cnt,&chip(l,p.status,false),&icon("chevron")])
+ }).collect::<String>();
+ let listing=if rows.is_empty(){empty(l,"issue","issue.list.empty","issue.list.empty_hint")}else{
+  use crate::approved_pr::*;
+  let opts=["all","open","closed"].iter().map(|v|fill(STATE_FILTER_0,&["issue-page-filter",v,if *v=="all"{" checked"}else{""},&l.tr(&format!("wb.filter.{v}"))])).collect::<String>();
+  fill(STATE_FILTER_1,&[&l.tr("wb.filter.page"),&opts,&rows,&l.tr("wb.filter.none")])};
+ let count=s.counts.map_or_else(String::new,|(a,b)|fill(TISSUE_LIST_4,&[&tr2(l,"issue.list.counts",("{open}",&a.to_string()),("{closed}",&b.to_string()))]));
+ let create=if s.actions.create&&write(c,s.permission){fill(TCREATE_0,&["",&icon("plus"),&l.tr("issue.create.heading"),&icon("down"),&csrf(c.session.csrf),r.0,
+ &l.tr("issue.create.title"),"120",&limit(l,"120","240"),&l.tr("issue.create.description"),"1000",&limit(l,"1000","4096"),&l.tr("issue.create.submit")])}else{String::new()};
+ let body=code::header(l,r,"issues",l.text("repo.issues"),l.text("issue.list.lede"),"",&create,"")+&fill(TISSUE_LIST_5,&[&l.tr("issue.list.heading"),&count,&listing,&pager(l,r,None,s.before)]);
+ Ok(document(l,l.text("repo.issues"),&shell(c,Active::Repos,Some(RepoChrome{active:RepoTab::Issues,..s.repo}),&body)))
+}
+pub fn detail(c:Chrome<'_>,s:Detail<'_>)->Result<String,Denial>{
+ let l=c.locale;let r=s.repo.slug;if !c.visible_repos.contains(&r){return Err(Denial::UnknownRepository)}
+ let p=s.issue;let id=p.number.to_string();let title=if p.title.is_empty(){l.text("repo.issue")}else{p.title};
+ let rows=s.comments.iter().map(|q|fill(TCOMMENTS_0,&[&escape(if q.author.is_empty(){l.text("issue.author.unknown")}else{q.author}),&timestamp(q.created),&badge(l,q.mentioned),&escape(q.body)])).collect::<String>();
+ let listing=if rows.is_empty(){empty(l,"comment","issue.comments.empty","issue.comments.empty_hint")}else{format!(r#"<ol class="comment-list">{rows}</ol>"#)};
+ let form=if s.actions.comment&&p.status==State::Open{fill(TCOMMENTS_1,&[&csrf(c.session.csrf),r.0,&id,&l.tr("issue.comments.label"),"1000",&limit(l,"1000","2048"),&mentions(l,"agent-mention",s.mentions),&l.tr("issue.comments.submit")])}else{String::new()};
+ let comments=fill(TCOMMENTS_2,&[&l.tr("issue.comments.heading"),&listing,&pager(l,r,Some(p.number),s.after),&form]);
+ let action=if write(c,s.permission)&&match p.status{State::Open=>s.actions.close,State::Closed=>s.actions.reopen}{
+ let op=if p.status==State::Open{"close"}else{"reopen"};
+ fill(TACTION_0,&[op,op,&csrf(c.session.csrf),r.0,&id,&l.tr(&format!("issue.action.{op}"))])}else{String::new()};
+ let metadata=fill(TISSUE_DETAIL_0,&[&escape(if p.author.is_empty(){l.text("issue.author.unknown")}else{p.author}),&timestamp(p.created)]);
+ let copy=if s.body.is_empty(){fill(TISSUE_DETAIL_2,&[&l.tr("issue.detail.no_description")])}else{fill(TISSUE_DETAIL_1,&[&escape(s.body)])};
+ let done=if p.status==State::Closed{s.closed.map_or_else(String::new,|(name,t)|fill(TISSUE_DETAIL_3,&[&l.named("issue.detail.closed_by","{author}",name),&timestamp(t)]))}else{String::new()};
+ let body=code::header(l,r,"issues",title,"",&breadcrumb(l,r,RepoTab::Issues,p.number),&chip(l,p.status,true),"")
+ +&anchored(l,&[("issue-description-title","issue.create.description"),("issue-comments-title","issue.comments.heading")])
+ +&fill(TISSUE_DETAIL_4,&[&l.tr("issue.create.description"),&metadata,&copy,&done,&action])+&comments+"</div>";
+ Ok(document(l,title,&shell_at(c,Active::Repos,Some(RepoChrome{active:RepoTab::Issues,detail:true,..s.repo}),&body,Some(&route_link(r,RepoTab::Issues,Some(p.number))))))
+}

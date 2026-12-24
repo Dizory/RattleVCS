@@ -1,0 +1,23 @@
+[package]
+name = "rv-mcp-reader"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+publish = false
+autobins = false
+
+[dependencies]
+rv-git = { path = "../git" }
+
+[[bin]]
+name = "rv-mcp-reader"
+path = "native/main.rs"
+
+[[bin]]
+name = "rv-mcp-policy-vectors"
+path = "pure/qa_main.rs"
+required-features = ["policy-qa"]
+
+[features]
+policy-qa = []

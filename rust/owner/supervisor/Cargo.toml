@@ -1,0 +1,12 @@
+[package]
+name = "rv-owner-supervisor"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.85"
+publish = false
+
+[profile.release]
+panic = "abort"
+strip = true
+overflow-checks = true

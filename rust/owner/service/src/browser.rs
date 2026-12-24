@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: MIT
+//! Pinned browser as a borrowed lane under the already-admitted owner.
+//! Accepted TCP fds cross a private UnixDatagram pair; the browser retains
+//! its original parser, Host/Origin/cookie/CSRF checks and response bytes.
+#[path="../../../browser/src/owned_fd.rs"]mod fd;
+#[path="../../../browser/src/merge_issue_grant.rs"]mod grant;
+#[path="../../../browser/src/external_trust.rs"]mod external_trust;
+use rv_owner_bridge::pin::Program;
+use rv_owner_custody::Admission;
+use std::{fs::File,io::{self},net::TcpStream,os::{fd::AsRawFd,unix::fs::MetadataExt,unix::{net::{UnixStream,UnixDatagram},process::CommandExt}},path::Path,process::{Child,Stdio},sync::Arc,time::{Instant,Duration}};
+unsafe extern "C"{fn fcntl(fd:i32,cmd:i32,...)->i32;}
+fn bad()->io::Error{io::Error::new(io::ErrorKind::InvalidData,"owner browser unavailable; inspect before retrying writes")}
+pub fn route(path:&str)->bool{fd::lane(path,"GET").is_some()}
+pub struct MergePolicy<'a>{pub trust:&'a Path,pub pack_pin:[u8;32],pub open:bool,pub expected:&'a File}
+pub struct BrowserLife{child:Child,life:UnixStream,channel:UnixDatagram,_old:File,_copy:File,claim:Arc<Admission>}
+impl BrowserLife{
+ pub fn start_with_merge(claim:&Arc<Admission>,members:&[Arc<Admission>],trust:&Path,program:Program,host:&str,mcp_mask:u16,api_mask:u16,merge:Option<MergePolicy<'_>>,until:Instant)->io::Result<Self>{
+  // The service's ordinary roster is already frozen. Derive peer witnesses
+  // from real admissions, never from HTTP paths or user-supplied grants.
+  if members.len()>7{return Err(bad())}
+  let mut peers=Vec::new();
+  for peer in members{
+   let gate=peer.enter()?;
+   if peer.slug()==claim.slug()||peer.source_forge_path()!=claim.source_forge_path()||peer.copy_forge_path()!=claim.copy_forge_path()||
+      peer.roster_boot_selector(&gate)?.member!=rv_owner_custody::RosterMember::CopyBorn{return Err(bad())}
+   let m=std::fs::symlink_metadata(peer.repo_path())?;
+   if !m.is_dir(){return Err(bad())}
+   let reg=std::str::from_utf8(peer.registration()).map_err(|_|bad())?;
+   peers.push(format!("read:{reg}:{}:{}",m.dev(),m.ino()));
+   peer.roster_boot_selector(&gate)?;
+  }
+  if !trust.is_absolute()||trust.canonicalize()?!=trust||!grant::masks(mcp_mask,api_mask,merge.is_some()){return Err(bad())}
+  let separated=trust==Path::new(external_trust::TRUST);
+  if separated&&!members.is_empty(){return Err(bad())}
+  let(old,copy,side,values,merge_proof,external)={let g=claim.enter()?;let(old,copy,side,values)=claim.catalogue_browser_bundle(&g)?;
+   let external=if separated{
+    let (control,values)=claim.catalogue_browser_control_witness(&g)?;
+    if control!=Path::new(external_trust::CONTROL){return Err(bad())}
+    Some(external_trust::External::observe(external_trust::Witness{dev:values[0],ino:values[1],mid:values[2]}).ok_or_else(bad)?)
+   }else{None};
+   let proof=merge.and_then(|m|{
+    let pack=m.pack_pin.iter().map(|n|format!("{n:02x}")).collect::<String>();
+    let p=grant::Evidence::open(trust,m.trust,claim.slug(),claim.registration(),&pack,m.open).ok()?;
+    if !p.matches_pr(m.expected){return None}let fingerprint=p.fingerprint().ok()?;
+    Some((m.trust.to_owned(),pack,m.open,fingerprint,p))
+   });(old,copy,side,values,proof,external)};
+  // Old grant stays unchanged if either extra protected marker or the live
+  // exact PR grant does not match the operator's earlier admitted witness.
+  let mcp_mask=if merge_proof.is_some(){mcp_mask}else{mcp_mask&grant::OLD_MASK};
+  if !grant::masks(mcp_mask,api_mask,merge_proof.is_some()){return Err(bad())}
+  let(life,peer)=UnixStream::pair()?;let(channel,child_channel)=UnixDatagram::pair()?;
+  let keep=[child_channel.as_raw_fd(),old.as_raw_fd(),copy.as_raw_fd(),peer.as_raw_fd()];
+  let mut cmd=program.command()?;
+  let mode=match(external.is_some(),merge_proof.is_some()){
+   (true,true)=>"--borrow-owner-service-catalogue-fd-external-pr-merge-v1",
+   (true,false)=>"--borrow-owner-service-catalogue-fd-external-v1",
+   (false,true)=>"--borrow-owner-service-catalogue-fd-pr-merge-v1",
+   (false,false)=>"--borrow-owner-service-catalogue-fd-v1"};
+  cmd.env_clear().current_dir(trust).arg(mode).arg(claim.slug()).arg(host).arg(keep[0].to_string());
+  if let Some(e)=external{e.live().ok_or_else(bad)?;cmd.args(e.args());}
+  if let Some((pr,pack,open,fingerprint,proof))=&merge_proof{
+   if !proof.live(){return Err(bad())}
+   cmd.arg(pr).arg(pack).arg(if *open{"1"}else{"0"}).arg(fingerprint);
+  }
+  cmd.args(keep[1..].iter().map(|n|n.to_string())).arg(side).args(values.map(|n|n.to_string())).arg(format!("{}:{mcp_mask}:{api_mask}",claim.slug())).args(peers)
+   .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+  unsafe{cmd.pre_exec(move||{for f in keep{if fcntl(f,2,0i32)<0{return Err(io::Error::last_os_error())}}Ok(())});}
+  let child=cmd.spawn()?;drop((peer,child_channel));let mut this=Self{child,life,channel,_old:old,_copy:copy,claim:claim.clone()};
+  let remaining=until.checked_duration_since(Instant::now()).ok_or_else(bad)?.min(Duration::from_secs(8));
+  this.channel.set_read_timeout(Some(remaining))?;this.channel.set_write_timeout(Some(Duration::from_secs(2)))?;
+  let mut ack=[0;5];let n=this.channel.recv(&mut ack)?;
+  if n!=4||&ack[..4]!=b"RVB1"||!this.alive(){return Err(bad())}
+  Ok(this)
+ }
+ pub fn alive(&mut self)->bool{matches!(self.child.try_wait(),Ok(None))&&self.claim.verify().is_ok()}
+ pub fn serve(&mut self,stream:TcpStream)->io::Result<()>{
+  if !self.alive(){return Err(bad())}
+  // No fallback HTTP reply after handing over the fd: the browser might
+  // already have committed a POST or sent a partial one-time credential.
+  self.channel.set_read_timeout(Some(Duration::from_secs(20)))?;
+  fd::send_stream(&self.channel,&stream)?;drop(stream);
+  let mut ack=[0;2];if self.channel.recv(&mut ack)?!=1||ack[0]!=b'D'||!self.alive(){return Err(bad())}Ok(())
+ }
+}
+impl Drop for BrowserLife{fn drop(&mut self){let _=self.life.shutdown(std::net::Shutdown::Both);let stop=Instant::now()+Duration::from_secs(3);while matches!(self.child.try_wait(),Ok(None))&&Instant::now()<stop{std::thread::sleep(Duration::from_millis(5));}if matches!(self.child.try_wait(),Ok(None)){let _=self.child.kill();let _=self.child.wait();}}}

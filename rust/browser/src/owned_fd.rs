@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: MIT
+//! Private, one-request-at-a-time owner→browser descriptor channel. No second
+//! TCP listener, no HTTP parser/auth translation, and no retry after transfer.
+use std::{io,mem::{size_of,align_of},net::TcpStream,os::{fd::{AsRawFd,FromRawFd,OwnedFd},unix::net::UnixDatagram}};
+use std::ffi::c_void;
+#[repr(C)]struct IoVec{base:*mut c_void,len:usize}
+#[repr(C)]struct Msg{ name:*mut c_void,namelen:u32,iov:*mut IoVec,niov:usize,control:*mut c_void,clen:usize,flags:i32 }
+#[repr(C)]struct Cmsg{len:usize,level:i32,kind:i32}
+const SOL_SOCKET:i32=1;const SCM_RIGHTS:i32=1;
+const MSG_NOSIGNAL:i32=0x4000;const MSG_CMSG_CLOEXEC:i32=0x40000000;const MSG_TRUNC:i32=0x20;const MSG_CTRUNC:i32=0x8;
+const SIZE:usize=size_of::<Cmsg>()+size_of::<i32>();
+const SPACE:usize=(SIZE+align_of::<Cmsg>()-1)&!(align_of::<Cmsg>()-1);
+#[repr(C,align(8))]struct Control([u8;SPACE]);
+unsafe extern "C"{fn sendmsg(fd:i32,msg:*const Msg,flags:i32)->isize;fn recvmsg(fd:i32,msg:*mut Msg,flags:i32)->isize;}
+fn invalid()->io::Error{io::Error::new(io::ErrorKind::InvalidData,"invalid owner browser descriptor")}
+fn message(iov:&mut IoVec,c:&mut Control)->Msg{Msg{name:std::ptr::null_mut(),namelen:0,iov,niov:1,control:c.0.as_mut_ptr().cast(),clen:SPACE,flags:0}}
+pub fn send_stream(channel:&UnixDatagram,stream:&TcpStream)->io::Result<()>{
+ let mut b=b'Q';let mut iov=IoVec{base:(&mut b as *mut u8).cast(),len:1};let mut c=Control([0;SPACE]);
+ unsafe{c.0.as_mut_ptr().cast::<Cmsg>().write(Cmsg{len:SIZE,level:SOL_SOCKET,kind:SCM_RIGHTS});c.0.as_mut_ptr().add(size_of::<Cmsg>()).cast::<i32>().write(stream.as_raw_fd());}
+ let m=message(&mut iov,&mut c);
+ if unsafe{sendmsg(channel.as_raw_fd(),&m,MSG_NOSIGNAL)}==1{Ok(())}else{Err(io::Error::last_os_error())}
+}
+pub fn recv_stream(channel:&UnixDatagram)->io::Result<TcpStream>{
+ let mut b=0u8;let mut iov=IoVec{base:(&mut b as *mut u8).cast(),len:1};let mut c=Control([0;SPACE]);let mut m=message(&mut iov,&mut c);
+ let n=unsafe{recvmsg(channel.as_raw_fd(),&mut m,MSG_CMSG_CLOEXEC)};
+ if n<0{return Err(io::Error::last_os_error())}
+ // The private sender sends exactly one fd. Close any received rights even
+ // on a malformed datagram; kernel closes rights beyond the buffer.
+ let mut fds=Vec::new();
+ if m.clen>=size_of::<Cmsg>(){
+  let h=unsafe{&*c.0.as_ptr().cast::<Cmsg>()};
+  if h.level==SOL_SOCKET&&h.kind==SCM_RIGHTS&&h.len>=size_of::<Cmsg>()&&h.len<=m.clen&&h.len<=SPACE{
+   let data=h.len-size_of::<Cmsg>();
+   for off in (0..data-data%size_of::<i32>()).step_by(size_of::<i32>()){
+    let fd=unsafe{c.0.as_ptr().add(size_of::<Cmsg>()+off).cast::<i32>().read()};
+    if fd>=0{fds.push(unsafe{OwnedFd::from_raw_fd(fd)});}
+   }
+  }
+ }
+ if n!=1||b!=b'Q'||m.flags&(MSG_TRUNC|MSG_CTRUNC)!=0||m.clen!=SPACE||fds.len()!=1{return Err(invalid())}
+ let stream=TcpStream::from(fds.pop().unwrap());
+ if !stream.peer_addr()?.ip().is_loopback()||!stream.local_addr()?.ip().is_loopback(){return Err(invalid())}
+ stream.set_nonblocking(false)?;Ok(stream)
+}
+/// Non-authoritative, exact route-family selector for the owner's mux and
+/// browser's hot gate. Unsupported families never inherit Git/MCP trust.
+#[derive(Copy,Clone,Debug,Eq,PartialEq)]pub enum Lane{Gate,Nested,Stopped}
+fn slug(s:&str)->bool{!s.is_empty()&&s.len()<=63&&!s.starts_with('-')&&!s.ends_with('-')&&s.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||b==b'-')}
+pub fn lane<'a>(path:&'a str,method:&str)->Option<(Lane,Option<&'a str>)>{
+ if path.len()>4096||!path.is_ascii()||path.bytes().any(|b|!(33..127).contains(&b))||path.contains('#'){return None}
+ if path.starts_with("/?q=")||matches!(path,"/"|"/login"|"/logout"|"/locale"|"/assets/forge.css"|"/assets/forge-instrument-sans-regular.woff2"|"/assets/forge-instrument-sans-bold.woff2"|"/assets/forge-instrument-mono.woff2"){return Some((Lane::Gate,None))}
+ if matches!(path,"/repos"|"/repos/new"|"/settings"|"/tokens"|"/native/accounts"){return Some((Lane::Stopped,None))}
+ if let Some(rest)=path.strip_prefix("/native/agents/"){
+  let (name,op)=rest.split_once('/').unwrap_or((rest,""));if !slug(name)||rest.ends_with('/')||!matches!(op,""|"create"|"revoke"|"rotate"){return None}
+  // Only actual mutation handlers take their own exclusive gate.
+  return Some((if method=="POST"&&!op.is_empty(){Lane::Nested}else{Lane::Gate},Some(name)))
+ }
+ let (p,q)=path.split_once('?').map_or((path,false),|(p,_)|(p,true));let rest=p.strip_prefix("/r/")?;
+ let (name,op)=rest.split_once('/').unwrap_or((rest,""));if !slug(name)||p.ends_with('/'){return None}
+ if matches!(op,"settings"|"settings/set"|"tokens"|"tokens/issue"|"tokens/revoke")&&!q{return Some((Lane::Gate,Some(name)))}
+ if op.is_empty()||matches!(op.split('/').next(),Some("issues"|"discussions"|"pulls")){return Some((Lane::Nested,Some(name)))}
+ None
+}
+/// Read routes already implemented in the browser's canonical handlers.
+/// Explicitly excludes settings, token issuance and all mutation paths.
+pub fn peer_read(path:&str,method:&str,name:&str)->bool{
+ if method!="GET"||!slug(name){return false}
+ let Some((Lane::Nested,Some(member)))=lane(path,method)else{return false};
+ if member!=name{return false}
+ let bare=path.split('?').next().unwrap_or("");
+ let Some(after)=bare.strip_prefix("/r/").and_then(|p|p.strip_prefix(name))else{return false};
+ after.is_empty()||matches!(after.strip_prefix('/').and_then(|p|p.split('/').next()),Some("issues"|"discussions"|"pulls"))
+}
+#[cfg(test)]mod tests{
+ use super::*;use std::{net::TcpListener,io::{Read,Write}};
+ #[test]fn transfers_connected_stream_without_http_parse(){let l=TcpListener::bind("127.0.0.1:0").unwrap();let mut client=TcpStream::connect(l.local_addr().unwrap()).unwrap();let (s,_)=l.accept().unwrap();let(a,b)=UnixDatagram::pair().unwrap();send_stream(&a,&s).unwrap();drop(s);let mut got=recv_stream(&b).unwrap();client.write_all(b"cookie bytes").unwrap();let mut data=[0;12];got.read_exact(&mut data).unwrap();assert_eq!(&data,b"cookie bytes");got.write_all(b"reply").unwrap();let mut data=[0;5];client.read_exact(&mut data).unwrap();assert_eq!(&data,b"reply");}
+ #[test]fn fails_without_descriptor(){let(a,b)=UnixDatagram::pair().unwrap();a.send(b"Q").unwrap();assert!(recv_stream(&b).is_err());}
+ #[test]fn peer_read_is_closed(){
+  for p in ["/r/beta","/r/beta?branch=main","/r/beta/issues","/r/beta/discussions/1","/r/beta/pulls/3"]{
+   assert!(peer_read(p,"GET","beta"));assert!(!peer_read(p,"POST","beta"));
+  }
+  for p in ["/r/beta/settings","/r/beta/tokens","/native/agents/beta","/r/alpha","/r/betax","/r/beta/mcp","/r/beta/large","/git/beta.git/info/refs"]{
+   assert!(!peer_read(p,"GET","beta"),"{p}");
+  }
+ }
+ #[test]fn exact_mux_and_gates(){assert_eq!(lane("/r/alpha?branch=feature%2Fwork","GET"),Some((Lane::Nested,Some("alpha"))));assert_eq!(lane("/native/agents/alpha/create","POST"),Some((Lane::Nested,Some("alpha"))));assert_eq!(lane("/r/alpha/tokens/revoke","POST"),Some((Lane::Gate,Some("alpha"))));assert_eq!(lane("/repos/new","GET"),Some((Lane::Stopped,None)));for p in ["/r/alpha/mcp","/repos/alpha/mcp","/git/alpha.git/info/refs","/r/alpha/settings/set?x=1","/native/agents/alpha/create?x=1","//evil.example","/native/raw/alpha"]{assert!(lane(p,"POST").is_none(),"{p}")}}
+}

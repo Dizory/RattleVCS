@@ -1,0 +1,122 @@
+# SPDX-License-Identifier: MIT
+# DRAFT: reviewed operator-provisioned existing paths only. No actual deployment.
+# Before service create, run explicit fresh-init/copy or approved cold import.
+# Full V2 waits for separately emitted/installed trust and current root-owned
+# plan+permit. No mount-namespace remount, capability grant or automatic update.
+services:
+  server:
+    image: ${RV_SERVER_IMAGE:?exact verified server image digest}
+    pull_policy: never
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: "no" # Until durable rebind/clean handback is accepted.
+    stop_grace_period: 4m15s
+    # Verified native default entrypoint and command; no shell or overrides.
+    expose: ["18081"] # Only explicitly trusted reverse proxy on private network.
+    tmpfs:
+      - /state:size=16m,uid=65532,gid=65532,mode=0700,nosuid,nodev,noexec
+    networks:
+      trusted_proxy: {}
+    volumes:
+      - type: bind
+        source: ${RV_LEGACY:?immutable existing Forge root}
+        target: /srv/rattlevcs/legacy
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${RV_ACTIVE:?independent verified active Forge root}
+        target: /srv/rattlevcs/active
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${RV_ACTIVE:?same physical active Forge root}
+        target: /srv/rattlevcs/active-ro
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${RV_ACTIVE:?same physical active Forge root}/auth
+        target: /srv/rattlevcs/active-auth-rw
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${RV_JOURNAL:?existing external protected journal root}
+        target: /srv/rattlevcs/journal
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${RV_CONTROL:?existing external protected catalogue root}
+        target: /srv/rattlevcs/control
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${RV_READER_TRUST:?fresh independent reader trust root}
+        target: /srv/rattlevcs/reader-trust
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${RV_WRITER_TRUST:?fresh independent writer trust root}
+        target: /srv/rattlevcs/writer-trust
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${RV_BROWSER_TRUST:?fresh independent browser trust root}
+        target: /srv/rattlevcs/browser-trust
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${RV_PR_TRUST:?fresh independent PR trust root}
+        target: /srv/rattlevcs/pr-trust
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${RV_LFS_ORIGINAL:?immutable independently verified LFS store}
+        target: /srv/rattlevcs/lfs-original
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${RV_LFS_COPY:?independent verified LFS store}
+        target: /srv/rattlevcs/lfs-copy
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${RV_LFS_ENROLLMENT:?independent LFS enrollment root}
+        target: /srv/rattlevcs/lfs-enrollment
+        bind: {create_host_path: false}
+      # Disk-backed private spool: do not impose an arbitrary 4 MiB RAM
+      # limit on large Git/LFS transfers. It must be empty at fresh launch.
+      - type: bind
+        source: ${RV_EDGE_SPOOL:?dedicated empty private disk spool}
+        target: /srv/rattlevcs/edge-spool
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${RV_OPERATOR_CONFIG:?root-owned observed namespace plan directory}
+        target: /etc/rattlevcs
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${RV_RELEASE_STATUS:?dedicated nonsecret status directory}
+        target: /run/rattlevcs-release-check
+        read_only: true
+        bind: {create_host_path: false}
+  release-check:
+    image: ${RV_CHECKER_IMAGE:?exact verified native checker image digest}
+    pull_policy: never
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+    stop_grace_period: 20s
+    # Dedicated egress network; operator restricts it to the fixed API host.
+    # No published ports, trust/Forge volumes, tokens, updates, or install.
+    networks:
+      release_metadata: {}
+    volumes:
+      - type: bind
+        source: ${RV_RELEASE_STATUS:?same dedicated nonsecret status directory}
+        target: /run/rattlevcs-release-check
+        bind: {create_host_path: false}
+networks:
+  trusted_proxy:
+    external: true
+    name: ${RV_TRUSTED_PROXY_NETWORK:?operator-verified private network}
+  release_metadata:
+    external: true
+    name: ${RV_RELEASE_METADATA_NETWORK:?operator-verified outbound-only network}

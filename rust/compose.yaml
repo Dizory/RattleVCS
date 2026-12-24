@@ -1,0 +1,15 @@
+# Isolated CLI lab only. No public hostname, existing named volume or ingress.
+name: rattlevcs-rust-lab
+services:
+  rv:
+    build: .
+    network_mode: none
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    user: "65532:65532"
+    working_dir: /state
+    volumes: [scratch:/state]
+    command: ["--help"]
+volumes:
+  scratch: {}

@@ -1,0 +1,35 @@
+// Pinned Final2 fragments.
+#![allow(dead_code)]
+pub(super) const TCHIP_0: &[&str] = &["<span class=\"state-chip\">","</span>"];
+pub(super) const THIDDEN_FIELDS_0: &[&str] = &["<input type=\"hidden\" name=\"","\" value=\"","\">"];
+pub(super) const TPAGER_0: &[&str] = &["<nav class=\"pull-pager\" aria-label=\"","\"><a class=\"button button-neutral\" href=\"","\">","","</a></nav>"];
+pub(super) const TCATEGORY_FILTER_0: &[&str] = &["<a class=\"button button-neutral\" href=\"","\""," dir=\"auto\">","</a>"];
+pub(super) const TCATEGORY_FILTER_1: &[&str] = &["<nav class=\"discussion-filters pull-actions\" aria-label=\"","\">"];
+pub(super) const TNEW_CATEGORY_0: &[&str] = &["<details class=\"panel pull-section pull-create\"",">\n      <summary>","<span>","</span>","</summary>\n      <form class=\"pr-create-form\" id=\"discussion-category-create\" method=\"post\" action=\"/discussions/category\">\n        ","\n        <label>","<input name=\"name\" required maxlength=\"120\"></label>\n        <label>","<select name=\"kind\" required>\n          <option value=\"discussion\">","</option><option value=\"qa\">","</option>\n        </select></label>\n        <button class=\"button button-neutral\" type=\"submit\">","</button>\n      </form>\n    </details>"];
+pub(super) const TNEW_TOPIC_0: &[&str] = &["<option value=\"","\"",">"," · ","</option>"];
+pub(super) const TNEW_TOPIC_1: &[&str] = &["<details class=\"panel pull-section pull-create discussion-create collab-create\">\n      <summary class=\"btn btn-primary\">","<span>","</span>","</summary>\n      <form class=\"pr-create-form\" id=\"discussion-create\" method=\"post\" action=\"/discussions/create\">\n        ","\n        <label>","<select name=\"category\" required>","</select></label>\n        <label class=\"pr-wide\">","<input name=\"title\" autocomplete=\"off\" required maxlength=\"120\">\n          <small>","</small></label>\n        <label class=\"pr-wide\">","<textarea name=\"body\" rows=\"4\" required maxlength=\"1000\"></textarea>\n          <small>","</small></label>\n        <button class=\"button button-primary\" type=\"submit\">","</button>\n      </form>\n    </details>"];
+pub(super) const TLIST_0: &[&str] = &["<span class=\"record-meta\" dir=\"auto\">","</span>"];
+pub(super) const TLIST_1: &[&str] = &["<span class=\"record-meta discussion-reply-count\" aria-label=\"","\">","","</span>"];
+pub(super) const TLIST_2: &[&str] = &["<li><a class=\"pull-row discussion-row\" href=\"","\">\n          <span class=\"pull-id\">#","</span><span class=\"record\">\n          <span class=\"pull-title\" dir=\"auto\">","</span>\n          <span class=\"pull-row-meta\"><span class=\"record-meta\" dir=\"auto\">","</span>\n          ","","","</span></span>\n          <span class=\"discussion-states\">","</span><span class=\"row-arrow\">","</span>\n        </a></li>"];
+pub(super) const TLIST_3: &[&str] = &["<a class=\"button button-neutral\" href=\"","\">","</a>"];
+pub(super) const TLIST_4: &[&str] = &["<section class=\"panel wb-list-frame\" aria-labelledby=\"discussion-list-title\">\n          <header class=\"panel-header\"><h2 id=\"discussion-list-title\">","</h2></header>\n          <div class=\"wb-discussion-toolbar\">","","</div>","","\n        </section>"];
+pub(super) const TMODERATION_0: &[&str] = &["<details class=\"discussion-action\">\n      <summary class=\"button button-neutral\">","</summary>\n      <form class=\"discussion-inline\" method=\"post\" action=\"/discussions/","\">\n        ","\n        <label>"," <input name=\"reason\" maxlength=\"120\"></label>\n        <button class=\"button button-neutral\" type=\"submit\">","</button>\n      </form>\n    </details>"];
+pub(super) const TANSWER_0: &[&str] = &["<form method=\"post\" action=\"/discussions/answer\">\n      ","\n      <button class=\"button button-neutral\" type=\"submit\">","</button>\n    </form>"];
+pub(super) const TREPLY_FORM_0: &[&str] = &["<form class=\"pr-comment-form\" id=\"","\" method=\"post\" action=\"/discussions/reply\">\n      ","\n      <label>","<textarea name=\"body\" rows=\"3\" maxlength=\"1000\" required></textarea>\n        <small>","</small></label>\n      ","\n      <button class=\"button button-primary\" type=\"submit\">","</button>\n    </form>"];
+pub(super) const TREPLY_ROW_0: &[&str] = &["<a class=\"record-meta\" href=\"","\">","</a>"];
+pub(super) const TREPLY_ROW_1: &[&str] = &["<div class=\"comment-meta\"><a class=\"record-meta\" href=\"","\" aria-label=\"","\">#","</a>"];
+pub(super) const TREPLY_ROW_2: &[&str] = &["<strong dir=\"auto\">","</strong>"];
+pub(super) const TREPLY_ROW_3: &[&str] = &["<p class=\"record-meta\">","</p>"];
+pub(super) const TREPLY_ROW_4: &[&str] = &["<details class=\"discussion-action\"><summary class=\"button button-neutral\">","</summary>","</details>"];
+pub(super) const TREPLY_ROW_5: &[&str] = &["<div class=\"discussion-actions\">","","","</div>"];
+pub(super) const TREPLY_ROW_6: &[&str] = &["<p class=\"pr-text\" dir=\"auto\">","</p>",""];
+pub(super) const TREPLY_ROW_7: &[&str] = &["<li id=\"discussion-reply-","\" class=\"discussion-reply depth-","","\" tabindex=\"-1\">","","</li>"];
+pub(super) const TDETAIL_0: &[&str] = &["<span class=\"discussion-states\">","</span>"];
+pub(super) const TDETAIL_1: &[&str] = &["<section class=\"panel pull-section\"><p class=\"pull-description\">","</p></section>"];
+pub(super) const TDETAIL_2: &[&str] = &["<a class=\"button button-neutral\" href=\"","\">","</a>"];
+pub(super) const TDETAIL_3: &[&str] = &["<div class=\"pull-actions discussion-actions\">","","","</div>"];
+pub(super) const TDETAIL_4: &[&str] = &["<section class=\"panel pull-section\" aria-labelledby=\"discussion-body-title\">\n      <header class=\"panel-header\"><h2 id=\"discussion-body-title\">","</h2>","</header>\n      <div class=\"pull-description\">\n        <div class=\"comment-meta\"><span class=\"record-meta\" dir=\"auto\">","</span>\n          <strong dir=\"auto\">","</strong>","\n        </div><p class=\"pr-text\" dir=\"auto\">","</p>\n      </div>","\n    </section>\n    <section class=\"panel pull-section\" aria-labelledby=\"discussion-replies-title\">\n      <header class=\"panel-header\"><h2 id=\"discussion-replies-title\">","</h2><span class=\"count\">","</span></header>\n      ","","","\n    </section>"];
+pub(super) const TAUDIT_0: &[&str] = &["<p class=\"pr-text\" dir=\"auto\">","</p>"];
+pub(super) const TAUDIT_1: &[&str] = &["<li><div class=\"comment-meta\"><a href=\"","\">","</a>\n          <strong>","</strong><span dir=\"auto\">","</span>\n          ","</div>","</li>"];
+pub(super) const TAUDIT_2: &[&str] = &["<a class=\"button button-neutral\" href=\"","\">","</a>"];
+pub(super) const TAUDIT_3: &[&str] = &["<section class=\"panel\" aria-label=\"","\">","","</section>"];

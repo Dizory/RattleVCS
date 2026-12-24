@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: MIT
+//! Deterministic fixtures for the pinned Final2/Login-R2 renderer oracle.
+use rv_ui::*;
+
+fn main() {
+    let args:Vec<_>=std::env::args().skip(1).collect();
+    let l=Locale::from_code(&args[0]).unwrap();
+    let shown=[Slug::from_catalog("field-work").unwrap(),Slug::from_catalog("projects").unwrap()];
+    let owner=Account{name:"owner",role:Role::Owner};let writer=Account{name:"writer",role:Role::Writer};
+    let reader=Account{name:"reader",role:Role::Reader};
+    let actor=if args[1]=="tokens-scoped"{writer}else{owner};
+    let session=Session{actor,csrf:Csrf::from_session("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap()};
+    let c=Chrome{locale:l,session,visible_repos:&shown,query:"",notice:None};
+    let accounts_fixture=[owner,writer,reader];
+    let repo=RepoChrome{slug:shown[0],active:RepoTab::Code,features:RepoFeatures{admin:true,search:true,discussions:true,..RepoFeatures::default()},
+             detail:false,branch:None};
+    let src=code::Oid::from_git("1111111111111111111111111111111111111111").unwrap();
+    let dst=code::Oid::from_git("2222222222222222222222222222222222222222").unwrap();
+    let branches=["main","feature/work"];
+    let catalog=[code::Entry{name:"src",path:"src",directory:true},code::Entry{name:"README",path:"README",directory:false},
+        code::Entry{name:"LICENSE",path:"LICENSE",directory:false}];
+    let history=[code::Commit{oid:src,subject:"Add <files> & test"}];
+    let tags=[code::Tag{name:"v1",oid:src}];
+    let pulls=[pr::Pull{id:42.try_into().unwrap(),author:"writer",created:957_182_400,title:"Use <parts> & tags",
+        source:"feature/work",target:"main",state:pr::State::Open}];
+    let comments=[pr::Comment{author:"writer",created:957_182_401,body:"<unsafe> & details"}];
+    let changes=[pr::Change{path:"src/file.rs",state:pr::ChangeState::Modified,
+        diff:pr::Diff::Text("@@ -1 +1 @@\n-old <a>\n+new <b>\n"),executable:None}];
+    let all_actions=pr::Actions{create:true,merge:true,close:true,comment:true};
+    let html=match args[1].as_str() {
+        "login"=>login(l,None),
+        "login-error"=>login(l,Some(Notice{text:"Login <failed> & retry.",russian_fallback:false})),
+        "repos"=>repositories(c,&shown,true).unwrap(),
+        "repos-search"=>repositories(Chrome{query:"<field>",..c},&shown[..1],true).unwrap(),
+        "accounts"=>accounts(c,&accounts_fixture).unwrap(),
+        "repo-settings"=>repository_access(c,RepoChrome{slug:shown[0],active:RepoTab::Settings,features:RepoFeatures{admin:true,..RepoFeatures::default()},
+             detail:false,branch:None},&accounts_fixture,
+             &[RepositoryGrant{user:writer,grant:Grant::Viewer},RepositoryGrant{user:reader,grant:Grant::Contributor}]).unwrap(),
+        "tokens"|"tokens-issued"|"tokens-scoped"=>tokens(c,&[Pat{id:PatId::from_store(args.get(2).map_or("Abcdefgh-ijkl_mnopqrsA",String::as_str)).unwrap(),label:"Tool <A> & CI",slug:shown[0],scope:Scope::Read,expires_at:args.get(3).map_or(4102444800,|x|x.parse().unwrap())}],
+               if args[1]=="tokens-scoped"{&shown[..1]}else{&shown}, 0, (args[1]=="tokens-issued").then_some(IssuedPat("fixture<&>"))),
+        "code-tree"|"code-file"|"code-markdown"=>code::render(c,code::Code{
+            repo,permission:code::Permission::Owner,branch:"feature/work",branches:&branches,
+            path:if args[1]=="code-file"{"src/часть.rs"}else{""},
+            node:if args[1]=="code-file"{code::Node::Text("let x = \"<a>\";")}else{code::Node::Tree{entries:&catalog,omitted:false}},
+            commits:&history,tip:Some(src),readme:if args[1]=="code-markdown"{
+               code::ReadmeStatus::Existing(code::Readme{path:"README.md",preview:code::Node::Text(
+                 "# Summary\r\n\r\nA **strong** `inline` *em* _hint_ __bold__ [local](https://bad.invalid) ![alt](https://bad.invalid).\r\n\r\n- item\r\n  2. nested\r\n  - item\r\n\r\n> a\r\n> > b\r\n\r\n~~~ code\r\n<svg>text</svg>\r\n~~~\r\n\r\n---\r\n[safe]: javascript:bad\r\n")})
+            }else{code::ReadmeStatus::Existing(code::Readme{path:"README",preview:code::Node::Text("Read <me>")})},
+            tags:Some(&tags),actions:code::Actions{named_branches:true,lfs:true,archive:true},canonical_origin:Some("https://repo.example.invalid"),
+        }).unwrap(),
+        "pull-list"=>pr::list(c,pr::PullList{repo,permission:code::Permission::Owner,branches:&branches,pulls:&pulls,
+            before:Some(42.try_into().unwrap()),truncated:true,actions:all_actions}).unwrap(),
+        "pull-detail"|"pull-stale"=>pr::detail(c,pr::PullDetail{repo,permission:code::Permission::Owner,pull:pulls[0],
+            source_oid:Some(src),target_oid:Some(dst),merged_oid:None,description:"Inspect <change>",publication:pr::Publication::None,
+            comparison:pr::Compare{status:pr::Merge::Ready,current_source:Some(if args[1]=="pull-stale"{dst}else{src}),current_target:Some(dst),
+                merge_base:Some(dst),ahead:Some(1),behind:Some(0),commits:&history,changes:Some(&changes),..pr::Compare::default()},
+            comments:&comments,comments_truncated:false,after:None,actions:all_actions}).unwrap(),
+        "issue-list"|"issue-detail"=>{
+          let row=issue::Issue{number:42.try_into().unwrap(),title:"Use <parts> & tags",author:"writer",created:957182400,status:issue::State::Open,comment_count:1};
+          let actions=issue::Actions{create:true,close:true,reopen:true,comment:true};
+          let comments=[issue::Comment{number:1.try_into().unwrap(),author:"writer",created:957182401,body:"<unsafe> & details",mentioned:Some("agent-a")}];
+          let mentions=[collab_view::Mention{id:"Agent_0123456789-abcdeX",alias:"agent-a",audience:collab_view::Audience::Mcp}];
+          if args[1]=="issue-list"{issue::list(c,issue::List{repo,permission:code::Permission::Owner,issues:&[row],counts:Some((1,0)),before:Some(42.try_into().unwrap()),actions}).unwrap()}
+          else{issue::detail(c,issue::Detail{repo,permission:code::Permission::Owner,issue:row,body:"Inspect <change>",closed:None,comments:&comments,after:None,mentions:&mentions,actions}).unwrap()}
+        },
+        "discussion-list"|"discussion-detail"|"discussion-hidden"=>{
+          let topic=discussion::Topic{number:42.try_into().unwrap(),category:"Q & A",kind:discussion::Kind::Qa,title:"Use <parts> & tags",author:"writer",created:957182400,locked:false,hidden:args[1]=="discussion-hidden",accepted:Some(1.try_into().unwrap()),count:2};
+          let cats=[discussion::Category{number:1.try_into().unwrap(),name:"Q & A",kind:discussion::Kind::Qa}];
+          let replies=[discussion::Reply{number:1.try_into().unwrap(),parent:None,depth:0,author:"writer",body:"<unsafe> & details",created:957182401,hidden:false,mentioned:Some("agent-a")},
+            discussion::Reply{number:2.try_into().unwrap(),parent:Some(1.try_into().unwrap()),depth:1,author:"",body:"must not leak",created:957182402,hidden:true,mentioned:None}];
+          let mentions=[collab_view::Mention{id:"Agent_0123456789-abcdeX",alias:"agent-a",audience:collab_view::Audience::Mcp}];
+          let actions=discussion::Actions{category:true,create:true,reply:true,nested_reply:true,answer:true,lock:true,hide_topic:true,hide_reply:true,audit:true};
+          if args[1]=="discussion-list"{discussion::list(c,discussion::List{repo,permission:code::Permission::Owner,categories:&cats,topics:&[topic],selected:Some(1.try_into().unwrap()),before:Some(42.try_into().unwrap()),actions}).unwrap()}
+          else{discussion::detail(c,discussion::Detail{repo,permission:code::Permission::Owner,topic,body:"Inspect <change>",replies:&replies,after:None,mentions:&mentions,actions}).unwrap()}
+        },
+        _=>panic!("unknown fixture"),
+    };
+    print!("{html}");
+}

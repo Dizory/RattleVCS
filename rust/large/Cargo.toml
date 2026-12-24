@@ -1,0 +1,10 @@
+[package]
+name="rv-large"
+version="0.1.0"
+edition="2021"
+license="MIT"
+publish=false
+rust-version="1.85"
+
+[dependencies]
+rv-kernel={path="../kernel"}

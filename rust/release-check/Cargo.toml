@@ -1,0 +1,10 @@
+[package]
+name="rv-release-check"
+version="0.1.0"
+edition="2021"
+rust-version="1.85"
+license="MIT"
+[[bin]]
+name="rv-release-check"
+path="main.rs"
+[workspace]
