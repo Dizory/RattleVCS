@@ -1,0 +1,86 @@
+--- a/owner/service/src/gitread.rs
++++ b/owner/service/src/gitread.rs
+@@ -45,7 +45,9 @@
+     }
+     pub fn capture(&self,guest:&Guest,stop:Instant)->Result<Snapshot,Failure> {
+         self.anchored().map_err(|_|Failure::Stale)?;
+-        refs::snapshot(&self.root,self.dev,&self.marker,guest,stop).map_err(|e|
++        // This flag is chosen only by the owner after trusted named-dynamic
++        // roster admission. The ordinary anchor retains its required main.
++        refs::snapshot(&self.root,self.dev,&self.marker,guest,stop,self.allow_loose_only).map_err(|e|
+             if e.kind()==io::ErrorKind::WouldBlock { Failure::Stale } else { Failure::Unavailable })
+     }
+     pub fn anchored(&self)->io::Result<()>{
+--- a/owner/service/src/refs.rs
++++ b/owner/service/src/refs.rs
+@@ -80,7 +80,7 @@
+         }
+         settled(dir,before)
+     }
+-    fn finish(self)->io::Result<Snapshot> {
++    fn finish(self,allow_unborn:bool)->io::Result<Snapshot> {
+         let mut body=Vec::new();
+         for n in [self.packed.len(),self.loose.len(),self.directories.len(),self.locks.len()] {
+             body.extend_from_slice(&(n as u16).to_be_bytes());
+@@ -88,7 +88,12 @@
+         let mut all=self.packed.clone();
+         all.extend(self.loose.iter().map(|(name,id)|(name.clone(),*id)));
+         let tips=all.values().copied().collect();
+-        if !all.contains_key("main") {return Err(invalid());}
++        // The sealed named-dynamic member can begin with exactly no refs.
++        // Never allow a nonempty namespace without main, including a
++        // directory-only or lock-only pseudo-unborn namespace.
++        if !all.contains_key("main") &&
++            (!allow_unborn || !all.is_empty() || !self.directories.is_empty() || !self.locks.is_empty())
++        {return Err(invalid());}
+         for map in [&self.packed,&self.loose] {
+             for (name,id) in map {
+                 field(&mut body,name);
+@@ -122,7 +127,7 @@
+     Ok(before)
+ }
+ 
+-pub fn snapshot(root:&File,dev:u64,marker:&[u8],guest:&Guest,stop:Instant)->io::Result<Snapshot> {
++pub fn snapshot(root:&File,dev:u64,marker:&[u8],guest:&Guest,stop:Instant,allow_unborn:bool)->io::Result<Snapshot> {
+     let mut c=Capture::new();
+     let mid=linux::mount(root)?;
+     let root_stamp=linux::witness(root)?;
+@@ -207,5 +212,36 @@
+     // RNR1 can encode witnessed locks for a write planner. This host has
+     // no write path: don't publish a snapshot during any visible ref write.
+     if !c.locks.is_empty() { return Err(io::ErrorKind::WouldBlock.into()); }
+-    c.finish()
+-}
++    c.finish(allow_unborn)
++}
++
++#[cfg(test)]
++mod unborn_profile_tests {
++    use super::*;
++    #[test]
++    fn only_admitted_empty_namespace_can_advertise_unborn() {
++        assert!(Capture::new().finish(false).is_err());
++        let snap=Capture::new().finish(true).unwrap();
++        assert!(snap.effective.is_empty() && snap.tips.is_empty());
++        for verb in ["advertise-upload-v0","advertise-upload-v1","advertise-receive"] {
++            let bytes=crate::wire_rules::run(verb,&snap.frame).unwrap();
++            assert!(bytes.windows(b"capabilities^{}".len()).any(|x|x==b"capabilities^{}"));
++            assert!(bytes.ends_with(b"0000"));
++        }
++    }
++    #[test]
++    fn missing_main_with_any_other_refs_or_namespace_still_denied() {
++        for allow in [false,true] {
++            let mut c=Capture::new();c.loose.insert("other".to_owned(),[1;20]);
++            assert!(c.finish(allow).is_err());
++            let mut c=Capture::new();c.packed.insert("other".to_owned(),[2;20]);
++            assert!(c.finish(allow).is_err());
++            let mut c=Capture::new();c.directories.insert("other".to_owned());
++            assert!(c.finish(allow).is_err());
++            let mut c=Capture::new();c.locks.insert("main".to_owned());
++            assert!(c.finish(allow).is_err());
++            let mut c=Capture::new();c.loose.insert("main".to_owned(),[3;20]);
++            assert_eq!(c.finish(allow).unwrap().effective.get("main"),Some(&[3;20]));
++        }
++    }
++}
