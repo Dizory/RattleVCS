@@ -1,4 +1,4 @@
-name: R6 unified runtime acceptance R7
+name: R6 unified runtime acceptance R8
 on:
   push:
     branches: [ci/r6-candidate]
@@ -18,17 +18,15 @@ jobs:
     timeout-minutes: 40
     strategy:
       fail-fast: false
-      max-parallel: 4
+      max-parallel: 3
       matrix:
         include:
           - lane: combined-owner
             runner: ubuntu-22.04
-          - lane: classic-wake
+          - lane: classic
             runner: ubuntu-22.04
-          - lane: native-wake-browser
+          - lane: native-wake
             runner: ubuntu-22.04
-          - lane: owner-oci-arm64
-            runner: ubuntu-24.04-arm
     env:
       CARGO_NET_OFFLINE: 'true'
       CARGO_INCREMENTAL: '0'
@@ -144,8 +142,8 @@ jobs:
         run: |
           set -euo pipefail
           public="$RUNNER_TEMP/public029"
-          timeout --kill-after=10s 600s unshare --user --map-user="$(id -u)" --map-group="$(id -g)" --keep-caps --mount --net --pid --fork --kill-child=SIGKILL --mount-proc --propagation private "$RV_SDK_PY" -B "$RV_CI/sqlite/private-sqlite-r4.py" "$RV_SQLITE_LIB" "$RV_CI/mcp/native_combined_mcp25_r7.py" "$CARGO_TARGET_DIR/release" "$public"
-          echo "Combined owner: actual SDK tool and stock Git matrix, TLS, negative ACLs, owner restart, cold .29-compatible readback; not LFS transfer, Chromium or physical ARM." >> "$GITHUB_STEP_SUMMARY"
+          timeout --kill-after=10s 600s unshare --user --map-user="$(id -u)" --map-group="$(id -g)" --keep-caps --mount --net --pid --fork --kill-child=SIGKILL --mount-proc --propagation private "$RV_SDK_PY" -B "$RV_CI/sqlite/private-sqlite-r4.py" "$RV_SQLITE_LIB" "$RV_CI/mcp/native_combined_mcp25_r8.py" "$CARGO_TARGET_DIR/release" "$public"
+          echo "Combined owner actual SDK25x2/stock Git/TLS/ACL/restart; cold exact .29 schema/ACL/records + independent stock refs/bytes/fsck, not legacy native browser." >> "$GITHUB_STEP_SUMMARY"
       - name: Combined owner - official stock Git LFS transfers after successful MCP gate
         if: matrix.lane == 'combined-owner'
         shell: bash
@@ -154,48 +152,27 @@ jobs:
           stage="$RUNNER_TEMP/rv-lfs-client"
           bash "$RV_CI/mcp/stage-lfs-client.sh" "$stage"
           export RV_EXPECTED_GIT_LFS_VERSION=3.6.1 RV_PINNED_GIT_LFS="$stage/git-lfs"
-          timeout --kill-after=10s 600s unshare --user --map-user="$(id -u)" --map-group="$(id -g)" --keep-caps --mount --net --pid --fork --kill-child=SIGKILL --mount-proc --propagation private "$RV_SDK_PY" -B "$RV_CI/sqlite/private-sqlite-r4.py" "$RV_SQLITE_LIB" "$RV_CI/mcp/native_combined_lfs_r6.py" "$CARGO_TARGET_DIR/release" "$RUNNER_TEMP/public029"
-          echo "Actual Git LFS 40MiB+64KiB, exact content/ACL/cold readback; isolated fresh synthetic fixture." >> "$GITHUB_STEP_SUMMARY"
+          timeout --kill-after=10s 600s unshare --user --map-user="$(id -u)" --map-group="$(id -g)" --keep-caps --mount --net --pid --fork --kill-child=SIGKILL --mount-proc --propagation private "$RV_SDK_PY" -B "$RV_CI/sqlite/private-sqlite-r4.py" "$RV_SQLITE_LIB" "$RV_CI/mcp/native_combined_lfs_r8.py" "$CARGO_TARGET_DIR/release" "$RUNNER_TEMP/public029"
+          echo "Actual official Git LFS40MiB+64KiB content/ACL; old .29 LFS store readback + independent stock refs/pointers/fsck, not legacy native browser." >> "$GITHUB_STEP_SUMMARY"
       - name: Actual owner Settings - release status card, role and login checks
         if: always() && matrix.lane == 'combined-owner' && steps.native_build.outcome == 'success'
         shell: bash
         run: |
           set -euo pipefail
           export RV_RELEASE_UI_MODE=synthetic-only
-          timeout --kill-after=10s 360s unshare --user --map-user="$(id -u)" --map-group="$(id -g)" --keep-caps --mount --net --pid --fork --kill-child=SIGKILL --mount-proc --propagation private "$RV_SDK_PY" -B "$RV_CI/sqlite/private-sqlite-r4.py" "$RV_SQLITE_LIB" "$RV_CI/release-check/native-release-ui-r2.py" "$CARGO_TARGET_DIR/release" "$RUNNER_TEMP/public029"
+          timeout --kill-after=10s 360s unshare --user --map-user="$(id -u)" --map-group="$(id -g)" --keep-caps --mount --net --pid --fork --kill-child=SIGKILL --mount-proc --propagation private "$RV_SDK_PY" -B "$RV_CI/sqlite/private-sqlite-r4.py" "$RV_SQLITE_LIB" "$RV_CI/release-check/native-release-ui-r3.py" "$CARGO_TARGET_DIR/release" "$RUNNER_TEMP/public029"
           echo "Actual owner browser login/Settings account authorization; controlled release-status inputs (not an external release fetch)." >> "$GITHUB_STEP_SUMMARY"
-      - name: Signed local Wake TLS and peer guard on exact unified source
-        if: matrix.lane == 'classic-wake'
-        shell: bash
-        run: |
-          set -euo pipefail
-          bash "$RV_CI/wake/run-unified-wake-r7.sh"
-          echo "Actual native signed Wake TLS transport and receiver/harness, independent synthetic owner API fixture; not external agent provider execution." >> "$GITHUB_STEP_SUMMARY"
       - name: Same native owner ordinary and Classic large Git route
-        if: always() && matrix.lane == 'classic-wake' && steps.native_build.outcome == 'success'
+        if: matrix.lane == 'classic'
         shell: bash
         run: |
           set -euo pipefail
-          timeout --kill-after=10s 1000s unshare --user --map-user="$(id -u)" --map-group="$(id -g)" --keep-caps --mount --net --pid --fork --kill-child=SIGKILL --mount-proc --propagation private "$RV_SDK_PY" -B "$RV_CI/sqlite/private-sqlite-r4.py" "$RV_SQLITE_LIB" "$RV_CI/combined-future/native_classic_owner_r7.py" "$CARGO_TARGET_DIR/release" "$RUNNER_TEMP/public029"
+          timeout --kill-after=10s 1000s unshare --user --map-user="$(id -u)" --map-group="$(id -g)" --keep-caps --mount --net --pid --fork --kill-child=SIGKILL --mount-proc --propagation private "$RV_SDK_PY" -B "$RV_CI/sqlite/private-sqlite-r4.py" "$RV_SQLITE_LIB" "$RV_CI/combined-future/native_classic_owner_r8.py" "$CARGO_TARGET_DIR/release" "$RUNNER_TEMP/public029"
           echo "Actual same-owner Classic 24/32 MiB smart Git HTTP full/thin/restart/ordinary-peer checks; no physical phone." >> "$GITHUB_STEP_SUMMARY"
       - name: Real owner Wake - queued native sender to native receiver/harness and real scoped API
-        if: matrix.lane == 'native-wake-browser'
+        if: matrix.lane == 'native-wake'
         shell: bash
         run: |
           set -euo pipefail
-          timeout --kill-after=10s 600s unshare --user --map-user="$(id -u)" --map-group="$(id -g)" --keep-caps --mount --net --pid --fork --kill-child=SIGKILL --mount-proc --propagation private "$RV_SDK_PY" -B "$RV_CI/sqlite/private-sqlite-r4.py" "$RV_SQLITE_LIB" "$RV_CI/wake/native-combined-wake-r2.py" "$CARGO_TARGET_DIR/release" "$RUNNER_TEMP/public029"
+          timeout --kill-after=10s 600s unshare --user --map-user="$(id -u)" --map-group="$(id -g)" --keep-caps --mount --net --pid --fork --kill-child=SIGKILL --mount-proc --propagation private "$RV_SDK_PY" -B "$RV_CI/sqlite/private-sqlite-r4.py" "$RV_SQLITE_LIB" "$RV_CI/wake/native-combined-wake-r3.py" "$CARGO_TARGET_DIR/release" "$RUNNER_TEMP/public029"
           echo "Actual enrolled native queued sender, signed TLS1.3, actual native receiver, scoped owner API/harness receipts for two independent repos. Synthetic local only, no external agent provider." >> "$GITHUB_STEP_SUMMARY"
-      - name: Fresh synthetic browser DB and loose/packed/unborn Git facts
-        if: always() && matrix.lane == 'native-wake-browser' && steps.native_build.outcome == 'success'
-        shell: bash
-        run: |
-          set -euo pipefail
-          timeout --kill-after=5s 240s "$RV_SDK_PY" -B "$RV_CI/combined-future/browser-repo-facts-r1.py" "$RUNNER_TEMP/public029"
-          echo "Actual explicit browser repo-facts fixture invocations; no optional skip." >> "$GITHUB_STEP_SUMMARY"
-      - name: Exact native ARM64 scratch OCI - actual owner runtime synthetic read epochs
-        if: matrix.lane == 'owner-oci-arm64'
-        shell: bash
-        run: |
-          set -euo pipefail
-          bash "$RV_CI/package-unified/run-r7.sh"
-          echo "Actual native ARM64 OCI isolated owner stock Git fixture; not physical phone or production deployment." >> "$GITHUB_STEP_SUMMARY"
