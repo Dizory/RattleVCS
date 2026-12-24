@@ -1,0 +1,31 @@
+{
+  "format": "rattlevcs-draft-authorization-v1",
+  "authorization": "CREATE_DRAFT_AND_UPLOAD_ONLY",
+  "repository": "Dizory/RattleVCS",
+  "branch": "refs/heads/release/0.30.0-candidate",
+  "source_branch": "refs/heads/release/0.30.0-source",
+  "source_commit": "eb45a7e0a2062137e4784afc25a4937373b78dc5",
+  "automation_parent": "bc808ad14383e33882d75ddcb6aa93633846f155",
+  "tag": "v0.30.0-rc.1",
+  "source_manifest": "1f0705ad8a6016eb12cc63d848eaac6d2ca2b96d5609f1e4a695ec2da602780c",
+  "blob_inventory": "c6ca0add873c5eb148cde90c9430f358f795888c999a93bc66d820684a01444f",
+  "base_main": "22d9ffda167a86373f1d55cfdaffe9b46722c77c",
+  "prior_runs": [
+    {
+      "id": "51526464410",
+      "head": "97199e9f013f1b6d9abf9fecd26677885f37d9c2"
+    },
+    {
+      "id": "51527775898",
+      "head": "7c9ca131b9c8083de9dc8791573edd1416dce761"
+    }
+  ],
+  "approved_snapshot_other_paths": [
+    "release/0.30.0/PHYSICAL-ARM-ACCEPTANCE-DRAFT.ru.md",
+    "release/0.30.0/README.md",
+    "release/0.30.0/bootstrap-fresh-isolated-r3.sh",
+    "release/0.30.0/compose.full-v2-draft-r2.yaml"
+  ],
+  "rust_tree": "bac55374e8ba94bca26cb5db4af786e005790568",
+  "release_docs_tree": "8a807e3ee832fcf01957114eecd669a4b23202bc"
+}
