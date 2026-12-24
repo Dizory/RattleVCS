@@ -1,0 +1,172 @@
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -26,6 +26,7 @@
+ version = "0.1.0"
+ dependencies = [
+  "rv-owner-custody",
++ "rv-owner-lfs",
+ ]
+ 
+ [[package]]
+--- a/owner/enroll/Cargo.toml
++++ b/owner/enroll/Cargo.toml
+@@ -7,3 +7,4 @@
+ 
+ [dependencies]
+ rv-owner-custody={path="../custody"}
++rv-owner-lfs={path="../lfs"}
+--- a/owner/enroll/src/main.rs
++++ b/owner/enroll/src/main.rs
+@@ -36,7 +36,10 @@
+ fn sub(root:&File,k:&str,m:u64)->io::Result<File>{let f=leaf(root,k,DIRECTORY)?;check(&f,true,0)?;ok(mid(&f)?==m)?;Ok(f)}
+ fn clean(auth:&File)->io::Result<()>{for f in ["auth.sqlite3-journal","auth.sqlite3-shm","auth.sqlite3-wal"]{match leaf(auth,f,0){Err(e) if e.kind()==io::ErrorKind::NotFound=>(),_=>return Err(bad())}}Ok(())}
+ fn run()->io::Result<()>{
+- let a:Vec<String>=std::env::args().skip(1).collect();if a.as_slice()==["--help"]{println!("rv-enroll ro READONLY_FORGE TRUST REPOSITORY\nrv-enroll rw READONLY_FORGE WRITABLE_AUTH_ALIAS TRUST REPOSITORY\nrv-enroll preflight-pair READONLY_LEGACY WRITABLE_COPY EMPTY_JOURNAL EMPTY_CONTROL REPOSITORY\nrv-enroll pair READONLY_LEGACY WRITABLE_COPY EMPTY_JOURNAL EMPTY_CONTROL REPOSITORY\nrv-enroll edge-key READER_TRUST REPOSITORY\nrv-enroll pr READONLY_LEGACY WRITABLE_COPY JOURNAL CONTROL EXTERNAL_PR_TRUST REPOSITORY open|open-and-ff-merge\nRun offline as the service account. Creates only an exclusive mode-0600 manifest outside the Forge. Does not create API tokens, mounts or permissions.");return Ok(())}
++ let a:Vec<String>=std::env::args().skip(1).collect();if a.as_slice()==["--help"]{println!("rv-enroll ro READONLY_FORGE TRUST REPOSITORY\nrv-enroll rw READONLY_FORGE WRITABLE_AUTH_ALIAS TRUST REPOSITORY\nrv-enroll preflight-pair READONLY_LEGACY WRITABLE_COPY EMPTY_JOURNAL EMPTY_CONTROL REPOSITORY\nrv-enroll pair READONLY_LEGACY WRITABLE_COPY EMPTY_JOURNAL EMPTY_CONTROL REPOSITORY\nrv-enroll edge-key READER_TRUST REPOSITORY\nrv-enroll lfs READONLY_LEGACY WRITABLE_COPY JOURNAL CONTROL ORIGINAL_LFS COPY_LFS EMPTY_LFS_TRUST ANCHOR\nrv-enroll pr READONLY_LEGACY WRITABLE_COPY JOURNAL CONTROL EXTERNAL_PR_TRUST REPOSITORY open|open-and-ff-merge\nRun offline as the service account. Creates only an exclusive mode-0600 manifest outside the Forge. Does not create API tokens, mounts or permissions.");return Ok(())}
++ if let [op,a,b,state,ctl,original_lfs,copy_lfs,trust,slug]=a.as_slice(){if op=="lfs"{
++  operations::lfs(Path::new(a),Path::new(b),Path::new(state),Path::new(ctl),Path::new(original_lfs),Path::new(copy_lfs),Path::new(trust),slug)?;
++  println!("Recorded a new private LFS binding for the verified cold roster and exactly matching isolated stores. No credentials or ready marker were written.");return Ok(())}}
+  if let [op,trust,slug]=a.as_slice(){if op=="edge-key"{operations::edge(Path::new(trust),slug)?;println!("Stored a new private edge credential. Its value is not displayed.");return Ok(())}}
+  if let [op,a,b,state,ctl,trust,slug,mode]=a.as_slice(){if op=="pr"{operations::pr(Path::new(a),Path::new(b),Path::new(state),Path::new(ctl),Path::new(trust),slug,mode)?;println!("Recorded the selected PR lane for this repository only. No account or agent permissions were granted.");return Ok(())}}
+  if let [op,a,b,state,ctl,slug]=a.as_slice(){if op=="preflight-pair"{
+--- a/owner/enroll/src/operations.rs
++++ b/owner/enroll/src/operations.rs
+@@ -29,3 +29,30 @@
+  packs.verify_live(&objects,end)?;g.verify()?;ok(id(&exact_dir(trust)?)?==id(&td)?&&table==rows()?)?;
+  store(&td,".rv-rust-pr-lane-v1",text.as_bytes())
+ }
++
++/// Offline-only: the cold registry must already exist and prove every member.
++/// Separate filesystem backing (not only different lexical paths), no
++/// mounting or copying, no creation of authorizations.
++pub fn lfs(source:&Path,working:&Path,journal:&Path,ctl:&Path,original_lfs:&Path,copy_lfs:&Path,trust:&Path,name:&str)->io::Result<()>{
++ use rv_owner_custody::Admission;use std::time::{Duration,Instant};
++ ok(slug(name))?;let table=rows()?;
++ let paths=[source,working,journal,ctl,original_lfs,copy_lfs,trust];
++ let mut pinned:Vec<(PathBuf,(String,PathBuf),String)>=Vec::new();
++ for p in paths{
++  let f=privdir(p)?;let back=backing(&table,p,&f)?;
++  for (prior,prior_back,prior_id) in &pinned {
++   ok(distinct(p,prior)&&id(&f)?!=*prior_id&&(back.0!=prior_back.0||distinct(&back.1,&prior_back.1)))?;
++  }
++  pinned.push((p.to_owned(),back,id(&f)?));
++ }
++ let until=Instant::now()+Duration::from_secs(30);
++ let mut owners=Admission::cold_registry_named(source,working,journal,ctl,name,until)?;
++ ok(!owners.is_empty()&&owners.len()<=8)?;
++ let index=owners.iter().position(|o|o.slug()==name&&!o.dynamic_new()).ok_or_else(bad)?;
++ let anchor=owners.remove(index);
++ // No mount identity change between validating directory backing and
++ // publishing the manifest. The same cold Forge leases remain held.
++ ok(rows()?==table)?;
++ for (p,back,want) in &pinned{let f=exact_dir(p)?;ok(id(&f)?==*want&&backing(&table,p,&f)?==*back)?;}
++ rv_owner_lfs::enroll_binding(&anchor,&owners,original_lfs,copy_lfs,trust)
++}
+--- a/owner/lfs/src/lib.rs
++++ b/owner/lfs/src/lib.rs
+@@ -24,6 +24,12 @@
+  }
+ }
+ 
++/// Native offline operator enrollment. Existing cold Admission leases are
++/// required and the external manifest is created only after full parity.
++pub fn enroll_binding(anchor:&Admission,siblings:&[Admission],original_lfs:&Path,copy_lfs:&Path,trust:&Path)->io::Result<()>{
++ store::enroll_binding(anchor,siblings,original_lfs,copy_lfs,trust)
++   .map_err(|_|io::Error::other("offline LFS binding refused"))
++}
+ const MIME:&str="application/vnd.git-lfs+json";
+ const MAX_BATCH:usize=12*1024;
+ const MAX_HEADER:usize=8*1024;
+--- a/owner/lfs/src/store.rs
++++ b/owner/lfs/src/store.rs
+@@ -176,20 +176,10 @@
+  if files::content(&f,160,mid)?.0!=ready_data(binding)?{return Err(Fail(503));}
+  Ok(stat.0)
+ }
+-impl Store{
+- pub fn open(claim:Arc<Admission>,orig_lfs:&Path,new_lfs:&Path,enrolled:&Path,
+-             halted:Arc<AtomicBool>,stopping:Arc<AtomicBool>)->Result<Self>{
+-  Self::open_roster(claim,Vec::new(),orig_lfs,new_lfs,enrolled,halted,stopping)
+- }
+- pub fn open_roster(claim:Arc<Admission>,siblings:Vec<Arc<Admission>>,orig_lfs:&Path,new_lfs:&Path,enrolled:&Path,
+-             halted:Arc<AtomicBool>,stopping:Arc<AtomicBool>)->Result<Self>{
+-  claim.verify()?;
+-  if siblings.len()>7{return Err(Fail(503));}
+-  let mut members=std::collections::BTreeMap::new();
+-  for sibling in siblings {
+-   sibling.verify()?;
+-   if !sibling.named_dynamic()||!claim.same_roster(&sibling)||sibling.slug()==claim.slug()||members.insert(sibling.slug().to_owned(),sibling).is_some(){return Err(Fail(503));}
+-  }
++// Exactly the same root identities, markers, anchor and auth witness used
++// by runtime and by the offline binding writer. Locks in Layout stay live.
++struct CheckedPair { old:Volume,new:Volume,e:File,emid:u64,orig:Layout,live:Layout,gate:Gate,bound:Vec<u8> }
++fn checked_pair(claim:&Admission,orig_lfs:&Path,new_lfs:&Path,enrolled:&Path)->Result<CheckedPair>{
+   let paths=[claim.source_forge_path(),claim.copy_forge_path(),orig_lfs,new_lfs,enrolled];
+   for (i,a) in paths.iter().enumerate(){
+    for (j,b) in paths.iter().enumerate(){if i!=j&&a.starts_with(b){return Err(Fail(503));}}
+@@ -204,7 +194,7 @@
+   files::lock(&orig.lock)?;
+   files::lock(&live.lock)?;
+   exact(&orig.stage,vec![])?;exact(&live.stage,vec![])?;
+-  markers(&claim,&old,&new)?;
++  markers(claim,&old,&new)?;
+   let gate=Gate::open(claim.auth_path()?)?;
+   let repo=id(&files::bare_dir(claim.repo_path())?)?;
+   let registered=std::str::from_utf8(claim.registration()).map_err(|_|Fail(503))?;
+@@ -219,6 +209,56 @@
+ {}
+ ",
+       claim.slug(),ids(ids_all[3]),ids(ids_all[4]),ids(ids_all[0]),ids(ids_all[1]),ids(repo),ids(gate.id()?),registered).into_bytes();
++ Ok(CheckedPair{old,new,e,emid,orig,live,gate,bound})
++}
++/// Explicit first LFS enrollment only. Do not repair stores or grant scopes;
++/// a subsequent normal owner startup independently revalidates the binding
++/// and creates its own immutable READY witness. Existing records are refused.
++pub fn enroll_binding(claim:&Admission,siblings:&[Admission],orig_lfs:&Path,new_lfs:&Path,enrolled:&Path)->Result<()>{
++ claim.verify()?;
++ if claim.dynamic_new()||siblings.len()>7{return Err(Fail(503))}
++ let mut known=std::collections::BTreeSet::from([claim.slug()]);
++ for sibling in siblings{
++  sibling.verify()?;
++  if !sibling.named_dynamic()||!claim.same_roster(sibling)||!known.insert(sibling.slug()){return Err(Fail(503))}
++ }
++ let CheckedPair{old,new,e,emid,orig,live,gate,bound}=checked_pair(claim,orig_lfs,new_lfs,enrolled)?;
++ exact(&e,vec![])?;
++ let end=Instant::now()+Duration::from_secs(60);
++ inventory(&orig,None,end)?;inventory(&live,None,end)?;
++ // No unregistered LFS repository may be adopted with the binding.
++ for layout in [&orig,&live]{
++  if files::list(&layout.repos,256)?.iter().any(|name|!known.contains(name.as_str())){return Err(Fail(503))}
++ }
++ same_archive(&orig,&live,&known,true,end)?;
++ markers(claim,&old,&new)?;
++ for sibling in siblings{sibling.verify()?;}
++ gate.id()?;
++ let current=files::bare_dir(enrolled)?;
++ if id(&current)?!=id(&e)?||files::mount(&current)?!=emid{return Err(Fail(503))}
++ exact(&e,vec![])?;
++ let mut f=files::at(&e,"binding",files::WR|files::CREATE|files::EXCL)?;
++ f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
++ f.write_all(&bound)?;f.sync_all()?;e.sync_all()?;
++ exact(&e,vec!["binding"])?;
++ if read_small(&e,"binding",emid,512)?!=bound{return Err(Fail(503))}
++ Ok(())
++}
++impl Store{
++ pub fn open(claim:Arc<Admission>,orig_lfs:&Path,new_lfs:&Path,enrolled:&Path,
++             halted:Arc<AtomicBool>,stopping:Arc<AtomicBool>)->Result<Self>{
++  Self::open_roster(claim,Vec::new(),orig_lfs,new_lfs,enrolled,halted,stopping)
++ }
++ pub fn open_roster(claim:Arc<Admission>,siblings:Vec<Arc<Admission>>,orig_lfs:&Path,new_lfs:&Path,enrolled:&Path,
++             halted:Arc<AtomicBool>,stopping:Arc<AtomicBool>)->Result<Self>{
++  claim.verify()?;
++  if siblings.len()>7{return Err(Fail(503));}
++  let mut members=std::collections::BTreeMap::new();
++  for sibling in siblings {
++   sibling.verify()?;
++   if !sibling.named_dynamic()||!claim.same_roster(&sibling)||sibling.slug()==claim.slug()||members.insert(sibling.slug().to_owned(),sibling).is_some(){return Err(Fail(503));}
++  }
++  let CheckedPair{old,new,e,emid,orig,live,gate,bound}=checked_pair(&claim,orig_lfs,new_lfs,enrolled)?;
+   let pristine=files::optional(&e,READY)?.is_none();
+   exact(&e,if pristine{vec!["binding"]}else{vec!["binding",READY]})?;
+   if read_small(&e,"binding",emid,512)?!=bound{return Err(Fail(503));}

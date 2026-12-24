@@ -1,0 +1,169 @@
+--- a/owner/enroll/src/main.rs
++++ b/owner/enroll/src/main.rs
+@@ -36,10 +36,16 @@
+ fn sub(root:&File,k:&str,m:u64)->io::Result<File>{let f=leaf(root,k,DIRECTORY)?;check(&f,true,0)?;ok(mid(&f)?==m)?;Ok(f)}
+ fn clean(auth:&File)->io::Result<()>{for f in ["auth.sqlite3-journal","auth.sqlite3-shm","auth.sqlite3-wal"]{match leaf(auth,f,0){Err(e) if e.kind()==io::ErrorKind::NotFound=>(),_=>return Err(bad())}}Ok(())}
+ fn run()->io::Result<()>{
+- let a:Vec<String>=std::env::args().skip(1).collect();if a.as_slice()==["--help"]{println!("rv-enroll ro READONLY_FORGE TRUST REPOSITORY\nrv-enroll rw READONLY_FORGE WRITABLE_AUTH_ALIAS TRUST REPOSITORY\nrv-enroll preflight-pair READONLY_LEGACY WRITABLE_COPY EMPTY_JOURNAL EMPTY_CONTROL REPOSITORY\nrv-enroll pair READONLY_LEGACY WRITABLE_COPY EMPTY_JOURNAL EMPTY_CONTROL REPOSITORY\nrv-enroll edge-key READER_TRUST REPOSITORY\nrv-enroll lfs READONLY_LEGACY WRITABLE_COPY JOURNAL CONTROL ORIGINAL_LFS COPY_LFS EMPTY_LFS_TRUST ANCHOR\nrv-enroll pr READONLY_LEGACY WRITABLE_COPY JOURNAL CONTROL EXTERNAL_PR_TRUST REPOSITORY open|open-and-ff-merge\nRun offline as the service account. Creates only an exclusive mode-0600 manifest outside the Forge. Does not create API tokens, mounts or permissions.");return Ok(())}
++ let a:Vec<String>=std::env::args().skip(1).collect();if a.as_slice()==["--help"]{println!("rv-enroll ro READONLY_FORGE TRUST REPOSITORY\nrv-enroll rw READONLY_FORGE WRITABLE_AUTH_ALIAS TRUST REPOSITORY\nrv-enroll preflight-pair READONLY_LEGACY WRITABLE_COPY EMPTY_JOURNAL EMPTY_CONTROL REPOSITORY\nrv-enroll pair READONLY_LEGACY WRITABLE_COPY EMPTY_JOURNAL EMPTY_CONTROL REPOSITORY\nrv-enroll edge-key READER_TRUST REPOSITORY\nrv-enroll edge-key-rw SOURCE WORKING JOURNAL CONTROL READONLY_COPY WRITABLE_AUTH_ALIAS TRUST ANCHOR\nrv-enroll roster-writer SOURCE WORKING JOURNAL CONTROL READONLY_COPY WRITABLE_AUTH_ALIAS WRITER_TRUST ANCHOR MCP_MASK API_MASK\nrv-enroll lfs READONLY_LEGACY WRITABLE_COPY JOURNAL CONTROL ORIGINAL_LFS COPY_LFS EMPTY_LFS_TRUST ANCHOR\nrv-enroll pr READONLY_LEGACY WRITABLE_COPY JOURNAL CONTROL EXTERNAL_PR_TRUST REPOSITORY open|open-and-ff-merge\nRun offline as the service account. Creates only an exclusive mode-0600 manifest outside the Forge. Does not create API tokens, mounts or permissions.");return Ok(())}
+  if let [op,a,b,state,ctl,original_lfs,copy_lfs,trust,slug]=a.as_slice(){if op=="lfs"{
+   operations::lfs(Path::new(a),Path::new(b),Path::new(state),Path::new(ctl),Path::new(original_lfs),Path::new(copy_lfs),Path::new(trust),slug)?;
+   println!("Recorded a new private LFS binding for the verified cold roster and exactly matching isolated stores. No credentials or ready marker were written.");return Ok(())}}
++ if let [op,a,b,state,ctl,ro,rw,trust,slug]=a.as_slice(){if op=="edge-key-rw"{
++  operations::edge_rw(Path::new(a),Path::new(b),Path::new(state),Path::new(ctl),Path::new(ro),Path::new(rw),Path::new(trust),slug)?;
++  println!("Stored a new private internal edge credential for the verified RW trust. Its value is not displayed.");return Ok(())}}
++ if let [op,a,b,state,ctl,ro,rw,trust,slug,mcp,api]=a.as_slice(){if op=="roster-writer"{
++  operations::roster_writer(Path::new(a),Path::new(b),Path::new(state),Path::new(ctl),Path::new(ro),Path::new(rw),Path::new(trust),slug,mcp,api)?;
++  println!("Recorded the requested paired-anchor writer masks. No bearer credentials or account permissions were created.");return Ok(())}}
+  if let [op,trust,slug]=a.as_slice(){if op=="edge-key"{operations::edge(Path::new(trust),slug)?;println!("Stored a new private edge credential. Its value is not displayed.");return Ok(())}}
+  if let [op,a,b,state,ctl,trust,slug,mode]=a.as_slice(){if op=="pr"{operations::pr(Path::new(a),Path::new(b),Path::new(state),Path::new(ctl),Path::new(trust),slug,mode)?;println!("Recorded the selected PR lane for this repository only. No account or agent permissions were granted.");return Ok(())}}
+  if let [op,a,b,state,ctl,slug]=a.as_slice(){if op=="preflight-pair"{
+--- a/owner/enroll/src/operations.rs
++++ b/owner/enroll/src/operations.rs
+@@ -56,3 +56,146 @@
+  for (p,back,want) in &pinned{let f=exact_dir(p)?;ok(id(&f)?==*want&&backing(&table,p,&f)?==*back)?;}
+  rv_owner_lfs::enroll_binding(&anchor,&owners,original_lfs,copy_lfs,trust)
+ }
++
++// Neither operation may cause cold registry discovery to create missing
++// journal state. Those are separate operator steps; here all known slots
++// must already have their custody journal (including an empty roster root).
++fn existing_journals(control:&Path)->io::Result<()>{
++ let c=privdir(control)?;let m=mid(&c)?;
++ let reg=sub(&c,"native-enrolled-v2",m)?;let jobs=sub(&c,"native-journals-v2",m)?;
++ fn names(f:&File)->io::Result<Vec<String>>{
++  let mut out=Vec::new();
++  for e in std::fs::read_dir(format!("/proc/self/fd/{}",f.as_raw_fd()))?{
++   let n=e?.file_name().into_string().map_err(|_|bad())?;
++   ok(out.len()<7&&slug(&n))?;out.push(n);
++  }
++  out.sort();Ok(out)
++ }
++ ok(names(&reg)?==names(&jobs)?)
++}
++fn bounded(f:&File,cap:usize)->io::Result<Vec<u8>>{
++ let mut b=Vec::new();f.take(cap as u64+1).read_to_end(&mut b)?;
++ ok(b.len()<=cap)?;Ok(b)
++}
++fn existing_edge(dir:&File)->io::Result<Vec<u8>>{
++ let f=readfile(dir,".rv-edge-key",mid(dir)?,65)?;
++ let b=bounded(&f,65)?;
++ ok(b.len()==65&&b[64]==b'\n'&&b[..64].iter().all(|v|v.is_ascii_digit()||(b'a'..=b'f').contains(v)))?;
++ Ok(b)
++}
++struct RwProof{dir:File,identity:String,manifest:Vec<u8>}
++fn rw_proof(claim:&rv_owner_custody::Admission,journal:&Path,control:&Path,ro:&Path,rw:&Path,trust:&Path,allow_control:bool)->io::Result<RwProof>{
++ // Use the genuine held cold pair, never a caller-created registration.
++ claim.verify()?;let source=claim.source_forge_path();let work=claim.copy_forge_path();
++ let table=rows()?;let td=privdir(trust)?;let tm=mid(&td)?;let t=backing(&table,trust,&td)?;
++ let mut seen:Vec<(PathBuf,(String,PathBuf),String)>=Vec::new();
++ for p in [source,work,journal,control]{
++  let f=exact_dir(p)?;let x=backing(&table,p,&f)?;
++  for (prior,prior_back,prior_id) in &seen{
++   ok(distinct(p,prior)&&id(&f)?!=*prior_id&&(x.0!=prior_back.0||distinct(&x.1,&prior_back.1)))?;
++  }
++  if !(allow_control&&p==control&&trust==control){
++   ok(distinct(trust,p)&&id(&td)?!=id(&f)?&&(t.0!=x.0||distinct(&t.1,&x.1)))?;
++  }
++  seen.push((p.to_owned(),x,id(&f)?));
++ }
++ ok(distinct(ro,rw)&&distinct(ro,trust)&&distinct(rw,trust))?;
++ let r=exact_dir(ro)?;let w=exact_dir(rw)?;let rm=mid(&r)?;let wm=mid(&w)?;
++ let left=exact_mount(&table,rm,ro,true)?;let right=exact_mount(&table,wm,rw,false)?;
++ ok(rm!=wm&&rm!=tm&&wm!=tm&&left.fsdev==right.fsdev&&right.backing==left.backing.join("auth"))?;
++ non_alias(left,table.get(&tm).ok_or_else(bad)?,trust)?;
++ let real=exact_dir(work)?;
++ ok(id(&r)?==id(&real)?&&mid(&real)?!=rm)?;
++ let rauth=sub(&r,"auth",rm)?;ok(id(&w)?==id(&rauth)?)?;
++ let repos=sub(&r,"repos",rm)?;
++ let repo=sub(&repos,&format!("{}.git",claim.slug()),rm)?;
++ ok(id(&repo)?==id(&exact_dir(claim.repo_path())?)?)?;
++ let old_lock=readfile(&r,".rv-forge.lock",rm,0)?;
++ let real_lock=readfile(&real,".rv-forge.lock",mid(&real)?,0)?;
++ ok(id(&old_lock)?==id(&real_lock)?)?;
++ // Do not flock the alias again. Admission already owns the exact copy
++ // lifetime lease; a second open-description flock would conflict.
++ clean(&rauth)?;clean(&w)?;
++ let db=readfile(&rauth,"auth.sqlite3",rm,64<<20)?;
++ let dbw=readfile(&w,"auth.sqlite3",wm,64<<20)?;
++ let authorized=File::open(claim.auth_path()?)?;
++ ok(id(&db)?==id(&dbw)?&&id(&db)?==id(&authorized)?)?;
++ let mut header=[0;20];
++ ok(db.metadata()?.len()>=100&&db.read_at(&mut header,0)?==20&&&header[..16]==b"SQLite format 3\0"&&header[18..]==[1,1])?;
++ let reg=readfile(&repo,".rv-forge-registration",rm,128)?;
++ let value=bounded(&reg,128)?;ok(value==claim.registration())?;
++ let value=std::str::from_utf8(&value).map_err(|_|bad())?;
++ let expected=format!("RATTLE-FORGE029-COLLAB-RW-ENROLLMENT-V1\n{}\n{}\n{}\n{rm}\n{wm}\n{}\n{}\n{}\n{}\n{}\n{}\n{value}\n",
++  claim.slug(),ro.display(),rw.display(),id(&r)?,id(&rauth)?,id(&repos)?,id(&repo)?,id(&db)?,id(&reg)?).into_bytes();
++ let mf=readfile(&td,".rv-collab-rw-enrollment",tm,8192)?;
++ ok(bounded(&mf,8192)?==expected&&table==rows()?&&id(&exact_dir(trust)?)?==id(&td)?)?;
++ claim.verify()?;
++ Ok(RwProof{identity:id(&td)?,dir:td,manifest:expected})
++}
++fn with_paired_rw<T>(source:&Path,working:&Path,journal:&Path,ctl:&Path,ro:&Path,rw:&Path,trust:&Path,name:&str,allow_control:bool,
++ op:impl FnOnce(&rv_owner_custody::Admission,&RwProof,&dyn Fn()->io::Result<()>)->io::Result<T>)->io::Result<T>{
++ use rv_owner_custody::{Admission,RosterMember};use std::time::{Duration,Instant};
++ ok(slug(name)&&unsafe{geteuid()}!=0)?;
++ existing_journals(ctl)?;
++ let owners=Admission::cold_registry_named(source,working,journal,ctl,name,Instant::now()+Duration::from_secs(30))?;
++ let claim=owners.iter().find(|c|c.slug()==name&&!c.dynamic_new()).ok_or_else(bad)?;
++ let g=claim.enter()?;let selected=claim.roster_boot_selector(&g)?;
++ ok(selected.member==RosterMember::PairedAnchor)?;
++ let first=rw_proof(claim,journal,ctl,ro,rw,trust,allow_control)?;
++ let recheck=||{
++  existing_journals(ctl)?;let second=rw_proof(claim,journal,ctl,ro,rw,trust,allow_control)?;
++  ok(first.identity==second.identity&&first.manifest==second.manifest&&claim.roster_boot_selector(&g)?==selected)
++ };
++ op(claim,&first,&recheck)
++}
++fn mask(raw:&str,allowed:i64)->io::Result<i64>{
++ let n=raw.parse::<i64>().map_err(|_|bad())?;
++ ok(n>=0&&n&!allowed==0&&n.to_string()==raw)?;
++ Ok(n)
++}
++fn masks(mcp:&str,api:&str)->io::Result<(i64,i64)>{
++ let m=mask(mcp,rv_owner_custody::OWNER_WRITE)?;let a=mask(api,rv_owner_custody::API_WRITE)?;
++ ok(m|a!=0)?;Ok((m,a))
++}
++fn roster_record(reg:&[u8],mcp:i64,api:i64)->io::Result<Vec<u8>>{
++ // Registration is custody-derived. Keep syntax checking explicit even
++ // here; there is no path that accepts arbitrary mark/role text.
++ let reg=std::str::from_utf8(reg).map_err(|_|bad())?;
++ let (name,nonce)=reg.split_once(':').ok_or_else(bad)?;
++ ok(slug(name)&&nonce.len()==64&&nonce.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)))?;
++ Ok(format!("RATTLE-RUST-COLLAB-WRITER-V1\npaired-anchor\n{reg}\n{mcp}\n{api}\n").into_bytes())
++}
++pub fn roster_writer(source:&Path,working:&Path,journal:&Path,ctl:&Path,ro:&Path,rw:&Path,trust:&Path,name:&str,mcp:&str,api:&str)->io::Result<()>{
++ let (m,a)=masks(mcp,api)?;
++ with_paired_rw(source,working,journal,ctl,ro,rw,trust,name,false,|claim,p,recheck|{
++  let mut key=existing_edge(&p.dir)?;
++  let raw=roster_record(claim.registration(),m,a)?;
++  recheck()?;
++  let mut key2=existing_edge(&p.dir)?;
++  let same=key==key2;key.fill(0);key2.fill(0);ok(same)?;
++  store(&p.dir,".rv-roster-write-v1",&raw)
++ })
++}
++pub fn edge_rw(source:&Path,working:&Path,journal:&Path,ctl:&Path,ro:&Path,rw:&Path,trust:&Path,name:&str)->io::Result<()>{
++ // RW browser control is an explicit exception to external writer trust:
++ // the browser already uses the control directory, not the Forge volume.
++ with_paired_rw(source,working,journal,ctl,ro,rw,trust,name,true,|_,p,recheck|{
++  let mut entropy=[0u8;32];File::open("/dev/urandom")?.read_exact(&mut entropy)?;
++  let mut wire=[0u8;65];for (i,n) in entropy.iter().enumerate(){wire[2*i]=b"0123456789abcdef"[(n>>4) as usize];wire[2*i+1]=b"0123456789abcdef"[(n&15) as usize];}wire[64]=b'\n';
++  let result=recheck().and_then(|_|store(&p.dir,".rv-edge-key",&wire));
++  entropy.fill(0);wire.fill(0);result
++ })
++}
++#[cfg(test)]mod grant_tests{
++ use super::*;
++ #[test]fn mask_exact_scope(){
++  assert_eq!(masks("340","340").unwrap(),(340,340));assert_eq!(masks("4","0").unwrap(),(4,0));
++  for (m,a) in [("0","0"),("1","4"),("512","0"),("4","1"),("-4","4"),("+4","4"),("04","4"),("4","0x4"),("4 ","4"),("9223372036854775808","4")]{assert!(masks(m,a).is_err());}
++ }
++ #[test]fn record_paired_anchor_exact(){
++  let reg=format!("anchor:{}","a".repeat(64));
++  let got=roster_record(reg.as_bytes(),340,340).unwrap();
++  assert_eq!(got,format!("RATTLE-RUST-COLLAB-WRITER-V1\npaired-anchor\n{reg}\n340\n340\n").into_bytes());
++  for invalid in [b"bad/slug:abcd".as_slice(),b"anchor:ff\ncopy-born",b"anchor:abc"]{assert!(roster_record(invalid,4,0).is_err());}
++ }
++}

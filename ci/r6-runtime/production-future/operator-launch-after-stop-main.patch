@@ -1,0 +1,25 @@
+--- a/owner/supervisor/src/main.rs
++++ b/owner/supervisor/src/main.rs
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: MIT
+ #![cfg(all(target_os="linux",any(target_arch="x86_64",target_arch="aarch64")))]
+ mod linux;mod pin;mod edge;
++mod launch_contract;mod operator_launch;
+ #[allow(dead_code)]
+ #[path="../../../authority_policy.rs"] mod authority_policy;
+ use std::{collections::BTreeSet,fs::File,io::{self,Read,Write},net::{Ipv4Addr,Shutdown,TcpListener},os::{fd::AsRawFd,unix::{net::UnixStream,process::CommandExt}},path::PathBuf,process::{Child,Stdio},time::{Duration,Instant}};
+@@ -149,7 +150,13 @@
+   let until=Instant::now()+RETIRE_DELAY;while Instant::now()<until{if linux::stopped(){if config.verified_stop{stop_ingress(&mut proxy)?;}return Ok(())}if proxy.as_ref().is_some_and(|p|linux::exited(p.id()).unwrap_or(true)){return Err(invalid())}std::thread::sleep(POLL)}
+  }
+ }
+-fn main(){let mut a=std::env::args().skip(1);if a.len()==1&&a.next().as_deref()==Some("--help"){println!("rv-owner-supervisor --service ABSOLUTE_ELF --service-sha SHA256 --port PORT [--max-epochs N] [--verified-stop] -- OWNER_OPTIONS\nExplicit opt-in. Bounded owner epochs, optional private edge before --. No retry after uncertainty.");return}if parse(std::env::args().skip(1)).and_then(run).is_err(){eprintln!("Owner supervisor refused or stopped after an unverified epoch; manual inspection required.");std::process::exit(1)}}
++fn main(){let a=std::env::args().skip(1).collect::<Vec<_>>();
++ if a.as_slice()==["--help"]{println!("rv-owner-supervisor --service ABSOLUTE_ELF --service-sha SHA256 --port PORT [--max-epochs N] [--verified-stop] -- OWNER_OPTIONS\nrv-owner-supervisor --operator-launch-v1\nExplicit opt-in. Operator launch is minimal PID1 profile and requires a fresh protected namespace-bound permit and verified stop. No automatic enrollment or retry after uncertainty.");return}
++ let selected=if a.as_slice()==["--operator-launch-v1"]{
++  operator_launch::wait().and_then(|opts|parse(opts))
++ }else{parse(a)};
++ if selected.and_then(run).is_err(){eprintln!("Owner supervisor refused or stopped after an unverified epoch; manual inspection required.");std::process::exit(1)}
++}
+ #[cfg(test)]mod tests{use super::*;
+  #[test]fn stop_action_and_exact_control(){
+   assert_eq!(stop_action(false,false),StopAction::Refuse);

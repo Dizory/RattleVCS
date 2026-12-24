@@ -1,4 +1,4 @@
-name: R6 production authority and cold preflight candidate 1
+name: R6 production native bootstrap and verified PID1 candidate 2
 on:
   push:
     branches: [ci/r6-candidate]
@@ -23,9 +23,9 @@ jobs:
         include:
           - lane: production-source
             runner: ubuntu-24.04
-          - lane: production-ingress
+          - lane: production-native-grants
             runner: ubuntu-22.04
-          - lane: production-preflight-oci
+          - lane: production-pid1-oci
             runner: ubuntu-24.04-arm
     env:
       CARGO_NET_OFFLINE: 'true'
@@ -75,8 +75,42 @@ jobs:
           mf="$ci/production-future/R6-production-candidate1.full-source.sha256"
           printf '%s  %s\n' 399da8be23b60d36a2ebad20465ab540b7613f858dac60315159f011b02182c8 "$mf" | sha256sum --strict -c -
           sha256sum --strict -c "$mf" --quiet
+          # Preserve verified previous tree; check each overlapping merge
+          # against its independent source digest, then the complete combined tree.
+          p="$ci/production-future"
+          git apply --no-index --check "$p/verified-stop-r2.patch"
+          git apply --no-index "$p/verified-stop-r2.patch"
+          sha256sum --strict -c "$p/verified-stop-r2.selected-sha256" --quiet
+          git apply --no-index --check --exclude=owner/supervisor/src/main.rs "$p/operator-launch-pid1-draft.patch"
+          git apply --no-index --exclude=owner/supervisor/src/main.rs "$p/operator-launch-pid1-draft.patch"
+          git apply --no-index --check "$p/operator-launch-after-stop-main.patch"
+          git apply --no-index "$p/operator-launch-after-stop-main.patch"
+          sha256sum --strict -c "$p/operator-launch-after-stop.selected-sha256" --quiet
+          git apply --no-index --check "$p/copy-fresh-r2.patch"
+          git apply --no-index "$p/copy-fresh-r2.patch"
+          sha256sum --strict -c "$p/copy-fresh-r2.selected-sha256" --quiet
+          git apply --no-index --check --exclude=owner/enroll/src/main.rs "$p/native-lfs-enroll-r1.patch"
+          git apply --no-index --exclude=owner/enroll/src/main.rs "$p/native-lfs-enroll-r1.patch"
+          grep -v '  owner/enroll/src/main.rs$' "$p/native-lfs-enroll-r1.selected-sha256" | sha256sum --strict -c - --quiet
+          git apply --no-index --check "$p/combined-enroll-main-r1.patch"
+          git apply --no-index "$p/combined-enroll-main-r1.patch"
+          sha256sum --strict -c "$p/combined-enroll-main-r1.selected-sha256" --quiet
+          # Verify the intermediate independent fresh-copy/LFS/PID1 tree before
+          # extending it with the native paired-anchor writer/RW edge grant.
+          mf="$p/R6-production-candidate2-provisional.full-source.sha256"
+          printf '%s  %s\n' c85e6a822c61fadc000e93d42eb459eda36b5653e3cf935e568293aaeefbac9f "$mf" | sha256sum --strict -c -
+          sha256sum --strict -c "$mf" --quiet
+          git apply --no-index --check --exclude=owner/enroll/src/main.rs "$p/native-roster-writer-r1.patch"
+          git apply --no-index --exclude=owner/enroll/src/main.rs "$p/native-roster-writer-r1.patch"
+          grep -v '  owner/enroll/src/main.rs$' "$p/native-roster-writer-r1.selected-sha256" | sha256sum --strict -c - --quiet
+          git apply --no-index --check "$p/combined-enroll-writer-main-r1.patch"
+          git apply --no-index "$p/combined-enroll-writer-main-r1.patch"
+          sha256sum --strict -c "$p/combined-enroll-writer-main-r1.selected-sha256" --quiet
+          mf="$p/R6-production-candidate2.full-source.sha256"
+          printf '%s  %s\n' 2450091106c26b514bfa192c2270cdc3b1c344b05f914494c7c4c608b60e2cc7 "$mf" | sha256sum --strict -c -
+          sha256sum --strict -c "$mf" --quiet
           cp "$mf" SOURCE-FILES.sha256
-          test "$(find . -type f | wc -l)" = 364
+          test "$(find . -type f | wc -l)" = 367
           printf 'RV_SOURCE=%s\nCARGO_TARGET_DIR=%s\nRV_CI=%s\n' "$PWD" "$work/target" "$ci" >> "$GITHUB_ENV"
           rustup toolchain install 1.85.1 --profile minimal
           rustc +1.85.1 -Vv
@@ -134,7 +168,7 @@ jobs:
             sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends nginx-light
           fi
           test -x /usr/sbin/nginx
-      - name: Native optimized patched public ingress owner binaries
+      - name: Native optimized bootstrap/enrollment owner binaries
         id: native_build
         if: matrix.runner == 'ubuntu-22.04'
         shell: bash
@@ -145,34 +179,28 @@ jobs:
           cargo +1.85.1 build --release --locked --offline --workspace --bins
           # Exact reviewed production candidate source manifest after patches.
           sha256sum --strict -c SOURCE-FILES.sha256 --quiet
-      - name: Actual synthetic canonical HTTPS443 ingress and scoped owner
-        if: matrix.lane == 'production-ingress'
+      - name: Actual native paired-anchor grants plus MCP25x2 and stock LFS
+        if: matrix.lane == 'production-native-grants'
         shell: bash
         run: |
           set -euo pipefail
           stage="$RUNNER_TEMP/rv-lfs-client"
           bash "$RV_CI/mcp/stage-lfs-client.sh" "$stage"
           export RV_EXPECTED_GIT_LFS_VERSION=3.6.1 RV_PINNED_GIT_LFS="$stage/git-lfs"
-          timeout --kill-after=10s 600s unshare --user --map-user="$(id -u)" --map-group="$(id -g)" --keep-caps --mount --net --pid --fork --kill-child=SIGKILL --mount-proc --propagation private "$RV_SDK_PY" -B "$RV_CI/sqlite/private-sqlite-r4.py" "$RV_SQLITE_LIB" "$RV_CI/production-future/canonical-ingress-runtime-r2.py" "$CARGO_TARGET_DIR/release" "$RUNNER_TEMP/public029"
-          echo "Actual synthetic production-equivalent canonical public DNS/443 TLS boundary, stock Git/SDK/LFS/browser and negative controls; no real domain, no physical phone/external agent." >> "$GITHUB_STEP_SUMMARY"
+          export PYTHONPATH="$RV_CI/mcp"
+          timeout --kill-after=10s 600s unshare --user --map-user="$(id -u)" --map-group="$(id -g)" --keep-caps --mount --net --pid --fork --kill-child=SIGKILL --mount-proc --propagation private "$RV_SDK_PY" -B "$RV_CI/sqlite/private-sqlite-r4.py" "$RV_SQLITE_LIB" "$RV_CI/production-future/native_combined_mcp25_roster_r1.py" "$CARGO_TARGET_DIR/release" "$RUNNER_TEMP/public029"
+          timeout --kill-after=10s 600s unshare --user --map-user="$(id -u)" --map-group="$(id -g)" --keep-caps --mount --net --pid --fork --kill-child=SIGKILL --mount-proc --propagation private "$RV_SDK_PY" -B "$RV_CI/sqlite/private-sqlite-r4.py" "$RV_SQLITE_LIB" "$RV_CI/production-future/native_combined_lfs_roster_r1.py" "$CARGO_TARGET_DIR/release" "$RUNNER_TEMP/public029"
+          echo "Actual native paired-anchor RW edge/writer enrollment and LFS binding negative/positive, official MCP SDK25x2 plus stock Git, two independent stock LFS transfers, scoped access and exact cold readback. Sibling grants remain synthetic fixtures. No real domain or phone." >> "$GITHUB_STEP_SUMMARY"
       - name: Production candidate native source all-targets and release links
         if: matrix.lane == 'production-source'
         shell: bash
         run: |
           set -euo pipefail
-          bash "$RV_CI/production-future/run-source-check.sh"
-      - name: Independent pure operator launch contract parser checks (not a launcher)
-        if: matrix.lane == 'production-source'
+          bash "$RV_CI/production-future/run-source-check-r2.sh"
+      - name: Native ARM64 OCI preflight, fresh copy, actual PID1 and verified stop
+        if: matrix.lane == 'production-pid1-oci'
         shell: bash
         run: |
           set -euo pipefail
-          rustc +1.85.1 --edition=2021 --test "$RV_CI/production-future/launch_contract.rs" -C debuginfo=0 -o "$RUNNER_TEMP/rv-pure-launch-contract-tests"
-          "$RUNNER_TEMP/rv-pure-launch-contract-tests" --nocapture
-          echo "Pure launch contract checks; no executable launcher, no live permit file or clean-handback proof." >> "$GITHUB_STEP_SUMMARY"
-      - name: Native ARM64 OCI cold-pair preflight and actual owner read epochs
-        if: matrix.lane == 'production-preflight-oci'
-        shell: bash
-        run: |
-          set -euo pipefail
-          bash "$RV_CI/production-future/run-production-oci.sh"
-          echo "Fresh synthetic positive/negative read-only preflight, actual separately admitted native owner in ARM64 scratch OCI. Not migrated actual data, not PID1 launcher or physical phone." >> "$GITHUB_STEP_SUMMARY"
+          bash "$RV_CI/production-future/run-production-oci-r3.sh"
+          echo "Native ARM64 scratch OCI synthetic cold preflight, fresh copy, actual PID1 with explicit operator permit and verified graceful termination; no actual migration, physical phone, or deployment." >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,4 @@
+d708b5eec3d645185ef16c4f7d4a639191dfc5a2c5cd6428080e6caf6d3981b0  owner/supervisor/src/launch_contract.rs
+dd4f8508cabed00dfb3f86c940b7d80e11c28b3ae0be0c438a0412d4cf0ca664  owner/supervisor/src/operator_launch.rs
+c7bc212323576858815eecbec7e838147e4e1e969ddb58e2f2e711cfc5dad278  owner/supervisor/src/pin.rs
+f0e917e39bbad25215e3f4a98e51cce7c75cd3eb0e6fbc9bc2c2fb987d789ef2  owner/supervisor/src/main.rs
