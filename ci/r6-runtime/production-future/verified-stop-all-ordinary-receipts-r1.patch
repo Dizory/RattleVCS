@@ -1,0 +1,69 @@
+--- a/owner/service/src/epoch.rs
++++ b/owner/service/src/epoch.rs
+@@ -83,6 +83,9 @@
+   let mut k=0;let end=Instant::now()+Duration::from_secs(2);while k<36{self.channel.set_write_timeout(Some(remaining(end)?))?;
+   let n=self.channel.write(&f[k..])?;if n==0{return Err(bad())}k+=n}f.fill(0);Ok(())}
+  pub fn ready(&mut self)->io::Result<()>{if self.announced||self.listener.is_some(){return Err(bad())}self.send(b"RVR1")?;self.announced=true;Ok(())}
++ // Even a natural rollover in this opt-in mode must prove full retained
++ // ordinary receipt completeness before reporting a clean local handback.
++ pub fn verified_stop_enabled(&self)->bool{self.verified_stop}
+  pub fn poll_stop(&mut self)->io::Result<StopPoll>{
+   if !self.verified_stop{return Ok(StopPoll::Continue)}
+   if !self.announced||self.listener.is_some(){return Err(bad())}
+@@ -124,5 +127,9 @@
+   let(mut parent,channel)=UnixStream::pair().unwrap();parent.write_all(b"wrong").unwrap();
+   let mut e=Epoch{listener:None,channel,nonce:[7;32],announced:true,verified_stop:false,stop:StopState::default()};
+   assert_eq!(e.poll_stop().unwrap(),StopPoll::Continue);
++  assert!(!e.verified_stop_enabled());
++  let (_parent,channel)=UnixStream::pair().unwrap();
++  let e=Epoch{listener:None,channel,nonce:[7;32],announced:true,verified_stop:true,stop:StopState::default()};
++  assert!(e.verified_stop_enabled());
+  }
+ }
+--- a/owner/service/src/service.rs
++++ b/owner/service/src/service.rs
+@@ -264,7 +264,8 @@
+   // This is a read-only final confirmation; do not reconcile or repair at
+   // the boundary. A publication uncertainty requires an operator, not respawn.
+   if git.write_halted.load(std::sync::atomic::Ordering::Acquire)||!mcp.alive()||!roster.alive()||browser.as_mut().is_some_and(|b|!b.alive()){return Err(bad())}
+-  roster.final_checks(&git,Instant::now()+Duration::from_secs(8))?;
++  let strict_receipts=epoch.as_deref().is_some_and(crate::epoch::Epoch::verified_stop_enabled);
++  roster.final_checks(&git,Instant::now()+Duration::from_secs(8),strict_receipts)?;
+  }
+  Ok(())
+ }
+--- a/owner/service/src/http.rs
++++ b/owner/service/src/http.rs
+@@ -197,12 +197,16 @@
+         Ok(snapshot)
+     }
+     fn halt(&self)->Reply {self.write_halted.store(true,Ordering::Release);Reply::uncertain()}
+-    pub(super) fn final_check(&self,stop:Instant)->io::Result<()> {
++    pub(super) fn final_check(&self,stop:Instant,strict_receipts:bool)->io::Result<()> {
+         let bad=||io::Error::other("registered epoch final validation refused");
+         if self.write_halted.load(Ordering::Acquire){return Err(bad())}
+         let guard=self.claim.enter_read()?;
+         if fence::pending_pr_guard(&self.claim)!=Some(true){return Err(bad())}
+-        if self.multi_mode {self.claim.receipts_complete_read(&guard,self.writer_pack_pin,stop)?;self.storage(stop).map_err(|_|bad())?;}
++        // A single anchor can also publish stock Git writes using its
++        // existing PAT ACL. Verified-stop epochs therefore require the
++        // same non-mutating complete receipt+pack checks even without a
++        // multi-repo roster. No recover(false), terminal repair, or fsync.
++        if self.multi_mode||strict_receipts {self.claim.receipts_complete_read(&guard,self.writer_pack_pin,stop)?;self.storage(stop).map_err(|_|bad())?;}
+         self.view(stop).map_err(|_|bad())?;guard.verify()
+     }
+     fn receive_request(&self,who:&auth::Credentials,view:&Snapshot,cat:&Catalogue<'_>,body:&[u8],stop:Instant,guard:Option<fence::ReadGate<'_>>)->Reply {
+--- a/owner/service/src/multi.rs
++++ b/owner/service/src/multi.rs
+@@ -96,7 +96,9 @@
+   let (slug,_)=path.strip_prefix("/git/")?.split_once(".git/")?;
+   if slug==anchor.slug{Some(anchor)}else{self.others.get(slug).map(|m|&m.git)}
+  }
+- pub fn final_checks(&self,anchor:&http::Smart,until:Instant)->io::Result<()>{
+-  anchor.final_check(until)?;for m in self.others.values(){m.git.final_check(until)?;}for m in self.classic.values(){m.final_check(until)?;}Ok(())
++ pub fn final_checks(&self,anchor:&http::Smart,until:Instant,strict_receipts:bool)->io::Result<()>{
++  anchor.final_check(until,strict_receipts)?;
++  for m in self.others.values(){m.git.final_check(until,strict_receipts)?;}
++  for m in self.classic.values(){m.final_check(until)?;}Ok(())
+  }
+ }

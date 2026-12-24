@@ -1,0 +1,11 @@
+--- a/owner/supervisor/src/full_launch_contract.rs
++++ b/owner/supervisor/src/full_launch_contract.rs
+@@ -3,7 +3,7 @@
+ //! All paths and executable names are compiled literals. An operator must
+ //! have enrolled each lane in this exact namespace before this check.
+ use super::*;
+-use std::net::Ipv4Addr;
++use std::{net::Ipv4Addr,path::Path};
+ pub const PLAN:&str="/etc/rattlevcs/full-launch-plan.v1";
+ pub const PERMIT:&str="/etc/rattlevcs/full-launch-permit.v1";
+ pub const EXTRA_NAMES:[&str;7]=["active-auth-rw","writer-trust","lfs-original","lfs-copy","lfs-enrollment","pr-trust","edge-spool"];

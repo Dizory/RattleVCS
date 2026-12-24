@@ -1,0 +1,193 @@
+--- a/owner/enroll/src/main.rs
++++ b/owner/enroll/src/main.rs
+@@ -36,7 +36,10 @@
+ fn sub(root:&File,k:&str,m:u64)->io::Result<File>{let f=leaf(root,k,DIRECTORY)?;check(&f,true,0)?;ok(mid(&f)?==m)?;Ok(f)}
+ fn clean(auth:&File)->io::Result<()>{for f in ["auth.sqlite3-journal","auth.sqlite3-shm","auth.sqlite3-wal"]{match leaf(auth,f,0){Err(e) if e.kind()==io::ErrorKind::NotFound=>(),_=>return Err(bad())}}Ok(())}
+ fn run()->io::Result<()>{
+- let a:Vec<String>=std::env::args().skip(1).collect();if a.as_slice()==["--help"]{println!("rv-enroll ro READONLY_FORGE TRUST REPOSITORY\nrv-enroll rw READONLY_FORGE WRITABLE_AUTH_ALIAS TRUST REPOSITORY\nrv-enroll copy-fresh READONLY_FRESH EMPTY_WRITABLE_COPY EMPTY_JOURNAL EMPTY_CONTROL REPOSITORY\nrv-enroll preflight-pair READONLY_LEGACY WRITABLE_COPY EMPTY_JOURNAL EMPTY_CONTROL REPOSITORY\nrv-enroll pair READONLY_LEGACY WRITABLE_COPY EMPTY_JOURNAL EMPTY_CONTROL REPOSITORY\nrv-enroll edge-key READER_TRUST REPOSITORY\nrv-enroll edge-key-rw SOURCE WORKING JOURNAL CONTROL READONLY_COPY WRITABLE_AUTH_ALIAS TRUST ANCHOR\nrv-enroll roster-writer SOURCE WORKING JOURNAL CONTROL READONLY_COPY WRITABLE_AUTH_ALIAS WRITER_TRUST ANCHOR MCP_MASK API_MASK\nrv-enroll lfs READONLY_LEGACY WRITABLE_COPY JOURNAL CONTROL ORIGINAL_LFS COPY_LFS EMPTY_LFS_TRUST ANCHOR\nrv-enroll pr READONLY_LEGACY WRITABLE_COPY JOURNAL CONTROL EXTERNAL_PR_TRUST REPOSITORY open|open-and-ff-merge\nRun offline as the service account. Only copy-fresh writes a new empty active Forge; other commands create private external records. Does not create API tokens, mounts or permissions.");return Ok(())}
++ let a:Vec<String>=std::env::args().skip(1).collect();if a.as_slice()==["--help"]{println!("rv-enroll ro READONLY_FORGE TRUST REPOSITORY\nrv-enroll rw READONLY_FORGE WRITABLE_AUTH_ALIAS TRUST REPOSITORY\nrv-enroll copy-fresh READONLY_FRESH EMPTY_WRITABLE_COPY EMPTY_JOURNAL EMPTY_CONTROL REPOSITORY\nrv-enroll preflight-pair READONLY_LEGACY WRITABLE_COPY EMPTY_JOURNAL EMPTY_CONTROL REPOSITORY\nrv-enroll pair READONLY_LEGACY WRITABLE_COPY EMPTY_JOURNAL EMPTY_CONTROL REPOSITORY\nrv-enroll edge-key READER_TRUST REPOSITORY\nrv-enroll edge-key-rw SOURCE WORKING JOURNAL CONTROL READONLY_COPY WRITABLE_AUTH_ALIAS TRUST ANCHOR\nrv-enroll roster-writer SOURCE WORKING JOURNAL CONTROL READONLY_COPY WRITABLE_AUTH_ALIAS WRITER_TRUST ANCHOR MCP_MASK API_MASK\nrv-enroll copy-fresh-lfs SOURCE WORKING JOURNAL CONTROL ORIGINAL_LFS EMPTY_COPY_LFS ANCHOR\nrv-enroll lfs READONLY_LEGACY WRITABLE_COPY JOURNAL CONTROL ORIGINAL_LFS COPY_LFS EMPTY_LFS_TRUST ANCHOR\nrv-enroll pr READONLY_LEGACY WRITABLE_COPY JOURNAL CONTROL EXTERNAL_PR_TRUST REPOSITORY open|open-and-ff-merge\nRun offline as the service account. Only copy-fresh and copy-fresh-lfs write new empty working stores; other commands create private external records. Does not create API tokens, mounts or permissions.");return Ok(())}
++ if let [op,a,b,state,ctl,original_lfs,copy_lfs,slug]=a.as_slice(){if op=="copy-fresh-lfs"{
++  operations::copy_fresh_lfs(Path::new(a),Path::new(b),Path::new(state),Path::new(ctl),Path::new(original_lfs),Path::new(copy_lfs),slug)?;
++  println!("Copied the verified pristine immutable LFS store into an independent empty working volume. No LFS binding, ready record or grants were created.");return Ok(())}}
+  if let [op,a,b,state,ctl,original_lfs,copy_lfs,trust,slug]=a.as_slice(){if op=="lfs"{
+   operations::lfs(Path::new(a),Path::new(b),Path::new(state),Path::new(ctl),Path::new(original_lfs),Path::new(copy_lfs),Path::new(trust),slug)?;
+   println!("Recorded a new private LFS binding for the verified cold roster and exactly matching isolated stores. No credentials or ready marker were written.");return Ok(())}}
+--- a/owner/enroll/src/operations.rs
++++ b/owner/enroll/src/operations.rs
+@@ -199,3 +199,34 @@
+   for invalid in [b"bad/slug:abcd".as_slice(),b"anchor:ff\ncopy-born",b"anchor:abc"]{assert!(roster_record(invalid,4,0).is_err());}
+  }
+ }
++
++/// Explicit first LFS store copy, after the native Forge pair has enrolled.
++/// All operator-selected paths are pinned and disjoint, including their
++/// backing paths; the original and new LFS roots are dedicated RO/RW mounts.
++pub fn copy_fresh_lfs(source:&Path,working:&Path,journal:&Path,ctl:&Path,origin:&Path,target:&Path,name:&str)->io::Result<()>{
++ use rv_owner_custody::Admission;use std::time::{Duration,Instant};
++ ok(slug(name))?;let table=rows()?;
++ let paths=[source,working,journal,ctl,origin,target];
++ let mut pinned:Vec<(PathBuf,(String,PathBuf),String)>=Vec::new();
++ for p in paths{
++  let f=privdir(p)?;let back=backing(&table,p,&f)?;
++  for (prior,prior_back,prior_id) in &pinned {
++   ok(distinct(p,prior)&&id(&f)?!=*prior_id&&(back.0!=prior_back.0||distinct(&back.1,&prior_back.1)))?;
++  }
++  pinned.push((p.to_owned(),back,id(&f)?));
++ }
++ let o=exact_dir(origin)?;let t=exact_dir(target)?;
++ exact_mount(&table,mid(&o)?,origin,true)?;
++ exact_mount(&table,mid(&t)?,target,false)?;
++ let end=Instant::now()+Duration::from_secs(30);
++ let owners=Admission::cold_registry_named(source,working,journal,ctl,name,end)?;
++ ok(owners.len()==1&&owners[0].slug()==name&&!owners[0].dynamic_new())?;
++ let verify=||->io::Result<()>{
++  ok(rows()?==table)?;
++  for (p,back,want) in &pinned{let f=exact_dir(p)?;ok(id(&f)?==*want&&backing(&table,p,&f)?==*back)?;}
++  owners[0].verify()
++ };
++ verify()?;
++ rv_owner_lfs::copy_fresh_store(&owners[0],origin,target)?;
++ verify()
++}
+--- a/owner/lfs/src/lib.rs
++++ b/owner/lfs/src/lib.rs
+@@ -359,3 +359,8 @@
+ impl Drop for Lane{
+  fn drop(&mut self){self.stopping.store(true,Ordering::Release);}
+ }
++
++/// First native LFS setup only, no enrollment and no data migration.
++pub fn copy_fresh_store(claim:&Admission,original:&Path,target:&Path)->io::Result<()>{
++ store::copy_fresh_store(claim,original,target).map_err(|_|io::Error::other("fresh LFS copy refused"))
++}
+--- a/owner/lfs/src/store.rs
++++ b/owner/lfs/src/store.rs
+@@ -460,3 +460,128 @@
+   loop{std::thread::park();}
+  }
+ }
++
++// The selected original and empty target must be separate exact mounts,
++// not merely two aliases of one filesystem directory.
++fn fresh_mounts(info:&str,origin:&Path,om:u64,target:&Path,tm:u64)->Result<()>{
++ if om==tm||origin.starts_with(target)||target.starts_with(origin){return Err(Fail(503))}
++ let mut matches:Vec<(usize,&str,&Path)>=Vec::new();
++ for row in info.lines(){
++  let c:Vec<_>=row.split_ascii_whitespace().collect();
++  if c.len()<10{return Err(Fail(503))}
++  for (n,p,m,ro) in [(0,origin,om,true),(1,target,tm,false)]{
++   let point=Path::new(c[4]);
++   if point==p{
++    let have=|s|c[5].split(',').any(|v|v==s);
++    let backing=Path::new(c[3]);
++    if c[0].parse::<u64>().ok()!=Some(m)||have("ro")!=ro||have("rw")==ro||
++      !backing.is_absolute()||c[3].contains('\\')||backing.components().any(|v|matches!(v,std::path::Component::ParentDir))||
++      matches.iter().any(|(i,_,_)|*i==n){return Err(Fail(503))}
++    matches.push((n,c[2],backing))
++   }else if point.starts_with(p){return Err(Fail(503))}
++  }
++ }
++ if matches.len()!=2{return Err(Fail(503))}
++ let (_,a,ap)=matches[0];let (_,b,bp)=matches[1];
++ if a==b&&(ap.starts_with(bp)||bp.starts_with(ap)){return Err(Fail(503))}
++ Ok(())
++}
++fn mount_snapshot(origin:&Path,om:u64,target:&Path,tm:u64)->Result<String>{
++ let mut info=String::new();
++ File::open("/proc/self/mountinfo")?.take(1_048_577).read_to_string(&mut info)?;
++ if info.len()>1_048_576{return Err(Fail(503))}
++ fresh_mounts(&info,origin,om,target,tm)?;
++ Ok(info)
++}
++fn fresh_mark(dir:&File,name:&str,mode:u32,mid:u64,cap:usize)->Result<Vec<u8>>{
++ let (f,stamp)=leaf(dir,name,mode,1,mid)?;
++ let (bytes,witness)=files::content(&f,cap,mid)?;
++ if stamp!=witness{return Err(Fail(503))}
++ Ok(bytes)
++}
++fn put_fresh(dir:&File,name:&str,mode:u32,mid:u64,bytes:&[u8])->Result<Id>{
++ let mut file=files::at(dir,name,files::WR|files::CREATE|files::EXCL)?;
++ file.set_permissions(std::fs::Permissions::from_mode(mode))?;
++ file.write_all(bytes)?;file.sync_all()?;dir.sync_all()?;
++ if fresh_mark(dir,name,mode,mid,128)?!=bytes{return Err(Fail(503))}
++ id(&file)
++}
++/// Only a native initialized, completely empty store. No arbitrary tree
++/// copy; on uncertainty leave the new target nonempty and refuse retry.
++pub fn copy_fresh_store(claim:&Admission,origin:&Path,target:&Path)->Result<()>{
++ claim.verify()?;
++ if claim.dynamic_new(){return Err(Fail(503))}
++ for p in [claim.source_forge_path(),claim.copy_forge_path()]{
++  if [origin,target].iter().any(|l|p.starts_with(l)||l.starts_with(p)){return Err(Fail(503))}
++ }
++ let (old,new)=(Volume::open(origin)?,files::bare_dir(target)?);
++ let bm=files::mount(&new)?;
++ let witness=mount_snapshot(origin,old.mid,target,bm)?;
++ let orig=old.layout()?;
++ let forge=files::bare_dir(claim.source_forge_path())?;
++ let copy=files::bare_dir(claim.copy_forge_path())?;
++ if forge_origin(&forge,files::mount(&forge)?)?!=b"fresh-v027\n"||
++    forge_origin(&copy,files::mount(&copy)?)?!=b"fresh-v027\n"{return Err(Fail(503))}
++ let all=[id(&old.root)?,id(&new)?,id(&forge)?,id(&copy)?];
++ for (i,key) in all.iter().enumerate(){if all[..i].contains(key){return Err(Fail(503))}}
++ files::lock(&orig.lock)?;
++ exact(&orig.repos,vec![])?;exact(&orig.stage,vec![])?;
++ exact(&new,vec![])?;
++ layout_marker(&forge,&old.root,files::mount(&forge)?,old.mid)?;
++ let binding=fresh_mark(&old.root,LFS_MARK,0o600,old.mid,128)?;
++ let marker=fresh_mark(&old.store,STORE_MARK,0o400,old.mid,128)?;
++ if marker!=MARK||orig.lock.metadata()?.len()!=0{return Err(Fail(503))}
++ let original_mark=leaf(&old.root,LFS_MARK,0o600,1,old.mid)?.1;
++ let original_store_mark=leaf(&old.store,STORE_MARK,0o400,1,old.mid)?.1;
++ let original_ids=[id(&old.root)?,id(&old.store)?,id(&orig.lock)?,id(&orig.repos)?,id(&orig.stage)?,
++    original_mark.0,original_store_mark.0];
++ claim.verify()?;
++ if mount_snapshot(origin,old.mid,target,bm)?!=witness||
++    id(&files::bare_dir(target)?)?!=id(&new)?{return Err(Fail(503))}
++ exact(&new,vec![])?;
++ // Create the sole store directory EXCL; target is no longer an empty
++ // candidate if anything subsequently fails. Lock the new writer before
++ // adding staging, repos and atomic metadata. Binding is written last.
++ let store=files::mkdir(&new,"store",bm)?;
++ let lock=files::at(&store,WRITER,files::WR|files::CREATE|files::EXCL)?;
++ lock.set_permissions(std::fs::Permissions::from_mode(0o600))?;
++ files::lock(&lock)?;lock.sync_all()?;store.sync_all()?;
++ let repos=files::mkdir(&store,"repos",bm)?;
++ let stage=files::mkdir(&store,"staging",bm)?;
++ let new_marker=put_fresh(&store,STORE_MARK,0o400,bm,&marker)?;
++ let new_binding=put_fresh(&new,LFS_MARK,0o600,bm,&binding)?;
++ let opened=Volume::open(target)?;
++ let live=opened.layout()?;
++ exact(&live.repos,vec![])?;exact(&live.stage,vec![])?;
++ exact(&orig.repos,vec![])?;exact(&orig.stage,vec![])?;
++ let source_ids=[id(&old.root)?,id(&old.store)?,id(&orig.lock)?,id(&orig.repos)?,id(&orig.stage)?,
++    leaf(&old.root,LFS_MARK,0o600,1,old.mid)?.1.0,leaf(&old.store,STORE_MARK,0o400,1,old.mid)?.1.0];
++ let target_ids=[id(&opened.root)?,id(&store)?,id(&lock)?,id(&repos)?,id(&stage)?,new_binding,new_marker];
++ for (i,x) in target_ids.iter().enumerate(){if source_ids.contains(x)||target_ids[..i].contains(x){return Err(Fail(503))}}
++ if source_ids!=original_ids||
++ leaf(&old.root,LFS_MARK,0o600,1,old.mid)?.1!=original_mark||
++ leaf(&old.store,STORE_MARK,0o400,1,old.mid)?.1!=original_store_mark||
++ id(&live.lock)?!=id(&lock)?||id(&live.repos)?!=id(&repos)?||id(&live.stage)?!=id(&stage)?||
++ id(&opened.root)?!=id(&new)?||opened.data!=id(&store)?||id(&old.layout()?.lock)?!=id(&orig.lock)?||
++ fresh_mark(&old.root,LFS_MARK,0o600,old.mid,128)?!=binding||
++ fresh_mark(&old.store,STORE_MARK,0o400,old.mid,128)?!=marker||
++ fresh_mark(&opened.root,LFS_MARK,0o600,bm,128)?!=binding||
++ fresh_mark(&opened.store,STORE_MARK,0o400,bm,128)?!=marker||
++ mount_snapshot(origin,old.mid,target,bm)?!=witness{return Err(Fail(503))}
++ markers(claim,&old,&opened)?;
++ store.sync_all()?;new.sync_all()?;
++ Ok(())
++}
++#[cfg(test)]mod fresh_copy_tests{
++ use super::*;
++ #[test]fn exact_non_alias_mount_roles(){
++  let a=Path::new("/fresh/origin");let b=Path::new("/fresh/copy");
++  let v="17 1 1:1 /a /fresh/origin ro - x x rw\n18 1 1:1 /b /fresh/copy rw - x x rw\n";
++  assert!(fresh_mounts(v,a,17,b,18).is_ok());
++  for bad in [v.replace("/b /fresh/copy","/a /fresh/copy"),v.replace("/b /fresh/copy","/a/nested /fresh/copy"),
++   v.replace("/fresh/origin ro","/fresh/origin rw"),v.replace("/fresh/copy rw","/fresh/copy ro"),
++   format!("{v}19 1 1:1 /c /fresh/copy/extra rw - x x rw\n")]{
++   assert!(fresh_mounts(&bad,a,17,b,18).is_err());
++  }
++ }
++}

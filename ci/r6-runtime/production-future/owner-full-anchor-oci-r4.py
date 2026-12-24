@@ -1,0 +1,435 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Full native anchor isolated real PID1/verified-stop test, rootful Docker CI.
+No registries, external providers, host ports or existing volumes. Do not execute
+on production Docker. Native image/test architecture must match host.
+Actual native supervisor is PID1; operator seals per-namespace grants.
+Only synthetic full anchor, no hot sibling creation, external TLS provider, or physical Dokploy.
+"""
+import base64, contextlib, hashlib, json, os, platform, re, secrets, shutil, sqlite3
+import signal, stat, subprocess, sys, tempfile, time
+from pathlib import Path
+
+BIN = "/usr/local/bin/"
+BASE = "/srv/rattlevcs/"
+PINS = ("rv-owner-service", "rv-owner-supervisor", "rv-mcp-reader", "rv-instance-init", "rv-enroll","rv-rust-collab","rv-browser","rv-edge")
+SOCKET = "unix:///var/run/docker.sock"
+UID = 65532
+SLUG = "oci-fixture"
+HOST = "git.example.org"
+EDGE=18081
+PORT = 18080
+# All network operations local-only; environment constructed without proxies.
+ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C.UTF-8",
+       "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
+       "GIT_TERMINAL_PROMPT": "0"}
+PHASE = "preflight"
+RESULT = {}
+def need(ok):
+    if not ok: raise RuntimeError("gate refused")
+def cmd(*a, data=None, env=None, timeout=30):
+    r = subprocess.run(list(map(str,a)), input=data, capture_output=True,
+                       timeout=timeout, env=ENV if env is None else env)
+    need(r.returncode == 0)
+    return r.stdout
+def docker(*a, **k):
+    return cmd("docker", "--host", SOCKET, *a, **k)
+def sha(p):
+    with p.open("rb") as f: return hashlib.file_digest(f, "sha256").hexdigest()
+def tree(p):
+    # No symlinks, no links/shared inodes, no foreign UID/GID.
+    o = {}
+    for q in sorted([p,*p.rglob("*")]):
+        m = q.lstat()
+        need(m.st_uid == UID and m.st_gid == UID and
+             (stat.S_ISDIR(m.st_mode) or (stat.S_ISREG(m.st_mode) and m.st_nlink == 1)))
+        o[str(q.relative_to(p))] = (m.st_mode, sha(q) if q.is_file() else "")
+    return o
+def bind(p, dest, ro=False):
+    return ["--mount", f"type=bind,src={p},dst={dest}" + (",readonly" if ro else "")]
+def flags():
+    return ["--pull","never","--network","none","--user",f"{UID}:{UID}",
+            "--read-only","--cap-drop","ALL","--security-opt","no-new-privileges",
+            "--pids-limit","64","--restart","no","--tmpfs",
+            "/state:size=16m,uid=65532,gid=65532,mode=0700,nosuid,nodev,noexec"]
+def read_until(p, fragment, after=0, deadline=45):
+    end = time.monotonic()+deadline
+    while time.monotonic()<end:
+        s = p.read_text(errors="replace").splitlines()
+        for i,line in enumerate(s[after:],after+1):
+            if line.startswith(fragment): return i,line
+        time.sleep(.05)
+    raise RuntimeError("missing readiness receipt")
+def main():
+    global PHASE
+    need(os.geteuid()==0 and len(sys.argv)==6)
+    client_python=Path(sys.argv[3]).absolute();lfs_client=Path(sys.argv[4]).resolve(strict=True);lfs_pin=sys.argv[5]
+    need(client_python.is_file() and os.access(client_python,os.X_OK) and lfs_client.name=="git-lfs" and sha(lfs_client)==lfs_pin and re.fullmatch(r"[a-f0-9]{64}",lfs_pin))
+    client_script=Path(__file__).with_name("anchor-full-client-r2.py").resolve(strict=True)
+    need(sha(client_script)=="a536244a30be61ffcc00d0a1ec5594295aee30a148338a74c66a7d5b487b6357")
+    seal_helper=Path(__file__).with_name("seal_setup_alias.py").resolve(strict=True)
+    need(sha(seal_helper)=="301d174c09896356202fe4a7f00b0d43ce2eeee0c9f05af534fa652724a8c9c1")
+    image = sys.argv[1]
+    expected_manifest = sys.argv[2]
+    need(re.fullmatch(r"sha256:[a-f0-9]{64}", image) and
+         re.fullmatch(r"[a-f0-9]{64}",expected_manifest))
+    # Must be deliberately selected local image ID and native runner.
+    info = json.loads(docker("image","inspect",image))[0]
+    host=platform.machine();arch={"aarch64":"arm64","x86_64":"amd64"}[host]
+    expected_machine={"x86_64":62,"aarch64":183}[host]
+    def native_elf(path):
+        with Path(path).open("rb") as f:raw=f.read(20)
+        need(len(raw)==20 and raw[:6]==b"\x7fELF\x02\x01" and int.from_bytes(raw[18:20],"little")==expected_machine)
+    for tool in (client_python,lfs_client,Path(shutil.which("git",path=ENV["PATH"])),Path("/usr/sbin/nginx")):
+        native_elf(tool)
+    need(info["Id"]==image and info["Architecture"]==arch and info["Os"]=="linux")
+    need(info["Config"]["User"]=="65532:65532")
+    need(info["Config"]["Entrypoint"]==[BIN+"rv-owner-supervisor"] and info["Config"]["Cmd"]==["--operator-launch-full-v1"])
+    need(not info["Config"].get("Volumes") and not info["Config"].get("ExposedPorts"))
+    need(not any("rootless" in x for x in json.loads(docker("info", "--format", "{{json .SecurityOptions}}"))))
+    with tempfile.TemporaryDirectory(prefix="rv-owner-oci-lab.",dir="/tmp") as t:
+        root=Path(t)
+        # Bind dirs must be visible to rootful daemon on same host.
+        for n in ("birth","active","journal","control","trust","writer","pr","lfs-enrollment","edge-spool"):
+            p=root/n;p.mkdir(mode=0o700);os.chown(p,UID,UID)
+        cid=None; job=None; inspection=None
+        try:
+            PHASE="image_manifest"
+            inspection=docker("create","--pull","never","--network","none",
+                              "--entrypoint",BIN+"rv",image,"--help").decode().strip()
+            runtime=root/"runtime.sha256"
+            docker("cp",inspection+":/usr/share/doc/rattlevcs/NATIVE-RUNTIME-FILES.sha256",runtime)
+            need(sha(runtime)==expected_manifest)
+            listed={}
+            for line in runtime.read_text().splitlines():
+                h,sep,path=line.partition("  ")
+                need(sep and re.fullmatch("[a-f0-9]{64}",h) and path not in listed)
+                listed[path]=h
+            pins={}
+            for name in PINS:
+                out=root/name
+                docker("cp",inspection+":"+BIN+name,out)
+                need(sha(out)==listed["."+BIN+name])
+                pins[name]=sha(out)
+            docker("rm",inspection);inspection=None
+
+            PHASE="fresh_init"
+            secret=secrets.token_urlsafe(32)
+            docker("run","--rm","-i",*flags(),*bind(root/"birth","/birth"),
+                   "--entrypoint",BIN+"rv-instance-init",image,"--with-readme",
+                   "/birth/instance","oci-fixture","fixtureowner",SLUG,
+                   data=(secret+"\n").encode())
+            legacy=root/"legacy"
+            os.rename(root/"birth/instance/forge",legacy)
+            # Fresh source has only owner and seeded README; do not insert
+            # credentials into SQLite. Native copy-fresh refuses nonfresh auth.
+            active=root/"active"
+            old_lfs=root/"lfs-original";new_lfs=root/"lfs-copy"
+            os.rename(root/"birth/instance/lfs",old_lfs)
+            # The full product must initialize its independent empty LFS
+            # copy natively after the actual paired Forge is admitted.
+            new_lfs.mkdir(mode=0o700);os.chown(new_lfs,UID,UID);lfs_before=tree(old_lfs)
+            need(not any(new_lfs.iterdir()) and not any((old_lfs/"store/repos").iterdir()))
+            before=tree(legacy)
+            config=root/"operator-config";config.mkdir(mode=0o755)
+            grant=config/"paired-volumes.v1"
+            grant.write_text("RATTLEVCS-RUST-PAIRED-VOLUMES-V1\nuid 65532\n"+
+                "".join(f"{n} {(root/n).stat().st_dev} {(root/n).stat().st_ino}\n"
+                        for n in ("legacy","active","journal","control")))
+            grant.chmod(0o444)
+            PHASE="native_copy_fresh"
+            docker("run","--rm",*flags(),*bind(legacy,BASE+"legacy",True),
+                   *bind(active,BASE+"active"),*bind(root/"journal",BASE+"journal"),
+                   *bind(root/"control",BASE+"control"),*bind(config,"/etc/rattlevcs",True),
+                   "--entrypoint",BIN+"rv-enroll",image,"copy-fresh",BASE+"legacy",BASE+"active",
+                   BASE+"journal",BASE+"control",SLUG,timeout=60)
+            need(tree(active)==before and tree(legacy)==before)
+            for rel in before:
+                a=(legacy/rel).stat();b=(active/rel).stat()
+                need((a.st_dev,a.st_ino)!=(b.st_dev,b.st_ino))
+            expected=cmd("git","-c","safe.directory="+str(active/"repos"/(SLUG+".git")),
+                         "--git-dir",active/"repos"/(SLUG+".git"),"rev-parse","HEAD").decode().strip()
+            need(re.fullmatch("[0-9a-f]{40}",expected))
+
+            PHASE="isolated_bootstrap"
+            mount_specs={
+                BASE+"legacy":(legacy,False),BASE+"active":(active,True),
+                BASE+"active-ro":(active,False),BASE+"journal":(root/"journal",True),
+                BASE+"control":(root/"control",True),BASE+"trust-setup":(root/"trust",True),
+                BASE+"reader-trust":(root/"trust",False),BASE+"active-auth-rw":(active/"auth",True),
+                BASE+"writer-setup":(root/"writer",True),BASE+"writer-trust":(root/"writer",False),
+                BASE+"pr-setup":(root/"pr",True),BASE+"pr-trust":(root/"pr",False),
+                BASE+"lfs-original":(old_lfs,False),BASE+"lfs-copy":(new_lfs,True),
+                BASE+"lfs-enrollment":(root/"lfs-enrollment",True),BASE+"edge-spool":(root/"edge-spool",True),
+                "/etc/rattlevcs":(config,False)}
+            def docker_args(specs):
+                args=flags()
+                for target,(source,writable) in specs.items():args.extend(bind(source,target,not writable))
+                return args
+            cid=docker("create",*docker_args(mount_specs),image).decode().strip()
+            docker("start",cid)
+            c=json.loads(docker("inspect",cid))[0]
+            need(c["State"]["Running"] and c["HostConfig"]["NetworkMode"]=="none"
+                 and c["HostConfig"]["ReadonlyRootfs"] and not c["HostConfig"]["Privileged"]
+                 and not c["HostConfig"]["PortBindings"] and not c["Config"]["OpenStdin"]
+                 and c["Config"]["User"]=="65532:65532"
+                 and c["Config"]["Entrypoint"]==[BIN+"rv-owner-supervisor"] and c["Config"]["Cmd"]==["--operator-launch-full-v1"]
+                 and "ALL" in c["HostConfig"]["CapDrop"]
+                 and any(x in ("no-new-privileges","no-new-privileges=true","no-new-privileges:true")
+                         for x in c["HostConfig"]["SecurityOpt"]))
+            expected_mounts=mount_specs
+            reported={m["Destination"]:(Path(m["Source"]),m["RW"]) for m in c["Mounts"]
+                      if m["Type"]=="bind"}
+            need(reported==expected_mounts)
+            need(all(m["Type"]=="bind" or (m["Type"]=="tmpfs" and m["Destination"]=="/state")
+                     for m in c["Mounts"]))
+            pid=str(c["State"]["Pid"]);need(pid.isdigit() and int(pid)>1)
+            need(set(line.split(":")[0].strip() for line in
+                     cmd("nsenter","--target",pid,"--net","--","cat","/proc/net/dev").decode().splitlines()
+                     if ":" in line)=={"lo"})
+            # Host /proc observations are additionally checked in the exact
+            # running mount namespace, before the product's own admission.
+            process=Path("/proc")/pid
+            internal=process/"root"
+            mount_ids={}
+            for line in (process/"mountinfo").read_text().splitlines():
+                f=line.split()
+                if f[4] in expected_mounts:
+                    need(f[4] not in mount_ids)
+                    mount_ids[f[4]]=int(f[0])
+                    source,writable=expected_mounts[f[4]]
+                    st=source.stat()
+                    observed=(internal/f[4].lstrip("/")).stat()
+                    need((st.st_dev,st.st_ino)==(observed.st_dev,observed.st_ino))
+                    need(("rw" in f[5].split(","))==writable)
+                    need(("ro" in f[5].split(","))!=writable)
+            need(set(mount_ids)==set(expected_mounts) and
+                 len(set(mount_ids.values()))==len(expected_mounts))
+            need((internal/"proc/1/exe").readlink().name=="rv-owner-supervisor")
+            def logs():
+                r=subprocess.run(["docker","--host",SOCKET,"logs",cid],capture_output=True,env=ENV,timeout=10)
+                need(r.returncode==0)
+                return (r.stdout+r.stderr).decode(errors="replace").splitlines()
+            need(not any(x.startswith(("LISTEN ","EPOCH READY ")) for x in logs()))
+            execargs=["exec","--user","65532:65532",cid]
+            PHASE="same_namespace_pair"
+            docker(*execargs,BIN+"rv-enroll","pair",BASE+"legacy",BASE+"active",
+                   BASE+"journal",BASE+"control",SLUG)
+            # A native pair must initialize both bounded roster roots. No
+            # hand-written registry or writer records are allowed.
+            for name in ("native-enrolled-v2","native-journals-v2"):
+                q=root/"control"/name
+                need(q.is_dir() and not any(q.iterdir()))
+            PHASE="same_namespace_native_copy_fresh_lfs"
+            docker(*execargs,BIN+"rv-enroll","copy-fresh-lfs",BASE+"legacy",BASE+"active",BASE+"journal",BASE+"control",
+                   BASE+"lfs-original",BASE+"lfs-copy",SLUG,timeout=60)
+            need(tree(old_lfs)==lfs_before and tree(new_lfs)==lfs_before)
+            for rel in lfs_before:
+                a=(old_lfs/rel).stat();b=(new_lfs/rel).stat()
+                need((a.st_dev,a.st_ino)!=(b.st_dev,b.st_ino))
+            need(not any((root/"lfs-enrollment").iterdir()))
+            PHASE="same_namespace_ro"
+            docker(*execargs,BIN+"rv-enroll","ro",BASE+"active-ro",BASE+"trust-setup",SLUG)
+            PHASE="same_namespace_edge_key"
+            docker(*execargs,BIN+"rv-enroll","edge-key",BASE+"trust-setup",SLUG)
+            enrol=(root/"trust/.rv-cutover-enrollment").read_text().splitlines()
+            need(enrol[:4]==["RATTLE-FORGE029-RO-ENROLLMENT-V1",SLUG,BASE+"active-ro",str(mount_ids[BASE+"active-ro"])])
+            PHASE="native_rw_enrollments"
+            ro=BASE+"active-ro";rw=BASE+"active-auth-rw";ctl=BASE+"control"
+            for trust in (BASE+"writer-setup",ctl):
+                docker(*execargs,BIN+"rv-enroll","rw",ro,rw,trust,SLUG)
+            base_args=[BASE+"legacy",BASE+"active",BASE+"journal",ctl]
+            for trust in (BASE+"writer-setup",ctl):
+                docker(*execargs,BIN+"rv-enroll","edge-key-rw",*base_args,ro,rw,trust,SLUG)
+            docker(*execargs,BIN+"rv-enroll","roster-writer",*base_args,ro,rw,BASE+"writer-setup",SLUG,"340","340")
+            docker(*execargs,BIN+"rv-enroll","pr",*base_args,BASE+"pr-setup",SLUG,"open-and-ff-merge")
+            docker(*execargs,BIN+"rv-enroll","lfs",*base_args,BASE+"lfs-original",BASE+"lfs-copy",BASE+"lfs-enrollment",SLUG)
+            need(sorted(x.name for x in (root/"lfs-enrollment").iterdir())==["binding"])
+            need(tree(legacy)==before and tree(active)==before and tree(old_lfs)==lfs_before and tree(new_lfs)==lfs_before)
+            keys=[(root/n/".rv-edge-key").read_bytes() for n in ("trust","writer","control")]
+            need(len(set(keys))==3 and all(re.fullmatch(rb"[0-9a-f]{64}\n",k) for k in keys))
+            keys.clear()
+            PHASE="operator_seal_setup_aliases"
+            setups=(BASE+"trust-setup",BASE+"writer-setup",BASE+"pr-setup")
+            RESULT["seal_setup_aliases"]=[]
+            for name in setups:
+                # The helper pins pidfd, mount namespace and O_PATH directory
+                # descriptor first; applies only AT_EMPTY_PATH tightening to
+                # this verified setup alias, then rechecks the exact mount.
+                source=mount_specs[name][0].stat();ns=(process/"ns/mnt").stat()
+                r=subprocess.run([sys.executable,str(seal_helper),pid,name,str(mount_ids[name]),
+                    str(source.st_dev),str(source.st_ino),str(ns.st_dev),str(ns.st_ino)],
+                    capture_output=True,env=ENV,timeout=10)
+                observed=json.loads(r.stdout)
+                step=observed.get("step");status=observed.get("status");error=observed.get("errno")
+                # Only helper's narrow result labels and integer errno.
+                need(isinstance(step,str) and re.fullmatch(r"[A-Za-z0-9_]{1,60}",step)
+                     and status in ("PASS","FAIL") and type(error) is int and 0<=error<=4095)
+                RESULT["seal_setup_aliases"].append({"alias":name.rsplit("/",1)[1],"step":step,"status":status,"errno":error})
+                need(r.returncode==0 and status=="PASS" and error==0)
+                lines=[x.split() for x in (process/"mountinfo").read_text().splitlines()]
+                sealed=[x for x in lines if x[4]==name]
+                need(len(sealed)==1 and int(sealed[0][0])==mount_ids[name]
+                     and {"ro","nosuid","nodev","noexec"}.issubset(sealed[0][5].split(",")))
+                actual=(internal/name.lstrip("/")).stat()
+                need((actual.st_dev,actual.st_ino)==(source.st_dev,source.st_ino))
+                # Stale-permit test starts with these setup aliases already
+                # read-only, not an accidental mutable trust mapping.
+                mount_specs[name]=(mount_specs[name][0],False)
+            need(not any(x.startswith(("LISTEN ","EPOCH READY ")) for x in logs()))
+            PHASE="explicit_fresh_pid1_permit"
+            names=("legacy","active","journal","control","active-ro","reader-trust")
+            volumes=(legacy,active,root/"journal",root/"control",active,root/"trust")
+            def identity(p):
+                m=p.stat()
+                return f"{m.st_dev} {m.st_ino}"
+            plan=("RATTLEVCS-RUST-LAUNCH-PLAN-V1\nprofile anchor-minimal-native\n"
+                  f"slug {SLUG}\n"+
+                  "".join(f"{n} {identity(v)}\n" for n,v in zip(names,volumes))+
+                  f"owner-sha256 {pins['rv-owner-service']}\nreader-sha256 {pins['rv-mcp-reader']}\n"+
+                  f"binding-sha256 {sha(root/'journal'/'binding')}\nauthority {HOST}\nlisten-port {PORT}\n")
+            boot=(internal/"proc/sys/kernel/random/boot_id").read_text().strip()
+            ticks=(internal/"proc/1/stat").read_text().rsplit(") ",1)[1].split()[19]
+            permit=("RATTLEVCS-RUST-LAUNCH-PERMIT-V1\n"+
+                     f"plan-sha256 {hashlib.sha256(plan.encode()).hexdigest()}\nboot-id {boot}\n"+
+                     f"mount-namespace {identity(process/'ns/mnt')}\npid1-start-ticks {ticks}\n"+
+                     "".join(f"mount-{n} {mount_ids[BASE+n]}\n" for n in names)+
+                     f"reader-enrollment-sha256 {sha(root/'trust'/'.rv-cutover-enrollment')}\n")
+            def publish(name,body):
+                q=config/(name+".new")
+                fd=os.open(q,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o444)
+                with os.fdopen(fd,"wb") as f:
+                    f.write(body.encode()); f.flush(); os.fsync(f.fileno())
+                os.chmod(q,0o444); q.rename(config/name)
+                d=os.open(config,os.O_RDONLY|os.O_DIRECTORY)
+                try: os.fsync(d)
+                finally: os.close(d)
+            extra=("active-auth-rw","writer-trust","lfs-original","lfs-copy","lfs-enrollment","pr-trust","edge-spool")
+            extra_volumes=(active/"auth",root/"writer",old_lfs,new_lfs,root/"lfs-enrollment",root/"pr",root/"edge-spool")
+            full_plan=("RATTLEVCS-RUST-FULL-LAUNCH-PLAN-V1\nprofile anchor-full-native\n"
+                f"base-plan-sha256 {hashlib.sha256(plan.encode()).hexdigest()}\n"+
+                "".join(f"{n} {identity(v)}\n" for n,v in zip(extra,extra_volumes))+
+                f"writer-sha256 {pins['rv-rust-collab']}\nbrowser-sha256 {pins['rv-browser']}\nedge-sha256 {pins['rv-edge']}\n"+
+                "mcp-write-mask 340\napi-write-mask 340\npr-mode open-and-ff-merge\nlfs-uploads 1\n"+
+                f"edge-bind-ip 127.0.0.1\nedge-peer-ip 127.0.0.1\nedge-port {EDGE}\n")
+            records=(root/"trust"/".rv-edge-key",root/"writer"/".rv-collab-rw-enrollment",
+                root/"writer"/".rv-edge-key",root/"writer"/".rv-roster-write-v1",
+                root/"control"/".rv-collab-rw-enrollment",root/"control"/".rv-edge-key",
+                root/"control"/".rv-native-catalogue-plan",root/"lfs-enrollment"/"binding",
+                root/"pr"/".rv-rust-pr-lane-v1",root/"trust"/".rv-cutover-enrollment")
+            for p in records:
+                m=p.stat();need(m.st_uid==UID and m.st_gid==UID and m.st_nlink==1 and stat.S_IMODE(m.st_mode)==0o600)
+            full_permit=("RATTLEVCS-RUST-FULL-LAUNCH-PERMIT-V1\n"+
+                f"base-permit-sha256 {hashlib.sha256(permit.encode()).hexdigest()}\n"+
+                f"full-plan-sha256 {hashlib.sha256(full_plan.encode()).hexdigest()}\n"+
+                f"network-namespace {identity(process/'ns/net')}\n"+
+                "".join(f"mount-{n} {mount_ids[BASE+n]}\n" for n in extra)+
+                "".join(f"record-{i}-sha256 {sha(p)}\n" for i,p in enumerate(records)))
+            publish("launcher-plan.v1",plan)
+            publish("launcher-permit.v1",permit)
+            publish("full-launch-plan.v1",full_plan)
+            need(not any(x.startswith(("LISTEN ","EPOCH READY ")) for x in logs()))
+            publish("full-launch-permit.v1",full_permit)
+            PHASE="native_pid1_listen_ready"
+            deadline=time.monotonic()+120
+            while time.monotonic()<deadline:
+                records=logs()
+                if any(re.fullmatch(r"EPOCH READY 1 [0-9]+",x) for x in records):
+                    break
+                need(json.loads(docker("inspect",cid))[0]["State"]["Running"])
+                time.sleep(.2)
+            else: raise RuntimeError("missing PID1 owner ready")
+            need(f"LISTEN 127.0.0.1:{PORT}" in records)
+            need(any(x.startswith("EDGE ") for x in records))
+            PHASE="actual_private_tls_full_client"
+            # Child shares only the disposable container network namespace.
+            # Its DNS override is confined to a distinct unshared host mount
+            # namespace. Host /etc/hosts is independently fingerprinted.
+            host_hosts=sha(Path("/etc/hosts"))
+            client_proc=subprocess.Popen(["nsenter","--target",pid,"--net","--","unshare",
+                "--mount","--propagation","private","--",str(client_python),"-B",str(client_script),
+                str(root),identity(process/"ns/net"),identity(Path("/proc/self/ns/mnt")),
+                str(lfs_client),lfs_pin],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
+                env=ENV,start_new_session=True)
+            try:
+                client_stdout,_=client_proc.communicate(json.dumps({"password":secret,"initial":expected}).encode(),timeout=200)
+            except subprocess.TimeoutExpired:
+                os.killpg(client_proc.pid,signal.SIGTERM)
+                try:client_proc.wait(timeout=6)
+                except subprocess.TimeoutExpired:
+                    os.killpg(client_proc.pid,signal.SIGKILL);client_proc.wait(timeout=5)
+                raise
+            finally:
+                # Kill only the still-live fixture process group. On success
+                # the child has already reaped its own proxy; avoid touching
+                # a process group number after that process has exited.
+                if client_proc.poll() is None:
+                    try:os.killpg(client_proc.pid,signal.SIGKILL)
+                    except ProcessLookupError:pass
+                    client_proc.wait(timeout=5)
+                secret=None
+                need(sha(Path("/etc/hosts"))==host_hosts)
+            client_details=json.loads(client_stdout)
+            # Pinned client emits only narrow structured diagnostics; never
+            # output raw stderr, command strings or credentials.
+            RESULT["client"]=client_details
+            need(client_proc.returncode==0 and client_details.get("status")=="PASS")
+            verified=client_details["checks"]
+            need(verified["actual_browser_login"] is True and verified["actual_mcp_read_write_pr_merge"] is True and verified["stock_lfs_bytes"]==65536)
+            need(verified["native_browser_issued_scoped_credentials"] is True and verified["canonical_tls_and_ingress_denials"] is True)
+            need(verified["read_pat_write_denied"] is True and verified["portless_lfs_action"] is True)
+            final=verified["final_tip"];oid=verified["stock_lfs_sha256"];merged=verified["merged_tip"]
+            need(re.fullmatch("[a-f0-9]{40}",final) and re.fullmatch("[a-f0-9]{40}",merged) and re.fullmatch("[a-f0-9]{64}",oid))
+            PHASE="actual_docker_sigterm_clean_handback"
+            docker("stop","--time","240",cid,timeout=250)
+            state=json.loads(docker("inspect",cid))[0]["State"]
+            records=logs()
+            need(not state["Running"] and state["ExitCode"]==0 and not state["OOMKilled"])
+            need(records.count("EPOCH VERIFIED STOP 1")==1 and not any(x.startswith("EPOCH READY 2 ") for x in records))
+            PHASE="cold_exact_full_readback"
+            need(tree(legacy)==before and tree(old_lfs)==lfs_before)
+            repo=active/"repos"/(SLUG+".git")
+            def cold_git(*args):
+                return cmd("git","-c","safe.directory="+str(repo),"--git-dir",repo,*args)
+            need(cold_git("rev-parse","main").decode().strip()==final)
+            cold_git("fsck","--strict","--full","--no-dangling")
+            obj=new_lfs/"store/repos"/SLUG/oid
+            need(obj.stat().st_size==65536 and sha(obj)==oid and not any((new_lfs/"store/staging").iterdir()))
+            db=active/"auth/auth.sqlite3"
+            need(not any(db.with_name(db.name+x).exists() for x in ("-wal","-shm","-journal")))
+            with contextlib.closing(sqlite3.connect(db.as_uri()+"?mode=ro",uri=True)) as sql:
+                need(sql.execute("PRAGMA integrity_check").fetchone()==("ok",))
+                need(sql.execute("SELECT title,status FROM issues WHERE slug=? AND number=1",(SLUG,)).fetchone()==("Full OCI issue","open"))
+                need(sql.execute("SELECT status,merged_oid FROM pull_requests WHERE slug=? AND number=1",(SLUG,)).fetchone()==("merged",merged))
+            active_after=tree(active);lfs_after=tree(new_lfs)
+            docker("rm",cid);cid=None
+            PHASE="stale_full_permit_fails_closed_in_new_namespace"
+            cid=docker("create",*docker_args(mount_specs),image).decode().strip()
+            docker("start",cid)
+            code=docker("wait",cid,timeout=30).decode().strip()
+            need(code.isdigit() and int(code)!=0)
+            need(not any(x.startswith(("LISTEN ","EPOCH READY ")) for x in logs()))
+            need(tree(legacy)==before and tree(old_lfs)==lfs_before and tree(active)==active_after and tree(new_lfs)==lfs_after)
+            print(json.dumps({"status":"PASS","native_arch":arch,"source_image_id":image,
+                    "manifest_sha256":expected_manifest,"component_sha256":pins,
+                    "actual_oci_pid1_supervisor":True,"fresh_operator_namespace_permit":True,
+                    "native_fresh_forge_copy":True,"native_fresh_lfs_copy":True,
+                    "native_full_anchor_enrollment":True,"verified_setup_alias_seals":RESULT["seal_setup_aliases"],"native_client_machine":host,"actual_sigterm_verified_clean_handback":True,
+                    "stale_full_permit_refused_before_listen":True,"immutable_source_forge_and_lfs":True,
+                    "cold_git_lfs_issue_pr_readback":True,"anchors_only":True,"no_host_ports_or_external_interfaces":True,
+                    "client":client_details},sort_keys=True))
+        finally:
+            if cid:
+                subprocess.run(["docker","--host",SOCKET,"rm","-f",cid],env=ENV,stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL,timeout=15,check=False)
+            if job is not None and job.poll() is None:
+                job.kill();job.wait(timeout=5)
+            if inspection:
+                subprocess.run(["docker","--host",SOCKET,"rm","-f",inspection],env=ENV,stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL,timeout=15,check=False)
+if __name__=="__main__":
+    try: main()
+    except Exception as e:
+        # Redact command lines, environment, temporary secrets and child logs.
+        print(json.dumps({"status":"FAIL","phase":PHASE,"reason":type(e).__name__,"checks":RESULT},sort_keys=True))
+        raise SystemExit(1)
