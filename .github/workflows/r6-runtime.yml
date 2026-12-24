@@ -1,4 +1,4 @@
-name: R6 isolated runtime gates R4
+name: R6 isolated runtime gates R5
 on:
   push:
     branches: [ci/r6-candidate]
@@ -21,10 +21,10 @@ jobs:
       max-parallel: 2
       matrix:
         include:
-          - lane: paired-write
+          - lane: combined-diagnostic
             runner: ubuntu-22.04
-          - lane: combined-owner
-            runner: ubuntu-22.04
+          - lane: unified-build
+            runner: ubuntu-24.04
     env:
       CARGO_NET_OFFLINE: 'true'
       CARGO_INCREMENTAL: '0'
@@ -50,7 +50,23 @@ jobs:
           cd "$work/RattleVCS-Rust"
           sha256sum --strict -c SOURCE-FILES.sha256 --quiet
           case "$LANE" in
-            paired-write|combined-owner) ;;
+            combined-diagnostic)
+              p="$ci/combined-future/owner-startup-diag.patch"
+              printf '%s  %s\n' b36691487986e3080825be2950e949cbd55a53d4237bf92b587957142c1a9f44 "$p" | sha256sum --strict -c -
+              git apply --no-index --check "$p"
+              git apply --no-index "$p"
+              sha256sum --strict -c "$ci/combined-future/owner-startup-diag.selected-sha256" --quiet ;;
+            unified-build)
+              p="$ci/combined-future/R6-combined-with-release-check.patch"
+              printf '%s  %s\n' 2752b4f9f7dd06eeca73f2fed61ac4196fff7c90ed5c1404ae03b50d8a456374 "$p" | sha256sum --strict -c -
+              git apply --no-index --check "$p"
+              git apply --no-index "$p"
+              sha256sum --strict -c "$ci/combined-future/R6-combined-with-release-check.selected-sha256" --quiet
+              mf="$ci/combined-future/R6-combined-with-release-check.full-source.sha256"
+              printf '%s  %s\n' efe169f9fcbfcf6fc1644288accbe44d2cae56ff65ceede497d57a0acf495e64 "$mf" | sha256sum --strict -c -
+              sha256sum --strict -c "$mf" --quiet
+              cp "$mf" SOURCE-FILES.sha256
+              test "$(find . -type f | wc -l)" = 363 ;;
             *) exit 2 ;;
           esac
           printf 'RV_SOURCE=%s\nCARGO_TARGET_DIR=%s\nRV_CI=%s\n' "$PWD" "$work/target" "$ci" >> "$GITHUB_ENV"
@@ -71,11 +87,11 @@ jobs:
           bash "$RV_CI/sqlite/build-pinned-sqlite.sh" "$stage"
           printf 'RV_SQLITE_LIB=%s\nRV_SQLITE_PROVENANCE=%s\n' "$stage/libsqlite3.so.0" "$stage/LICENSE.sqlite.txt" >> "$GITHUB_ENV"
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
-        if: matrix.lane == 'paired-write' || matrix.lane == 'combined-owner'
+        if: matrix.lane == 'combined-diagnostic'
         with:
           python-version: '3.12'
       - name: Install official SDK test-only pinned dependency set
-        if: matrix.lane == 'paired-write' || matrix.lane == 'combined-owner'
+        if: matrix.lane == 'combined-diagnostic'
         shell: bash
         run: |
           set -euo pipefail
@@ -84,17 +100,8 @@ jobs:
           timeout 180s "$venv/bin/python" -m pip --isolated install --disable-pip-version-check --only-binary=:all: --index-url https://pypi.org/simple --timeout 15 --retries 1 -c "$RV_CI/mcp/sdk-constraints.txt" mcp==1.29.0 httpx==0.28.1
           "$venv/bin/python" -m pip check
           printf 'RV_SDK_PY=%s\n' "$venv/bin/python" >> "$GITHUB_ENV"
-      - name: Independent paired owners + stock Git clone push fetch and official MCP SDK
-        if: matrix.lane == 'paired-write'
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd "$RV_SOURCE"
-          RUSTFLAGS="-Lnative=$(dirname "$RV_SQLITE_LIB")" cargo +1.85.1 build --release --locked --offline --workspace --bins
-          timeout --kill-after=5s 300s unshare --user --map-user="$(id -u)" --map-group="$(id -g)" --keep-caps --mount --net --pid --fork --kill-child=SIGKILL --mount-proc --propagation private "$RV_SDK_PY" -B "$RV_CI/sqlite/private-sqlite-r4.py" "$RV_SQLITE_LIB" "$RV_CI/mcp/native_paired_write_smoke_r4.py" "$CARGO_TARGET_DIR/release"
-          echo "Two independent fixture pairs; stock clone/push/fetch/fsck and read-only SDK. NOT combined 25 tools x2, LFS, TLS or .29 rollback." >> "$GITHUB_STEP_SUMMARY"
-      - name: Combined owner - exact public compatibility source and isolated synthetic TLS
-        if: matrix.lane == 'combined-owner'
+      - name: Combined owner startup - diagnostic-only release ELF, fixed phase codes
+        if: matrix.lane == 'combined-diagnostic'
         shell: bash
         run: |
           set -euo pipefail
@@ -120,16 +127,12 @@ jobs:
           fi
           test -x /usr/sbin/nginx
           cd "$RV_SOURCE"
-          RUSTFLAGS="-Lnative=$(dirname "$RV_SQLITE_LIB")" cargo +1.85.1 build --release --locked --offline --workspace --bins
-          timeout --kill-after=10s 600s unshare --user --map-user="$(id -u)" --map-group="$(id -g)" --keep-caps --mount --net --pid --fork --kill-child=SIGKILL --mount-proc --propagation private "$RV_SDK_PY" -B "$RV_CI/sqlite/private-sqlite-r4.py" "$RV_SQLITE_LIB" "$RV_CI/mcp/native_combined_mcp25_r4.py" "$CARGO_TARGET_DIR/release" "$public"
-          echo "Combined owner: actual SDK tool and stock Git matrix, TLS, negative ACLs, owner restart, cold .29-compatible readback; not LFS transfer, Chromium or physical ARM." >> "$GITHUB_STEP_SUMMARY"
-      - name: Combined owner - official stock Git LFS transfers after successful MCP gate
-        if: matrix.lane == 'combined-owner'
+          RUSTFLAGS="-Lnative=$(dirname "$RV_SQLITE_LIB") --cfg rv_qa_owner_startup" cargo +1.85.1 build --release --locked --offline --workspace --bins
+          timeout --kill-after=10s 600s unshare --user --map-user="$(id -u)" --map-group="$(id -g)" --keep-caps --mount --net --pid --fork --kill-child=SIGKILL --mount-proc --propagation private "$RV_SDK_PY" -B "$RV_CI/sqlite/private-sqlite-r4.py" "$RV_SQLITE_LIB" "$RV_CI/mcp/native_combined_mcp25_r5.py" "$CARGO_TARGET_DIR/release" "$public"
+          echo "Diagnostic-instrumented combined owner result only. Re-run unmodified release source before accepting combined runtime." >> "$GITHUB_STEP_SUMMARY"
+      - name: Exact unified source - full Rust compile tests and release links
+        if: matrix.lane == 'unified-build'
         shell: bash
         run: |
           set -euo pipefail
-          stage="$RUNNER_TEMP/rv-lfs-client"
-          bash "$RV_CI/mcp/stage-lfs-client.sh" "$stage"
-          export RV_EXPECTED_GIT_LFS_VERSION=3.6.1 RV_PINNED_GIT_LFS="$stage/git-lfs"
-          timeout --kill-after=10s 600s unshare --user --map-user="$(id -u)" --map-group="$(id -g)" --keep-caps --mount --net --pid --fork --kill-child=SIGKILL --mount-proc --propagation private "$RV_SDK_PY" -B "$RV_CI/sqlite/private-sqlite-r4.py" "$RV_SQLITE_LIB" "$RV_CI/mcp/native_combined_lfs-r3.py" "$CARGO_TARGET_DIR/release" "$RUNNER_TEMP/public029"
-          echo "Actual Git LFS 40MiB+64KiB, exact content/ACL/cold readback; isolated fresh synthetic fixture." >> "$GITHUB_STEP_SUMMARY"
+          bash "$RV_CI/combined-future/run-unified-build.sh"

@@ -1,0 +1,2381 @@
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -116,9 +116,11 @@
+ version = "0.1.0"
+ dependencies = [
+  "rv-kernel",
++ "rv-large",
+  "rv-mcp-gateway",
+  "rv-owner-bridge",
+  "rv-owner-custody",
++ "rv-owner-large-bridge",
+  "rv-owner-lfs",
+  "rv-owner-pr",
+ ]
+--- a/browser/src/copy_lease.rs
++++ b/browser/src/copy_lease.rs
+@@ -162,7 +162,7 @@
+ }
+ 
+ struct Hot{
+- life:UnixStream,side:File,side_path:PathBuf,side_mid:u64,side_id:(u64,u64),gate_id:(u64,u64),allowed:Vec<(String,u16,u16)>,
++ life:UnixStream,side:File,side_path:PathBuf,side_mid:u64,side_id:(u64,u64),gate_id:(u64,u64),allowed:Vec<(String,u16,u16)>, peers:Vec<(String,String,(u64,u64))>,
+ }
+ fn has_lease(f:&File,expect:(u64,u64))->Option<()>{
+  let m=f.metadata().ok()?;meta(&m,KIND_FILE,0o600)?;
+@@ -185,7 +185,7 @@
+ }
+ impl Hot{
+  fn open(args:&[String],source:(u64,u64),dest:(u64,u64),root:&Path,old:&Path,merge:bool)->Option<(Self,File,File)>{
+-  if args.len()<10||args.len()>17||merge&&args.len()!=10{return None;}
++  if args.len()<10||args.len()>17{return None;}
+   let a=take_fd(&args[0])?;let b=take_fd(&args[1])?;let c=take_fd(&args[2])?;
+   if [a,b,c].iter().any(|k|[a,b,c].iter().filter(|x|*x==k).count()!=1){return None;}
+   for fd in [a,b,c]{if unsafe{fcntl(fd,2,1)}<0{return None;}}
+@@ -199,7 +199,17 @@
+   let side_id=(decimal(&args[5])?,decimal(&args[6])?);
+   let gate_id=(decimal(&args[7])?,decimal(&args[8])?);
+   let mut allowed=Vec::new();
++  let mut peers=Vec::new();
+   for value in &args[9..]{
++   if let Some(raw)=value.strip_prefix("read:"){
++    let mut fields=raw.split(':');
++    let (n,nonce)=(fields.next()?,fields.next()?);
++    let (dev,ino)=(decimal(fields.next()?)?,decimal(fields.next()?)?);
++    if !slug(n)||!code(nonce.as_bytes())||ino==0||fields.next().is_some()||
++       peers.iter().any(|(s,_,_)|s==n){return None}
++    peers.push((n.to_owned(),format!("{n}:{nonce}"),(dev,ino)));
++    continue;
++   }
+    let (n,m)=value.split_once(':')?;
+    let (m,a)=m.split_once(':').unwrap_or((m,"0"));
+    let mcp=m.parse::<u16>().ok()?;let api=a.parse::<u16>().ok()?;
+@@ -207,7 +217,8 @@
+       allowed.iter().any(|(s,_,_)|s==n){return None;}
+    allowed.push((n.to_string(),mcp,api));
+   }
+-  let out=Self{life,side,side_path,side_mid,side_id,gate_id,allowed};
++  if allowed.is_empty()||peers.iter().any(|(n,_,_)|allowed.iter().any(|(s,_,_)|s==n)){return None}
++  let out=Self{life,side,side_path,side_mid,side_id,gate_id,allowed,peers};
+   out.live()?;Some((out,first,second))
+  }
+  fn live(&self)->Option<()>{
+@@ -297,6 +308,16 @@
+       source_lock,dest_lock,binding,record:plan.clone(),receipt:receipt.clone(),cwd,registry,anchor:anchor.to_string(),forge_id,hot,merge};
+   out.live(dest_lock)?;Some(out)
+  }
++ /// A display/read witness, never an agent token or a mutation grant.
++ pub fn browser_peer(&self,name:&str)->bool{
++  let Some((_,marker,identity))=self.hot.as_ref().and_then(|h|h.peers.iter().find(|(slug,_,_)|slug==name))else{return false};
++  (||{
++   let member=dir(&self.repos,&format!("{name}.git"))?;
++   if fid(&member)?!=*identity||read(&member,".rv-forge-registration",128)?!=marker.as_bytes(){return None}
++   let expected=format!("RATTLE-COLD-NATIVE-MEMBER-V2\n{marker}\n{} {}\n",identity.0,identity.1);
++   (read(&self.registry,name,220)?==expected.as_bytes()).then_some(())
++  })().is_some()
++ }
+  pub fn agent_grants(&self,slug:&str)->Option<(u16,u16)>{
+   match &self.hot{None=>Some((1,0)),Some(h)=>h.allowed.iter().find(|(n,_,_)|n==slug).map(|(_,m,a)|{
+    let enabled=slug==self.anchor&&*m&merge_issue_grant::MERGE!=0&&self.merge.as_ref().is_some_and(|p|p.live());
+--- a/browser/src/issue_write.rs
++++ b/browser/src/issue_write.rs
+@@ -15,6 +15,7 @@
+ mod pat;
+ mod pat_label;
+ mod repo_acl;
++mod release_status;
+ mod agent_id;
+ mod accounts;
+ mod repo_create;
+@@ -377,10 +378,15 @@
+  // code/collaboration readers and agent mutations already acquire it in
+  // their canonical handler. Catalogue creation stays offline: it changes
+  // the owner's fixed roster and cannot be activated by an ordinary POST.
++ let mut peer_read=false;
+  let _hot_guard=if let Some(h)=f.maintenance().filter(|h|h.is_hot()){
+   if !state.owned_fd&&!path.starts_with("/native/agents/"){return not_found();}
+   let Some((lane,member))=owned_fd::lane(path,method)else{return not_found()};
+-  if member.is_some_and(|slug|slug!=f.slug||h.agent_grants(slug).is_none()){return not_found()}
++  if let Some(slug)=member{
++   if slug==f.slug{if h.agent_grants(slug).is_none(){return not_found()}}
++   else if owned_fd::peer_read(path,method,slug)&&h.browser_peer(slug){peer_read=true}
++   else{return not_found()}
++  }
+   match lane{
+    owned_fd::Lane::Stopped=>return answer(503,"This operation is not enabled in the active owner profile"),
+    owned_fd::Lane::Gate=>match h.hot_gate(){Some(g)=>g,None=>return unavailable()},
+@@ -410,7 +416,7 @@
+    if method!="GET"{return method_denied()}
+    if mode!=Some("navigate")||dest!=Some("document")||!matches!(site,Some("none")|Some("same-origin")){return untrusted()}
+    if !initial.is_empty()||ct.is_some()||len.is_some_and(|s|s!="0"){return bad_head()}
+-   return repo_pages::page(f,path,&cookies,repo_pages::Features{discussions:true,..Default::default()})
++   return repo_pages::page(f,path,&cookies,repo_pages::Features{discussions:true,peer_read,..Default::default()})
+   }
+   if !matches!(op,""|"settings"|"settings/set"|"tokens"|"tokens/issue"|"tokens/revoke"){return not_found();}
+   if !op.is_empty()&&repo!=route{return not_found()}
+@@ -429,7 +435,7 @@
+   if method!="GET"{return method_denied();}
+   if mode!=Some("navigate")||dest!=Some("document")||!matches!(site,Some("none")|Some("same-origin")){return untrusted();}
+   if !initial.is_empty()||ct.is_some()||len.is_some_and(|v|v!="0"){return bad_head();}
+-  let result=repo_pages::code_page(f,path,&cookies,repo_pages::CodeFeatures{discussions:true,..Default::default()});
++  let result=repo_pages::code_page(f,path,&cookies,repo_pages::CodeFeatures{discussions:true,peer_read,..Default::default()});
+   // No fallback for unreadable Git or any stale requested branch/path.
+   // The earlier maintenance UX is only allowed when the exact registered
+   // empty tree is proven under exclusive cold lease, not merely a 503.
+@@ -569,7 +575,7 @@
+ fn main()->ExitCode{
+  let a:Vec<String>=std::env::args().collect();
+  unsafe{volume::umask(0o077);}
+- if a.len()==19&&a[1]=="--borrow-owner-service-catalogue-fd-pr-merge-v1"{
++ if (19..=26).contains(&a.len())&&a[1]=="--borrow-owner-service-catalogue-fd-pr-merge-v1"{
+   let open=match a[7].as_str(){"0"=>false,"1"=>true,_=>return ExitCode::from(3)};
+   let config=copy_lease::MergeConfig{trust:std::path::Path::new(&a[5]),pack:&a[6],open,fingerprint:&a[8]};
+   return if serve_owned_fd(&a[2],&a[3],&a[4],&a[9..],Some(config)){ExitCode::SUCCESS}else{ExitCode::from(3)};
+--- a/browser/src/owned_fd.rs
++++ b/browser/src/owned_fd.rs
+@@ -61,9 +61,27 @@
+  if op.is_empty()||matches!(op.split('/').next(),Some("issues"|"discussions"|"pulls")){return Some((Lane::Nested,Some(name)))}
+  None
+ }
++/// Read routes already implemented in the browser's canonical handlers.
++/// Explicitly excludes settings, token issuance and all mutation paths.
++pub fn peer_read(path:&str,method:&str,name:&str)->bool{
++ if method!="GET"||!slug(name){return false}
++ let Some((Lane::Nested,Some(member)))=lane(path,method)else{return false};
++ if member!=name{return false}
++ let bare=path.split('?').next().unwrap_or("");
++ let Some(after)=bare.strip_prefix("/r/").and_then(|p|p.strip_prefix(name))else{return false};
++ after.is_empty()||matches!(after.strip_prefix('/').and_then(|p|p.split('/').next()),Some("issues"|"discussions"|"pulls"))
++}
+ #[cfg(test)]mod tests{
+  use super::*;use std::{net::TcpListener,io::{Read,Write}};
+  #[test]fn transfers_connected_stream_without_http_parse(){let l=TcpListener::bind("127.0.0.1:0").unwrap();let mut client=TcpStream::connect(l.local_addr().unwrap()).unwrap();let (s,_)=l.accept().unwrap();let(a,b)=UnixDatagram::pair().unwrap();send_stream(&a,&s).unwrap();drop(s);let mut got=recv_stream(&b).unwrap();client.write_all(b"cookie bytes").unwrap();let mut data=[0;12];got.read_exact(&mut data).unwrap();assert_eq!(&data,b"cookie bytes");got.write_all(b"reply").unwrap();let mut data=[0;5];client.read_exact(&mut data).unwrap();assert_eq!(&data,b"reply");}
+  #[test]fn fails_without_descriptor(){let(a,b)=UnixDatagram::pair().unwrap();a.send(b"Q").unwrap();assert!(recv_stream(&b).is_err());}
++ #[test]fn peer_read_is_closed(){
++  for p in ["/r/beta","/r/beta?branch=main","/r/beta/issues","/r/beta/discussions/1","/r/beta/pulls/3"]{
++   assert!(peer_read(p,"GET","beta"));assert!(!peer_read(p,"POST","beta"));
++  }
++  for p in ["/r/beta/settings","/r/beta/tokens","/native/agents/beta","/r/alpha","/r/betax","/r/beta/mcp","/r/beta/large","/git/beta.git/info/refs"]{
++   assert!(!peer_read(p,"GET","beta"),"{p}");
++  }
++ }
+  #[test]fn exact_mux_and_gates(){assert_eq!(lane("/r/alpha?branch=feature%2Fwork","GET"),Some((Lane::Nested,Some("alpha"))));assert_eq!(lane("/native/agents/alpha/create","POST"),Some((Lane::Nested,Some("alpha"))));assert_eq!(lane("/r/alpha/tokens/revoke","POST"),Some((Lane::Gate,Some("alpha"))));assert_eq!(lane("/repos/new","GET"),Some((Lane::Stopped,None)));for p in ["/r/alpha/mcp","/repos/alpha/mcp","/git/alpha.git/info/refs","/r/alpha/settings/set?x=1","/native/agents/alpha/create?x=1","//evil.example","/native/raw/alpha"]{assert!(lane(p,"POST").is_none(),"{p}")}}
+ }
+--- /dev/null
++++ b/browser/src/release_status.rs
+@@ -0,0 +1,17 @@
++// SPDX-License-Identifier: MIT
++#[path="../../release-check/status.rs"]mod status;
++pub fn card(ru:bool)->String{
++ let t=|r:&'static str,e:&'static str|if ru{r}else{e};
++ let mut s=format!("<section class=\"panel\" id=\"server-release-check\"><h2>{}</h2><p>{}</p>",t("Обновления сервера","Server updates"),t("Ежедневная проверка стабильных релизов. Автоустановки нет.","Daily stable release check. No automatic installation."));
++ let installed=option_env!("RV_RELEASE_VERSION").filter(|v|status::version(v).is_some());
++ if let Some(v)=installed {s.push_str(&format!("<p>{}: <code>{v}</code></p>",t("Установлено","Installed")));}
++ else {s.push_str(t("<p>Версия сборки не задана.</p>","<p>Build version not configured.</p>"));}
++ if let Some(r)=status::read().filter(|x|Some(x.installed.as_str())==installed&&status::now().is_some_and(|n|x.checked<=n&&n-x.checked<=172800)){
++  s.push_str(&format!("<p>{}: {}</p>",t("Последняя проверка","Last check"),status::utc(r.checked).unwrap()));
++  if let Some(tag)=r.latest.as_ref(){
++   let url=status::release_url(tag).unwrap();
++   s.push_str(&format!("<p>{}: <a href=\"{url}\" rel=\"noreferrer\">{tag}</a> — {}</p>",t("Последний стабильный релиз","Latest stable release"),if r.update(){t("Доступна новая версия","Update available")}else{t("Новой версии нет","No newer version")}));
++  }else{s.push_str(t("<p>Проверка недоступна.</p>","<p>Check unavailable.</p>"));}
++ }else{s.push_str(t("<p>Нет свежего подтверждённого результата.</p>","<p>No recent verified result.</p>"));}
++ s.push_str("</section>");s
++}
+--- a/browser/src/repo_acl.rs
++++ b/browser/src/repo_acl.rs
+@@ -150,7 +150,7 @@
+   s.push_str("<tr><th scope=\"row\">");s.push_str(&a.name);s.push_str("</th><td>");
+   s.push_str(&a.grant);s.push_str("</td><td>");s.push_str(a.effective());s.push_str("</td></tr>");
+  }
+- s.push_str("</tbody></table></main></html>");s
++ s.push_str("</tbody></table>");s.push_str(&release_status::card(l.ru));s.push_str("</main></html>");s
+ }
+ #[allow(clippy::too_many_arguments)]
+ pub fn route(stream:&mut TcpStream,initial:Vec<u8>,f:&volume::Fence,slug:&str,pending:&mut Pending,method:&str,path:&str,origin:Option<&str>,site:Option<&str>,mode:Option<&str>,dest:Option<&str>,ct:Option<&str>,len:Option<&str>,cookies:&[&str])->Reply{
+--- a/browser/src/repo_create.rs
++++ b/browser/src/repo_create.rs
+@@ -306,7 +306,7 @@
+  let rows=registered(&db)?;census(h,&rows,None,false)?;
+  let mut mine=Vec::new();
+  for slug in rows{
+-  if (!h.is_hot()||slug==f.slug)&&browser_issue::principal(&db,&slug,d)?.is_some_and(|a|a.name==who.0){mine.push(slug)}
++  if (!h.is_hot()||slug==f.slug||h.browser_peer(&slug))&&browser_issue::principal(&db,&slug,d)?.is_some_and(|a|a.name==who.0){mine.push(slug)}
+  }
+  human_auth::finish(f,db)?;
+  if human_auth::live_session(f,d)?.as_ref()!=Some(&who){return Some(None)}
+--- a/browser/src/repo_facts.rs
++++ b/browser/src/repo_facts.rs
+@@ -61,14 +61,14 @@
+ fn actor(db:&Db,f:&volume::Fence,slug:&str,d:&[u8;32])->Option<Option<Actor>>{
+  let h=f.maintenance()?;
+  let catalog=repo_create::registered(db)?;repo_create::census(h,&catalog,None,false)?;
+- if !catalog.iter().any(|n|n==slug){return Some(None)}
++ if !catalog.iter().any(|n|n==slug)||(h.is_hot()&&slug!=f.slug&&!h.browser_peer(slug)){return Some(None)}
+  let Some(p)=browser_issue::principal(db,slug,d)? else{return Some(None)};
+  let q=db.bound(b"SELECT role FROM main.users WHERE username=?1 LIMIT 2\0",&[T(&p.name)],true)?;
+  if unsafe{sqlite3_step(q.0)}!=SQLITE_ROW{return None}
+  let role=match text(q.0,0,6)?.as_str(){"owner"=>rv_ui::Role::Owner,"writer"=>rv_ui::Role::Writer,"reader"=>rv_ui::Role::Reader,_=>return None};
+  if unsafe{sqlite3_step(q.0)}!=SQLITE_DONE{return None}q.finish()?;
+  let mut visible=vec![];
+- for slug in catalog{if (!h.is_hot()||slug==f.slug)&&browser_issue::principal(db,&slug,d)?.is_some_and(|a|a.name==p.name&&a.csrf==p.csrf){visible.push(slug)}}
++ for slug in catalog{if (!h.is_hot()||slug==f.slug||h.browser_peer(&slug))&&browser_issue::principal(db,&slug,d)?.is_some_and(|a|a.name==p.name&&a.csrf==p.csrf){visible.push(slug)}}
+  Some(Some(Actor{name:p.name,role,csrf:p.csrf,access:p.access,visible}))
+ }
+ fn get_issue(s:Statement)->Option<Issue>{
+@@ -292,7 +292,7 @@
+ pub(super) fn code_facts(f:&volume::Fence,slug:&str,branch:String,path:String,d:&[u8;32],a:&Actor)->Option<CodeFacts>{
+  use rv_git::{ReadOp,json::Field};
+  let h=f.maintenance()?;
+- if h.is_hot()&&h.agent_grants(slug).is_none(){return None}
++ if h.is_hot()&&h.agent_grants(slug).is_none()&&!h.browser_peer(slug){return None}
+  let stop=Instant::now()+Duration::from_secs(4);
+  let root=||copy_lease::dir(&h.repos,&format!("{slug}.git"));
+  let reg=copy_lease::read(&root()?,".rv-forge-registration",128)?;
+--- a/browser/src/repo_pages.rs
++++ b/browser/src/repo_pages.rs
+@@ -15,6 +15,7 @@
+  pub large_pr:bool,
+  pub discussions:bool,
+  pub search:bool,
++ pub peer_read:bool,
+ }
+ fn permission(v:u8)->Option<code::Permission>{match v{1=>Some(code::Permission::Viewer),2=>Some(code::Permission::Contributor),3=>Some(code::Permission::Owner),_=>None}}
+ fn issue(v:&facts::Issue)->issue::Issue<'_>{issue::Issue{number:v.id,title:&v.title,author:&v.author,created:v.created,status:v.state,comment_count:v.count}}
+@@ -27,7 +28,7 @@
+  let csrf=ui::Csrf::from_session(&a.csrf)?;
+  let slug=ui::Slug::from_catalog(slug)?;
+  let c=ui::Chrome{locale:loc,session:ui::Session{actor:ui::Account{name:&a.name,role:a.role},csrf},visible_repos:&visible,query:"",notice:None};
+- let r=ui::RepoChrome{slug,active:ui::RepoTab::Code,features:ui::RepoFeatures{search:features.search,discussions:features.discussions,large:features.large,large_pr:features.large_pr,large_tags:false,admin:a.access==3&&a.role==ui::Role::Owner},detail:false,branch:None};
++ let r=ui::RepoChrome{slug,active:ui::RepoTab::Code,features:ui::RepoFeatures{search:features.search,discussions:features.discussions,large:features.large,large_pr:features.large_pr,large_tags:false,admin:!features.peer_read&&a.access==3&&a.role==ui::Role::Owner},detail:false,branch:None};
+  match data{
+  IssueList(rows,before,counts)=>{
+  let v:Vec<_>=rows.iter().map(issue).collect();
+@@ -85,14 +86,14 @@
+ 
+ /// Feature flags belong to the owning router only.
+ #[derive(Clone,Copy,Default)]
+-pub struct CodeFeatures{pub lfs:bool,pub branch_create:bool,pub archive:bool,pub discussions:bool,pub search:bool}
++pub struct CodeFeatures{pub lfs:bool,pub branch_create:bool,pub archive:bool,pub discussions:bool,pub search:bool,pub peer_read:bool}
+ pub(super) fn render_code(a:&facts::Actor,slug:&str,loc:ui::Locale,f:&facts::CodeFacts,origin:&str,flags:CodeFeatures)->Option<String>{
+  let permission=permission(a.access)?;
+  let visible:Vec<_>=a.visible.iter().map(|s|ui::Slug::from_catalog(s)).collect::<Option<_>>()?;
+  let csrf=ui::Csrf::from_session(&a.csrf)?;
+  let slug=ui::Slug::from_catalog(slug)?;
+  let c=ui::Chrome{locale:loc,session:ui::Session{actor:ui::Account{name:&a.name,role:a.role},csrf},visible_repos:&visible,query:"",notice:None};
+- let r=ui::RepoChrome{slug,active:ui::RepoTab::Code,features:ui::RepoFeatures{search:flags.search,discussions:flags.discussions,admin:a.access==3&&a.role==ui::Role::Owner,..Default::default()},detail:false,branch:Some(&f.branch)};
++ let r=ui::RepoChrome{slug,active:ui::RepoTab::Code,features:ui::RepoFeatures{search:flags.search,discussions:flags.discussions,admin:!flags.peer_read&&a.access==3&&a.role==ui::Role::Owner,..Default::default()},detail:false,branch:Some(&f.branch)};
+  let branches:Vec<_>=f.branches.iter().map(|(b,_)|b.as_str()).collect();
+  let committed:Vec<_>=f.history.iter().map(|v|Some(code::Commit{oid:code::Oid::from_git(&v.oid)?,subject:&v.subject})).collect::<Option<_>>()?;
+  let tip=match &f.tip{Some(o)=>Some(code::Oid::from_git(o)?),None=>None};
+--- a/owner/custody/src/admission.rs
++++ b/owner/custody/src/admission.rs
+@@ -330,7 +330,7 @@
+ pub use dynamic_admission::{RosterMember,RosterSelector};
+ #[path="large_admission.rs"]
+ mod large_admission;
+-pub use large_admission::{LargeAdmission,LargeReadGate,LargeWriteAdmission};
++pub use large_admission::{LargeAdmission,LargeReadGate,LargeWriteAdmission,ClassicRosterWriter};
+ #[path="pair_setup.rs"]
+ mod setup_pair;
+ pub use setup_pair::enroll_ordinary_pair;
+--- a/owner/custody/src/dynamic_admission.rs
++++ b/owner/custody/src/dynamic_admission.rs
+@@ -244,3 +244,16 @@
+   self.copy_born_selector()
+  }
+ }
++
++impl Admission {
++ pub(super) fn roster_classic_write_dir(&self)->io::Result<(File,u64)>{
++  if !self.named_dynamic()||!self.dynamic_new(){return Err(bad())}
++  self.verify()?;
++  let root=self.dynamic.as_ref().ok_or_else(bad)?;
++  let ctrl=files::bare_dir(&root.control)?;
++  if id(&ctrl)?!=root.control_id||files::mount(&ctrl)?!=root.control_mid{return Err(bad())}
++  let classic=files::directory(&ctrl,"native-classic-write-v1",root.control_mid)?;
++  let selected=files::directory(&classic,self.slug(),root.control_mid)?;
++  Ok((selected,root.control_mid))
++ }
++}
+--- /dev/null
++++ b/owner/custody/src/journal_fd.rs
+@@ -0,0 +1,104 @@
++// SPDX-License-Identifier: MIT
++//! Draft custody adapter. Integrate only as a private sibling of the typed
++//! journal under owner/custody, after an admitted publication guard can lend
++//! the already-open same-mount roster journal directory. No path-based APIs.
++use super::write_journal::{decode_records,record_name,Enrollment,FileId,Intent,Journal,Operation,Terminal};
++use crate::files;
++use std::{fs::File,io,os::unix::fs::MetadataExt};
++
++const LIMIT:usize=512;
++pub(super) struct JournalFd<'a> {
++    dir:&'a File,
++    mount:u64,
++    journal:FileId,
++}
++impl<'a> JournalFd<'a> {
++    // Constructor must be private to admitted custody; the caller must
++    // prove the publication lock and registration before borrowing dir.
++    pub(super) fn verified(dir:&'a File,mount:u64,enrollment:Enrollment)->io::Result<Self>{
++        let out=Self{dir,mount,journal:enrollment.journal};
++        out.check()?;
++        Ok(out)
++    }
++    fn check(&self)->io::Result<()>{
++        let m=files::owned(self.dir,true,self.mount)?;
++        if (m.dev(),m.ino())!=(self.journal.dev,self.journal.ino){return Err(files::bad())}
++        Ok(())
++    }
++    fn get(&self, name:&str)->io::Result<Option<Vec<u8>>>{
++        self.check()?;
++        let Some(fd)=files::optional(self.dir,name)? else{return Ok(None)};
++        let before=files::owned(&fd,false,self.mount)?;
++        if before.mode()&0o7777!=0o400||before.gid()!=self.dir.metadata()?.gid(){return Err(files::bad())}
++        let (data,stamp)=files::content(&fd,LIMIT,self.mount)?;
++        let (fresh,witness)=files::get(self.dir,name,LIMIT,self.mount)?;
++        if files::Stamp::of(&before)!=stamp||stamp!=witness||data!=fresh{return Err(files::bad())}
++        self.check()?;
++        Ok(Some(data))
++    }
++    pub(super) fn load(&self,op:Operation)->io::Result<Journal>{
++        let i=self.get(&record_name(op,false).ok_or_else(files::bad)?)?;
++        let t=self.get(&record_name(op,true).ok_or_else(files::bad)?)?;
++        Ok(decode_records(op,i.as_deref(),t.as_deref()))
++    }
++    pub(super) fn save_new_intent(&self,intent:Intent)->io::Result<()>{
++        let op=intent.operation();
++        if self.load(op)?!=Journal::Empty{return Err(files::bad())}
++        files::write_once(self.dir,&record_name(op,false).ok_or_else(files::bad)?,self.mount,&intent.canonical())?;
++        if self.load(op)?!=Journal::IntentOnly{return Err(files::bad())}
++        Ok(())
++    }
++    pub(super) fn save_new_terminal(&self,intent:Intent,terminal:Terminal)->io::Result<()>{
++        let op=intent.operation();
++        let name=record_name(op,false).ok_or_else(files::bad)?;
++        let i=self.get(&name)?.ok_or_else(files::bad)?;
++        if i!=intent.canonical()||self.load(op)?!=Journal::IntentOnly{return Err(files::bad())}
++        // Descriptor-relative EXCL and file+directory fsync; no overwrite.
++        // Caller verifies the terminal against actual publication first.
++        files::write_once(self.dir,&record_name(op,true).ok_or_else(files::bad)?,self.mount,&terminal.canonical())?;
++        if self.load(op)?!=(Journal::Ended{intent,terminal}){return Err(files::bad())}
++        Ok(())
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use super::super::write_journal::RefWitness;
++    use std::os::unix::fs::DirBuilderExt;
++
++    struct Scratch(std::path::PathBuf);
++    impl Drop for Scratch {
++        fn drop(&mut self) { let _=std::fs::remove_dir_all(&self.0); }
++    }
++
++    #[test] fn exact_fd_no_overwrite_and_reopen() {
++        let path=std::env::temp_dir().join(format!("rv-journal-fd-test-{}",std::process::id()));
++        std::fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
++        let scratch=Scratch(path);
++        let dir=files::bare_dir(&scratch.0).unwrap();
++        let md=dir.metadata().unwrap();
++        let file=|ino| FileId{dev:md.dev(),ino};
++        let stamp=|ino,oid|RefWitness{oid:[oid;20],id:file(ino),mtime_sec:2,mtime_nsec:5};
++        let identity=Enrollment{grant:[1;32],initial_census:[2;32],repository:file(10),database:file(11),
++            ref_parent:file(12),journal:file(md.ino())};
++        let mount=files::mount(&dir).unwrap();
++        assert!(JournalFd::verified(&dir,mount,Enrollment{journal:file(0),..identity}).is_err());
++        let fd=JournalFd::verified(&dir,mount,identity).unwrap();
++        let old=stamp(15,4);
++        let new=stamp(16,5);
++        let intent=Intent::new(identity,[1;16],[1;32],old,new,None).unwrap();
++        let op=intent.operation();
++        let terminal=Terminal::Published{intent_digest:[3;32],published:new,census_digest:[4;32]};
++        assert!(fd.save_new_terminal(intent,terminal).is_err());
++        assert_eq!(fd.load(op).unwrap(),Journal::Empty);
++        fd.save_new_intent(intent).unwrap();
++        assert!(fd.save_new_intent(intent).is_err());
++        assert_eq!(fd.load(op).unwrap(),Journal::IntentOnly);
++        fd.save_new_terminal(intent,terminal).unwrap();
++        assert!(fd.save_new_terminal(intent,Terminal::Aborted{intent_digest:[3;32],unchanged:old,census_digest:[5;32]}).is_err());
++        let again=JournalFd::verified(&dir,mount,identity).unwrap();
++        assert_eq!(again.load(op).unwrap(),Journal::Ended{intent,terminal});
++        assert_eq!(files::list(&dir,2).unwrap().len(),2);
++    }
++}
+--- a/owner/custody/src/large_admission.rs
++++ b/owner/custody/src/large_admission.rs
+@@ -49,6 +49,12 @@
+ // a verified selected Large object's compressed file receives the wider
+ // per-file quota and streaming read. Ordinary census code is untouched.
+ fn census(root:&File,mid:u64,slug:&str,until:Instant)->io::Result<String>{
++ census_inner(root,mid,slug,"",until)
++}
++fn roster_census(root:&File,mid:u64,slug:&str,until:Instant)->io::Result<String>{
++ census_inner(root,mid,slug,&format!("repos/{slug}.git"),until)
++}
++fn census_inner(root:&File,mid:u64,slug:&str,prefix:&str,until:Instant)->io::Result<String>{
+  struct Walk<'a>{wire:Vec<u8>,n:usize,small:u64,large:u64,objects:usize,slug:&'a str,until:Instant}
+  fn visit(f:&File,p:&str,m:u64,depth:u8,s:&mut Walk<'_>)->io::Result<()>{
+   core::time(s.until)?;
+@@ -82,7 +88,7 @@
+   if Stamp::of(&f.metadata()?)!=stamp{return Err(bad());}Ok(())
+  }
+  let mut s=Walk{wire:b"Rattle registered offline copy census v1\0".to_vec(),n:0,small:0,large:0,objects:0,slug,until};
+- visit(root,"",mid,0,&mut s)?;
++ visit(root,prefix,mid,0,&mut s)?;
+  Ok(core::hex(&sha256(&s.wire).ok_or_else(bad)?.0))
+ }
+ 
+@@ -108,7 +114,11 @@
+  gate:Id,inner:Id,receipts:Id,slug:String,old_repo:Id,repo:Id,
+  mark:Vec<u8>,nonce:Vec<u8>,reg:Vec<u8>,binding:Vec<u8>,grant:Vec<u8>,
+ }
+-pub struct LargeReadGate<'a>{owner:&'a LargeAdmission,fd:File}
++enum ReadAuthority<'a>{
++ Separate{owner:&'a LargeAdmission,fd:File},
++ Roster{owner:&'a super::Admission,gate:super::ReadGate<'a>},
++}
++pub struct LargeReadGate<'a>{authority:ReadAuthority<'a>}
+ 
+ impl LargeAdmission{
+  /// Exclusive real volume leases shared by this sole selected owner. This
+@@ -183,29 +193,79 @@
+   let fd=lock_file(&side,GATE,self.side_mid)?;
+   if id(&fd)?!=self.gate{return Err(bad());}
+   files::lock_shared(&fd)?;
+-  let gate=LargeReadGate{owner:self,fd};gate.verify()?;Ok(gate)
++  let gate=LargeReadGate{authority:ReadAuthority::Separate{owner:self,fd}};gate.verify()?;Ok(gate)
++ }
++}
++// SPDX-License-Identifier: MIT
++// Extension of the existing gate, borrowing the already enrolled owner.
++// No extra Volume::open or second .rv-forge.lock is admissible here.
++impl super::Admission{
++ pub fn is_roster_classic(&self)->io::Result<bool>{
++  self.verify()?;
++  if !self.dynamic_new()||!self.named_dynamic(){return Ok(false)}
++  let root=self.copy.selected_repo(self.slug())?;
++  if id(&root)?!=self.repo{return Err(bad())}
++  let mode=read(&root,"config",self.copy.mid,256)?;
++  if mode==CLASSIC{
++   if classic(&root,self.copy.mid,self.slug())?!=self.reg{return Err(bad())}
++   let j=files::directory(&self.side,RECEIPTS,self.side_mid)?;
++   if id(&j)?!=self.ledger{return Err(bad())}
++   // A previous write cannot be trusted without verified recovery. This
++   // overlay exposes no Classic write and must not interpret a ledger.
++   exact(&j,vec![])?;
++   return Ok(true)
++  }
++  Ok(false)
++ }
++ pub fn enter_roster_classic_read(&self)->io::Result<LargeReadGate<'_>>{
++  let gate=self.enter_read()?;
++  if !self.is_roster_classic()?{return Err(bad())}
++  let token=LargeReadGate{authority:ReadAuthority::Roster{owner:self,gate}};
++  token.verify()?;Ok(token)
+  }
+ }
+ impl LargeReadGate<'_>{
+  pub fn verify(&self)->io::Result<()>{
+-  if id(&self.fd)?!=self.owner.gate{return Err(bad());}
+-  self.owner.verify()
+- }
+- pub fn registration(&self)->&[u8]{self.owner.registration()}
++  match &self.authority{
++   ReadAuthority::Separate{owner,fd}=>{
++    if id(fd)?!=owner.gate{return Err(bad())}
++    owner.verify()
++   },
++   ReadAuthority::Roster{owner,gate}=>{
++    if !std::ptr::eq(*owner,gate.owner)||!owner.is_roster_classic()?{return Err(bad())}
++    gate.verify()
++   },
++  }
++ }
++ pub fn registration(&self)->&[u8]{
++  match &self.authority{
++   ReadAuthority::Separate{owner,..}=>owner.registration(),
++   ReadAuthority::Roster{owner,..}=>owner.registration(),
++  }
++ }
+  pub fn repo(&self)->io::Result<File>{
+   self.verify()?;
+-  let f=self.owner.copy.repo(&self.owner.slug)?;
+-  if id(&f)?!=self.owner.repo{return Err(bad());}Ok(f)
++  let (v,slug,want)=match &self.authority{
++   ReadAuthority::Separate{owner,..}=>(&owner.copy,owner.slug(),owner.repo),
++   ReadAuthority::Roster{owner,..}=>(owner.copy.as_ref(),owner.slug(),owner.repo),
++  };
++  let root=v.selected_repo(slug)?;
++  if id(&root)?!=want{return Err(bad())}
++  Ok(root)
+  }
+  pub fn permit_read(&self,user:&[u8],pat:&[u8],deadline:Instant)->FixtureOutcome{
+   if !safe_user(user)||!safe_pat(pat){return FixtureOutcome::Denied}
+   let outcome=(||{
+    self.verify().ok()?;
+-   let anchor=Anchor::open(self.owner.new_db.path().ok()?.to_owned())?;
++   let (witness,slug)=match &self.authority{
++    ReadAuthority::Separate{owner,..}=>(&owner.new_db,owner.slug()),
++    ReadAuthority::Roster{owner,..}=>(owner.new_db.as_ref(),owner.slug()),
++   };
++   let anchor=Anchor::open(witness.path().ok()?.to_owned())?;
+    let digest=sha256(pat)?;
+    let db=open_guard(&anchor,false)?;
+    let worker=Worker::connect(deadline.min(Instant::now()+std::time::Duration::from_secs(2)))?;
+-   let params=snapshot(&db,&worker.statements,&digest.0,user,self.owner.slug.as_bytes())?;
++   let params=snapshot(&db,&worker.statements,&digest.0,user,slug.as_bytes())?;
+    let allowed=worker.permission(&params,false)?;
+    finish(&anchor,db)?;
+    self.verify().ok()?;Some(allowed)
+@@ -214,5 +274,11 @@
+  }
+ }
+ 
++
+ #[path="large_write_once.rs"]mod large_write_once;
+ pub use large_write_once::LargeWriteAdmission;
++
++#[path="write_journal.rs"] mod write_journal;
++#[path="journal_fd.rs"] mod journal_fd;
++#[path="roster_write.rs"] mod roster_write;
++pub use roster_write::ClassicRosterWriter;
+--- a/owner/custody/src/lib.rs
++++ b/owner/custody/src/lib.rs
+@@ -13,7 +13,7 @@
+ mod packed;
+ mod admission;
+ pub use admission::{Admission,PublishGate,CatalogueReadMember,ReadGate};
+-pub use admission::{LargeAdmission,LargeReadGate,LargeWriteAdmission};
++pub use admission::{LargeAdmission,LargeReadGate,LargeWriteAdmission,ClassicRosterWriter};
+ pub use packed::PackedObjects;
+ mod refs;
+ mod policy;
+--- /dev/null
++++ b/owner/custody/src/roster_write.rs
+@@ -0,0 +1,232 @@
++// SPDX-License-Identifier: MIT
++//! Explicit Classic Large Fast-Forward lane on a previously admitted roster.
++//! Requires physically bound offline operator grant; does not auto-enrol.
++//! This staged implementation supports an existing main ref, no tags, and
++//! no merge inference. Lost/ambiguous receipt makes the owner fail closed.
++use super::{bad, classic, exact, files, id, roster_census, sha256, Id, Stamp};
++use crate::Admission;
++use super::journal_fd::JournalFd;
++use super::write_journal::{self as j, Enrollment, FileId, Intent, Journal, RefWitness, Terminal, VerifiedHead};
++use crate::{authorize,finish,open_guard,ordinary_permit,pr_sql,safe_pat,safe_user,Anchor,FixtureOutcome};
++use rv_large::{repo::{hex,oid},LargeRepo,Oid};
++use std::{collections::BTreeMap,fs::File,io::{self,Write},os::unix::fs::MetadataExt,sync::Arc,time::Instant};
++
++const MAGIC:&str="RATTLE-CLASSIC-ROSTER-FF-MAIN-V1";
++fn id_wire(i:Id)->String { format!("{} {}",i.0,i.1) }
++fn identity(i:Id)->FileId { FileId{dev:i.0,ino:i.1} }
++fn hash(data:&[u8])->j::Digest { sha256(data).map_or([0;32],|x|x.0) }
++fn nonzero(bytes:&[u8])->bool { bytes.iter().any(|b|*b!=0) }
++fn integer<T:std::str::FromStr+ToString>(v:&str)->io::Result<T>{
++ let n:T=v.parse().map_err(|_|bad())?;if n.to_string()!=v{return Err(bad())}Ok(n)
++}
++fn lower_hex<const N:usize>(v:&str)->io::Result<[u8;N]>{
++ if v.len()!=2*N||!v.bytes().all(|b|b.is_ascii_digit()||matches!(b,b'a'..=b'f')){return Err(bad())}
++ let mut bytes=[0;N];
++ for (i,p) in v.as_bytes().chunks_exact(2).enumerate(){
++  let decode=|x:u8| if x<=b'9'{x-b'0'}else{x-b'a'+10};
++  bytes[i]=decode(p[0])*16+decode(p[1]);
++ }
++ Ok(bytes)
++}
++fn reference(heads:&File,name:&str,mid:u64)->io::Result<(RefWitness,Stamp)>{
++ let f=files::at(heads,name,files::RD)?;let meta=files::owned(&f,false,mid)?;
++ let (raw,stamp)=files::content(&f,41,mid)?;
++ if raw.len()!=41||raw[40]!=b'\n'||Stamp::of(&meta)!=stamp||
++    meta.mode()&0o7777!=0o600||meta.gid()!=heads.metadata()?.gid(){return Err(bad())}
++ let nanos=u32::try_from(meta.mtime_nsec()).map_err(|_|bad())?;
++ if nanos>=1_000_000_000{return Err(bad())}
++ Ok((RefWitness{oid:oid(&raw[..40])?,id:identity(Id::of(&meta)),mtime_sec:meta.mtime(),mtime_nsec:nanos},stamp))
++}
++
++pub struct ClassicRosterWriter{
++ claim:Arc<Admission>, enrollment:Enrollment, initial:RefWitness,
++ operator_dir:Id, pinned_grant:Stamp,
++}
++
++impl ClassicRosterWriter{
++ pub fn open(claim:Arc<Admission>,until:Instant)->io::Result<Self>{
++  let guard=claim.enter()?;
++  if !claim.is_roster_classic()?{return Err(bad())}
++  let (dir,mid)=claim.roster_classic_write_dir()?;
++  exact(&dir,vec!["grant","journal"])?;
++  let journal=files::directory(&dir,"journal",mid)?;
++  let grant=files::at(&dir,"grant",files::RD)?;let m=files::owned(&grant,false,mid)?;
++  if m.mode()&0o7777!=0o400||m.gid()!=dir.metadata()?.gid(){return Err(bad())}
++  let (raw,pinned_grant)=files::content(&grant,1024,mid)?;
++  let (repo,heads)=Self::handles_for(&claim)?;
++  let repo_id=id(&repo)?;let db=claim.db_id()?;let parent=id(&heads)?;let journal_id=id(&journal)?;
++  // The protected operator grant is materialized by offline provisioning:
++  // it is tied to this exact selected roster member and four live identities.
++  let binding=hash(&claim.binding);let grant_digest=hash(&raw);
++  if !nonzero(&binding)||!nonzero(&grant_digest){return Err(bad())}
++  let prefix=format!("{MAGIC}\n{}\n{}\n{}\n{}\n{}\n{}\n",claim.slug(),hex(&binding),
++      id_wire(repo_id),id_wire(db),id_wire(parent),id_wire(journal_id));
++  let tail=raw.strip_prefix(prefix.as_bytes()).ok_or_else(bad)?;
++  let tail=std::str::from_utf8(tail).map_err(|_|bad())?.strip_suffix('\n').ok_or_else(bad)?;
++  let fields:Vec<_>=tail.split('\n').collect();
++  if fields.len()!=5{return Err(bad())}
++  let initial=RefWitness{oid:lower_hex(fields[0])?,id:FileId{dev:parent.0,ino:integer(fields[1])?},
++      mtime_sec:integer(fields[2])?,mtime_nsec:integer(fields[3])?};
++  let enrollment=Enrollment{grant:grant_digest,initial_census:lower_hex(fields[4])?,
++      repository:identity(repo_id),database:identity(db),ref_parent:identity(parent),journal:identity(journal_id)};
++  let this=Self{claim:Arc::clone(&claim),enrollment,initial,operator_dir:id(&dir)?,pinned_grant};
++  this.current(&repo,&heads,until)?;
++  guard.verify(&claim)?;
++  Ok(this)
++ }
++ fn handles_for(claim:&Admission)->io::Result<(File,File)>{
++  claim.verify()?;
++  let repo=claim.copy.selected_repo(claim.slug())?;
++  if id(&repo)?!=claim.repo||classic(&repo,claim.copy.mid,claim.slug())?!=claim.reg{return Err(bad())}
++  let refs=files::directory(&repo,"refs",claim.copy.mid)?;
++  let heads=files::directory(&refs,"heads",claim.copy.mid)?;
++  Ok((repo,heads))
++ }
++ fn directory(&self)->io::Result<(File,u64)>{
++  let (dir,mid)=self.claim.roster_classic_write_dir()?;
++  exact(&dir,vec!["grant","journal"])?;
++  let grant=files::at(&dir,"grant",files::RD)?;
++  if id(&dir)?!=self.operator_dir||files::owned(&grant,false,mid)?.mode()&0o7777!=0o400{return Err(bad())}
++  let (raw,stamp)=files::content(&grant,1024,mid)?;
++  if stamp!=self.pinned_grant||hash(&raw)!=self.enrollment.grant{return Err(bad())}
++  let journal=files::directory(&dir,"journal",mid)?;
++  if identity(id(&journal)?)!=self.enrollment.journal{return Err(bad())}
++  Ok((journal,mid))
++ }
++ fn history(&self,dir:&File,mid:u64)->io::Result<Vec<Journal>>{
++  let mut records=BTreeMap::new();
++  let fd=JournalFd::verified(dir,mid,self.enrollment)?;
++  let list=files::list(dir,2*j::MAX_RECORDS)?;
++  if list.len()%2!=0{return Err(bad())}
++  for name in &list{
++   let Some((op,suffix))=name.split_once('.')else{return Err(bad())};
++   let op=lower_hex::<16>(op)?;
++   if suffix=="t"{
++    let intent=j::record_name(op,false).ok_or_else(bad)?;
++    if list.binary_search(&intent).is_err(){return Err(bad())}
++    continue;
++   }
++   if suffix!="i"{return Err(bad())}
++   let record=fd.load(op)?;
++   let Journal::Ended{intent,terminal}=record else{return Err(bad())};
++   let current=hash(&terminal.canonical());
++   if !nonzero(&current)||records.insert(intent.previous_terminal(),(record,current)).is_some(){return Err(bad())}
++  }
++  let mut chain=Vec::new();let mut head=None;
++  while let Some((record,next))=records.remove(&head){chain.push(record);head=Some(next);}
++  if !records.is_empty()||2*chain.len()!=list.len(){return Err(bad())}
++  Ok(chain)
++ }
++ fn current(&self,repo:&File,heads:&File,until:Instant)->io::Result<(VerifiedHead,usize)>{
++  exact(heads,vec!["main"])?;
++  let (dir,mid)=self.directory()?;
++  let chain=self.history(&dir,mid)?;
++  let current=reference(heads,"main",self.claim.copy.mid)?.0;
++  let large=LargeRepo::registered(repo.try_clone()?,self.claim.registration())?;
++  let snapshot=large.snapshot(until)?;
++  if snapshot.heads.len()!=1||snapshot.heads.get("main")!=Some(&current.oid)||!snapshot.tags.is_empty(){return Err(bad())}
++  if let Some(Journal::Ended{intent,terminal:Terminal::Published{..}})=chain.last(){
++   large.verify_landed_main_ff(intent.old_oid(),current.oid,until)?;
++  }
++  let _=large.prepare_advertisement(&snapshot,until)?;
++  let census_digest=lower_hex(&roster_census(repo,self.claim.copy.mid,self.claim.slug(),until)?)?;
++  let no_pending_pr=crate::pending_pr_guard(&self.claim).ok_or_else(bad)?;
++  let obs=j::ColdObservation{enrollment:self.enrollment,current,staged_ref_absent:true,census_digest,
++      graph_verified:true,no_pending_pr};
++  Ok((j::verify_chain(self.initial,&chain,obs,hash).ok_or_else(bad)?,chain.len()))
++ }
++ pub fn verify(&self,until:Instant)->io::Result<()>{
++  let gate=self.claim.enter_read()?;
++  let (repo,heads)=Self::handles_for(&self.claim)?;
++  self.current(&repo,&heads,until)?;gate.verify()
++ }
++ pub fn permit_write(&self,user:&[u8],pat:&[u8],until:Instant)->FixtureOutcome{
++  if !safe_user(user)||!safe_pat(pat){return FixtureOutcome::Denied}
++  let res=(||{
++   let gate=self.claim.enter_read().ok()?;
++   self.directory().ok()?;
++   let anchor=Anchor::open(self.claim.auth_path().ok()?.to_owned())?;
++   let digest=sha256(pat)?;
++   let allowed=ordinary_permit(&anchor,self.claim.slug().as_bytes(),user,&digest.0,until)?;
++   gate.verify().ok()?;Some(allowed)
++  })();
++  match res{Some(true)=>FixtureOutcome::Permitted,Some(false)=>FixtureOutcome::Denied,None=>FixtureOutcome::Refused}
++ }
++ pub fn scratch(&self,user:&[u8],pat:&[u8],until:Instant)->io::Result<File>{
++  if self.permit_write(user,pat,until)!=FixtureOutcome::Permitted{return Err(io::ErrorKind::PermissionDenied.into())}
++  let gate=self.claim.enter_roster_classic_read()?;
++  let file=LargeRepo::registered(gate.repo()?,gate.registration())?.scratch()?;
++  gate.verify()?;Ok(file)
++ }
++ pub fn publish_main(&self,user:&[u8],pat:&[u8],old:Oid,new:Oid,pack:&File,offset:u64,until:Instant)->FixtureOutcome{
++  use FixtureOutcome::*;
++  if !safe_user(user)||!safe_pat(pat){return Denied}
++  let mut mutation=false;
++  let result=(||->Option<FixtureOutcome>{
++   let guard=self.claim.enter().ok()?;
++   let (root,heads)=Self::handles_for(&self.claim).ok()?;
++   let (state,count)=self.current(&root,&heads,until).ok()?;
++   if state.reference.oid!=old||old==new||!nonzero(&new)||count>=j::MAX_RECORDS{return Some(Refused)}
++   let anchor=Anchor::open(self.claim.auth_path().ok()?.to_owned())?;
++   let pass=sha256(pat)?;
++   if !ordinary_permit(&anchor,self.claim.slug().as_bytes(),user,&pass.0,until)?{return Some(Denied)}
++   let repo=LargeRepo::registered(root,self.claim.registration()).ok()?;
++   let prepared=match repo.prepare_push("main",Some(old),new,pack,offset,until){Ok(p)=>p,Err(_)=>return Some(Refused)};
++   if prepared.expected_refs()!=("main",Some(old),new){return Some(Refused)}
++   let db=open_guard(&anchor,true)?;db.signed_id()?;
++   if pr_sql::pending(&db,self.claim.slug())?.is_some(){finish(&anchor,db)?;return Some(Refused)}
++   let allows=||authorize(&db,user,self.claim.slug().as_bytes(),&pass.0,until)==Some(true);
++   if !allows(){finish(&anchor,db)?;return Some(Denied)}
++   let actor=hash(user);if !nonzero(&actor){return Some(Refused)}
++   let mut operation_bytes=b"Rattle Classic roster ff operation v1\0".to_vec();
++   operation_bytes.extend(self.enrollment.grant);operation_bytes.extend(actor);operation_bytes.extend(old);operation_bytes.extend(new);
++   if let Some(prior)=state.terminal_digest{operation_bytes.extend(prior);}
++   let op=hash(&operation_bytes)[..16].try_into().ok()?;
++   let (journal,mid)=self.directory().ok()?;
++   let jf=JournalFd::verified(&journal,mid,self.enrollment).ok()?;
++   if jf.load(op).ok()?!=Journal::Empty{return Some(Refused)}
++   let before=reference(&heads,"main",self.claim.copy.mid).ok()?;
++   if before.0!=state.reference{return Some(Refused)}
++   // Staging is bounded by the Large pack decoder. After immutable install
++   // begins, any error is uncertain; a mismatched census blocks cold reopen.
++   mutation=true;
++   prepared.install(&repo,self.claim.registration(),until,||guard.verify(&self.claim).is_ok()&&allows()).ok()?;
++   let (root,fresh)=Self::handles_for(&self.claim).ok()?;
++   exact(&fresh,vec!["main"]).ok()?;
++   if reference(&fresh,"main",self.claim.copy.mid).ok()?!=before{return Some(Uncertain)}
++   let graph=LargeRepo::registered(root,self.claim.registration()).ok()?.prepare_installed_main_ff(old,new,until).ok()?;
++   let mut lock=files::at(&fresh,"main.lock",files::WR|files::CREATE|files::EXCL).ok()?;
++   lock.write_all(format!("{}\n",hex(&new)).as_bytes()).ok()?;lock.sync_all().ok()?;fresh.sync_all().ok()?;
++   let staged=reference(&fresh,"main.lock",self.claim.copy.mid).ok()?;
++   if staged.0.oid!=new||staged.0.id!=identity(id(&lock).ok()?){return Some(Uncertain)}
++   let intent=Intent::new(self.enrollment,op,actor,before.0,staged.0,state.terminal_digest)?;
++   jf.save_new_intent(intent).ok()?;
++   let (root,again)=Self::handles_for(&self.claim).ok()?;
++   exact(&again,vec!["main","main.lock"]).ok()?;
++   if reference(&again,"main",self.claim.copy.mid).ok()?!=before||
++      reference(&again,"main.lock",self.claim.copy.mid).ok()?!=staged||!allows(){return Some(Uncertain)}
++   let reread=LargeRepo::registered(root,self.claim.registration()).ok()?;
++   graph.recheck(&reread,false,until).ok()?;
++   guard.verify(&self.claim).ok()?;anchor.verify()?;db.signed_id()?;
++   if !allows(){return Some(Uncertain)}
++   files::rename(&again,"main.lock","main",false).ok()?;again.sync_all().ok()?;
++   let (root,landed_heads)=Self::handles_for(&self.claim).ok()?;
++   exact(&landed_heads,vec!["main"]).ok()?;
++   let landed=reference(&landed_heads,"main",self.claim.copy.mid).ok()?.0;
++   if landed!=staged.0{return Some(Uncertain)}
++   let large=LargeRepo::registered(root.try_clone().ok()?,self.claim.registration()).ok()?;
++   graph.recheck(&large,true,until).ok()?;
++   guard.verify(&self.claim).ok()?;db.signed_id()?;finish(&anchor,db)?;
++   let census_digest=lower_hex(&roster_census(&root,self.claim.copy.mid,self.claim.slug(),until).ok()?).ok()?;
++   let intent_digest=hash(&intent.canonical());
++   if !nonzero(&intent_digest)||!nonzero(&census_digest){return Some(Uncertain)}
++   let terminal=Terminal::Published{intent_digest,published:landed,census_digest};
++   guard.verify(&self.claim).ok()?;
++   let (live,live_mid)=self.directory().ok()?;
++   if live_mid!=mid||id(&live).ok()?!=id(&journal).ok()?{return Some(Uncertain)}
++   jf.save_new_terminal(intent,terminal).ok()?;
++   Some(Durable)
++  })();
++  result.unwrap_or(if mutation{Uncertain}else{Refused})
++ }
++}
+--- /dev/null
++++ b/owner/custody/src/write_journal.rs
+@@ -0,0 +1,477 @@
++// SPDX-License-Identifier: MIT
++//! Pure state machine for operator-enrolled Classic Large publication.
++//! Not wired to the server. Filesystem/DB observations must come from the
++//! admitted owner while it holds both volume leases and the publication lock.
++
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub struct FileId {
++    pub dev: u64,
++    pub ino: u64,
++}
++
++pub type Oid = [u8; 20];
++pub type Digest = [u8; 32];
++pub type Operation = [u8; 16];
++
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub struct Enrollment {
++    pub grant: Digest, // digest of the complete operator grant, including slug
++    pub initial_census: Digest, // from the authenticated enrollment snapshot
++    pub repository: FileId,
++    pub database: FileId,
++    pub ref_parent: FileId,
++    pub journal: FileId,
++}
++
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub struct RefWitness {
++    pub oid: Oid,
++    pub id: FileId,
++    pub mtime_sec: i64,
++    pub mtime_nsec: u32,
++}
++
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub struct Intent {
++    enrollment: Enrollment,
++    operation: Operation,
++    actor: Digest, // scoped principal identity digest, never the secret
++    old: RefWitness,
++    staged: RefWitness,
++    previous_terminal: Option<Digest>,
++}
++
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub enum Terminal {
++    Published {
++        intent_digest: Digest,
++        published: RefWitness,
++        census_digest: Digest,
++    },
++    Aborted {
++        intent_digest: Digest,
++        unchanged: RefWitness,
++        census_digest: Digest,
++    },
++}
++
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub enum Journal {
++    Empty,
++    IntentOnly,
++    Ended { intent: Intent, terminal: Terminal },
++    Invalid,
++}
++
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub struct ColdObservation {
++    pub enrollment: Enrollment,
++    pub current: RefWitness,
++    pub staged_ref_absent: bool,
++    pub census_digest: Digest,
++    pub graph_verified: bool,
++    pub no_pending_pr: bool,
++}
++
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub enum ColdDecision {
++    Pristine,
++    VerifiedPublished,
++    VerifiedAborted,
++    Blocked,
++}
++
++fn nonzero<const N: usize>(data: &[u8; N]) -> bool {
++    data.iter().any(|b| *b != 0)
++}
++fn valid_id(id: FileId) -> bool {
++    id.ino != 0
++}
++impl Enrollment {
++    fn valid(self) -> bool {
++        let ids = [self.repository, self.database, self.ref_parent, self.journal];
++        nonzero(&self.grant) && nonzero(&self.initial_census)
++            && ids.iter().enumerate().all(|(i, id)| valid_id(*id) && !ids[..i].contains(id))
++            && self.repository.dev == self.ref_parent.dev
++    }
++}
++impl RefWitness {
++    fn valid(self, parent: FileId) -> bool {
++        valid_id(self.id) && self.id.dev == parent.dev && nonzero(&self.oid) && self.mtime_nsec < 1_000_000_000
++    }
++}
++impl Intent {
++    /// This does not authorize or mutate. The caller must independently verify
++    /// ACL, exact live old/staged files, and graph FF under the publication gate.
++    pub fn new(
++        enrollment: Enrollment, operation: Operation, actor: Digest, old: RefWitness,
++        staged: RefWitness, previous_terminal: Option<Digest>,
++    ) -> Option<Self> {
++        (enrollment.valid() && nonzero(&operation) && nonzero(&actor)
++            && old.valid(enrollment.ref_parent) && staged.valid(enrollment.ref_parent)
++            && old.oid != staged.oid && old.id != staged.id
++            && previous_terminal.is_none_or(|d| nonzero(&d)))
++            .then_some(Self { enrollment, operation, actor, old, staged, previous_terminal })
++    }
++
++    /// Canonical encoding for the existing SHA-256 provider and on-disk parser.
++    /// No credentials; IDs fixed width; prior-terminal digest creates an explicit chain.
++    pub fn canonical(self) -> Vec<u8> {
++        let mut b = b"RATTLE-CLASSIC-INTENT-V1\0".to_vec();
++        b.extend(self.enrollment.grant);
++        b.extend(self.enrollment.initial_census);
++        for id in [self.enrollment.repository, self.enrollment.database, self.enrollment.ref_parent, self.enrollment.journal] {
++            put_id(&mut b, id);
++        }
++        b.extend(self.operation);
++        b.extend(self.actor);
++        put_ref(&mut b, self.old);
++        put_ref(&mut b, self.staged);
++        match self.previous_terminal {
++            None => b.extend([0; 33]),
++            Some(d) => { b.push(1); b.extend(d); }
++        }
++        b
++    }
++
++    pub fn operation(self) -> Operation { self.operation }
++    pub fn previous_terminal(self) -> Option<Digest> { self.previous_terminal }
++    pub fn old_oid(self) -> Oid { self.old.oid }
++
++    pub fn parse(raw: &[u8]) -> Option<Self> {
++        let mut t = Tape(raw.strip_prefix(b"RATTLE-CLASSIC-INTENT-V1\0")?);
++        let enrollment = Enrollment {
++            grant: t.take()?, initial_census: t.take()?, repository: t.id()?, database: t.id()?, ref_parent: t.id()?, journal: t.id()?,
++        };
++        let operation = t.take()?;
++        let actor = t.take()?;
++        let old = t.reference()?;
++        let staged = t.reference()?;
++        let tag = t.take::<1>()?[0];
++        let tail = t.take::<32>()?;
++        let previous_terminal = match tag {
++            0 if !nonzero(&tail) => None,
++            1 if nonzero(&tail) => Some(tail),
++            _ => return None,
++        };
++        if !t.0.is_empty() { return None; }
++        Self::new(enrollment, operation, actor, old, staged, previous_terminal)
++    }
++}
++struct Tape<'a>(&'a [u8]);
++impl Tape<'_> {
++    fn take<const N: usize>(&mut self) -> Option<[u8;N]> {
++        let (part, rest) = self.0.split_at_checked(N)?;
++        self.0 = rest;
++        part.try_into().ok()
++    }
++    fn id(&mut self) -> Option<FileId> {
++        Some(FileId { dev: u64::from_be_bytes(self.take()?), ino: u64::from_be_bytes(self.take()?) })
++    }
++    fn reference(&mut self) -> Option<RefWitness> {
++        Some(RefWitness { oid: self.take()?, id: self.id()?, mtime_sec: i64::from_be_bytes(self.take()?),
++                          mtime_nsec: u32::from_be_bytes(self.take()?) })
++    }
++}
++fn put_id(out: &mut Vec<u8>, id: FileId) {
++    out.extend(id.dev.to_be_bytes());
++    out.extend(id.ino.to_be_bytes());
++}
++fn put_ref(out: &mut Vec<u8>, rf: RefWitness) {
++    out.extend(rf.oid);
++    put_id(out, rf.id);
++    out.extend(rf.mtime_sec.to_be_bytes());
++    out.extend(rf.mtime_nsec.to_be_bytes());
++}
++impl Terminal {
++    /// Persist only with EXCL+sync on the authenticated journal FD; unsupported
++    /// history/retention policies must not delete or overwrite terminal records.
++    pub fn canonical(self) -> Vec<u8> {
++        let mut b = b"RATTLE-CLASSIC-TERMINAL-V1\0".to_vec();
++        let (tag, digest, witness, census) = match self {
++            Self::Published { intent_digest, published, census_digest } => (1, intent_digest, published, census_digest),
++            Self::Aborted { intent_digest, unchanged, census_digest } => (2, intent_digest, unchanged, census_digest),
++        };
++        b.push(tag);
++        b.extend(digest);
++        put_ref(&mut b, witness);
++        b.extend(census);
++        b
++    }
++    pub fn parse(raw: &[u8]) -> Option<Self> {
++        let mut t = Tape(raw.strip_prefix(b"RATTLE-CLASSIC-TERMINAL-V1\0")?);
++        let tag = t.take::<1>()?[0];
++        let intent_digest = t.take()?;
++        let reference = t.reference()?;
++        let census_digest = t.take()?;
++        if !t.0.is_empty() || !nonzero(&intent_digest) || !nonzero(&census_digest)
++            || !nonzero(&reference.oid) || !valid_id(reference.id) || reference.mtime_nsec >= 1_000_000_000 {
++            return None;
++        }
++        match tag {
++            1 => Some(Self::Published { intent_digest, published: reference, census_digest }),
++            2 => Some(Self::Aborted { intent_digest, unchanged: reference, census_digest }),
++            _ => None,
++        }
++    }
++}
++
++/// Caller obtains `baseline` from authenticated enrollment or the independently
++/// verified preceding terminal. `expected_previous` links this record to that head.
++/// In particular, a landed ref without an exact terminal never becomes permission.
++pub fn verify_cold(
++    journal: Journal, baseline: RefWitness, expected_previous: Option<Digest>, observed: ColdObservation,
++    digest: impl Fn(&[u8]) -> Digest,
++) -> ColdDecision {
++    use ColdDecision::*;
++    if !observed.enrollment.valid() || !observed.current.valid(observed.enrollment.ref_parent)
++        || !baseline.valid(observed.enrollment.ref_parent)
++        || !observed.staged_ref_absent || !observed.graph_verified || !observed.no_pending_pr
++        || !nonzero(&observed.census_digest) || expected_previous.is_some_and(|d| !nonzero(&d)) {
++        return Blocked;
++    }
++    let Journal::Ended { intent, terminal } = journal else {
++        return if journal == Journal::Empty && observed.current == baseline && expected_previous.is_none()
++            && observed.census_digest == observed.enrollment.initial_census {
++            Pristine
++        } else { Blocked };
++    };
++    if intent.enrollment != observed.enrollment || intent.old != baseline || intent.previous_terminal != expected_previous {
++        return Blocked;
++    }
++    let expected = digest(&intent.canonical());
++    if !nonzero(&expected) { return Blocked; }
++    match terminal {
++        Terminal::Published { intent_digest, published, census_digest }
++            if intent_digest == expected && published == intent.staged
++                && observed.current == published && observed.census_digest == census_digest => VerifiedPublished,
++        Terminal::Aborted { intent_digest, unchanged, census_digest }
++            if intent_digest == expected && unchanged == intent.old
++                && observed.current == unchanged && observed.census_digest == census_digest => VerifiedAborted,
++        _ => Blocked,
++    }
++}
++
++/// Names have no user-supplied path parts. A real admitted caller must use
++/// descriptor-relative EXCL writes for them and size-limited reads. Presence
++/// of a terminal without its corresponding intent is corruption.
++pub fn record_name(op: Operation, terminal: bool) -> Option<String> {
++    use std::fmt::Write as _;
++    if !nonzero(&op) { return None; }
++    let mut name = String::with_capacity(34);
++    for octet in op { write!(name, "{octet:02x}").ok()?; }
++    name.push_str(if terminal { ".t" } else { ".i" });
++    Some(name)
++}
++
++pub fn decode_records(
++    op: Operation, intent: Option<&[u8]>, terminal: Option<&[u8]>,
++) -> Journal {
++    if !nonzero(&op) { return Journal::Invalid; }
++    match (intent, terminal) {
++        (None, None) => Journal::Empty,
++        (Some(input), output) => match (Intent::parse(input), output) {
++            (Some(i), None) if i.operation() == op => Journal::IntentOnly,
++            (Some(i), Some(o)) if i.operation() == op => match Terminal::parse(o) {
++                Some(t) => Journal::Ended { intent:i, terminal:t },
++                None => Journal::Invalid,
++            },
++            _ => Journal::Invalid,
++        },
++        _ => Journal::Invalid,
++    }
++}
++
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub struct VerifiedHead {
++    pub reference: RefWitness,
++    pub terminal_digest: Option<Digest>,
++}
++
++// Bound number early; caller rejects extra filenames and duplicate entries.
++// Ordered records come from the authentic, independently pinned journal.
++pub const MAX_RECORDS: usize = 256;
++
++/// Verify a complete ordered chain, not just the requested operation. An
++/// unrelated partial intent blocks all new writes. A production caller must
++/// also verify real graph/custody and current ACL under the admitted locks.
++pub fn verify_chain(
++    initial: RefWitness, records: &[Journal], observed: ColdObservation,
++    digest: impl Fn(&[u8]) -> Digest,
++) -> Option<VerifiedHead> {
++    if records.len() > MAX_RECORDS { return None; }
++    if records.is_empty() {
++        return (verify_cold(Journal::Empty,initial,None,observed,&digest) == ColdDecision::Pristine)
++            .then_some(VerifiedHead{reference:initial, terminal_digest:None});
++    }
++    let mut previous = None;
++    let mut tip = initial;
++    let mut seen = std::collections::BTreeSet::new();
++    for (index, current) in records.iter().copied().enumerate() {
++        let Journal::Ended {intent,terminal} = current else { return None; };
++        if !seen.insert(intent.operation()) { return None; }
++        let (reference,census_digest)=match terminal {
++            Terminal::Published{published,census_digest,..} => (published,census_digest),
++            Terminal::Aborted{unchanged,census_digest,..} => (unchanged,census_digest),
++        };
++        let row = if index + 1 == records.len() { observed } else {
++            // Terminal is historical; only the last row can be compared to
++            // today’s physical ref and census. Validate prior bindings/chain.
++            ColdObservation { current:reference, census_digest, ..observed }
++        };
++        let result=verify_cold(current,tip,previous,row,&digest);
++        if !matches!(result, ColdDecision::VerifiedPublished|ColdDecision::VerifiedAborted) { return None; }
++        let next=digest(&terminal.canonical());
++        if !nonzero(&next) { return None; }
++        previous=Some(next);
++        tip=reference;
++    }
++    Some(VerifiedHead{reference:tip,terminal_digest:previous})
++}
++
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub struct RetryRequest {
++    pub operation: Operation,
++    pub actor: Digest,
++    pub old: Oid,
++    pub desired: Oid,
++}
++
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub enum RetryDecision {
++    ReturnAlreadyPublished,
++    ReturnAlreadyAborted,
++    Refuse,
++}
++
++/// A retry may report the previously verified result, never authorize a push.
++/// Current auth must be rechecked by the caller under the admitted DB fence.
++/// Unknown operation IDs and pending/non-current terminals are not retries.
++pub fn verify_retry(
++    request: RetryRequest, journal: Journal, baseline: RefWitness, previous: Option<Digest>,
++    observed: ColdObservation, digest: impl Fn(&[u8]) -> Digest,
++) -> RetryDecision {
++    use RetryDecision::*;
++    let Journal::Ended { intent, .. } = journal else { return Refuse; };
++    if request.operation != intent.operation || request.actor != intent.actor
++        || request.old != intent.old.oid || request.desired != intent.staged.oid {
++        return Refuse;
++    }
++    match verify_cold(journal, baseline, previous, observed, digest) {
++        ColdDecision::VerifiedPublished => ReturnAlreadyPublished,
++        ColdDecision::VerifiedAborted => ReturnAlreadyAborted,
++        _ => Refuse,
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    fn file(ino: u64) -> FileId { FileId { dev: 5, ino } }
++    fn reference(ino: u64, oid: u8) -> RefWitness {
++        RefWitness { id: file(ino), oid: [oid; 20], mtime_sec: 1, mtime_nsec: 2 }
++    }
++    fn enrollment() -> Enrollment {
++        Enrollment { grant: [8; 32], initial_census: [9;32], repository: file(1), database: file(2), ref_parent: file(3), journal: file(4) }
++    }
++    fn observed(current: RefWitness) -> ColdObservation {
++        ColdObservation { enrollment: enrollment(), current, staged_ref_absent: true, census_digest: [9; 32],
++                          graph_verified: true, no_pending_pr: true }
++    }
++    // Test wiring only, deliberately not a cryptographic digest.
++    fn synthetic_digest(bytes: &[u8]) -> Digest {
++        let mut out = [0u8; 32];
++        for (i, b) in bytes.iter().enumerate() { out[i % 32] = out[i % 32].wrapping_add(*b); }
++        out
++    }
++    #[test] fn exact_restart_and_uncertain_denials() {
++        let old = reference(11, 1);
++        let new = reference(12, 2);
++        let intent = Intent::new(enrollment(), [1;16], [2;32], old, new, None).unwrap();
++        let term = Terminal::Published { intent_digest: synthetic_digest(&intent.canonical()), published: new, census_digest: [9;32] };
++        let ended = Journal::Ended { intent, terminal: term };
++        assert_eq!(verify_cold(Journal::Empty, old, None, observed(old), synthetic_digest), ColdDecision::Pristine);
++        assert_eq!(verify_cold(ended, old, None, observed(new), synthetic_digest), ColdDecision::VerifiedPublished);
++        let wrong_census = ColdObservation{census_digest:[7;32],..observed(old)};
++        assert_eq!(verify_cold(Journal::Empty, old, None, wrong_census, synthetic_digest), ColdDecision::Blocked);
++        for obs in [observed(old), observed(reference(13, 2)),
++                    ColdObservation{staged_ref_absent:false,..observed(new)},
++                    ColdObservation{graph_verified:false,..observed(new)},
++                    ColdObservation{no_pending_pr:false,..observed(new)},
++                    ColdObservation{census_digest:[7;32],..observed(new)},
++                    ColdObservation{enrollment:Enrollment{grant:[7;32],..enrollment()},..observed(new)}] {
++            assert_eq!(verify_cold(ended, old, None, obs, synthetic_digest), ColdDecision::Blocked);
++        }
++        for state in [Journal::Empty, Journal::IntentOnly, Journal::Invalid] {
++            assert_eq!(verify_cold(state, old, None, observed(new), synthetic_digest), ColdDecision::Blocked);
++        }
++    }
++    #[test] fn exact_aborted_and_chain_binding() {
++        let old = reference(11, 1);
++        let new = reference(12, 2);
++        let prior = [3;32];
++        let intent = Intent::new(enrollment(), [1;16], [2;32], old, new, Some(prior)).unwrap();
++        let term = Terminal::Aborted { intent_digest: synthetic_digest(&intent.canonical()), unchanged: old, census_digest: [9;32] };
++        let ended = Journal::Ended { intent, terminal: term };
++        assert_eq!(verify_cold(ended, old, Some(prior), observed(old), synthetic_digest), ColdDecision::VerifiedAborted);
++        assert_eq!(verify_cold(ended, old, None, observed(old), synthetic_digest), ColdDecision::Blocked);
++        assert_eq!(verify_cold(ended, old, Some(prior), observed(new), synthetic_digest), ColdDecision::Blocked);
++        assert_eq!(verify_cold(Journal::Empty, old, Some(prior), observed(old), synthetic_digest), ColdDecision::Blocked);
++    }
++    #[test] fn exact_file_encoding_and_retry_no_mutation() {
++        let old = reference(11, 1);
++        let new = reference(12, 2);
++        let intent = Intent::new(enrollment(), [1;16], [2;32], old, new, None).unwrap();
++        let blob=intent.canonical();
++        assert_eq!(Intent::parse(&blob), Some(intent));
++        for n in 0..blob.len() { assert_eq!(Intent::parse(&blob[..n]), None); }
++        let mut trailing=blob.clone();trailing.push(0);assert_eq!(Intent::parse(&trailing), None);
++        let mut invalid=blob.clone();let last=invalid.len()-1;invalid[last]=1;assert_eq!(Intent::parse(&invalid), None);
++        let terminal=Terminal::Published{intent_digest:synthetic_digest(&blob),published:new,census_digest:[9;32]};
++        let result=terminal.canonical();
++        assert_eq!(Terminal::parse(&result), Some(terminal));
++        for n in 0..result.len() { assert_eq!(Terminal::parse(&result[..n]), None); }
++        let journal=Journal::Ended{intent,terminal};
++        let id=intent.operation();
++        assert_eq!(decode_records(id,Some(&blob),Some(&result)),journal);
++        assert_eq!(decode_records(id,Some(&blob),None),Journal::IntentOnly);
++        assert_eq!(decode_records(id,None,Some(&result)),Journal::Invalid);
++        assert_eq!(decode_records([3;16],Some(&blob),Some(&result)),Journal::Invalid);
++        assert_eq!(record_name(id, false).unwrap(), "01010101010101010101010101010101.i");
++        assert_eq!(record_name(id, true).unwrap(), "01010101010101010101010101010101.t");
++        assert!(record_name([0;16], true).is_none());
++        let call=RetryRequest{operation:[1;16],actor:[2;32],old:old.oid,desired:new.oid};
++        assert_eq!(verify_retry(call,journal,old,None,observed(new),synthetic_digest),RetryDecision::ReturnAlreadyPublished);
++        for bad in [RetryRequest{actor:[3;32],..call},RetryRequest{operation:[3;16],..call},
++                    RetryRequest{old:[3;20],..call},RetryRequest{desired:[3;20],..call}] {
++            assert_eq!(verify_retry(bad,journal,old,None,observed(new),synthetic_digest),RetryDecision::Refuse);
++        }
++        assert_eq!(verify_retry(call,Journal::IntentOnly,old,None,observed(new),synthetic_digest),RetryDecision::Refuse);
++        assert_eq!(verify_retry(call,journal,old,None,observed(old),synthetic_digest),RetryDecision::Refuse);
++    }
++    #[test] fn complete_chain_blocks_hidden_pending_operations() {
++        let a=reference(11,1); let b=reference(12,2); let c=reference(13,3);
++        let i1=Intent::new(enrollment(),[1;16],[1;32],a,b,None).unwrap();
++        let t1=Terminal::Published{intent_digest:synthetic_digest(&i1.canonical()),published:b,census_digest:[7;32]};
++        let old=Journal::Ended{intent:i1,terminal:t1};
++        let previous=Some(synthetic_digest(&t1.canonical()));
++        let i2=Intent::new(enrollment(),[2;16],[1;32],b,c,previous).unwrap();
++        let t2=Terminal::Published{intent_digest:synthetic_digest(&i2.canonical()),published:c,census_digest:[9;32]};
++        let head=Journal::Ended{intent:i2,terminal:t2};
++        assert_eq!(verify_chain(a,&[old,head],observed(c),synthetic_digest),
++            Some(VerifiedHead{reference:c,terminal_digest:Some(synthetic_digest(&t2.canonical()))}));
++        for bad in [vec![old,Journal::IntentOnly],vec![head,old],vec![head],vec![old,head,old]] {
++            assert!(verify_chain(a,&bad,observed(c),synthetic_digest).is_none());
++        }
++    }
++    #[test] fn invalid_enrollment_and_refs_rejected() {
++        let old=reference(11, 1);
++        let new=reference(12, 2);
++        assert!(Intent::new(enrollment(), [0;16], [2;32], old, new, None).is_none());
++        assert!(Intent::new(enrollment(), [1;16], [0;32], old, new, None).is_none());
++        assert!(Intent::new(enrollment(), [1;16], [2;32], old, old, None).is_none());
++        assert!(Intent::new(Enrollment{database:file(1),..enrollment()}, [1;16], [2;32], old, new, None).is_none());
++        assert!(Intent::new(enrollment(), [1;16], [2;32], old,
++             RefWitness{id:FileId{dev:9,ino:12},..new}, None).is_none());
++    }
++}
+--- a/owner/service/Cargo.toml
++++ b/owner/service/Cargo.toml
+@@ -11,6 +11,8 @@
+ rv-owner-bridge = {path="../bridge"}
+ rv-owner-pr = {path="../pr"}
+ rv-owner-lfs = {path="../lfs"}
++rv-large = {path="../../large"}
++rv-owner-large-bridge = {path="../large-bridge"}
+ rv-mcp-gateway = {path="../../gateway"}
+ rv-kernel = {path="../../kernel"}
+ 
+--- a/owner/service/src/browser.rs
++++ b/owner/service/src/browser.rs
+@@ -6,17 +6,28 @@
+ #[path="../../../browser/src/merge_issue_grant.rs"]mod grant;
+ use rv_owner_bridge::pin::Program;
+ use rv_owner_custody::Admission;
+-use std::{fs::File,io::{self},net::TcpStream,os::{fd::AsRawFd,unix::{net::{UnixStream,UnixDatagram},process::CommandExt}},path::Path,process::{Child,Stdio},sync::Arc,time::{Instant,Duration}};
++use std::{fs::File,io::{self},net::TcpStream,os::{fd::AsRawFd,unix::fs::MetadataExt,unix::{net::{UnixStream,UnixDatagram},process::CommandExt}},path::Path,process::{Child,Stdio},sync::Arc,time::{Instant,Duration}};
+ unsafe extern "C"{fn fcntl(fd:i32,cmd:i32,...)->i32;}
+ fn bad()->io::Error{io::Error::new(io::ErrorKind::InvalidData,"owner browser unavailable; inspect before retrying writes")}
+ pub fn route(path:&str)->bool{fd::lane(path,"GET").is_some()}
+ pub struct MergePolicy<'a>{pub trust:&'a Path,pub pack_pin:[u8;32],pub open:bool,pub expected:&'a File}
+ pub struct BrowserLife{child:Child,life:UnixStream,channel:UnixDatagram,_old:File,_copy:File,claim:Arc<Admission>}
+ impl BrowserLife{
+- pub fn start(claim:&Arc<Admission>,trust:&Path,program:Program,host:&str,mcp_mask:u16,api_mask:u16,until:Instant)->io::Result<Self>{
+-  Self::start_with_merge(claim,trust,program,host,mcp_mask,api_mask,None,until)
+- }
+- pub fn start_with_merge(claim:&Arc<Admission>,trust:&Path,program:Program,host:&str,mcp_mask:u16,api_mask:u16,merge:Option<MergePolicy<'_>>,until:Instant)->io::Result<Self>{
++ pub fn start_with_merge(claim:&Arc<Admission>,members:&[Arc<Admission>],trust:&Path,program:Program,host:&str,mcp_mask:u16,api_mask:u16,merge:Option<MergePolicy<'_>>,until:Instant)->io::Result<Self>{
++  // The service's ordinary roster is already frozen. Derive peer witnesses
++  // from real admissions, never from HTTP paths or user-supplied grants.
++  if members.len()>7{return Err(bad())}
++  let mut peers=Vec::new();
++  for peer in members{
++   let gate=peer.enter()?;
++   if peer.slug()==claim.slug()||peer.source_forge_path()!=claim.source_forge_path()||peer.copy_forge_path()!=claim.copy_forge_path()||
++      peer.roster_boot_selector(&gate)?.member!=rv_owner_custody::RosterMember::CopyBorn{return Err(bad())}
++   let m=std::fs::symlink_metadata(peer.repo_path())?;
++   if !m.is_dir(){return Err(bad())}
++   let reg=std::str::from_utf8(peer.registration()).map_err(|_|bad())?;
++   peers.push(format!("read:{reg}:{}:{}",m.dev(),m.ino()));
++   peer.roster_boot_selector(&gate)?;
++  }
+   if !trust.is_absolute()||trust.canonicalize()?!=trust||!grant::masks(mcp_mask,api_mask,merge.is_some()){return Err(bad())}
+   let(old,copy,side,values,merge_proof)={let g=claim.enter()?;let(old,copy,side,values)=claim.catalogue_browser_bundle(&g)?;
+    let proof=merge.and_then(|m|{
+@@ -38,7 +49,7 @@
+    if !proof.live(){return Err(bad())}
+    cmd.arg(pr).arg(pack).arg(if *open{"1"}else{"0"}).arg(fingerprint);
+   }
+-  cmd.args(keep[1..].iter().map(|n|n.to_string())).arg(side).args(values.map(|n|n.to_string())).arg(format!("{}:{mcp_mask}:{api_mask}",claim.slug()))
++  cmd.args(keep[1..].iter().map(|n|n.to_string())).arg(side).args(values.map(|n|n.to_string())).arg(format!("{}:{mcp_mask}:{api_mask}",claim.slug())).args(peers)
+    .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+   unsafe{cmd.pre_exec(move||{for f in keep{if fcntl(f,2,0i32)<0{return Err(io::Error::last_os_error())}}Ok(())});}
+   let child=cmd.spawn()?;drop((peer,child_channel));let mut this=Self{child,life,channel,_old:old,_copy:copy,claim:claim.clone()};
+--- /dev/null
++++ b/owner/service/src/classic_shared.rs
+@@ -0,0 +1,358 @@
++// SPDX-License-Identifier: MIT
++//! Strict bounded stock Git receive/upload for a disposable one-main writer.
++//! A TLS terminator may forward this exact route. No external listeners,
++//! cookies, forwarded headers, request retries or fallback.
++use rv_large::{LargeRepo,repo::Snapshot};
++use rv_owner_custody::{Admission,ClassicRosterWriter,LargeReadGate,FixtureOutcome};
++use std::sync::{Arc,Mutex};
++use rv_owner_large_bridge::{ClassicReadOnly,wire::UploadReply};
++use std::{fs::File,io::{self,Read,Write,Seek,SeekFrom},net::TcpStream,time::{Duration,Instant}};
++
++const HEADER:usize=8192;
++const CONTROL:usize=256*1024;
++const MAX_PACK:usize=57*1024*1024;
++const MAX_RECEIVE:usize=40*1024*1024+4096;
++const RECEIVE_ADVERT:&str="application/x-git-receive-pack-advertisement";
++const RECEIVE_RESULT:&str="application/x-git-receive-pack-result";
++const ADVERT:&str="application/x-git-upload-pack-advertisement";
++const UPLOAD:&str="application/x-git-upload-pack-result";
++#[derive(Clone,Copy,Debug,PartialEq,Eq)]
++enum Failure{Request,Size,Missing,Method,Content,Auth,Untrusted,Unavailable,Stale}
++impl Failure{
++ fn line(self)->(&'static str,&'static str){
++  match self{
++   Self::Request=>("400 Bad Request",""),
++   Self::Size=>("413 Content Too Large",""),
++   Self::Missing=>("404 Not Found",""),
++   Self::Method=>("405 Method Not Allowed","Allow: GET, POST\r\n"),
++   Self::Content=>("415 Unsupported Media Type",""),
++   Self::Auth=>("401 Unauthorized","WWW-Authenticate: Basic realm=\"RattleVCS Classic Large\"\r\n"),
++   Self::Untrusted=>("403 Forbidden",""),
++   Self::Unavailable=>("503 Service Unavailable",""),
++   Self::Stale=>("409 Conflict",""),
++  }
++ }
++}
++type Result<T>=std::result::Result<T,Failure>;
++struct Wipe(Vec<u8>);
++impl Drop for Wipe{fn drop(&mut self){self.0.fill(0)}}
++struct Credentials{user:Wipe,pat:Wipe}
++fn val(c:u8)->Option<u8>{match c{b'A'..=b'Z'=>Some(c-b'A'),b'a'..=b'z'=>Some(c-b'a'+26),b'0'..=b'9'=>Some(c-b'0'+52),b'+'=>Some(62),b'/'=>Some(63),_=>None}}
++fn basic(text:&str)->Result<Credentials>{
++ let (scheme,encoded)=text.split_once(' ').ok_or(Failure::Auth)?;
++ if !scheme.eq_ignore_ascii_case("Basic")||!(64..=108).contains(&encoded.len())||encoded.len()%4!=0{return Err(Failure::Auth)}
++ let mut raw=Wipe(Vec::with_capacity(81));
++ for (i,p) in encoded.as_bytes().chunks_exact(4).enumerate(){
++  let last=i+1==encoded.len()/4;
++  let a=val(p[0]).ok_or(Failure::Auth)?;let b=val(p[1]).ok_or(Failure::Auth)?;
++  raw.0.push(a<<2|b>>4);
++  if p[2]==b'='{
++   if !last||p[3]!=b'='||b&15!=0{return Err(Failure::Auth)}continue
++  }
++  let c=val(p[2]).ok_or(Failure::Auth)?;raw.0.push(b<<4|c>>2);
++  if p[3]==b'='{
++   if !last||c&3!=0{return Err(Failure::Auth)}continue
++  }
++  raw.0.push(c<<6|val(p[3]).ok_or(Failure::Auth)?);
++ }
++ let at=raw.0.iter().position(|b|*b==b':').ok_or(Failure::Auth)?;
++ let user=&raw.0[..at];let pat=&raw.0[at+1..];
++ if user.is_empty()||user.len()>32||!user.iter().all(|b|b.is_ascii_graphic())||
++   pat.len()!=47||!pat.starts_with(b"rvp_")||!pat[4..].iter().all(|b|b.is_ascii_alphanumeric()||b"_-".contains(b)){return Err(Failure::Auth)}
++ Ok(Credentials{user:Wipe(user.to_vec()),pat:Wipe(pat.to_vec())})
++}
++#[derive(Clone,Copy,Debug,PartialEq,Eq)]
++enum Route{Advertise,Upload,ReceiveAdvertise,Receive}
++fn route(method:&str,path:&str,slug:&str)->Result<Route>{
++ let advert=format!("/git/{slug}.git/info/refs?service=git-upload-pack");
++ let upload=format!("/git/{slug}.git/git-upload-pack");
++ let write_advert=format!("/git/{slug}.git/info/refs?service=git-receive-pack");
++ let write_upload=format!("/git/{slug}.git/git-receive-pack");
++ if path==write_advert{return if method=="GET"{Ok(Route::ReceiveAdvertise)}else{Err(Failure::Method)}}
++ if path==write_upload{return if method=="POST"{Ok(Route::Receive)}else{Err(Failure::Method)}}
++ if path==advert{return if method=="GET"{Ok(Route::Advertise)}else{Err(Failure::Method)}}
++ if path==upload{return if method=="POST"{Ok(Route::Upload)}else{Err(Failure::Method)}}
++ Err(Failure::Missing)
++}
++fn remaining(stop:Instant)->io::Result<Duration>{stop.checked_duration_since(Instant::now()).filter(|d|!d.is_zero()).ok_or(io::ErrorKind::TimedOut.into())}
++fn read_deadline(s:&mut TcpStream,data:&mut[u8],stop:Instant)->io::Result<usize>{
++ loop{s.set_read_timeout(Some(remaining(stop)?))?;match s.read(data){
++  Err(e) if e.kind()==io::ErrorKind::Interrupted=>continue,r=>return r
++ }}
++}
++struct Request{route:Route,who:Credentials,version1:bool,body:Wipe,length:usize}
++fn parse(s:&mut TcpStream,host:&str,slug:&str,epoch_stop:Instant)->Result<Request>{
++ let stop=epoch_stop.min(Instant::now()+Duration::from_secs(3));
++ let mut raw=Wipe(Vec::with_capacity(HEADER+512));let mut chunk=[0;512];
++ let at=loop{
++  let n=read_deadline(s,&mut chunk,stop).map_err(|_|Failure::Request)?;
++  if n==0{return Err(Failure::Request)}
++  raw.0.extend_from_slice(&chunk[..n]);chunk.fill(0);
++  if let Some(at)=raw.0.windows(4).position(|w|w==b"\r\n\r\n"){
++   if at+4>HEADER{return Err(Failure::Size)}break at
++  }
++  if raw.0.len()>HEADER{return Err(Failure::Size)}
++ };
++ let head=std::str::from_utf8(&raw.0[..at]).map_err(|_|Failure::Request)?;
++ if !head.is_ascii(){return Err(Failure::Request)}
++ let mut lines=head.split("\r\n");let mut first=lines.next().ok_or(Failure::Request)?.split(' ');
++ let method=first.next().ok_or(Failure::Request)?;let path=first.next().ok_or(Failure::Request)?;
++ if first.next()!=Some("HTTP/1.1")||first.next().is_some(){return Err(Failure::Request)}
++ let route=route(method,path,slug)?;
++ let (mut h,mut who,mut size,mut content,mut protocol)=(false,None,None,None,None);
++ let mut seen=std::collections::BTreeSet::new();
++ for (i,line) in lines.enumerate(){
++  if i>=48{return Err(Failure::Size)}
++  let (k,v)=line.split_once(':').ok_or(Failure::Request)?;
++  if k.is_empty()||k.len()>64||!k.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-')||
++    !v.bytes().all(|b|b==b'\t'||(32..127).contains(&b)){return Err(Failure::Request)}
++  let k=k.to_ascii_lowercase();let v=v.trim_matches([' ','\t']);
++  if !seen.insert(k.clone()){return Err(Failure::Request)}
++  match k.as_str(){
++   "host" if v==host=>h=true,
++   "origin" if v.strip_prefix("http://")==Some(host)=>{},
++   "authorization" if v.len()<=128=>who=Some(basic(v)?),
++   "content-length" if (1..=8).contains(&v.len())&&v.bytes().all(|b|b.is_ascii_digit())=>size=Some(v.parse::<usize>().map_err(|_|Failure::Request)?),
++   "content-type"=>content=Some(v),
++   "git-protocol" if matches!(v,"version=0"|"version=1"|"version=2")=>protocol=Some(v),
++   "host"|"origin"|"authorization"|"proxy-authorization"|"proxy-connection"|"cookie"|"forwarded"|"x-real-ip"|"expect"|"upgrade"=>return Err(Failure::Untrusted),
++   "content-length"|"git-protocol"|"transfer-encoding"|"content-encoding"|"content-range"|"range"=>return Err(Failure::Request),
++   other if other.starts_with("x-forwarded-")=>return Err(Failure::Untrusted),
++   _=>{}
++  }
++ }
++ if !h{return Err(Failure::Untrusted)}
++ let who=who.ok_or(Failure::Auth)?;
++ let n=size.unwrap_or(0);let version1=protocol==Some("version=1");
++ let mut body=Wipe(raw.0[at+4..].to_vec());
++ if body.0.len()>n{return Err(Failure::Request)}
++ match route{
++  Route::Advertise|Route::ReceiveAdvertise=>if n!=0||!body.0.is_empty(){return Err(Failure::Request)},
++  Route::Upload=>{
++   if content!=Some("application/x-git-upload-pack-request"){return Err(Failure::Content)}
++   if n==0||n>CONTROL{return Err(Failure::Size)}
++   let stop=epoch_stop.min(Instant::now()+Duration::from_secs(5));
++   while body.0.len()<n{
++    let cap=(n-body.0.len()).min(chunk.len());
++    let k=read_deadline(s,&mut chunk[..cap],stop).map_err(|_|Failure::Request)?;
++    if k==0{return Err(Failure::Request)}
++    body.0.extend_from_slice(&chunk[..k]);chunk.fill(0)
++   }
++  },
++  Route::Receive=>{
++   if content!=Some("application/x-git-receive-pack-request"){return Err(Failure::Content)}
++   if n==0||n>MAX_RECEIVE{return Err(Failure::Size)}
++   // Only the small bounded header read-ahead is retained; the receive
++   // request goes into anonymous admitted disk scratch after auth.
++  }
++ }
++ Ok(Request{route,who,version1,body,length:n})
++}
++fn write_all(s:&mut TcpStream,mut data:&[u8],stop:Instant)->io::Result<()>{
++ while !data.is_empty(){
++  s.set_write_timeout(Some(remaining(stop)?))?;
++  match s.write(data){
++   Ok(0)=>return Err(io::ErrorKind::WriteZero.into()),Ok(n)=>data=&data[n..],
++   Err(e) if e.kind()==io::ErrorKind::Interrupted=>continue,Err(e)=>return Err(e)
++  }
++ }Ok(())
++}
++fn head(s:&mut TcpStream,status:&str,mime:&str,len:usize,extra:&str,stop:Instant)->io::Result<()>{
++ let h=format!("HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nContent-Length: {len}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n{extra}\r\n");
++ write_all(s,h.as_bytes(),stop)
++}
++fn reject(s:&mut TcpStream,e:Failure,epoch_stop:Instant)->io::Result<()>{
++ let (status,extra)=e.line();
++ head(s,status,"text/plain; charset=utf-8",0,extra,epoch_stop.min(Instant::now()+Duration::from_secs(2)))
++}
++enum Reply{Bytes(&'static str,Vec<u8>),Pack{prefix:Vec<u8>,file:File,size:usize}}
++impl Reply{
++ fn send(self,s:&mut TcpStream,stop:Instant)->io::Result<()>{
++  match self{
++   Self::Bytes(mime,body)=>{head(s,"200 OK",mime,body.len(),"",stop)?;write_all(s,&body,stop)},
++   Self::Pack{prefix,mut file,size}=>{
++    let total=size.checked_add(prefix.len()).ok_or(io::ErrorKind::InvalidData)?;
++    if size==0||size>MAX_PACK||prefix.len()>64||file.metadata()?.len()!=size as u64{return Err(io::ErrorKind::InvalidData.into())}
++    file.seek(SeekFrom::Start(0))?;
++    head(s,"200 OK",UPLOAD,total,"",stop)?;write_all(s,&prefix,stop)?;
++    let mut left=size;let mut buf=[0u8;64*1024];
++    while left>0{
++     remaining(stop)?;
++     let cap=left.min(buf.len());let n=file.read(&mut buf[..cap])?;
++     if n==0{return Err(io::ErrorKind::UnexpectedEof.into())}
++     write_all(s,&buf[..n],stop)?;left-=n;
++    }Ok(())
++   }
++  }
++ }
++}
++fn permit(g:&LargeReadGate<'_>,who:&Credentials,stop:Instant)->Result<()>{
++ match g.permit_read(&who.user.0,&who.pat.0,stop){
++  FixtureOutcome::Permitted=>Ok(()),FixtureOutcome::Denied=>Err(Failure::Auth),_=>Err(Failure::Unavailable)
++ }
++}
++fn bridge_error(g:&LargeReadGate<'_>,who:&Credentials,e:io::Error,stop:Instant)->Failure{
++ if g.verify().is_err(){return Failure::Unavailable}
++ if let Err(a)=permit(g,who,stop){return a}
++ if e.kind()==io::ErrorKind::PermissionDenied{Failure::Auth}
++ else if e.kind()==io::ErrorKind::InvalidData{Failure::Request}
++ else{Failure::Unavailable}
++}
++fn prepare(g:&LargeReadGate<'_>,bridge:&ClassicReadOnly,pinned:&Snapshot,q:&Request,stop:Instant)->Result<Reply>{
++ permit(g,&q.who,stop)?;
++ let repo=LargeRepo::registered(g.repo().map_err(|_|Failure::Unavailable)?,g.registration()).map_err(|_|Failure::Unavailable)?;
++ if repo.snapshot(stop).map_err(|_|Failure::Unavailable)?!=*pinned{return Err(Failure::Stale)}
++ match q.route{
++  Route::Advertise=>{
++   let bytes=bridge.upload_advertisement(g,&q.who.user.0,&q.who.pat.0,pinned,q.version1,stop)
++           .map_err(|e|bridge_error(g,&q.who,e,stop))?;
++   Ok(Reply::Bytes(ADVERT,bytes))
++  },
++  Route::Upload=>{
++   match bridge.upload(g,&q.who.user.0,&q.who.pat.0,pinned,&q.body.0,stop)
++           .map_err(|e|bridge_error(g,&q.who,e,stop))?{
++    UploadReply::Continue{packet}=>Ok(Reply::Bytes(UPLOAD,packet)),
++    UploadReply::Pack{prefix,file,size}=>Ok(Reply::Pack{prefix,file,size}),
++   }
++  },
++  _=>Err(Failure::Untrusted),
++ }
++}
++fn serve(mut s:TcpStream,host:&str,owner:&Admission,writer:Option<&ClassicRosterWriter>,bridge:&ClassicReadOnly,pinned:&mut Snapshot,epoch_stop:Instant)->io::Result<bool>{
++ let q=match parse(&mut s,host,owner.slug(),epoch_stop){Ok(q)=>q,Err(e)=>{reject(&mut s,e,epoch_stop)?;return Ok(false)}};
++ let stop=epoch_stop.min(Instant::now()+Duration::from_secs(120));
++ match q.route{
++  Route::ReceiveAdvertise|Route::Receive=>{
++   let Some(writer)=writer else{reject(&mut s,Failure::Untrusted,epoch_stop)?;return Ok(false)};
++   match writer.permit_write(&q.who.user.0,&q.who.pat.0,stop){
++    FixtureOutcome::Permitted=>{},FixtureOutcome::Denied=>{reject(&mut s,Failure::Auth,epoch_stop)?;return Ok(false)},
++    _=>{reject(&mut s,Failure::Stale,epoch_stop)?;return Ok(false)},
++   }
++   if q.route==Route::ReceiveAdvertise{
++    let gate=match owner.enter_roster_classic_read(){Ok(g)=>g,Err(_)=>{reject(&mut s,Failure::Unavailable,epoch_stop)?;return Ok(false)}};
++    let active=bridge.advertisement(&gate,&q.who.user.0,&q.who.pat.0,pinned,stop)?;
++    let value=active.heads.get("main").ok_or(io::ErrorKind::InvalidData)?;
++    let mut pkt=packet(b"# service=git-receive-pack\n")?;pkt.extend_from_slice(b"0000");
++    // No no-thin advertised; classic reachable external REF bases are
++    // resolved by native stream/graph validation. No delete/atomic/sideband.
++    pkt.extend(packet(format!("{} refs/heads/main\0report-status ofs-delta object-format=sha1\n",rv_large::repo::hex(value)).as_bytes())?);
++    pkt.extend_from_slice(b"0000");Reply::Bytes(RECEIVE_ADVERT,pkt).send(&mut s,stop)?;return Ok(false)
++   }
++   let mut file=match writer.scratch(&q.who.user.0,&q.who.pat.0,stop){
++    Ok(f)=>f,Err(_)=>{reject(&mut s,Failure::Unavailable,epoch_stop)?;return Ok(false)}
++   };
++   if q.length==4&&q.body.0==b"0000"{Reply::Bytes(RECEIVE_RESULT,Vec::new()).send(&mut s,stop)?;return Ok(false)}
++   file.write_all(&q.body.0)?;
++   let mut left=q.length.checked_sub(q.body.0.len()).ok_or(io::ErrorKind::InvalidData)?;
++   let end=epoch_stop.min(Instant::now()+Duration::from_secs(30));let mut buf=[0;64*1024];
++   while left!=0{
++    let cap=left.min(buf.len());let n=read_deadline(&mut s,&mut buf[..cap],end)?;
++    if n==0{return Err(io::ErrorKind::UnexpectedEof.into())}
++    file.write_all(&buf[..n])?;left-=n
++   }
++   if file.metadata()?.len()!=q.length as u64{return Err(io::ErrorKind::InvalidData.into())}
++   let (old,new,offset)=match receive(&mut file,q.length){
++    Ok(x)=>x,Err(_)=>{reject(&mut s,Failure::Request,epoch_stop)?;return Ok(false)}
++   };
++   if pinned.heads.get("main")!=Some(&old){reject(&mut s,Failure::Stale,epoch_stop)?;return Ok(false)}
++   let result=writer.publish_main(&q.who.user.0,&q.who.pat.0,old,new,&file,offset,stop);
++   match result{
++    FixtureOutcome::Durable=>{
++     let gate=owner.enter_roster_classic_read()?;let fresh=LargeRepo::registered(gate.repo()?,gate.registration())?.snapshot(stop)?;
++     let mut expected=pinned.clone();expected.heads.insert("main".into(),new);
++     if fresh!=expected||gate.verify().is_err(){reject(&mut s,Failure::Unavailable,epoch_stop)?;return Ok(true)}
++     *pinned=fresh;drop(gate);
++     let mut body=packet(b"unpack ok\n")?;body.extend(packet(b"ok refs/heads/main\n")?);body.extend_from_slice(b"0000");
++     Reply::Bytes(RECEIVE_RESULT,body).send(&mut s,stop)?;Ok(false)
++    },
++    FixtureOutcome::Denied=>{reject(&mut s,Failure::Auth,epoch_stop)?;Ok(false)},
++    FixtureOutcome::Uncertain=>{reject(&mut s,Failure::Unavailable,epoch_stop)?;Ok(true)},
++    _=>{
++     let mut body=packet(b"unpack error\n")?;body.extend(packet(b"ng refs/heads/main refused\n")?);body.extend_from_slice(b"0000");
++     Reply::Bytes(RECEIVE_RESULT,body).send(&mut s,stop)?;Ok(false)
++    }
++   }
++  },
++  _=>{
++   let gate=match owner.enter_roster_classic_read(){Ok(g)=>g,Err(_)=>{reject(&mut s,Failure::Unavailable,epoch_stop)?;return Ok(false)}};
++   let reply=match prepare(&gate,bridge,pinned,&q,stop){Ok(r)=>r,Err(e)=>{reject(&mut s,e,epoch_stop)?;return Ok(false)}};
++   if let Err(e)=permit(&gate,&q.who,stop){reject(&mut s,e,epoch_stop)?;return Ok(false)}
++   if gate.verify().is_err(){reject(&mut s,Failure::Unavailable,epoch_stop)?;return Ok(false)}
++   reply.send(&mut s,stop)?;Ok(false)
++  }
++ }
++}
++fn packet(raw:&[u8])->io::Result<Vec<u8>>{
++ if raw.len()>4092{return Err(io::ErrorKind::InvalidData.into())}
++ let mut out=format!("{:04x}",raw.len()+4).into_bytes();out.extend_from_slice(raw);Ok(out)
++}
++fn receive(f:&mut File,total:usize)->io::Result<(rv_large::Oid,rv_large::Oid,u64)>{
++ let bad=||io::Error::from(io::ErrorKind::InvalidData);
++ f.seek(SeekFrom::Start(0))?;let mut len=[0u8;4];f.read_exact(&mut len)?;
++ if !len.iter().all(u8::is_ascii_hexdigit){return Err(bad())}
++ let n=usize::from_str_radix(std::str::from_utf8(&len).map_err(|_|bad())?,16).map_err(|_|bad())?;
++ if !(87..=512).contains(&n)||n+4>=total{return Err(bad())}
++ let mut raw=vec![0;n-4];f.read_exact(&mut raw)?;
++ let raw=raw.strip_suffix(b"\n").unwrap_or(&raw);
++ if raw.len()<83||raw[40]!=b' '||raw[81]!=b' '{return Err(bad())}
++ let old=rv_large::repo::oid(&raw[..40])?;let new=rv_large::repo::oid(&raw[41..81])?;
++ if new==old{return Err(bad())}
++ let mut pieces=raw[82..].split(|b|*b==0);
++ if pieces.next()!=Some(b"refs/heads/main".as_slice()){return Err(bad())}
++ let caps=pieces.next().ok_or_else(bad)?;
++ if pieces.next().is_some(){return Err(bad())}
++ let caps=caps.strip_prefix(b" ").unwrap_or(caps);
++ let mut seen=std::collections::BTreeSet::new();
++ for c in caps.split(|b|*b==b' '){
++  if !matches!(c,b"report-status"|b"object-format=sha1"|b"ofs-delta")||!seen.insert(c){return Err(bad())}
++ }
++ if !seen.contains(b"report-status".as_slice()){return Err(bad())}
++ f.read_exact(&mut len)?;if &len!=b"0000"{return Err(bad())}
++ let offset=(n+4) as u64;let mut magic=[0;4];f.read_exact(&mut magic)?;
++ if &magic!=b"PACK"||total.checked_sub(n+4).ok_or_else(bad)?>40*1024*1024{return Err(bad())}
++ Ok((old,new,offset))
++}
++#[cfg(test)]
++mod tests{
++ use super::*;
++ #[test]fn exact_routes_and_receive_refused(){
++  let slug="field-work";
++  assert_eq!(route("GET","/git/field-work.git/info/refs?service=git-upload-pack",slug),Ok(Route::Advertise));
++  assert_eq!(route("POST","/git/field-work.git/git-upload-pack",slug),Ok(Route::Upload));
++  assert_eq!(route("GET","/git/field-work.git/info/refs?service=git-receive-pack",slug),Ok(Route::ReceiveAdvertise));
++  assert_eq!(route("POST","/git/field-work.git/git-receive-pack",slug),Ok(Route::Receive));
++  for p in ["/git/other.git/git-upload-pack","/git/field-work.git/git-upload-pack/","/r/field-work/mcp","/git/field-work.git/info/refs?service=git-upload-pack&x=1"]{assert_eq!(route("POST",p,slug),Err(Failure::Missing))}
++ }
++ #[test]fn invalid_basic(){
++  for input in ["Bearer x","Basic AAAA","Basic Zm9vOg==","Basic Zm9vO===","","Basic \"abc\""]{assert!(basic(input).is_err())}
++ }
++}
++
++pub(super) struct ClassicLane{owner:Arc<Admission>,writer:Option<ClassicRosterWriter>,bridge:ClassicReadOnly,pinned:Mutex<Snapshot>}
++impl ClassicLane{
++ pub(super) fn open(owner:Arc<Admission>,write:bool,until:Instant)->io::Result<Self>{
++  let gate=owner.enter_roster_classic_read()?;
++  let bridge=ClassicReadOnly::from_owner(&gate,until)?;
++  let snap=LargeRepo::registered(gate.repo()?,gate.registration())?.snapshot(until)?;
++  if snap.heads.is_empty(){return Err(io::ErrorKind::InvalidData.into())}
++  gate.verify()?;drop(gate);
++  let writer=if write{Some(ClassicRosterWriter::open(Arc::clone(&owner),until)?)}else{None};
++  Ok(Self{owner,writer,bridge,pinned:Mutex::new(snap)})
++ }
++ pub(super) fn serve(&self,s:TcpStream,host:&str,until:Instant)->io::Result<()>{
++  let mut pinned=self.pinned.lock().map_err(|_|io::ErrorKind::InvalidData)?;
++  let shutdown=serve(s,host,&self.owner,self.writer.as_ref(),&self.bridge,&mut pinned,until);
++  drop(pinned);
++  if shutdown.unwrap_or(false){return Err(io::ErrorKind::InvalidData.into())}
++  self.final_check(Instant::now()+Duration::from_secs(8))
++ }
++ pub(super) fn final_check(&self,until:Instant)->io::Result<()>{
++  let gate=self.owner.enter_roster_classic_read()?;
++  let actual=LargeRepo::registered(gate.repo()?,gate.registration())?.snapshot(until)?;
++  let pinned=self.pinned.lock().map_err(|_|io::ErrorKind::InvalidData)?;
++  if *pinned!=actual{return Err(io::ErrorKind::InvalidData.into())}
++  gate.verify()?;drop(gate);drop(pinned);
++  if let Some(writer)=&self.writer{writer.verify(until)?;}
++  Ok(())
++ }
++}
+--- a/owner/service/src/live_hook.rs
++++ b/owner/service/src/live_hook.rs
+@@ -2,20 +2,21 @@
+ //! Optional operator-only host adapter. It does not open a second owner,
+ //! accept a path via HTTP, or include credentials in a command line.
+ use rv_owner_bridge::pin::Program;
+-use rv_owner_custody::{Admission,RosterMember};
++use rv_owner_custody::Admission;
++use crate::linux;
++use std::{fs::File,path::PathBuf,sync::Arc};
+ use std::{io::{self,Read},net::Shutdown,os::{fd::AsRawFd,unix::{net::UnixStream,process::CommandExt}},
+  path::Path,process::{Child,Stdio},time::{Duration,Instant}};
+ unsafe extern "C"{fn fcntl(fd:i32,cmd:i32,...)->i32;}
+ fn refused()->io::Error{io::Error::new(io::ErrorKind::InvalidData,"isolated event hook enrollment unavailable")}
+ pub struct LiveHook{child:Child,owner:UnixStream}
+ impl LiveHook{
+- pub fn start(claim:&Admission,program:Program,trust:&Path)->io::Result<Self>{
+-  // Current one-anchor profile matches existing complete native custody.
++ pub fn start(claim:&Admission,program:&Program,trust:&Path)->io::Result<Self>{
+   // Never synthesize owner/lease values or independently reopen a Forge.
++  // roster_write_bundle validates the real paired or COPY-born selector.
+   if !trust.is_absolute()||trust.canonicalize()?.as_path()!=trust{return Err(refused())}
+   let (old,copy,lock,path,values,_)={
+    let gate=claim.enter()?;
+-   if claim.roster_boot_selector(&gate)?.member!=RosterMember::PairedAnchor{return Err(refused())}
+    claim.roster_write_bundle(&gate)?
+   };
+   // No lock retained during startup or long-running child. All dispatch
+@@ -51,3 +52,31 @@
+ }
+ 
+ pub mod register;
++
++pub(crate) struct BoundTrust{pub(crate) path:PathBuf,pub(crate) slug:String,held:File}
++impl BoundTrust{
++ pub(crate) fn new(path:PathBuf,slug:String)->io::Result<Self>{
++  let held=linux::repo_root(&path)?;
++  linux::private_directory(&held,linux::mount(&held)?)?;
++  Ok(Self{path,slug,held})
++ }
++ pub(crate) fn verify(&self)->io::Result<()>{linux::same_directory(&self.held,&self.path)}
++}
++pub(crate) fn roster_trusts(root:&Path,anchor:&Arc<Admission>,siblings:&[Admission])->io::Result<Vec<BoundTrust>>{
++ let dir=linux::repo_root(root)?;let mount=linux::mount(&dir)?;
++ linux::private_directory(&dir,mount)?;
++ // Deliberately only 2 configured hook children for a bounded local QA
++ // profile; each name must be an actual registered, admitted repository.
++ let mut names=linux::bounded_names(&dir,2)?;
++ if names.is_empty(){return Err(refused())}
++ names.sort_unstable();
++ let mut out=Vec::with_capacity(names.len());
++ for slug in names {
++  if slug!=anchor.slug()&&!siblings.iter().any(|m|m.slug()==slug&&m.named_dynamic()&&anchor.same_roster(m)){return Err(refused())}
++  let path=root.join(&slug);let held=linux::child_dir(&dir,&slug,linux::device(&dir)?)?;
++  linux::private_directory(&held,mount)?;linux::same_directory(&held,&path)?;
++  out.push(BoundTrust{path,slug,held});
++ }
++ linux::same_directory(&dir,root)?;
++ Ok(out)
++}
+--- a/owner/service/src/live_hook/register.rs
++++ b/owner/service/src/live_hook/register.rs
+@@ -2,7 +2,7 @@
+ //! Explicit test-only initial hook enrollment, using the same actual owner
+ //! custody and existing native authenticated control path. No URL input.
+ use rv_owner_bridge::pin::Program;
+-use rv_owner_custody::{Admission,RosterMember};
++use rv_owner_custody::Admission;
+ use std::{fs::OpenOptions,io::{self,Read,Write},os::{fd::AsRawFd,unix::{fs::{MetadataExt,OpenOptionsExt},net::UnixStream,process::CommandExt}},
+  path::Path,process::Stdio,time::{Duration,Instant}};
+ unsafe extern "C"{fn fcntl(fd:i32,cmd:i32,...)->i32;fn geteuid()->u32;}
+@@ -31,11 +31,10 @@
+     !get("session").is_some_and(word)||!get("csrf").is_some_and(word){return None}
+  Some(v)
+ }
+-pub fn register(claim:&Admission,program:Program,trust:&Path)->io::Result<String>{
++pub fn register(claim:&Admission,program:&Program,trust:&Path)->io::Result<String>{
+  let mut payload=sealed_file(trust).ok_or_else(refused)?;
+  let (old,copy,lock,path,values,_)={
+   let gate=claim.enter()?;
+-  if claim.roster_boot_selector(&gate)?.member!=RosterMember::PairedAnchor{return Err(refused())}
+   claim.roster_write_bundle(&gate)?
+  };
+  drop(lock);
+@@ -62,7 +61,7 @@
+   if fields.len()!=2{return None}
+   let (_,json::Field::Text(id))=fields.iter().find(|(k,_)|k=="hook_id")? else{return None};
+   if id.len()!=32||!id.bytes().all(|x|x.is_ascii_digit()||(b'a'..=b'f').contains(&x))||
+-     !fields.iter().any(|(k,v)|k=="generation"&&matches!(v,json::Field::Int(1))){return None}
++     !fields.iter().any(|(k,v)|k=="generation"&&matches!(v,json::Field::Int(g) if *g>0)){return None}
+   Some(id.clone())
+  })();
+  if result.is_none(){let _=child.kill();let _=child.wait();}
+--- a/owner/service/src/main.rs
++++ b/owner/service/src/main.rs
+@@ -1,6 +1,6 @@
+ // SPDX-License-Identifier: MIT
+ #![cfg(target_os="linux")]
+-mod epoch;mod linux;mod auth;mod guest;mod gitread;mod http;mod wire;mod wire_rules;mod push;mod refs;mod packed;mod kernel_core;mod service;mod browser;mod live_hook;mod multi;
++mod epoch;mod linux;mod auth;mod guest;mod gitread;mod http;mod wire;mod wire_rules;mod push;mod refs;mod packed;mod kernel_core;mod service;mod browser;mod live_hook;mod multi;mod classic_shared;
+ use std::{collections::BTreeMap,io,path::{Path,PathBuf},sync::Arc,time::{Instant,Duration}};
+ use rv_owner_custody::{self as fence,NamedRecovery};
+ use rv_owner_bridge::{OwnerLanes,pin::Program};
+@@ -13,7 +13,7 @@
+  }Ok(out)
+ }
+ fn config()->io::Result<BTreeMap<String,String>>{
+- const NAMES:&[&str]=&["--source-forge","--forge-copy","--enrollment","--registry","--slug","--reader-trust","--reader-program","--reader-sha","--worker-authority","--mcp-authority","--port","--requests","--supervised-epoch","--multi-repo","--member-trust","--writer-trust","--writer-program","--writer-sha","--writer-mask","--api-mask","--pr-trust","--pr-open","--pr-merge","--lfs-original","--lfs-copy","--lfs-enrollment","--lfs-public-host","--lfs-public-port","--lfs-uploads","--browser-trust","--browser-program","--browser-sha","--browser-authority","--local-hook-trust","--local-hook-program","--local-hook-sha","--local-hook-register"];
++ const NAMES:&[&str]=&["--source-forge","--forge-copy","--enrollment","--registry","--slug","--reader-trust","--reader-program","--reader-sha","--worker-authority","--mcp-authority","--port","--requests","--supervised-epoch","--multi-repo","--classic-large-read","--classic-large-write","--member-trust","--writer-trust","--writer-program","--writer-sha","--writer-mask","--api-mask","--pr-trust","--pr-open","--pr-merge","--lfs-original","--lfs-copy","--lfs-enrollment","--lfs-public-host","--lfs-public-port","--lfs-uploads","--browser-trust","--browser-program","--browser-sha","--browser-authority","--local-hook-trust","--local-hook-program","--local-hook-sha","--local-hook-register","--local-hook-roster","--local-hook-member"];
+  let mut raw=std::env::args().skip(1);let mut out=BTreeMap::new();
+  while let Some(k)=raw.next(){let v=raw.next().ok_or_else(bad)?;if !NAMES.contains(&k.as_str())||out.insert(k,v).is_some(){return Err(bad())}}
+  Ok(out)
+@@ -30,28 +30,53 @@
+  // The single owner obtains both exact cooperating leases once. All
+  // subsequent lanes borrow the same Admission, never reopen a second owner.
+  let multi_mode=match options.get("--multi-repo").map(String::as_str){None|Some("0")=>false,Some("1")=>true,Some(_)=>return Err(bad())};
++ let classic_mode=match options.get("--classic-large-read").map(String::as_str){None|Some("0")=>false,Some("1") if multi_mode=>true,Some(_)=>return Err(bad())};
+  let select=if multi_mode{fence::Admission::cold_registry_named}else{fence::Admission::cold_registry};
+  let mut claims=select(&path("--source-forge")?,&path("--forge-copy")?,&path("--enrollment")?,&path("--registry")?,&slug,until)?;
+  if claims.is_empty()||claims.len()>8||(!multi_mode&&claims.len()!=1){return Err(bad())}
+  let index=claims.iter().position(|c|c.slug()==slug&&!c.dynamic_new()).ok_or_else(bad)?;
+  let claim=Arc::new(claims.remove(index));
+- let hook_config=if options.contains_key("--local-hook-trust"){
+-  // This is a separate synthetic test-only profile. Host admission stays
+-  // explicit and fixed; never allow a request to create/alter a webhook.
++ let hook_single=options.contains_key("--local-hook-trust");
++ let hook_roster=options.contains_key("--local-hook-roster");
++ if hook_single&&hook_roster||hook_roster&&!multi_mode{return Err(bad())}
++ let hook_config=if hook_single||hook_roster{
++  // Preserve the private single-UID, loopback-only synthetic transport
++  // gate. A public listener or caller-controlled target is not accepted.
+   let uid=std::fs::read_to_string("/proc/self/uid_map")?;
+   let rows=uid.lines().collect::<Vec<_>>();
+   let net=std::fs::read_to_string("/proc/net/dev")?;
+   let names=net.lines().filter_map(|line|line.split_once(':').map(|(n,_)|n.trim())).collect::<Vec<_>>();
+   if rows.len()!=1||rows[0].split_whitespace().last()!=Some("1")||names!=["lo"]{return Err(bad())}
+-  let trust=path("--local-hook-trust")?;
+   let program=Program::from_operator(&path("--local-hook-program")?,hex(get("--local-hook-sha")?)?)?;
++  let trusts=if hook_roster{
++    live_hook::roster_trusts(&path("--local-hook-roster")?,&claim,&claims)?
++  }else{
++    vec![live_hook::BoundTrust::new(path("--local-hook-trust")?,slug.clone())?]
++  };
+   match get("--local-hook-register")?{
+-   "1"=>{if epoch.is_some(){return Err(bad())}let id=live_hook::register::register(&claim,program,&trust)?;println!("HOOK_REGISTERED {id}");return Ok(())},
+-   "0"=>Some((program,trust)),
++   "1"=>{
++    if epoch.is_some(){return Err(bad())}
++    let member=if hook_roster{get("--local-hook-member")?}else{
++     if options.contains_key("--local-hook-member"){return Err(bad())}
++     &slug
++    };
++    let trust=trusts.iter().find(|t|t.slug==member).ok_or_else(bad)?;
++    let active=if member==claim.slug(){claim.as_ref()}else{
++     claims.iter().find(|c|c.slug()==member).ok_or_else(bad)?
++    };
++    trust.verify()?;
++    let id=live_hook::register::register(active,&program,&trust.path)?;
++    trust.verify()?;
++    println!("HOOK_REGISTERED {id}");return Ok(())
++   },
++   "0"=>{
++    if options.contains_key("--local-hook-member"){return Err(bad())}
++    Some((program,trusts))
++   },
+    _=>return Err(bad()),
+   }
+  }else{
+-  if ["--local-hook-program","--local-hook-sha","--local-hook-register"].iter().any(|k|options.contains_key(*k)){return Err(bad())}
++  if ["--local-hook-program","--local-hook-sha","--local-hook-register","--local-hook-member"].iter().any(|k|options.contains_key(*k)){return Err(bad())}
+   None
+  };
+  let repo=gitread::Source::new(claim.repo_path().to_owned(),&slug,claim.registration())?;
+@@ -72,7 +97,7 @@
+  if repo.storage(until)?.baseline!=anchored.baseline{return Err(bad())}
+  drop((gate,cat,packs));
+  let cache=Arc::new(service::RefCache::new(known));
+- let mut roster=multi::Roster::open(multi_mode,claims,&claim,cache.halted.clone(),until)?;
++ let mut roster=multi::Roster::open(multi_mode,classic_mode,options.get("--classic-large-write").map(String::as_str),claims,&claim,cache.halted.clone(),until)?;
+  let trust=path("--reader-trust")?;
+  let key=service::Key::from_trust(&trust)?;
+  let reader_program=Program::from_operator(&path("--reader-program")?,hex(get("--reader-sha")?)?)?;
+@@ -118,18 +143,28 @@
+   Some(if let Some(expected)=merge_witness.as_ref(){
+    let pr_trust=path("--pr-trust")?;
+    let policy=browser::MergePolicy{trust:&pr_trust,pack_pin:pin,open:boolean("--pr-open")?,expected};
+-   browser::BrowserLife::start_with_merge(&claim,&browser_trust,program,browser_host,(mcp_mask&503)|512,api_mask&503,Some(policy),until)?
++   browser::BrowserLife::start_with_merge(&claim,&roster.claims(),&browser_trust,program,browser_host,(mcp_mask&503)|512,api_mask&503,Some(policy),until)?
+   }else{
+-   browser::BrowserLife::start(&claim,&browser_trust,program,browser_host,mcp_mask&503,api_mask&503,until)?
++   browser::BrowserLife::start_with_merge(&claim,&roster.claims(),&browser_trust,program,browser_host,mcp_mask&503,api_mask&503,None,until)?
+   })
+  }else{
+   if ["--browser-program","--browser-sha","--browser-authority"].iter().any(|k|options.contains_key(*k)){return Err(bad())}
+   None
+  };
+- let hook=match hook_config{Some((p,t))=>Some(live_hook::LiveHook::start(&claim,p,&t)?),None=>None};
++ let mut hooks=Vec::new();
++ if let Some((program,trusts))=hook_config{
++  let members=roster.claims();
++  for trust in trusts{
++   let active=if trust.slug==claim.slug(){&claim}else{members.iter().find(|m|m.slug()==trust.slug).ok_or_else(bad)?};
++   trust.verify()?;
++   let hook=live_hook::LiveHook::start(active,&program,&trust.path)?;
++   trust.verify()?;
++   hooks.push(hook);
++  }
++ }
+  let mcp=service::Mcp::new(claim.clone(),reader,lanes,get("--mcp-authority")?.into(),key)?;
+  let git=http::Smart{slug,repo,expected:cache.expected.clone(),rv,wire,incoming,claim,packed_guest,packed_baseline:anchored.baseline,writer_pack_pin:pin,write_halted:cache.halted.clone(),multi_mode};
+- service::run(mcp,git,roster,lfs,browser,hook,port,count,epoch.as_mut())?;
++ service::run(mcp,git,roster,lfs,browser,hooks,port,count,epoch.as_mut())?;
+  // All lane lifetimes (including children, leases, and the publication gate)
+  // have dropped before the clean rollover receipt. No receipt on any error.
+  if let Some(epoch)=epoch{epoch.done()?}Ok(())
+--- a/owner/service/src/multi.rs
++++ b/owner/service/src/multi.rs
+@@ -8,7 +8,7 @@
+ fn bad()->io::Error{io::Error::other("registered multi-owner startup refused")}
+ struct Member{git:http::Smart,cache:Arc<service::RefCache>,mcp:Option<service::Mcp>}
+ pub(super) struct WriterConfig{pub program:PathBuf,pub sha:[u8;32],pub mask:i64,pub api_mask:i64}
+-pub(super) struct Roster{pub enabled:bool,others:BTreeMap<String,Member>}
++pub(super) struct Roster{pub enabled:bool,others:BTreeMap<String,Member>,classic:BTreeMap<String,crate::classic_shared::ClassicLane>}
+ fn private_child(root:&File,path:&Path,name:&str)->io::Result<(File,PathBuf)>{
+  let f=linux::child_dir(root,name,linux::device(root)?)?;
+  linux::private_directory(&f,linux::mount(root)?)?;
+@@ -16,12 +16,19 @@
+  Ok((f,loc))
+ }
+ impl Roster{
+- pub fn open(enabled:bool,siblings:Vec<fence::Admission>,anchor:&Arc<fence::Admission>,halted:Arc<AtomicBool>,until:Instant)->io::Result<Self>{
++ pub fn open(enabled:bool,classic_enabled:bool,classic_writer:Option<&str>,siblings:Vec<fence::Admission>,anchor:&Arc<fence::Admission>,halted:Arc<AtomicBool>,until:Instant)->io::Result<Self>{
+   if (!enabled&&!siblings.is_empty())||siblings.len()>7{return Err(bad())}
+-  let mut names=BTreeSet::from([anchor.registration().to_vec()]);let mut others=BTreeMap::new();
++  if classic_writer.is_some()&&!classic_enabled{return Err(bad())}
++  let mut names=BTreeSet::from([anchor.registration().to_vec()]);let mut others=BTreeMap::new();let mut classic=BTreeMap::new();
+   for claim in siblings{
+    if !claim.named_dynamic()||!anchor.same_roster(&claim)||!names.insert(claim.registration().to_vec()){return Err(bad())}
+-   let claim=Arc::new(claim);let slug=claim.slug().to_owned();let gate=claim.enter()?;
++   let claim=Arc::new(claim);let slug=claim.slug().to_owned();
++   if claim.is_roster_classic()?{
++    let write=classic_writer==Some(slug.as_str());
++    if !classic_enabled||classic.insert(slug,crate::classic_shared::ClassicLane::open(claim,write,until)?).is_some(){return Err(bad())}
++    continue;
++   }
++   let gate=claim.enter()?;
+    let repo=gitread::Source::new_profile(claim.repo_path().to_owned(),&slug,claim.registration(),true)?;
+    let rv=guest::Guest;let wire=wire::NamedWire::new(guest::Guest);let packed_guest=guest::Guest;
+    let incoming=push::Incoming{index:guest::Guest,reader:guest::Guest};
+@@ -40,7 +47,8 @@
+    let git=http::Smart{slug:slug.clone(),repo,expected:cache.expected.clone(),rv,wire,incoming,claim,packed_guest,packed_baseline:anchored.baseline,writer_pack_pin:pin,write_halted:halted.clone(),multi_mode:true};
+    if others.insert(slug,Member{git,cache,mcp:None}).is_some(){return Err(bad())}
+   }
+-  anchor.verify()?;Ok(Self{enabled,others})
++  if classic_writer.is_some_and(|s|!classic.contains_key(s)){return Err(bad())}
++  anchor.verify()?;Ok(Self{enabled,others,classic})
+  }
+  #[allow(clippy::too_many_arguments)]
+  pub fn attach_mcp(&mut self,root:Option<&Path>,edge:&service::Key,reader:&Path,reader_sha:[u8;32],worker_host:&str,public_host:&str,
+@@ -80,11 +88,15 @@
+  pub fn mcp_for(&mut self,path:&str)->Option<&mut service::Mcp>{self.others.values_mut().filter_map(|m|m.mcp.as_mut()).find(|lane|lane.matches(path))}
+  pub fn alive(&mut self)->bool{self.others.values_mut().all(|m|m.mcp.as_mut().is_some_and(service::Mcp::alive))}
+  pub fn claims(&self)->Vec<Arc<fence::Admission>>{self.others.values().map(|m|m.git.claim.clone()).collect()}
++ pub fn classic_for(&self,path:&str)->Option<&crate::classic_shared::ClassicLane>{
++  let (slug,_)=path.strip_prefix("/git/")?.split_once(".git/")?;
++  self.classic.get(slug)
++ }
+  pub fn select<'a>(&'a self,anchor:&'a http::Smart,path:&str)->Option<&'a http::Smart>{
+   let (slug,_)=path.strip_prefix("/git/")?.split_once(".git/")?;
+   if slug==anchor.slug{Some(anchor)}else{self.others.get(slug).map(|m|&m.git)}
+  }
+  pub fn final_checks(&self,anchor:&http::Smart,until:Instant)->io::Result<()>{
+-  anchor.final_check(until)?;for m in self.others.values(){m.git.final_check(until)?;}Ok(())
++  anchor.final_check(until)?;for m in self.others.values(){m.git.final_check(until)?;}for m in self.classic.values(){m.final_check(until)?;}Ok(())
+  }
+ }
+--- a/owner/service/src/service.rs
++++ b/owner/service/src/service.rs
+@@ -205,14 +205,15 @@
+   if n==head.len(){return None}std::thread::sleep(Duration::from_millis(2));
+  }
+ }
+-pub fn run(mut mcp:Mcp,git:crate::http::Smart,mut roster:crate::multi::Roster,lfs:Option<rv_owner_lfs::Lane>,mut browser:Option<crate::browser::BrowserLife>,mut hook:Option<crate::live_hook::LiveHook>,port:u16,count:usize,mut epoch:Option<&mut crate::epoch::Epoch>)->io::Result<()>{
++pub fn run(mut mcp:Mcp,git:crate::http::Smart,mut roster:crate::multi::Roster,lfs:Option<rv_owner_lfs::Lane>,mut browser:Option<crate::browser::BrowserLife>,mut hooks:Vec<crate::live_hook::LiveHook>,port:u16,count:usize,mut epoch:Option<&mut crate::epoch::Epoch>)->io::Result<()>{
+  let listener=match epoch.as_deref_mut(){Some(e)=>e.listener()?,None=>TcpListener::bind((std::net::Ipv4Addr::LOCALHOST,port))?};listener.set_nonblocking(true)?;
+  let actual=listener.local_addr()?.to_string();
+  if let Some(e)=epoch.as_deref_mut(){e.ready()?}else{println!("LISTEN {actual}");io::stdout().flush()?;}
+  let deadline=Instant::now()+Duration::from_secs(240);
+  let mut used=0;while used<count&&Instant::now()<deadline{
+-  if let Some(h)=hook.as_mut(){
+-   if git.write_halted.load(std::sync::atomic::Ordering::Acquire)||!mcp.alive()||!h.alive(){h.withdraw();return Err(bad())}
++  if !hooks.is_empty()&&(git.write_halted.load(std::sync::atomic::Ordering::Acquire)||!mcp.alive()||!hooks.iter_mut().all(crate::live_hook::LiveHook::alive)){
++   for h in &hooks{h.withdraw()}
++   return Err(bad())
+   }
+   if !mcp.alive()||!roster.alive()||browser.as_mut().is_some_and(|b|!b.alive())||(roster.enabled&&git.write_halted.load(std::sync::atomic::Ordering::Acquire)){return Err(bad())}
+   match listener.accept(){
+@@ -224,6 +225,9 @@
+      Some(path) if roster.has_mcp(&path)=>roster.mcp_for(&path).ok_or_else(bad)?.serve(stream),
+      Some(path) if lfs.as_ref().is_some_and(|lane|lane.matches(&path))=>{
+       lfs.as_ref().ok_or_else(bad)?.serve_serial(stream)?;
++     }
++     Some(path) if roster.classic_for(&path).is_some()=>{
++      roster.classic_for(&path).ok_or_else(bad)?.serve(stream,&actual,deadline)?;
+      }
+      Some(path) if path.starts_with("/git/")=>{
+       if let Some(selected)=roster.select(&git,&path){selected.request(&mut stream,&actual).send(stream)}
+@@ -238,11 +242,13 @@
+    Err(e)=>return Err(e),
+   }
+  }
+- if let Some(h)=hook.as_mut(){
+-  if git.write_halted.load(std::sync::atomic::Ordering::Acquire)||!mcp.alive()||!h.alive(){h.withdraw();return Err(bad())}
+- }
+- // Drop child and its inherited leases before final owner consistency.
+- drop(hook);
++ if !hooks.is_empty(){
++  let healthy=!git.write_halted.load(std::sync::atomic::Ordering::Acquire)&&mcp.alive()&&hooks.iter_mut().all(crate::live_hook::LiveHook::alive);
++  // Withdraw all lanes before waiting on any individual child.
++  for h in &hooks{h.withdraw()}
++  if !healthy{return Err(bad())}
++ }
++ drop(hooks);
+  if epoch.is_some()||roster.enabled{
+   // This is a read-only final confirmation; do not reconcile or repair at
+   // the boundary. A publication uncertainty requires an operator, not respawn.
+--- a/owner/supervisor/src/main.rs
++++ b/owner/supervisor/src/main.rs
+@@ -15,10 +15,10 @@
+ const KILL_TIMEOUT:Duration=Duration::from_secs(2);
+ struct Config{service:PathBuf,digest:[u8;32],port:u16,epochs:Option<u32>,options:Vec<String>,edge:Option<edge::Config>}
+ fn hex(v:&str)->io::Result<[u8;32]>{let b=v.as_bytes();if b.len()!=64{return Err(invalid())}let mut x=[0;32];fn d(c:u8)->io::Result<u8>{match c{b'0'..=b'9'=>Ok(c-b'0'),b'a'..=b'f'=>Ok(c-b'a'+10),_=>Err(invalid())}}for(i,r)in b.chunks_exact(2).enumerate(){x[i]=d(r[0])?*16+d(r[1])?;}Ok(x)}
+-const PATHS:&[&str]=&["--source-forge","--forge-copy","--enrollment","--registry","--reader-trust","--reader-program","--writer-trust","--writer-program","--pr-trust","--lfs-original","--lfs-copy","--lfs-enrollment","--browser-trust","--browser-program","--local-hook-program","--local-hook-trust","--member-trust"];
++const PATHS:&[&str]=&["--source-forge","--forge-copy","--enrollment","--registry","--reader-trust","--reader-program","--writer-trust","--writer-program","--pr-trust","--lfs-original","--lfs-copy","--lfs-enrollment","--browser-trust","--browser-program","--local-hook-program","--local-hook-trust","--local-hook-roster","--member-trust"];
+ const DIGESTS:&[&str]=&["--reader-sha","--writer-sha","--browser-sha","--local-hook-sha"];
+ const AUTHORITY:&[&str]=&["--worker-authority","--mcp-authority","--browser-authority","--lfs-public-host"];
+-const BOOLEANS:&[&str]=&["--pr-open","--pr-merge","--lfs-uploads","--local-hook-register","--multi-repo"];
++const BOOLEANS:&[&str]=&["--pr-open","--pr-merge","--lfs-uploads","--local-hook-register","--multi-repo","--classic-large-read"];
+ const NUMBERS:&[&str]=&["--requests","--writer-mask","--api-mask","--lfs-public-port"];
+ fn validate(k:&str,v:&str)->io::Result<()>{
+  if v.is_empty()||v.len()>1024||v.chars().any(|c|c.is_control()){return Err(invalid())}
+@@ -27,7 +27,7 @@
+  else if AUTHORITY.contains(&k){if v.len()<=255&&v.bytes().all(|c|c.is_ascii_alphanumeric()||b"-_.:[]".contains(&c)){return Ok(())}}
+  else if BOOLEANS.contains(&k){if (k=="--local-hook-register"&&v=="0")||(k!="--local-hook-register"&&matches!(v,"0"|"1")){return Ok(())}}
+  else if NUMBERS.contains(&k){if let Ok(n)=v.parse::<u16>(){if k=="--requests"{if (1..=192).contains(&n){return Ok(())}}else if k!="--lfs-public-port"||n>0{return Ok(())}}}
+- else if k=="--slug"&&v.len()<=128&&v.bytes().all(|c|c.is_ascii_alphanumeric()||b"-_.".contains(&c)){return Ok(())}
++ else if matches!(k,"--slug"|"--classic-large-write")&&v.len()<=128&&v.bytes().all(|c|c.is_ascii_alphanumeric()||b"-_.".contains(&c)){return Ok(())}
+  Err(invalid())
+ }
+ fn parse(raw:impl IntoIterator<Item=String>)->io::Result<Config>{let mut a=raw.into_iter();let mut path=None;let mut digest=None;let mut port=None;let mut epochs=None;let mut edge_args=std::collections::BTreeMap::new();
+--- /dev/null
++++ b/release-check/Cargo.toml
+@@ -0,0 +1,10 @@
++[package]
++name="rv-release-check"
++version="0.1.0"
++edition="2021"
++rust-version="1.85"
++license="MIT"
++[[bin]]
++name="rv-release-check"
++path="main.rs"
++[workspace]
+--- /dev/null
++++ b/release-check/json.rs
+@@ -0,0 +1,151 @@
++// SPDX-License-Identifier: MIT
++//! Strict bounded request reader, plus response JSON string escaping.
++pub enum Field { Text(String), Int(i64), Flag(bool), Null, Object(Params), Other }
++pub type Params=Vec<(String,Field)>;
++
++struct Parser<'a>{raw:&'a[u8],pos:usize,nodes:usize}
++
++impl Parser<'_>{
++ fn peek(&self)->Option<u8>{self.raw.get(self.pos).copied()}
++ fn bump(&mut self)->Option<u8>{let b=self.peek()?;self.pos+=1;Some(b)}
++ fn space(&mut self){while matches!(self.peek(),Some(b' '|b'\n'|b'\r'|b'\t')){self.pos+=1;}}
++ fn take(&mut self,byte:u8)->bool{
++  if self.peek()==Some(byte){self.pos+=1;true}else{false}
++ }
++ fn expect(&mut self,byte:u8)->Option<()>{self.take(byte).then_some(())}
++ fn literal(&mut self,s:&[u8])->Option<()>{
++  if !self.raw[self.pos..].starts_with(s){return None} self.pos+=s.len();Some(())
++ }
++ fn quad(&mut self)->Option<u32>{
++  let mut val=0;
++  for _ in 0..4{
++   let c=self.bump()?;
++   let b=match c{b'0'..=b'9'=>c-b'0',b'a'..=b'f'=>c-b'a'+10,b'A'..=b'F'=>c-b'A'+10,_=>return None};
++   val=val*16+b as u32;
++  }
++  Some(val)
++ }
++ fn string(&mut self)->Option<String>{
++  self.expect(b'"')?;
++  let mut data=Vec::new();
++  loop {
++   match self.bump()?{
++    b'"'=>return String::from_utf8(data).ok(),
++    b'\\'=>match self.bump()?{
++     c @ (b'"'|b'\\'|b'/')=>data.push(c),
++     b'b'=>data.push(8),
++     b'f'=>data.push(12),
++     b'n'=>data.push(10),
++     b'r'=>data.push(13),
++     b't'=>data.push(9),
++     b'u'=>{
++      let first=self.quad()?;
++      let scalar=if (0xd800..=0xdbff).contains(&first){
++       self.literal(b"\\u")?;
++       let second=self.quad()?;
++       if !(0xdc00..=0xdfff).contains(&second){return None}
++       0x10000+(first-0xd800)*1024+(second-0xdc00)
++      }else{first};
++      let ch=char::from_u32(scalar)?;
++      let mut buf=[0u8;4];
++      data.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
++     }
++     _=>return None,
++    },
++    c if c>=32=>data.push(c),
++    _=>return None,
++   }
++  }
++ }
++ fn digits(&mut self)->usize{
++  let start=self.pos;
++  while matches!(self.peek(),Some(b'0'..=b'9')){self.pos+=1;}
++  self.pos-start
++ }
++ fn number(&mut self)->Option<()>{
++  let start=self.pos;self.take(b'-');
++  if !self.take(b'0') && self.digits()==0{return None}
++  let mut frac=false;
++  if self.take(b'.'){frac=true;if self.digits()==0{return None}}
++  if self.take(b'e')||self.take(b'E'){
++   frac=true;
++   if !self.take(b'+'){self.take(b'-');}
++   if self.digits()==0{return None}
++  }
++  let s=std::str::from_utf8(&self.raw[start..self.pos]).ok()?;
++  if frac {
++   s.parse::<f64>().ok()?.is_finite().then_some(())
++  }else{
++   let n=s.parse::<i64>().ok()?;
++   (-9007199254740991..=9007199254740991).contains(&n).then_some(())
++  }
++ }
++ fn tick(&mut self,depth:usize)->Option<()>{
++  self.nodes+=1;
++  (depth<=16&&self.nodes<=2048).then_some(())
++ }
++ fn object(&mut self,depth:usize)->Option<Params>{
++  self.tick(depth)?;
++  self.expect(b'{')?;self.space();
++  let mut data:Params=Vec::new();
++  if self.take(b'}'){return Some(data)}
++  loop{
++   self.tick(depth+1)?;
++   let key=self.string()?;
++   if data.iter().any(|(seen,_)|*seen==key){return None}
++   self.space();self.expect(b':')?;self.space();
++   let value=self.value(depth+1)?;
++   data.push((key,value));
++   self.space();
++   if self.take(b'}'){return Some(data)}
++   self.expect(b',')?;self.space();
++  }
++ }
++ fn value(&mut self,depth:usize)->Option<Field>{
++  match self.peek()?{
++   b'{'=>Some(Field::Object(self.object(depth)?)),
++   b'['=>{
++    self.tick(depth)?;self.bump()?;self.space();
++    if self.take(b']'){return Some(Field::Other)}
++    loop {
++     self.value(depth+1)?;self.space();
++     if self.take(b']'){return Some(Field::Other)}
++     self.expect(b',')?;self.space();
++    }
++   }
++   b'"'=>{self.tick(depth)?;Some(Field::Text(self.string()?))}
++   b't'=>{self.tick(depth)?;self.literal(b"true")?;Some(Field::Flag(true))}
++   b'f'=>{self.tick(depth)?;self.literal(b"false")?;Some(Field::Flag(false))}
++   b'n'=>{self.tick(depth)?;self.literal(b"null")?;Some(Field::Null)}
++   _=>{self.tick(depth)?;let pos=self.pos;self.number()?;let n=std::str::from_utf8(&self.raw[pos..self.pos]).ok()?.parse::<i64>();Some(match n{Ok(v)=>Field::Int(v),Err(_)=>Field::Other})}
++  }
++ }
++}
++pub fn params(bytes:&[u8])->Option<Params>{
++ if bytes.len()>131072{return None}
++ std::str::from_utf8(bytes).ok()?;
++ let mut p=Parser{raw:bytes,pos:0,nodes:0};
++ p.space();let obj=p.object(0)?;p.space();
++ (p.pos==bytes.len()).then_some(obj)
++}
++
++pub fn escape(out:&mut String,value:&str){
++ out.push('"');
++ for ch in value.chars(){
++  match ch{
++   '"'=>out.push_str("\\\""),
++   '\\'=>out.push_str("\\\\"),
++   '\n'=>out.push_str("\\n"),
++   '\r'=>out.push_str("\\r"),
++   '\t'=>out.push_str("\\t"),
++   _ if ch as u32 <=31=>{
++    let c=ch as usize;let h=b"0123456789abcdef";
++    out.push_str("\\u00");out.push(h[c/16] as char);out.push(h[c%16] as char);
++   },
++   _=>out.push(ch),
++  }
++ }
++ out.push('"');
++}
++
++pub fn quote(t:&str)->String{let mut s=String::new();escape(&mut s,t);s}
+--- /dev/null
++++ b/release-check/main.rs
+@@ -0,0 +1,118 @@
++// SPDX-License-Identifier: MIT
++//! Metadata only, separately supervised sidecar. No Git/Forge volume access.
++mod status;mod json;
++use std::{ffi::{c_void,c_char,c_int,c_long},fs::{self,OpenOptions},io::{Read,Write},os::unix::fs::{MetadataExt,OpenOptionsExt},process::{Child,Command,Stdio},sync::atomic::{AtomicBool,Ordering},time::{Instant,Duration}};
++use json::Field;
++const URL:&[u8]=b"https://api.github.com/repos/Dizory/RattleVCS/releases/latest\0";
++const MAX:usize=131072;const LIMIT:Duration=Duration::from_secs(15);const DAY:Duration=Duration::from_secs(86400);
++static STOP:AtomicBool=AtomicBool::new(false);
++extern "C" fn stop(_:c_int){STOP.store(true,Ordering::Relaxed);}
++#[link(name="libcurl.so.4",kind="dylib",modifiers="+verbatim")]
++extern "C"{
++ fn curl_global_init(flags:c_long)->c_int;
++ fn curl_global_cleanup();
++ fn curl_easy_init()->*mut c_void;
++ fn curl_easy_cleanup(p:*mut c_void);
++ fn curl_easy_setopt(p:*mut c_void,o:c_int,...)->c_int;
++ fn curl_easy_perform(p:*mut c_void)->c_int;
++ fn curl_easy_getinfo(p:*mut c_void,o:c_int,...)->c_int;
++ fn signal(sig:c_int,handler:usize)->usize;
++ fn geteuid()->u32;
++}
++struct Global;impl Drop for Global{fn drop(&mut self){unsafe{curl_global_cleanup()}}}
++struct Easy(*mut c_void);impl Drop for Easy{fn drop(&mut self){unsafe{curl_easy_cleanup(self.0)}}}
++unsafe extern "C" fn write(p:*mut c_char,size:usize,n:usize,buf:*mut c_void)->usize {
++ let Some(len)=size.checked_mul(n)else{return 0};if len==0||p.is_null()||buf.is_null(){return 0}
++ let b=&mut *buf.cast::<Vec<u8>>();if len>MAX-b.len(){return 0}b.extend_from_slice(std::slice::from_raw_parts(p.cast::<u8>(),len));len
++}
++fn query()->Option<String>{unsafe{
++ if curl_global_init(3)!=0{return None}let _global=Global;let p=curl_easy_init();if p.is_null(){return None}let _guard=Easy(p);
++ let mut bytes=Vec::with_capacity(MAX);
++ // Numeric constants from curl/curl.h. Every option is checked; no redirects,
++ // no proxy, HTTPS only, TLS >=1.2, system CA bundle, hostname verification.
++ macro_rules! opt {($o:expr,$v:expr)=>{if curl_easy_setopt(p,$o,$v)!=0{return None}};}
++ opt!(10002,URL.as_ptr().cast::<c_char>());
++ opt!(10018,b"RattleVCS-release-check/1\0".as_ptr().cast::<c_char>());
++ opt!(10004,b"\0".as_ptr().cast::<c_char>());opt!(10177,b"*\0".as_ptr().cast::<c_char>());
++ opt!(10318,b"https\0".as_ptr().cast::<c_char>());
++ opt!(10065,b"/etc/ssl/certs/ca-certificates.crt\0".as_ptr().cast::<c_char>());
++ opt!(64,1 as c_long);opt!(81,2 as c_long);opt!(32,6 as c_long);
++ opt!(52,0 as c_long);opt!(99,1 as c_long);opt!(155,10000 as c_long);opt!(156,4000 as c_long);
++ opt!(20011,write as unsafe extern "C" fn(*mut c_char,usize,usize,*mut c_void)->usize);
++ opt!(10001,(&mut bytes as *mut Vec<u8>).cast::<c_void>());
++ if curl_easy_perform(p)!=0{return None}
++ let mut code: c_long=0;if curl_easy_getinfo(p,0x200002,&mut code as *mut c_long)!=0||code!=200{return None}
++ parse_release(&bytes)
++}}
++fn parse_release(b:&[u8])->Option<String>{
++ let f=json::params(b)?;let find=|k:&str|f.iter().find(|(name,_)|name==k).map(|p|&p.1);
++ if !matches!(find("draft"),Some(Field::Flag(false)))||!matches!(find("prerelease"),Some(Field::Flag(false))){return None}
++ let Field::Text(tag)=find("tag_name")? else{return None};status::version(tag)?;
++ let Field::Text(url)=find("html_url")? else{return None};
++ if status::release_url(tag)?.as_str()!=url{return None}Some(tag.clone())
++}
++fn fetch_bounded()->Option<String>{
++ if STOP.load(Ordering::Relaxed){return None}
++ let child=Command::new(std::env::current_exe().ok()?).arg("--query").env_clear().stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
++ query_child(child,LIMIT,&STOP)
++}
++fn query_child(mut child:Child,limit:Duration,stop:&AtomicBool)->Option<String>{
++ let deadline=Instant::now()+limit;
++ loop{
++  if stop.load(Ordering::Relaxed)||Instant::now()>=deadline{let _=child.kill();let _=child.wait();return None}
++  match child.try_wait(){Ok(Some(s))=>{if !s.success(){return None}let mut b=Vec::new();child.stdout.take()?.take(128).read_to_end(&mut b).ok()?;let tag=String::from_utf8(b).ok()?;status::version(&tag)?;return Some(tag)},Ok(None)=>std::thread::sleep(Duration::from_millis(100)),Err(_)=>{let _=child.kill();let _=child.wait();return None}}
++ }
++}
++fn store(s:&status::Status)->std::io::Result<()>{
++ let path=std::path::Path::new(status::DIR);let m=fs::symlink_metadata(path)?;
++ if path.canonicalize()?!=path||!m.is_dir()||m.uid()!=unsafe{geteuid()}||m.mode()&0o022!=0{return Err(std::io::ErrorKind::PermissionDenied.into())}
++ let tmp=path.join(format!(".next-{}",std::process::id()));
++ let mut f=OpenOptions::new().write(true).create_new(true).mode(0o644).open(&tmp)?;
++ let res=(||{f.write_all(s.encode().as_bytes())?;f.sync_all()?;fs::rename(&tmp,status::FILE)?;fs::File::open(path)?.sync_all()})();
++ if res.is_err(){let _=fs::remove_file(tmp);}res
++}
++fn due(last:Instant,at:Instant)->bool{at.saturating_duration_since(last)>=DAY}
++fn main(){
++ let args:Vec<_>=std::env::args().skip(1).collect();
++ if args==["--query"]{if let Some(tag)=query(){print!("{tag}");return}std::process::exit(1)}
++ let installed=match (option_env!("RV_RELEASE_VERSION"),args.as_slice()){
++  (Some(v),[]) if status::version(v).is_some()=>v,
++  _=>{eprintln!("Release checker disabled: build requires a stable RV_RELEASE_VERSION");return}
++ };
++ if unsafe{geteuid()}==0{eprintln!("Release checker must be non-root");return}
++ for sig in [2,15]{if unsafe{signal(sig,stop as usize)}==usize::MAX{return}}
++ while !STOP.load(Ordering::Relaxed){
++  let started=Instant::now();let latest=fetch_bounded();if STOP.load(Ordering::Relaxed){break}
++  if let Some(checked)=status::now(){let _=store(&status::Status{installed:installed.into(),checked,latest});}
++  while !STOP.load(Ordering::Relaxed)&&!due(started,Instant::now()){std::thread::sleep(Duration::from_secs(1))}
++ }
++}
++#[cfg(test)]mod tests{
++ use super::*;
++ fn fixture(tag:&str,pre:bool,draft:bool,url:&str)->Vec<u8>{format!("{{\"tag_name\":\"{tag}\",\"draft\":{draft},\"prerelease\":{pre},\"html_url\":\"{url}\"}}").into_bytes()}
++ #[test]fn metadata(){
++  let url="https://github.com/Dizory/RattleVCS/releases/tag/v1.1.0";
++  assert_eq!(parse_release(&fixture("v1.1.0",false,false,url)).as_deref(),Some("v1.1.0"));
++  for (tag,pre,draft,u) in [("v1.1.0",true,false,url),("v1.1.0",false,true,url),("v1.1.0-rc.1",false,false,url),("v1.1.0",false,false,"http://bad.invalid")]{assert!(parse_release(&fixture(tag,pre,draft,u)).is_none());}
++  for bad in [b"{}".as_slice(),b"{\"message\":\"rate limit\"}",b"{\"tag_name\":\"x\",\"tag_name\":\"y\"}"]{assert!(parse_release(bad).is_none());}
++  assert!(parse_release(&vec![b' ';MAX+1]).is_none());
++ }
++ #[test]fn no_retry_and_shutdown(){
++  let t=Instant::now();assert!(!due(t,t+DAY-Duration::from_secs(1)));assert!(due(t,t+DAY));
++  STOP.store(true,Ordering::Relaxed);assert!(fetch_bounded().is_none());STOP.store(false,Ordering::Relaxed);
++  fn spawn(p:&str,args:&[&str])->Child{Command::new(p).args(args).env_clear().stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap()}
++  let cancel=AtomicBool::new(false);
++  assert_eq!(query_child(spawn("/usr/bin/printf",&["v1.2.3"]),Duration::from_secs(2),&cancel).as_deref(),Some("v1.2.3"));
++  assert!(query_child(spawn("/bin/false",&[]),Duration::from_secs(2),&cancel).is_none());
++  let start=Instant::now();assert!(query_child(spawn("/bin/sleep",&["30"]),Duration::from_millis(150),&cancel).is_none());assert!(start.elapsed()<Duration::from_secs(4));
++  cancel.store(true,Ordering::Relaxed);
++  let start=Instant::now();assert!(query_child(spawn("/bin/sleep",&["30"]),Duration::from_secs(30),&cancel).is_none());assert!(start.elapsed()<Duration::from_secs(4));
++ }
++ #[test]fn bounded_callback(){
++  let mut b=vec![0u8;MAX-2];let mut bytes=[1u8,2,3];
++  let p=bytes.as_mut_ptr().cast::<c_char>();let out=(&mut b as *mut Vec<u8>).cast::<c_void>();
++  assert_eq!(unsafe{write(p,1,3,out)},0);assert_eq!(b.len(),MAX-2);
++  assert_eq!(unsafe{write(p,1,2,out)},2);assert_eq!(b.len(),MAX);
++  assert_eq!(unsafe{write(p,usize::MAX,2,out)},0);
++ }
++}
+--- /dev/null
++++ b/release-check/status.rs
+@@ -0,0 +1,53 @@
++// SPDX-License-Identifier: MIT
++//! Small shared release status protocol. No network or mutable Forge state.
++use std::{fs::OpenOptions,io::Read,os::unix::fs::OpenOptionsExt,time::{SystemTime,UNIX_EPOCH}};
++pub const DIR:&str="/run/rattlevcs-release-check";
++pub const FILE:&str="/run/rattlevcs-release-check/release.status";
++pub const RELEASES:&str="https://github.com/Dizory/RattleVCS/releases";
++pub fn now()->Option<u64>{Some(SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs())}
++pub fn version(raw:&str)->Option<[u32;3]> {
++ let s=raw.strip_prefix('v').unwrap_or(raw);
++ if s.len()>32{return None}
++ let mut v=[0;3];let mut parts=s.split('.');
++ for c in &mut v {let p=parts.next()?;if p.is_empty()||p.len()>10||!p.bytes().all(|b|b.is_ascii_digit())||p.len()>1&&p.starts_with('0'){return None}*c=p.parse().ok()?;}
++ if parts.next().is_some(){return None}Some(v)
++}
++pub fn utc(epoch:u64)->Option<String>{
++ if epoch>253402300799{return None}
++ // Gregorian civil date from days since Unix epoch.
++ let z=(epoch/86400) as i64+719468;let era=z/146097;let doe=z-era*146097;
++ let yoe=(doe-doe/1460+doe/36524-doe/146096)/365;let y=yoe+era*400;
++ let doy=doe-(365*yoe+yoe/4-yoe/100);let mp=(5*doy+2)/153;
++ let d=doy-(153*mp+2)/5+1;let m=mp+if mp<10{3}else{-9};let y=y+if m<=2{1}else{0};
++ Some(format!("{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02} UTC",(epoch%86400)/3600,(epoch%3600)/60,epoch%60))
++}
++pub fn release_url(tag:&str)->Option<String>{version(tag)?;Some(format!("{RELEASES}/tag/{tag}"))}
++#[derive(Clone,Debug,PartialEq,Eq)]
++pub struct Status{pub installed:String,pub checked:u64,pub latest:Option<String>}
++impl Status {
++ pub fn parse(b:&[u8])->Option<Self>{
++  if b.len()>256{return None}
++  let s=std::str::from_utf8(b).ok()?;let mut l=s.split_terminator('\n');
++  if l.next()? != "RV-RELEASE-1"{return None}
++  let installed=l.next()?.to_owned();version(&installed)?;
++  let t=l.next()?;if t.len()>20||!t.bytes().all(|x|x.is_ascii_digit()){return None}
++  let checked:u64=t.parse().ok()?;if checked==0||utc(checked).is_none(){return None}
++  let latest=match l.next()?{"-"=>None,x=>{version(x)?;Some(x.to_owned())}};
++  if l.next().is_some(){return None}Some(Self{installed,checked,latest})
++ }
++ pub fn encode(&self)->String{format!("RV-RELEASE-1\n{}\n{}\n{}\n",self.installed,self.checked,self.latest.as_deref().unwrap_or("-"))}
++ pub fn update(&self)->bool { self.latest.as_ref().and_then(|x|version(x)).zip(version(&self.installed)).is_some_and(|(a,b)|a>b) }
++}
++pub fn read()->Option<Status>{
++ #[cfg(target_arch="x86_64")]let nofollow=0o400000;
++ #[cfg(target_arch="aarch64")]let nofollow=0o100000;
++ let f=OpenOptions::new().read(true).custom_flags(nofollow|0o4000|0o2000000).open(FILE).ok()?;
++ let m=f.metadata().ok()?;if !m.is_file()||m.len()>256{return None}
++ let mut b=Vec::new();f.take(257).read_to_end(&mut b).ok()?;Status::parse(&b)
++}
++#[cfg(test)]mod tests{
++ use super::*;
++ #[test]fn versions(){assert!(version("v1.10.0")>version("1.9.9"));for a in ["1.0","1.0.0-rc.1","v1.0.0+build","1.01.0","1.0.0/","javascript:"," 1.0.0"]{assert!(version(a).is_none());}}
++ #[test]fn utc_dates(){assert_eq!(utc(0).as_deref(),Some("1970-01-01 00:00:00 UTC"));assert_eq!(utc(951782400).as_deref(),Some("2000-02-29 00:00:00 UTC"));assert_eq!(utc(253402300799).as_deref(),Some("9999-12-31 23:59:59 UTC"));assert!(utc(u64::MAX).is_none());}
++ #[test]fn status(){for latest in [None,Some("v1.1.0".to_owned()),Some("0.9.0".to_owned())]{let x=Status{installed:"1.0.0".into(),checked:123,latest};assert_eq!(Status::parse(x.encode().as_bytes()),Some(x.clone()));assert_eq!(x.update(),x.latest.as_deref()==Some("v1.1.0"));}assert!(Status::parse(b"RV-RELEASE-1\n1.0.0\n123\n<script>\n").is_none());}
++}

@@ -1,0 +1,221 @@
+--- a/owner/service/src/main.rs
++++ b/owner/service/src/main.rs
+@@ -18,22 +18,32 @@
+  while let Some(k)=raw.next(){let v=raw.next().ok_or_else(bad)?;if !NAMES.contains(&k.as_str())||out.insert(k,v).is_some(){return Err(bad())}}
+  Ok(out)
+ }
++// Candidate-only stage disclosure; numeric stage literals contain no data.
++#[cfg(rv_qa_owner_startup)]
++pub(crate) fn qa(stage:u8){eprintln!("RVQA_OWNER_STAGE {stage:02}");}
++#[cfg(not(rv_qa_owner_startup))]
++#[inline(always)]
++pub(crate) fn qa(_:u8){}
+ fn run()->io::Result<()>{
++ qa(1);
+  let options=config()?;let get=|key:&str|options.get(key).map(|s|s.as_str()).ok_or_else(bad);
+  let path=|key:&str|Ok::<PathBuf,io::Error>(Path::new(get(key)?).to_owned());
+  let slug=get("--slug")?.to_owned();
+  let count=options.get("--requests").map(|v|v.parse::<usize>().map_err(|_|bad())).transpose()?.unwrap_or(192);
+  let port=options.get("--port").map(|v|v.parse::<u16>().map_err(|_|bad())).transpose()?.unwrap_or(0);
+  if !(1..=192).contains(&count){return Err(bad())}
++ qa(2);
+  let mut epoch=match options.get("--supervised-epoch").map(String::as_str){None=>None,Some("1")=>Some(epoch::Epoch::open(port)?),Some(_)=>return Err(bad())};
+  let until=Instant::now()+Duration::from_secs(35);
+  // The single owner obtains both exact cooperating leases once. All
+  // subsequent lanes borrow the same Admission, never reopen a second owner.
+  let multi_mode=match options.get("--multi-repo").map(String::as_str){None|Some("0")=>false,Some("1")=>true,Some(_)=>return Err(bad())};
+  let select=if multi_mode{fence::Admission::cold_registry_named}else{fence::Admission::cold_registry};
++ qa(3);
+  let mut claims=select(&path("--source-forge")?,&path("--forge-copy")?,&path("--enrollment")?,&path("--registry")?,&slug,until)?;
+  if claims.is_empty()||claims.len()>8||(!multi_mode&&claims.len()!=1){return Err(bad())}
+  let index=claims.iter().position(|c|c.slug()==slug&&!c.dynamic_new()).ok_or_else(bad)?;
++ qa(4);
+  let claim=Arc::new(claims.remove(index));
+  let hook_config=if options.contains_key("--local-hook-trust"){
+   // This is a separate synthetic test-only profile. Host admission stays
+@@ -54,32 +64,44 @@
+   if ["--local-hook-program","--local-hook-sha","--local-hook-register"].iter().any(|k|options.contains_key(*k)){return Err(bad())}
+   None
+  };
++ qa(5);
+  let repo=gitread::Source::new(claim.repo_path().to_owned(),&slug,claim.registration())?;
+  let rv=guest::Guest;let wire=wire::NamedWire::new(guest::Guest);let incoming=push::Incoming{index:guest::Guest,reader:guest::Guest};let packed_guest=guest::Guest;
++ qa(6);
+  let anchored=repo.storage(until)?;let (object_root,_)=repo.objects()?;
++ qa(7);
+  let packs=fence::PackedObjects::open(&object_root,until)?;let pin=packs.pin();
+  packs.verify_live(&object_root,until)?;
++ qa(8);
+  let gate=claim.enter()?;
+ 
++ qa(9);
+  let known=match fence::reconcile_registered(&claim,&gate,until){NamedRecovery::Ready(map)=>map,_=>return Err(bad())};
++ qa(10);
+  if multi_mode{claim.receipts_complete_publish(&gate,pin,until)?;}
++ qa(11);
+  let snap=repo.capture(&rv,until).map_err(|_|bad())?;
+  if snap.effective!=known{return Err(bad())}
+  wire.advertise(&snap,false,until)?;
+  let all=snap.tips.iter().copied().collect::<Vec<_>>();
++ qa(12);
+  let cat=packed::Catalogue::load(&packed_guest,&anchored,until)?;
+  repo.pack(&all,&rv,&cat,until).map_err(|_|bad())?;
+  if repo.storage(until)?.baseline!=anchored.baseline{return Err(bad())}
+  drop((gate,cat,packs));
+  let cache=Arc::new(service::RefCache::new(known));
++ qa(13);
+  let mut roster=multi::Roster::open(multi_mode,claims,&claim,cache.halted.clone(),until)?;
++ qa(14);
+  let trust=path("--reader-trust")?;
+  let key=service::Key::from_trust(&trust)?;
+  let reader_program=Program::from_operator(&path("--reader-program")?,hex(get("--reader-sha")?)?)?;
++ qa(15);
+  let (reader,socket)=service::ReaderLife::start(&claim,&trust,reader_program,get("--worker-authority")?,&key,until)?;
+  let boolean=|n:&str|match get(n)?{"0"=>Ok(false),"1"=>Ok(true),_=>Err(bad())};
+  let mut mcp_mask:u16=1|2|32|128;
+  let mut api_mask:u16=0;
++ qa(16);
+  let mut lanes=if options.contains_key("--writer-trust"){
+   let wm:u16=get("--writer-mask")?.parse().map_err(|_|bad())?;
+   api_mask=get("--api-mask")?.parse().map_err(|_|bad())?;mcp_mask|=wm;
+@@ -90,6 +112,7 @@
+   if ["--writer-program","--writer-sha","--writer-mask","--api-mask"].iter().any(|k|options.contains_key(*k)){return Err(bad())}
+   OwnerLanes::read_only(claim.clone(),socket)
+  };
++ qa(17);
+  if options.contains_key("--pr-trust"){
+   if boolean("--pr-open")?{mcp_mask|=256}
+   lanes=lanes.enable_pr(&path("--pr-trust")?,pin,rv_owner_pr::Config{open:boolean("--pr-open")?,ff_merge:boolean("--pr-merge")?})?.with_effects(cache.clone());
+@@ -99,7 +122,9 @@
+   program:path("--writer-program")?,sha:hex(get("--writer-sha")?)?,mask:get("--writer-mask")?.parse().map_err(|_|bad())?,api_mask:i64::from(api_mask),
+  })}else{None};
+  let member_pr=if options.contains_key("--pr-trust"){Some(rv_owner_pr::Config{open:boolean("--pr-open")?,ff_merge:boolean("--pr-merge")?})}else{None};
++ qa(18);
+  roster.attach_mcp(member_trust,&key,&path("--reader-program")?,hex(get("--reader-sha")?)?,get("--worker-authority")?,get("--mcp-authority")?,member_writer.as_ref(),member_pr,until)?;
++ qa(19);
+  let lfs=if options.contains_key("--lfs-original"){
+   Some(rv_owner_lfs::Lane::open_roster(claim.clone(),roster.claims(),rv_owner_lfs::Config{
+    original_lfs:&path("--lfs-original")?,copy_lfs:&path("--lfs-copy")?,enrollment:&path("--lfs-enrollment")?,
+@@ -109,12 +134,15 @@
+   if ["--lfs-copy","--lfs-enrollment","--lfs-public-host","--lfs-public-port","--lfs-uploads"].iter().any(|k|options.contains_key(*k)){return Err(bad())}
+   None
+  };
++ qa(20);
+  let browser=if options.contains_key("--browser-trust"){
+   let program=Program::from_operator(&path("--browser-program")?,hex(get("--browser-sha")?)?)?;
+   // Only scopes actually backed by an ingress and supported by browser catalogue.
+   let browser_trust=path("--browser-trust")?;
+   let browser_host=get("--browser-authority")?;
++  qa(21);
+   let merge_witness=lanes.browser_merge_witness()?;
++  qa(22);
+   Some(if let Some(expected)=merge_witness.as_ref(){
+    let pr_trust=path("--pr-trust")?;
+    let policy=browser::MergePolicy{trust:&pr_trust,pack_pin:pin,open:boolean("--pr-open")?,expected};
+@@ -126,12 +154,15 @@
+   if ["--browser-program","--browser-sha","--browser-authority"].iter().any(|k|options.contains_key(*k)){return Err(bad())}
+   None
+  };
++ qa(23);
+  let hook=match hook_config{Some((p,t))=>Some(live_hook::LiveHook::start(&claim,p,&t)?),None=>None};
+  let mcp=service::Mcp::new(claim.clone(),reader,lanes,get("--mcp-authority")?.into(),key)?;
+  let git=http::Smart{slug,repo,expected:cache.expected.clone(),rv,wire,incoming,claim,packed_guest,packed_baseline:anchored.baseline,writer_pack_pin:pin,write_halted:cache.halted.clone(),multi_mode};
++ qa(24);
+  service::run(mcp,git,roster,lfs,browser,hook,port,count,epoch.as_mut())?;
+  // All lane lifetimes (including children, leases, and the publication gate)
+  // have dropped before the clean rollover receipt. No receipt on any error.
++ qa(25);
+  if let Some(epoch)=epoch{epoch.done()?}Ok(())
+ }
+ fn main(){if run().is_err(){eprintln!("Registered owner service refused or became unavailable.");std::process::exit(1)}}
+--- a/owner/service/src/multi.rs
++++ b/owner/service/src/multi.rs
+@@ -17,21 +17,30 @@
+ }
+ impl Roster{
+  pub fn open(enabled:bool,siblings:Vec<fence::Admission>,anchor:&Arc<fence::Admission>,halted:Arc<AtomicBool>,until:Instant)->io::Result<Self>{
++  crate::qa(30);
+   if (!enabled&&!siblings.is_empty())||siblings.len()>7{return Err(bad())}
+   let mut names=BTreeSet::from([anchor.registration().to_vec()]);let mut others=BTreeMap::new();
+   for claim in siblings{
++   crate::qa(31);
+    if !claim.named_dynamic()||!anchor.same_roster(&claim)||!names.insert(claim.registration().to_vec()){return Err(bad())}
+    let claim=Arc::new(claim);let slug=claim.slug().to_owned();let gate=claim.enter()?;
+    let repo=gitread::Source::new_profile(claim.repo_path().to_owned(),&slug,claim.registration(),true)?;
+    let rv=guest::Guest;let wire=wire::NamedWire::new(guest::Guest);let packed_guest=guest::Guest;
+    let incoming=push::Incoming{index:guest::Guest,reader:guest::Guest};
++   crate::qa(32);
+    let anchored=repo.storage(until)?;let (object_root,_)=repo.objects()?;
++   crate::qa(33);
+    let packs=fence::PackedObjects::open_initial(&object_root,until)?;let pin=packs.pin();packs.verify_live(&object_root,until)?;
++   crate::qa(34);
+    let known=match fence::reconcile_registered(&claim,&gate,until){fence::NamedRecovery::Ready(map)=>map,_=>return Err(bad())};
++   crate::qa(35);
+    claim.receipts_complete_publish(&gate,pin,until)?;
++   crate::qa(36);
+    let snap=repo.capture(&rv,until).map_err(|_|bad())?;
+    if snap.effective!=known{return Err(bad())}
++   crate::qa(37);
+    wire.advertise(&snap,false,until)?;
++   crate::qa(38);
+    let cat=packed::Catalogue::load(&packed_guest,&anchored,until)?;
+    if !snap.tips.is_empty(){let all=snap.tips.iter().copied().collect::<Vec<_>>();repo.pack(&all,&rv,&cat,until).map_err(|_|bad())?;}
+    if !repo.capture(&rv,until).map_err(|_|bad())?.same_ref_namespace(&snap)||repo.storage(until)?.baseline!=anchored.baseline{return Err(bad())}
+@@ -40,17 +49,21 @@
+    let git=http::Smart{slug:slug.clone(),repo,expected:cache.expected.clone(),rv,wire,incoming,claim,packed_guest,packed_baseline:anchored.baseline,writer_pack_pin:pin,write_halted:halted.clone(),multi_mode:true};
+    if others.insert(slug,Member{git,cache,mcp:None}).is_some(){return Err(bad())}
+   }
++  crate::qa(39);
+   anchor.verify()?;Ok(Self{enabled,others})
+  }
+  #[allow(clippy::too_many_arguments)]
+  pub fn attach_mcp(&mut self,root:Option<&Path>,edge:&service::Key,reader:&Path,reader_sha:[u8;32],worker_host:&str,public_host:&str,
+                    writer:Option<&WriterConfig>,pr:Option<rv_owner_pr::Config>,until:Instant)->io::Result<()>{
++  crate::qa(40);
+   if self.others.is_empty(){return if root.is_none(){Ok(())}else{Err(bad())};}
+   let root=root.ok_or_else(bad)?;
++  crate::qa(41);
+   let trusted=linux::repo_root(root)?;linux::private_directory(&trusted,linux::mount(&trusted)?)?;
+   let roster=linux::bounded_names(&trusted,7)?.into_iter().collect::<BTreeSet<_>>();
+   if roster!=self.others.keys().cloned().collect(){return Err(bad())}
+   for (slug,m) in &mut self.others{
++   crate::qa(42);
+    let (dir,at)=private_child(&trusted,root,slug)?;
+    let mut names=BTreeSet::from(["reader".to_owned()]);
+    if writer.is_some(){names.insert("writer".to_owned());}
+@@ -59,19 +72,23 @@
+    let (read_fd,read_path)=private_child(&dir,&at,"reader")?;
+    let key=service::Key::from_trust(&read_path)?;if !edge.same(&key){return Err(bad())}
+    let claim=m.git.claim.clone();
++   crate::qa(43);
+    let (life,socket)=service::ReaderLife::start(&claim,&read_path,Program::from_operator(reader,reader_sha)?,worker_host,&key,until)?;
+    linux::same_directory(&read_fd,&read_path)?;
++   crate::qa(44);
+    let mut lanes=if let Some(spec)=writer{
+     let (writer_fd,writer_path)=private_child(&dir,&at,"writer")?;
+     let out=OwnerLanes::with_writer(claim.clone(),socket,&writer_path,Program::from_operator(&spec.program,spec.sha)?,worker_host,spec.mask,spec.api_mask,true,until)?;
+     linux::same_directory(&writer_fd,&writer_path)?;out
+    }else{OwnerLanes::read_only(claim.clone(),socket)};
++   crate::qa(45);
+    if let Some(config)=pr{
+     let (pr_fd,pr_path)=private_child(&dir,&at,"pr")?;
+     lanes=lanes.enable_pr(&pr_path,m.git.writer_pack_pin,config)?.with_effects(m.cache.clone());
+     linux::same_directory(&pr_fd,&pr_path)?;
+    }
+    linux::same_directory(&dir,&at)?;
++   crate::qa(46);
+    m.mcp=Some(service::Mcp::new(claim,life,lanes,public_host.to_owned(),key)?);
+   }
+   linux::same_directory(&trusted,root)
+--- a/owner/supervisor/src/main.rs
++++ b/owner/supervisor/src/main.rs
+@@ -64,6 +64,9 @@
+  parent.set_write_timeout(Some(Duration::from_secs(1)))?;parent.write_all(&hello)?;parent.set_nonblocking(true)?;
+  let l=linux::high_fd(listener.as_raw_fd())?;let s=linux::high_fd(child.as_raw_fd())?;let parent_pid=linux::pid();let lf=l.as_raw_fd();let sf=s.as_raw_fd();
+  let mut cmd=pinned.command()?;cmd.env_clear().args(&config.options).args(["--supervised-epoch","1","--port",&port.to_string()]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
++ // Diagnostic build only: allow fixed stage labels from the owner.
++ #[cfg(rv_qa_owner_startup)]
++ {cmd.stderr(Stdio::inherit());}
+  unsafe{cmd.pre_exec(move||linux::child_setup(parent_pid,lf,sf));}
+  if linux::stopped(){return Ok(Epoch::Stopped)}
+  let mut proc=Running(Some(cmd.spawn()?));drop((l,s,child));let child_pid=proc.id();
