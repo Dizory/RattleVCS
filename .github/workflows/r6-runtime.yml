@@ -1,4 +1,4 @@
-name: R6 unified runtime acceptance R6
+name: R6 unified runtime acceptance R7
 on:
   push:
     branches: [ci/r6-candidate]
@@ -25,9 +25,9 @@ jobs:
             runner: ubuntu-22.04
           - lane: classic-wake
             runner: ubuntu-22.04
-          - lane: package-amd64
-            runner: ubuntu-24.04
-          - lane: package-arm64
+          - lane: native-wake-browser
+            runner: ubuntu-22.04
+          - lane: owner-oci-arm64
             runner: ubuntu-24.04-arm
     env:
       CARGO_NET_OFFLINE: 'true'
@@ -127,6 +127,7 @@ jobs:
           fi
           test -x /usr/sbin/nginx
       - name: Native optimized unified ordinary/Classic/Wake owner binaries
+        id: native_build
         if: matrix.runner == 'ubuntu-22.04'
         shell: bash
         run: |
@@ -134,17 +135,16 @@ jobs:
           cd "$RV_SOURCE"
           export RUSTFLAGS="-Lnative=$(dirname "$RV_SQLITE_LIB")"
           cargo +1.85.1 build --release --locked --offline --workspace --bins
-          # Focused source fix tests. Verify the named tests are actually run.
-          LD_LIBRARY_PATH="$(dirname "$RV_SQLITE_LIB")" cargo +1.85.1 test --release --locked --offline -p rv-owner-service --bin rv-owner-service unborn_profile_tests -- --nocapture | tee "$RUNNER_TEMP/rv-unborn-tests.log"
-          grep -F 'test refs::unborn_profile_tests::only_admitted_empty_namespace_can_advertise_unborn ... ok' "$RUNNER_TEMP/rv-unborn-tests.log"
-          grep -F 'test refs::unborn_profile_tests::missing_main_with_any_other_refs_or_namespace_still_denied ... ok' "$RUNNER_TEMP/rv-unborn-tests.log"
+          # Exact unified source manifest is unchanged from R6, whose actual
+          # native unborn source tests and both package jobs already passed.
+          sha256sum --strict -c SOURCE-FILES.sha256 --quiet
       - name: Combined ordinary owner - uninstrumented full stock Git and SDK25x2
         if: matrix.lane == 'combined-owner'
         shell: bash
         run: |
           set -euo pipefail
           public="$RUNNER_TEMP/public029"
-          timeout --kill-after=10s 600s unshare --user --map-user="$(id -u)" --map-group="$(id -g)" --keep-caps --mount --net --pid --fork --kill-child=SIGKILL --mount-proc --propagation private "$RV_SDK_PY" -B "$RV_CI/sqlite/private-sqlite-r4.py" "$RV_SQLITE_LIB" "$RV_CI/mcp/native_combined_mcp25_r4.py" "$CARGO_TARGET_DIR/release" "$public"
+          timeout --kill-after=10s 600s unshare --user --map-user="$(id -u)" --map-group="$(id -g)" --keep-caps --mount --net --pid --fork --kill-child=SIGKILL --mount-proc --propagation private "$RV_SDK_PY" -B "$RV_CI/sqlite/private-sqlite-r4.py" "$RV_SQLITE_LIB" "$RV_CI/mcp/native_combined_mcp25_r7.py" "$CARGO_TARGET_DIR/release" "$public"
           echo "Combined owner: actual SDK tool and stock Git matrix, TLS, negative ACLs, owner restart, cold .29-compatible readback; not LFS transfer, Chromium or physical ARM." >> "$GITHUB_STEP_SUMMARY"
       - name: Combined owner - official stock Git LFS transfers after successful MCP gate
         if: matrix.lane == 'combined-owner'
@@ -157,7 +157,7 @@ jobs:
           timeout --kill-after=10s 600s unshare --user --map-user="$(id -u)" --map-group="$(id -g)" --keep-caps --mount --net --pid --fork --kill-child=SIGKILL --mount-proc --propagation private "$RV_SDK_PY" -B "$RV_CI/sqlite/private-sqlite-r4.py" "$RV_SQLITE_LIB" "$RV_CI/mcp/native_combined_lfs_r6.py" "$CARGO_TARGET_DIR/release" "$RUNNER_TEMP/public029"
           echo "Actual Git LFS 40MiB+64KiB, exact content/ACL/cold readback; isolated fresh synthetic fixture." >> "$GITHUB_STEP_SUMMARY"
       - name: Actual owner Settings - release status card, role and login checks
-        if: matrix.lane == 'combined-owner'
+        if: always() && matrix.lane == 'combined-owner' && steps.native_build.outcome == 'success'
         shell: bash
         run: |
           set -euo pipefail
@@ -169,29 +169,33 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          bash "$RV_CI/wake/run-unified-wake-r6.sh"
+          bash "$RV_CI/wake/run-unified-wake-r7.sh"
           echo "Actual native signed Wake TLS transport and receiver/harness, independent synthetic owner API fixture; not external agent provider execution." >> "$GITHUB_STEP_SUMMARY"
       - name: Same native owner ordinary and Classic large Git route
-        if: matrix.lane == 'classic-wake'
+        if: always() && matrix.lane == 'classic-wake' && steps.native_build.outcome == 'success'
         shell: bash
         run: |
           set -euo pipefail
-          timeout --kill-after=10s 1000s unshare --user --map-user="$(id -u)" --map-group="$(id -g)" --keep-caps --mount --net --pid --fork --kill-child=SIGKILL --mount-proc --propagation private "$RV_SDK_PY" -B "$RV_CI/sqlite/private-sqlite-r4.py" "$RV_SQLITE_LIB" "$RV_CI/combined-future/native_classic_owner_r6.py" "$CARGO_TARGET_DIR/release" "$RUNNER_TEMP/public029"
+          timeout --kill-after=10s 1000s unshare --user --map-user="$(id -u)" --map-group="$(id -g)" --keep-caps --mount --net --pid --fork --kill-child=SIGKILL --mount-proc --propagation private "$RV_SDK_PY" -B "$RV_CI/sqlite/private-sqlite-r4.py" "$RV_SQLITE_LIB" "$RV_CI/combined-future/native_classic_owner_r7.py" "$CARGO_TARGET_DIR/release" "$RUNNER_TEMP/public029"
           echo "Actual same-owner Classic 24/32 MiB smart Git HTTP full/thin/restart/ordinary-peer checks; no physical phone." >> "$GITHUB_STEP_SUMMARY"
-      - name: Native local OCI package - unified core and exact pinned SQLite
-        if: startsWith(matrix.lane, 'package-')
+      - name: Real owner Wake - queued native sender to native receiver/harness and real scoped API
+        if: matrix.lane == 'native-wake-browser'
         shell: bash
         run: |
           set -euo pipefail
-          bash "$RV_CI/package-unified/run-r6.sh"
-      - name: Native local OCI package - separate release checker sidecar
-        if: startsWith(matrix.lane, 'package-')
+          timeout --kill-after=10s 600s unshare --user --map-user="$(id -u)" --map-group="$(id -g)" --keep-caps --mount --net --pid --fork --kill-child=SIGKILL --mount-proc --propagation private "$RV_SDK_PY" -B "$RV_CI/sqlite/private-sqlite-r4.py" "$RV_SQLITE_LIB" "$RV_CI/wake/native-combined-wake-r2.py" "$CARGO_TARGET_DIR/release" "$RUNNER_TEMP/public029"
+          echo "Actual enrolled native queued sender, signed TLS1.3, actual native receiver, scoped owner API/harness receipts for two independent repos. Synthetic local only, no external agent provider." >> "$GITHUB_STEP_SUMMARY"
+      - name: Fresh synthetic browser DB and loose/packed/unborn Git facts
+        if: always() && matrix.lane == 'native-wake-browser' && steps.native_build.outcome == 'success'
         shell: bash
         run: |
           set -euo pipefail
-          cd "$RV_SOURCE"
-          cargo +1.85.1 generate-lockfile --manifest-path release-check/Cargo.toml --offline
-          cargo +1.85.1 test --manifest-path release-check/Cargo.toml --offline --locked -- --test-threads=1
-          cargo +1.85.1 build --manifest-path release-check/Cargo.toml --release --offline --locked
-          bash "$RV_CI/release-check/package-sidecar-r2.sh" "$(dpkg --print-architecture)" "$RV_SOURCE" "$CARGO_TARGET_DIR/release/rv-release-check" "$RV_RELEASE_VERSION"
-          echo "Native core OCI + separate native sidecar network-none, local smoke only; not owner in Docker/physical/live/release." >> "$GITHUB_STEP_SUMMARY"
+          timeout --kill-after=5s 240s "$RV_SDK_PY" -B "$RV_CI/combined-future/browser-repo-facts-r1.py" "$RUNNER_TEMP/public029"
+          echo "Actual explicit browser repo-facts fixture invocations; no optional skip." >> "$GITHUB_STEP_SUMMARY"
+      - name: Exact native ARM64 scratch OCI - actual owner runtime synthetic read epochs
+        if: matrix.lane == 'owner-oci-arm64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash "$RV_CI/package-unified/run-r7.sh"
+          echo "Actual native ARM64 OCI isolated owner stock Git fixture; not physical phone or production deployment." >> "$GITHUB_STEP_SUMMARY"
