@@ -1,4 +1,4 @@
-name: R6 native full V2 supported stock Git acceptance (two-step branch)
+name: R6 native full V2 ordinary anchored one-step branch acceptance
 on:
   push:
     branches: [ci/r6-candidate]
@@ -154,6 +154,15 @@ jobs:
           mf="$p/R6-production-candidate4-provisional.full-source.sha256"
           printf '%s  %s\n' 9598a9f2e5f51ea643d87cdb5406aaa5349e0ee831bfa7d14e07f3db6cc82d35 "$mf" | sha256sum --strict -c -
           sha256sum --strict -c "$mf" --quiet
+          # Explicit ordinary branch+new objects support, only if rooted
+          # in an already verified local commit, with independent custody
+          # graph proof and unchanged CAS/ACL/closure/ref-name constraints.
+          git apply --no-index --check "$p/ordinary-one-step-branch-r1.patch"
+          git apply --no-index "$p/ordinary-one-step-branch-r1.patch"
+          sha256sum --strict -c "$p/ordinary-one-step-branch-r1.selected-sha256" --quiet
+          mf="$p/R6-production-candidate5-one-step.full-source.sha256"
+          printf '%s  %s\n' 296085ba5580850d6fb1996d7c6a8a323cd30ae3d7515d5f410b8846ff1a23c0 "$mf" | sha256sum --strict -c -
+          sha256sum --strict -c "$mf" --quiet
           cp "$mf" SOURCE-FILES.sha256
           test "$(find . -type f | wc -l)" = 372
           printf 'RV_SOURCE=%s\nCARGO_TARGET_DIR=%s\nRV_CI=%s\n' "$PWD" "$work/target" "$ci" >> "$GITHUB_ENV"
@@ -196,6 +205,12 @@ jobs:
             sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends nginx-light
           fi
           test -x /usr/sbin/nginx
+      - name: Source all-targets and release build with exact native libraries
+        if: matrix.lane == 'full-amd64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash "$RV_CI/production-future/run-source-check-r5.sh"
       - name: Stage exact native stock Git LFS client
         shell: bash
         run: |
@@ -203,10 +218,10 @@ jobs:
           stage="$RUNNER_TEMP/rv-lfs-client-native"
           bash "$RV_CI/production-future/stage-lfs-native-r1.sh" "$stage"
           printf 'RV_PINNED_GIT_LFS=%s/git-lfs\n' "$stage" >> "$GITHUB_ENV"
-      - name: Actual full V2 default PID1 OCI supported stock branch two-step and diagnostics
+      - name: Actual full V2 default PID1 stock one-step new branch and strict denials
         shell: bash
         run: |
           set -euo pipefail
           export RV_OCI_PROFILE="$LANE"
-          bash "$RV_CI/production-future/run-production-oci-full-v2-two-step-only.sh"
-          echo "Native full V2 default server with entirely detached operator trust installation, real browser login, MCP/PR and stock Git/LFS, PID1 verified stop; two-step stock branch path (one-step under separate product work). No mount_setattr, real user data, physical phone, deployment or provider." >> "$GITHUB_STEP_SUMMARY"
+          bash "$RV_CI/production-future/run-production-oci-full-v2-one-step-r3.sh"
+          echo "Native full V2 default server with entirely detached operator trust installation, real browser login, MCP/PR and stock Git/LFS, PID1 verified stop; one-step new branch+objects, independent clone/fsck and explicit orphan/malformed/stale/collision/deletion denials. No mount_setattr, real user data, physical phone, deployment or provider." >> "$GITHUB_STEP_SUMMARY"

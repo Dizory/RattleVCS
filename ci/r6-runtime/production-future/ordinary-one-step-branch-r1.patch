@@ -1,0 +1,274 @@
+--- a/owner/custody/src/graph.rs
++++ b/owner/custody/src/graph.rs
+@@ -92,7 +92,7 @@
+  if raw.len()!=nul+1+size{return Err(bad());}
+  Ok((raw,stamp,nul+1))
+ }
+-fn graph(rows:&BTreeMap<Id,Node>,old:Id,new:Id,guest:&Core,until:Instant)->io::Result<()>{
++fn graph_frame(rows:&BTreeMap<Id,Node>,expected:Option<Id>,prior:Option<&BTreeSet<Id>>,new:Id,until:Instant)->io::Result<Vec<u8>>{
+  let mut seen=BTreeMap::<Id,u16>::new();
+  let mut path=BTreeSet::new();
+  let mut stack=vec![(new,false)];
+@@ -110,26 +110,46 @@
+    path.remove(&id);
+    let mut parents=node.parents.iter().map(|p|seen.get(p).copied().ok_or_else(bad)).collect::<io::Result<Vec<u16>>>()?;
+    parents.sort_unstable();
++   if parents.windows(2).any(|p|p[0]==p[1]){return Err(bad());}
+    bytes.push(parents.len().try_into().map_err(|_|bad())?);
+    for v in parents{bytes.extend_from_slice(&v.to_be_bytes());}
+    seen.insert(id,seen.len() as u16);
+   }
+   if stack.len()>COUNT*16{return Err(bad());}
+  }
++ let old=if let Some(id)=expected{id}else{
++  let previous=prior.ok_or_else(bad)?;
++  seen.keys().copied().find(|id|*id!=new&&previous.contains(id)).ok_or_else(bad)?
++ };
+  let mut ask=Vec::new();
+  for id in [old,new]{ask.extend_from_slice(&seen.get(&id).ok_or_else(bad)?.to_be_bytes());}
+  ask.extend_from_slice(&bytes);
++ Ok(ask)
++}
++fn graph(rows:&BTreeMap<Id,Node>,old:Id,new:Id,guest:&Core,until:Instant)->io::Result<()>{
++ let ask=graph_frame(rows,Some(old),None,new,until)?;
+  if guest.call(b"G",&ask,1,until)?!=[2]{return Err(bad());}
+  Ok(())
+ }
++fn graph_new_branch(rows:&BTreeMap<Id,Node>,prior:&BTreeSet<Id>,new:Id,guest:&Core,until:Instant)->io::Result<()>{
++ let ask=graph_frame(rows,None,Some(prior),new,until)?;
++ if guest.call(b"G",&ask,1,until)?!=[2]{return Err(bad());}
++ Ok(())
++}
+ 
+ pub fn check(objects:&File,mid:u64,roots:impl Iterator<Item=Id>,old:Id,new:Id,guest:&Core,packed:&PackedObjects,until:Instant)->io::Result<Proof>{
+- check_mode(objects,mid,roots,old,new,guest,packed,until,false)
++ check_mode(objects,mid,roots,old,new,guest,packed,until,false,false)
+ }
+ pub fn check_initial(objects:&File,mid:u64,new:Id,guest:&Core,packed:&PackedObjects,until:Instant)->io::Result<Proof>{
+- check_mode(objects,mid,std::iter::empty(),[0;20],new,guest,packed,until,true)
+-}
+-fn check_mode(objects:&File,mid:u64,roots:impl Iterator<Item=Id>,old:Id,new:Id,guest:&Core,packed:&PackedObjects,until:Instant,initial:bool)->io::Result<Proof>{
++ check_mode(objects,mid,std::iter::empty(),[0;20],new,guest,packed,until,true,false)
++}
++/// Git publication only. Re-prove the old reachable graph before adding
++/// an absent branch's new closure; keep general check() (PR and cold graph
++/// inspection) limited to existing commits for zero-old requests.
++pub fn check_new_branch(objects:&File,mid:u64,roots:impl Iterator<Item=Id>,new:Id,guest:&Core,packed:&PackedObjects,until:Instant)->io::Result<Proof>{
++ check_mode(objects,mid,roots,[0;20],new,guest,packed,until,false,true)
++}
++fn check_mode(objects:&File,mid:u64,roots:impl Iterator<Item=Id>,old:Id,new:Id,guest:&Core,packed:&PackedObjects,until:Instant,initial:bool,allow_creation:bool)->io::Result<Proof>{
+  if old==new||new==[0;20]{return Err(bad());}
+  inventory(objects,mid,packed,until)?;
+  let mut stack=roots.map(|tip|(tip,Kind::Commit)).collect::<Vec<_>>();
+@@ -137,7 +157,18 @@
+  if old!=[0;20]||initial{stack.push((new,Kind::Commit));}
+  let mut nodes=BTreeMap::<Id,Node>::new();
+  let mut size=4;
+- while let Some((id,kind))=stack.pop(){
++ let mut previous:Option<BTreeSet<Id>>=None;
++ loop {
++  // For a new branch, finish the previous graph first. Only these commits
++  // are eligible ancestry anchors. Candidate loose objects installed by the
++  // HTTP lane are not counted as old merely because they exist on disk.
++  let Some((id,kind))=stack.pop() else {
++   if allow_creation&&previous.is_none(){
++    previous=Some(nodes.iter().filter(|(_,n)|n.kind==Kind::Commit).map(|(id,_)|*id).collect());
++    if !nodes.contains_key(&new){stack.push((new,Kind::Commit));continue;}
++   }
++   break
++  };
+   core::time(until)?;
+   if let Some(present)=nodes.get(&id){
+    if present.kind!=kind{return Err(bad());}continue;
+@@ -189,9 +220,11 @@
+   nodes.insert(id,Node{raw,stamp,parents,kind});
+  }
+  if old==[0;20]{
+-  // Creation imports nothing: the target must already be a commit in
+-  // the verified ancestry of an advertised local branch.
+   if nodes.get(&new).map(|n|n.kind)!=Some(Kind::Commit){return Err(bad());}
++  if allow_creation{
++   let prior=previous.as_ref().ok_or_else(bad)?;
++   if !prior.contains(&new){graph_new_branch(&nodes,prior,new,guest,until)?;}
++  }
+  }else{
+   graph(&nodes,old,new,guest,until)?;
+  }
+@@ -206,3 +239,29 @@
+     u32::from_be_bytes(wire[8..12].try_into().map_err(|_|bad())?) as usize!=nodes.len(){return Err(bad());}
+  Ok(Proof{seen:nodes.into_iter().map(|(id,n)|(id,n.stamp)).collect(),old,new,storage:packed.pin()})
+ }
++
++#[cfg(test)]mod new_branch_tests{
++ use super::*;
++ fn commit(parents:Vec<Id>)->Node{Node{raw:vec![],stamp:None,parents,kind:Kind::Commit}}
++ fn verify(prior:&BTreeSet<Id>,new:Id,all:&BTreeMap<Id,Node>)->io::Result<Vec<u8>>{
++  graph_frame(all,None,Some(prior),new,Instant::now()+std::time::Duration::from_secs(2))
++ }
++ #[test]fn independent_old_roots_are_needed(){
++  let historic=[1;20];let tip=[2;20];let next=[3;20];let orphan=[4;20];
++  let prior=BTreeSet::from([historic,tip]);
++  for parent in [historic,tip]{
++   let all=BTreeMap::from([(historic,commit(vec![])),(tip,commit(vec![historic])),(next,commit(vec![parent]))]);
++   assert!(verify(&prior,next,&all).is_ok());
++  }
++  let all=BTreeMap::from([(orphan,commit(vec![])),(next,commit(vec![orphan]))]);
++  assert!(verify(&prior,next,&all).is_err());
++  let all=BTreeMap::from([(historic,commit(vec![])),(next,commit(vec![historic,orphan])),(orphan,commit(vec![next]))]);
++  assert!(verify(&prior,next,&all).is_err());
++  let all=BTreeMap::from([(historic,Node{raw:vec![],stamp:None,parents:vec![],kind:Kind::Blob}),(next,commit(vec![historic]))]);
++  assert!(verify(&prior,next,&all).is_err());
++  let all=BTreeMap::from([(next,commit(vec![historic]))]);
++  assert!(verify(&prior,next,&all).is_err());
++  let all=BTreeMap::from([(historic,commit(vec![])),(next,commit(vec![historic,historic]))]);
++  assert!(verify(&prior,next,&all).is_err());
++ }
++}
+--- a/owner/custody/src/lib.rs
++++ b/owner/custody/src/lib.rs
+@@ -385,6 +385,8 @@
+     let old_oid=old.unwrap_or([0;20]);
+     let graph=if (claim.initial_main()&&!claim.followup_main())||(claim.dynamic_new()&&current.snap.refs.is_empty()){
+         graph::check_initial(target.objects(),target.mid,new,&guest,&packs,until)
++    }else if old.is_none(){
++        graph::check_new_branch(target.objects(),target.mid,current.snap.refs.values().map(|r|r.value),new,&guest,&packs,until)
+     }else{
+         graph::check(target.objects(),target.mid,current.snap.refs.values().map(|r|r.value),old_oid,new,&guest,&packs,until)
+     }.ok()?;
+--- a/owner/service/src/push.rs
++++ b/owner/service/src/push.rs
+@@ -153,7 +153,10 @@
+     }
+     Ok(nodes)
+ }
+-fn verify_ancestry(old:Id,new:Id,verified:&Graph,core:&Guest,stop:Instant)->io::Result<()> {
++// An explicit update supplies its old tip. A branch creation carrying new
++// objects must instead select a distinct commit from the independently
++// verified *previous* reachable graph, never from the incoming pack alone.
++fn ancestry_frame(expected:Option<Id>,prior:Option<&Graph>,new:Id,verified:&Graph,stop:Instant)->io::Result<Vec<u8>> {
+     let mut visited=BTreeMap::<Id,u16>::new();
+     let mut active=BTreeSet::new();
+     let mut todo=vec![(new,false)];
+@@ -180,9 +183,22 @@
+         if todo.len()>COUNT*16{return Err(refused());}
+     }
+     let mut graph=Vec::with_capacity(4+rows.len());
++    let old=if let Some(id)=expected{id}else{
++        let previous=prior.ok_or_else(refused)?;
++        visited.keys().copied().find(|id|*id!=new&&previous.get(id).is_some_and(|n|n.kind==Kind::Commit)).ok_or_else(refused)?
++    };
+     graph.extend(visited.get(&old).ok_or_else(refused)?.to_be_bytes());
+     graph.extend(visited.get(&new).ok_or_else(refused)?.to_be_bytes());
+     graph.extend(rows);
++    Ok(graph)
++}
++fn verify_ancestry(old:Id,new:Id,verified:&Graph,core:&Guest,stop:Instant)->io::Result<()> {
++    let graph=ancestry_frame(Some(old),None,new,verified,stop)?;
++    if core.call(b"G",&graph,1,stop)?!=[2]{return Err(refused());}
++    Ok(())
++}
++fn verify_new_branch(prior:&Graph,new:Id,verified:&Graph,core:&Guest,stop:Instant)->io::Result<()> {
++    let graph=ancestry_frame(None,Some(prior),new,verified,stop)?;
+     if core.call(b"G",&graph,1,stop)?!=[2]{return Err(refused());}
+     Ok(())
+ }
+@@ -206,7 +222,6 @@
+         repo.anchored()?;
+         if snapshot.effective.get(&plan.branch).copied()!=plan.old || (inaugural&&(!snapshot.effective.is_empty()||plan.branch!="main"||plan.old.is_some()||plan.count==0)) {return Err(refused());}
+         let incoming=if plan.count>0 {
+-            if plan.old.is_none()&&!inaugural{return Err(refused());}
+             Some(NativePack::decode(plan.pack,plan.count,&self.index,&self.reader,stop)?)
+         } else {
+             if !plan.pack.is_empty() {
+@@ -217,7 +232,12 @@
+             None
+         };
+         let old=if inaugural {Graph::new()}else{walk(snapshot.tips.iter().copied(),core,stop,|id,kind|repo.object(&id,kind.wire(),core,cat,stop))?};
+-        if !inaugural&&plan.old.is_none()&&old.get(&plan.new).is_none_or(|n|n.kind!=Kind::Commit){return Err(refused());}
++        let new_named_branch=!inaugural&&plan.old.is_none()&&match old.get(&plan.new){
++            // Preserve the established packless create-at-known-commit lane.
++            Some(n) if n.kind==Kind::Commit&&incoming.is_none()=>false,
++            None if incoming.is_some()&&snapshot.effective.contains_key("main")=>true,
++            _=>return Err(refused()),
++        };
+         let mut projected=snapshot.effective.clone();
+         projected.insert(plan.branch.clone(),plan.new);
+         if projected.len()>COUNT{return Err(refused());}
+@@ -234,6 +254,7 @@
+         })?;
+         if incoming.as_ref().is_some_and(|p|p.names.iter().any(|id|!new.contains_key(id))){return Err(refused());}
+         if let Some(expected)=plan.old{verify_ancestry(expected,plan.new,&new,core,stop)?;}
++        if new_named_branch{verify_new_branch(&old,plan.new,&new,core,stop)?;}
+         verify_export(&new,core,stop)?;
+         let mut stage=Vec::new();
+         let mut total=0;
+@@ -315,3 +336,32 @@
+         Ok(())
+     }
+ }
++
++#[cfg(test)]mod new_branch_tests{
++ use super::*;
++ fn commit(parents:Vec<Id>)->Node{Node{kind:Kind::Commit,body:vec![],parents}}
++ fn verify(prior:&Graph,new:Id,all:&Graph)->io::Result<Vec<u8>>{
++  ancestry_frame(None,Some(prior),new,all,Instant::now()+std::time::Duration::from_secs(2))
++ }
++ #[test]fn creation_attaches_to_verified_history(){
++  let historic=[1;20];let tip=[2;20];let next=[3;20];let orphan=[4;20];
++  let prior=Graph::from([(historic,commit(vec![])),(tip,commit(vec![historic]))]);
++  for parent in [tip,historic]{
++   let all=Graph::from([(historic,commit(vec![])),(tip,commit(vec![historic])),(next,commit(vec![parent]))]);
++   assert!(verify(&prior,next,&all).is_ok());
++  }
++  let all=Graph::from([(orphan,commit(vec![])),(next,commit(vec![orphan]))]);
++  assert!(verify(&prior,next,&all).is_err());
++  let all=Graph::from([(next,commit(vec![historic,orphan])),(historic,commit(vec![])),(orphan,commit(vec![next]))]);
++  assert!(verify(&prior,next,&all).is_err());
++  let all=Graph::from([(next,commit(vec![historic])),(historic,Node{kind:Kind::Blob,body:vec![],parents:vec![]})]);
++  assert!(verify(&prior,next,&all).is_err());
++  let all=Graph::from([(next,commit(vec![historic]))]);
++  assert!(verify(&prior,next,&all).is_err());
++  let all=Graph::from([(next,commit(vec![historic,historic])),(historic,commit(vec![]))]);
++  assert!(verify(&prior,next,&all).is_err());
++  // Identical old commit is not a new-object creation relation.
++  let all=Graph::from([(historic,commit(vec![]))]);
++  assert!(verify(&prior,historic,&all).is_err());
++ }
++}
+--- a/owner/service/src/wire.rs
++++ b/owner/service/src/wire.rs
+@@ -106,7 +106,7 @@
+         let val=|i:usize|->usize{u32::from_be_bytes(out[i..i+4].try_into().expect("fixed RNR1 envelope")) as usize};
+         let (offset,len,count)=(val(at+80),val(at+84),val(at+88));
+         if !(8..=2052).contains(&offset)||len>push::MAX_PACK||body.len()!=offset+len||count>128||
+-            (old.is_none()&&count>0&&!inaugural)||(inaugural&&(!snap.effective.is_empty()||branch!="main"||old.is_some()||count==0))||(count==0&&!matches!(len,0|32))||(count>0&&len<32) {
++            (old.is_none()&&count>0&&!inaugural&&!snap.effective.contains_key("main"))||(inaugural&&(!snap.effective.is_empty()||branch!="main"||old.is_some()||count==0))||(count==0&&!matches!(len,0|32))||(count>0&&len<32) {
+             return Err(PlanError::Malformed);
+         }
+         Ok(Receive{branch,old,new,pack:&body[offset..],count})
+--- a/owner/service/src/wire_rules.rs
++++ b/owner/service/src/wire_rules.rs
+@@ -389,3 +389,23 @@
+     }
+ }
+ 
++
++#[cfg(test)]mod one_step_branch_wire_tests{
++ use super::*;
++ #[test]fn existing_snapshot_still_requires_absent_ref_and_no_collision(){
++  let old=[b'1';40];let new=[b'2';40];
++  let s=Snapshot{refs:vec![RefRow{name:b"main",value:&old},RefRow{name:b"feature",value:&old}],dirs:vec![],locks:vec![]};
++  let packet=|old:&[u8],new:&[u8],branch:&str|->Vec<u8>{
++   let mut b=old.to_vec();b.push(b' ');b.extend_from_slice(new);b.extend_from_slice(format!(" refs/heads/{branch}\0report-status").as_bytes());b
++  };
++  let valid=packet(ZERO,&new,"topic/child");
++  assert_eq!(command(&valid,&s).unwrap().0,b'C');
++  for branch in ["main","feature","feature/child"]{
++   assert!(command(&packet(ZERO,&new,branch),&s).is_err());
++  }
++  assert!(command(&packet(&old,&new,"topic"),&s).is_err());
++  assert!(command(&packet(&old,ZERO,"main"),&s).is_err());
++  let locked=Snapshot{refs:s.refs,dirs:vec![],locks:vec![b"topic"]};
++  assert!(command(&valid,&locked).is_err());
++ }
++}

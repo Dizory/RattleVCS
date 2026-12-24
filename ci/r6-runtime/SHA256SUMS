@@ -139,3 +139,10 @@ c87805240479e7346a809955fc65df4dcbb3f94b3205e3ccc725d1bef4995c56  production-fut
 15ed273a08eb4aeaff22426ae01eaab999b64ebc32684d1d15ab66e5c5d06811  production-future/anchor-full-client-r3.py
 4ddfd97104d70c04a9629591042b845800e18c489091adc16f8b5f509eb6ea04  production-future/owner-full-anchor-oci-v2-r2.py
 cf4f98118846fdbba48328e43217742675d4ab0bc8f99d01748f537450e14497  production-future/run-production-oci-full-v2-two-step-only.sh
+ed5576625550b0d02e553b0e39ea7c4bc8eee21cb8b2683cd7e9d333db7affdf  production-future/ordinary-one-step-branch-r1.patch
+00f725ac3fdce3e2df874a60dac6978bf5f6d975e8c41bfcdddc254db44456ad  production-future/ordinary-one-step-branch-r1.selected-sha256
+296085ba5580850d6fb1996d7c6a8a323cd30ae3d7515d5f410b8846ff1a23c0  production-future/R6-production-candidate5-one-step.full-source.sha256
+b6937dc4f11448655bceed57a16ef80b3cabb7e5487b2f2a07a8b48dfe407743  production-future/run-source-check-r5.sh
+64058d83a8558135873e69659b59f4da5353130f67c818d19416e07d6baca964  production-future/anchor-full-client-r6.py
+8729b4db8a2e007d8fec1615d8d2c93ad5f8eccc4c6b9f94380fc6eab6c18a1b  production-future/owner-full-anchor-oci-v2-r5.py
+8e183cce99a6bf4b6d3d48550a7f1d30b9ab6e8dcaca38df5a642d5dfeba4e0d  production-future/run-production-oci-full-v2-one-step-r3.sh
