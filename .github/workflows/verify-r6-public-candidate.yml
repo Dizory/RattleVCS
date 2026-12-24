@@ -67,6 +67,7 @@ jobs:
           cd "$RV_SOURCE"
           rustup toolchain install 1.85.1 --profile minimal
           rustc +1.85.1 -Vv
+          export RV_GIT_QA_EMPTY_ROOT="$(mktemp -d "$RUNNER_TEMP/rv-pure-git-qa.XXXXXX")"
           cargo +1.85.1 test --locked --offline --workspace --all-targets
           cargo +1.85.1 build --locked --offline --workspace --bins
           while read -r bin; do test -x "$CARGO_TARGET_DIR/debug/$bin"; done < production-binaries.txt
