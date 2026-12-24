@@ -1,0 +1,11 @@
+diff --git a/owner/lfs/src/stopped.rs b/owner/lfs/src/stopped.rs
+--- a/owner/lfs/src/stopped.rs
++++ b/owner/lfs/src/stopped.rs
+@@ -2,6 +2,7 @@
+ //! Bounded stopped-state LFS proof. No runtime boot, READY creation, repair,
+ //! credentials, or data output. Existing cold Forge admission is borrowed.
+ use super::*;
++use std::io;
+ const MAX_FILES:usize=64; // physical files across ORIGINAL + ACTIVE
+ const MAX_BYTES:u64=64*MIB;
+ const MAX_TIME:Duration=Duration::from_secs(30);

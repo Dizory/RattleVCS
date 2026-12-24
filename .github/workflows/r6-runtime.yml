@@ -182,6 +182,15 @@ jobs:
           mf="$p/R6-production-candidate6-inspector-pr-diag.full-source.sha256"
           printf '%s  %s\n' 017900e28f885be852d01b216cdcd066e4d61cf1313a36f8da7bad1db30fd235 "$mf" | sha256sum --strict -c -
           sha256sum --strict -c "$mf" --quiet
+          # Isolated one-line missing std::io import found by both native builds.
+          io_fix="$p/inspect-stop-state-prod6-lfs-io-fix-r1.patch"
+          printf '%s  %s\n' b7336339d311efdf5173e1ba629a9bec5db0f0d6d552a5bc48c9d231952abe48 "$io_fix" 71aa60896058033165c6e4986656e95b925af091d7d80d01da101d22d8b18cee "$p/inspect-stop-state-prod6-lfs-io-fix-r1.selected-sha256" | sha256sum --strict -c -
+          git apply --no-index --check "$io_fix"
+          git apply --no-index "$io_fix"
+          sha256sum --strict -c "$p/inspect-stop-state-prod6-lfs-io-fix-r1.selected-sha256" --quiet
+          mf="$p/R6-production-candidate6-inspector-pr-diag-io-fix.full-source.sha256"
+          printf '%s  %s\n' 1f0705ad8a6016eb12cc63d848eaac6d2ca2b96d5609f1e4a695ec2da602780c "$mf" | sha256sum --strict -c -
+          sha256sum --strict -c "$mf" --quiet
           cp "$mf" SOURCE-FILES.sha256
           test "$(find . -type f | wc -l)" = 377
           printf 'RV_SOURCE=%s\nCARGO_TARGET_DIR=%s\nRV_CI=%s\n' "$PWD" "$work/target" "$ci" >> "$GITHUB_ENV"
@@ -229,7 +238,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          bash "$RV_CI/production-future/run-source-check-rebind-r2.sh"
+          bash "$RV_CI/production-future/run-source-check-rebind-r3.sh"
       - name: Stage exact native stock Git LFS client
         shell: bash
         run: |
@@ -242,14 +251,14 @@ jobs:
         run: |
           set -euo pipefail
           export RV_OCI_PROFILE="$LANE"
-          bash "$RV_CI/production-future/run-production-oci-full-v2-rebind-r2.sh"
+          bash "$RV_CI/production-future/run-production-oci-full-v2-rebind-r3.sh"
           echo "Native full V2 synthetic manual rebind: real previous exit0 and native verified stop, detached stopped-state inspector, exact fresh RO trust/namespace permits, same scope PAT stock Git clone/fsck and LFS SHA, second exit0 verified stop and equal native inspector digest. No durable production restart authorization, real data, registry, artifact upload, external provider, physical phone or deployment." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Native separate release-check sidecar, isolated HTTPS and SIGTERM
         shell: bash
         run: |
           set -euo pipefail
-          export RV_EXPECTED_UNIFIED_MANIFEST_SHA256=017900e28f885be852d01b216cdcd066e4d61cf1313a36f8da7bad1db30fd235
+          export RV_EXPECTED_UNIFIED_MANIFEST_SHA256=1f0705ad8a6016eb12cc63d848eaac6d2ca2b96d5609f1e4a695ec2da602780c
           r="$RV_CI/release-check"
           p="$RV_CI/production-future"
           printf '%s  %s\n' e1f5d8db90639e289bec4bed5a88187d1ddf83d7c5aa7d59e413ea4a6d5c9a51 "$r/run-native-sidecar-release-r1.sh" b2580cf59716a58c97eced47e5857fc687e27b5929c4bd6ec25a6b9529def247 "$r/package-sidecar-r4.sh" 9fb2b38fa5bf068aee5b5b42ae6f92465d7016dd9111ecc9f931fdf9ffd99ff3 "$r/run-packaged-release-https-r1.sh" 63f53fbb4d8e1cf807110e257282b63f5c3a6724fdbf4fcde5e2af257c93434d "$r/docker-release-https-r3.py" 95d6264301cd5862858800498f4d2d9c300aae267200da9e2e08771c07946ae1 "$p/export-tested-image-v3.sh" c81d29c3b04553c50d8f02295fb20da0669b1833096f8022b593857a6988a05b "$p/verify-saved-image-r1.py" | sha256sum --strict -c -
