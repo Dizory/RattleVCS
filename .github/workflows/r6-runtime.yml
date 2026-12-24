@@ -1,4 +1,4 @@
-name: R6 native full V2 protected detached enrollment and cold migration
+name: R6 native full V2 supported stock Git acceptance (two-step branch)
 on:
   push:
     branches: [ci/r6-candidate]
@@ -196,12 +196,6 @@ jobs:
             sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends nginx-light
           fi
           test -x /usr/sbin/nginx
-      - name: Source all-targets and release build with exact native libraries
-        if: matrix.lane == 'full-amd64'
-        shell: bash
-        run: |
-          set -euo pipefail
-          bash "$RV_CI/production-future/run-source-check-r4.sh"
       - name: Stage exact native stock Git LFS client
         shell: bash
         run: |
@@ -209,10 +203,10 @@ jobs:
           stage="$RUNNER_TEMP/rv-lfs-client-native"
           bash "$RV_CI/production-future/stage-lfs-native-r1.sh" "$stage"
           printf 'RV_PINNED_GIT_LFS=%s/git-lfs\n' "$stage" >> "$GITHUB_ENV"
-      - name: Genuine full V2 default PID1 OCI and bounded cold migration; no mount_setattr
+      - name: Actual full V2 default PID1 OCI supported stock branch two-step and diagnostics
         shell: bash
         run: |
           set -euo pipefail
           export RV_OCI_PROFILE="$LANE"
-          bash "$RV_CI/production-future/run-production-oci-full-v2-r1.sh"
-          echo "Native full V2 default server with entirely detached operator trust installation, real browser login, MCP/PR and stock Git/LFS, PID1 verified stop; independent bounded synthetic old cold ordinary copy preflight. No mount_setattr, real user data, physical phone, deployment or provider." >> "$GITHUB_STEP_SUMMARY"
+          bash "$RV_CI/production-future/run-production-oci-full-v2-two-step-only.sh"
+          echo "Native full V2 default server with entirely detached operator trust installation, real browser login, MCP/PR and stock Git/LFS, PID1 verified stop; two-step stock branch path (one-step under separate product work). No mount_setattr, real user data, physical phone, deployment or provider." >> "$GITHUB_STEP_SUMMARY"

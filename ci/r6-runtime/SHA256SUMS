@@ -136,3 +136,6 @@ c04b99ed9416f2632123ffffaa51412b1d6419bc0afffa1317bbe254aa63433f  production-fut
 5a1d3efba97a1dfe7a41fd0e4257b35c76ce1388a308aee5686ac2644e167472  production-future/run-source-check-r4.sh
 c87805240479e7346a809955fc65df4dcbb3f94b3205e3ccc725d1bef4995c56  production-future/run-production-oci-full-v2-r1.sh
 0922aa341cc121067a56373abff57d48d8a30f085351f156cd428705ac856acf  production-future/owner-full-anchor-oci-v2-r1.py
+15ed273a08eb4aeaff22426ae01eaab999b64ebc32684d1d15ab66e5c5d06811  production-future/anchor-full-client-r3.py
+4ddfd97104d70c04a9629591042b845800e18c489091adc16f8b5f509eb6ea04  production-future/owner-full-anchor-oci-v2-r2.py
+cf4f98118846fdbba48328e43217742675d4ab0bc8f99d01748f537450e14497  production-future/run-production-oci-full-v2-two-step-only.sh
