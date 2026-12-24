@@ -1,4 +1,4 @@
-name: R6 native full V2 manual clean handback rebind inspector acceptance
+name: R6 native one-command isolated fresh bootstrap acceptance
 on:
   push:
     branches: [ci/r6-candidate]
@@ -33,7 +33,7 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: '0'
       LANE: ${{ matrix.lane }}
       RV_RELEASE_VERSION: 0.30.0
-      RV_LOCAL_EXPORT: '0' # local only, no registry/artifact/public release
+      RV_LOCAL_EXPORT: '0' # no registry, artifact, public release, or local image export
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -43,6 +43,9 @@ jobs:
         run: |
           set -euo pipefail
           ci="$GITHUB_WORKSPACE/ci/r6-runtime"
+          test "$(wc -l < "$ci/SHA256SUMS")" = 170
+          test "$(head -n 167 "$ci/SHA256SUMS" | sha256sum | cut -d' ' -f1)" = f4be58f02ad8b878e398bacd37b28906a4e5363d691299ca6464c06320cdcf84
+          printf '%s  %s\n' eb608c6cbbc92687295416acacd3e93168cdcf6a0b7290260164914141e094d5 "$ci/SHA256SUMS" | sha256sum --strict -c -
           (cd "$ci"; sha256sum --strict -c SHA256SUMS)
           src=RattleVCS-Rust-R6-Joint-Component-Preview1.zip
           deltas=RattleVCS-R6-Independent-Source-Deltas1.zip
@@ -203,64 +206,20 @@ jobs:
           stage="$RUNNER_TEMP/rv-sqlite355"
           bash "$RV_CI/sqlite/build-pinned-sqlite.sh" "$stage"
           printf 'RV_SQLITE_LIB=%s\nRV_SQLITE_PROVENANCE=%s\n' "$stage/libsqlite3.so.0" "$stage/LICENSE.sqlite.txt" >> "$GITHUB_ENV"
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
-        with:
-          python-version: '3.12'
-      - name: Install official SDK test-only pinned dependency set
+      - name: Native local Docker host-wrapper prerequisites
         shell: bash
         run: |
           set -euo pipefail
-          venv="$RUNNER_TEMP/rv-mcp-sdk"
-          python -m venv "$venv"
-          timeout 180s "$venv/bin/python" -m pip --isolated install --disable-pip-version-check --only-binary=:all: --index-url https://pypi.org/simple --timeout 15 --retries 1 -c "$RV_CI/mcp/sdk-constraints.txt" mcp==1.29.0 httpx==0.28.1
-          "$venv/bin/python" -m pip check
-          printf 'RV_SDK_PY=%s\n' "$venv/bin/python" >> "$GITHUB_ENV"
-      - name: Local rootful Docker HTTPS fixture dependencies
-        shell: bash
-        run: |
-          set -euo pipefail
-          if ! test -x /usr/sbin/nginx; then
-            # Install signed Ubuntu package on disposable hosted runner only.
-            # Block package autostart, preserving any existing runner policy.
-            owned=0
-            if ! sudo test -e /usr/sbin/policy-rc.d; then
-              printf '#!/bin/sh\nexit 101\n' | sudo tee /usr/sbin/policy-rc.d >/dev/null
-              sudo chmod 755 /usr/sbin/policy-rc.d
-              owned=1
-            fi
-            trap 'if test "$owned" = 1; then sudo rm -f /usr/sbin/policy-rc.d; fi' EXIT
-            sudo apt-get -qq update
-            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends nginx-light
-          fi
-          test -x /usr/sbin/nginx
-      - name: Source all-targets and release build with exact native libraries
-        if: matrix.lane == 'full-amd64'
-        shell: bash
-        run: |
-          set -euo pipefail
-          bash "$RV_CI/production-future/run-source-check-rebind-r3.sh"
-      - name: Stage exact native stock Git LFS client
-        shell: bash
-        run: |
-          set -euo pipefail
-          stage="$RUNNER_TEMP/rv-lfs-client-native"
-          bash "$RV_CI/production-future/stage-lfs-native-r1.sh" "$stage"
-          printf 'RV_PINNED_GIT_LFS=%s/git-lfs\n' "$stage" >> "$GITHUB_ENV"
-      - name: Actual full V2 manual clean handback, native stopped inspector and fresh namespace
+          test "$GITHUB_ACTIONS" = true
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          command -v bash jq docker git tar timeout
+          python3 -c 'import sys; assert sys.version_info >= (3,11)'
+          sudo -n test ! -e /var/lib/rattlevcs
+          sudo -n test ! -L /var/lib/rattlevcs
+      - name: Exact native one-command fresh isolated bootstrap and stopped readback
         shell: bash
         run: |
           set -euo pipefail
           export RV_OCI_PROFILE="$LANE"
-          bash "$RV_CI/production-future/run-production-oci-full-v2-rebind-r3.sh"
-          echo "Native full V2 synthetic manual rebind: real previous exit0 and native verified stop, detached stopped-state inspector, exact fresh RO trust/namespace permits, same scope PAT stock Git clone/fsck and LFS SHA, second exit0 verified stop and equal native inspector digest. No durable production restart authorization, real data, registry, artifact upload, external provider, physical phone or deployment." >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Native separate release-check sidecar, isolated HTTPS and SIGTERM
-        shell: bash
-        run: |
-          set -euo pipefail
-          export RV_EXPECTED_UNIFIED_MANIFEST_SHA256=1f0705ad8a6016eb12cc63d848eaac6d2ca2b96d5609f1e4a695ec2da602780c
-          r="$RV_CI/release-check"
-          p="$RV_CI/production-future"
-          printf '%s  %s\n' e1f5d8db90639e289bec4bed5a88187d1ddf83d7c5aa7d59e413ea4a6d5c9a51 "$r/run-native-sidecar-release-r1.sh" b2580cf59716a58c97eced47e5857fc687e27b5929c4bd6ec25a6b9529def247 "$r/package-sidecar-r4.sh" 9fb2b38fa5bf068aee5b5b42ae6f92465d7016dd9111ecc9f931fdf9ffd99ff3 "$r/run-packaged-release-https-r1.sh" 63f53fbb4d8e1cf807110e257282b63f5c3a6724fdbf4fcde5e2af257c93434d "$r/docker-release-https-r3.py" 95d6264301cd5862858800498f4d2d9c300aae267200da9e2e08771c07946ae1 "$p/export-tested-image-v3.sh" c81d29c3b04553c50d8f02295fb20da0669b1833096f8022b593857a6988a05b "$p/verify-saved-image-r1.py" | sha256sum --strict -c -
-          bash "$r/run-native-sidecar-release-r1.sh"
-          echo "Separate native release-check scratch image: network-none failure, synthetic private HTTPS success/negative cases, daily status record and SIGTERM. No external API or real server data." >> "$GITHUB_STEP_SUMMARY"
+          bash "$RV_CI/production-future/run-production-oci-fresh-bootstrap-r1.sh"
+          echo "Native isolated host-wrapper one-command fresh bootstrap: actual PID1 as UID65532, all trust RO, no external network/ports/socket, verified SIGTERM, independent Forge/LFS exact cold state, stock Git fsck, schema-6 fresh owner and native stopped inspector. Only synthetic CI data. No archive, registry, artifact upload, external HTTPS proxy, production deployment or physical phone." >> "$GITHUB_STEP_SUMMARY"

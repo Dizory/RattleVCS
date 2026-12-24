@@ -165,3 +165,6 @@ b7336339d311efdf5173e1ba629a9bec5db0f0d6d552a5bc48c9d231952abe48  production-fut
 1f0705ad8a6016eb12cc63d848eaac6d2ca2b96d5609f1e4a695ec2da602780c  production-future/R6-production-candidate6-inspector-pr-diag-io-fix.full-source.sha256
 9baa2a22f911bc4138dbd46e418d28b7041ffc9dd41240f59e8a581ca4e360f9  production-future/run-production-oci-full-v2-rebind-r3.sh
 5d30b8f2e2ddbd970ba74274c43412ee95f98c4d54d2961bbbb50e1fe20c6c4c  production-future/run-source-check-rebind-r3.sh
+72a2fa5f68bddbb1eb3d4483d697c01ed357d4c857aa9da9107d2fa52a503fd6  production-future/bootstrap-fresh-isolated-r3.sh
+524841800a23bf0cbf8fb8b265e6ba2b8bc633c014dafc03c4cafdffa0550e98  production-future/verify-fresh-bootstrap-oci-r2.py
+39a087a1602a46c0eb177c87d3f659af64040d89f225c9a142bf6b403c763acc  production-future/run-production-oci-fresh-bootstrap-r1.sh
