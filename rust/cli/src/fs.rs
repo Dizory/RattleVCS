@@ -189,8 +189,17 @@ impl<'a> Lock<'a>{
 
     fn stage(&mut self,bytes:&[u8])->io::Result<()>{
         self.file.write_all(bytes)?; self.file.sync_all()?;
+        self.verify()
+    }
+
+    pub fn verify(&self)->io::Result<()>{
         if !self.ours()?{return Err(invalid("Lock custody changed"))}
         Ok(())
+    }
+
+    pub fn prepare(mut self, bytes: &[u8]) -> io::Result<PreparedLock<'a>> {
+        self.stage(bytes)?;
+        Ok(PreparedLock(self))
     }
 
     // On Ok the actual rename committed. Sync separately when the caller
@@ -217,6 +226,61 @@ impl<'a> Lock<'a>{
         }
         fs::remove_file(&self.tmp)?;
         self.parent.sync()
+    }
+}
+
+/// A synced lock file whose contents can be published without more writes.
+pub struct PreparedLock<'a>(Lock<'a>);
+
+impl<'a> PreparedLock<'a> {
+    pub fn replace(self) -> io::Result<()> {
+        self.0.verify()?;
+        fs::rename(&self.0.tmp, self.0.parent.path(self.0.name)?)
+    }
+
+    pub fn link_absent(self) -> io::Result<LinkedFile<'a>> {
+        self.0.verify()?;
+        let path = self.0.parent.path(self.0.name)?;
+        fs::hard_link(&self.0.tmp, &path)?;
+        Ok(LinkedFile { lock: self.0, path })
+    }
+}
+
+/// A no-clobber publication that retains its Git lock until the caller
+/// either commits the related update or rolls back this file.
+pub struct LinkedFile<'a> {
+    lock: Lock<'a>,
+    path: PathBuf,
+}
+
+impl LinkedFile<'_> {
+    fn verify(&self) -> io::Result<()> {
+        for path in [&self.lock.tmp, &self.path] {
+            let meta = fs::symlink_metadata(path)?;
+            if !meta.is_file() || meta.nlink() != 2
+                || (meta.dev(), meta.ino()) != self.lock.identity
+            {
+                return Err(invalid("Published file custody changed"));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn sync(&self) -> io::Result<()> {
+        self.verify()?;
+        self.lock.parent.sync()
+    }
+
+    pub fn finish(self) -> io::Result<()> {
+        self.verify()?;
+        fs::remove_file(&self.lock.tmp)?;
+        self.lock.parent.sync()
+    }
+
+    pub fn rollback(self) -> io::Result<()> {
+        self.verify()?;
+        fs::remove_file(&self.path)?;
+        self.lock.parent.sync()
     }
 }
 

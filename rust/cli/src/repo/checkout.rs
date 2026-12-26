@@ -48,11 +48,19 @@ impl Change {
 }
 
 impl Repo {
-    fn check_checkout(&self)->io::Result<()> {
+    pub(super) fn check_checkout_state(&self)->io::Result<()> {
         if self.bare{return Err(invalid("No working tree for bare repository"))}
         for n in ["worktrees","REVERT_HEAD","BISECT_LOG","sequencer"]{
             if self.git.exists(os(n))?{return Err(invalid("Unsupported repository state for checkout"))}
         }
+        if self.git.names(256)?.iter().any(|n|n.as_bytes().starts_with(b"rv-switch-")){
+            return Err(invalid("Unfinished checkout; preserve journal before continuing"))
+        }
+        Ok(())
+    }
+
+    fn check_checkout(&self)->io::Result<()> {
+        self.check_checkout_state()?;
         if let Some(info)=self.git.maybe_dir(os("info"))?{
             if info.exists(os("attributes"))?||info.exists(os("sparse-checkout"))?{
                 return Err(invalid("Checkout attributes or sparse paths unsupported"))
@@ -62,9 +70,6 @@ impl Repo {
             if super::opt(&self.config,"core",option).is_some_and(|v|!matches!(v.to_ascii_lowercase().as_str(),"no"|"false"|"0"|"off")){
                 return Err(invalid("Unsupported checkout option"))
             }
-        }
-        if self.git.names(256)?.iter().any(|n|n.as_bytes().starts_with(b"rv-switch-")){
-            return Err(invalid("Unfinished checkout; preserve journal before continuing"))
         }
         Ok(())
     }

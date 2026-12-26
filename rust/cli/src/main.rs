@@ -146,9 +146,11 @@ Commands:
                                   Show a commit and its changes (default HEAD)
   show REV:PATH                   Print a file from a revision
   rev-parse --verify REV          Print a verified commit ID
-  branch [NAME]                   List or create a branch
+  branch [NAME|--show-current]    List or create a branch, or show the current one
   switch [--detach] TARGET        Switch a clean working tree
+  switch -c NAME                  Create a branch at HEAD and switch to it
   checkout [--detach] TARGET      Alias for switch
+  checkout -b NAME                Create a branch at HEAD and switch to it
   merge [--ff-only] BRANCH        Merge a branch conservatively
   pack-objects BRANCH             Write a complete pack to stdout
   index-pack                      Validate a pack from stdin and write IDX
@@ -265,7 +267,15 @@ Use -- before exact paths.");
         "branch" if args.is_empty()=>{
             for (current,name) in r.branches()?{println!("{}{}",if current{"* "}else{"  "},name);}
         },
+        "branch" if args.len()==1 && args[0]=="--show-current"=>{
+            if let Some(name)=r.current_branch()?{println!("{name}");}
+        },
         "branch" if args.len()==1=>r.new_branch(as_str(&args[0])?)?,
+        "switch"|"checkout" if args.len()==2 && ((cmd=="switch" && args[0]=="-c") || (cmd=="checkout" && args[0]=="-b"))=>{
+            let name=as_str(&args[1])?;
+            r.create_and_switch(name)?;
+            println!("Switched to a new branch '{name}'");
+        },
         "switch"|"checkout" if args.len()==1 || (args.len()==2 && args[0]=="--detach")=>{
             let target=as_str(&args[args.len()-1])?;
             let detach=args.len()==2 || (cmd=="checkout" && parse_oid(target.as_bytes()).is_ok() && !r.has_branch(target)?);

@@ -249,6 +249,10 @@ impl Repo {
         Ok(self.ref_tip(name)?.is_some())
     }
 
+    pub fn current_branch(&self) -> io::Result<Option<String>> {
+        Ok(self.head()?.name)
+    }
+
     pub fn branches(&self) -> io::Result<Vec<(bool, String)>> {
         let mut rows = self.packed_refs()?;
         let h = self.head_at(&rows)?;
@@ -276,6 +280,139 @@ impl Repo {
             return Err(invalid("Branch already exists or HEAD changed"));
         }
         lock.install_absent(format!("{}\n", hex(&id)).as_bytes())
+    }
+
+    fn check_create_switch_state(&self) -> io::Result<()> {
+        for marker in [
+            "MERGE_HEAD",
+            "CHERRY_PICK_HEAD",
+            "rebase-merge",
+            "rebase-apply",
+        ] {
+            if self.git.exists(os(marker))? {
+                return Err(invalid(
+                    "Cannot switch branches during an unfinished operation",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn create_and_switch(&self, name: &str) -> io::Result<()> {
+        branch(name)?;
+        self.check_checkout_state()?;
+        self.check_create_switch_state()?;
+        let _index = Lock::new(&self.git, os("index"))?;
+        let head_lock = Lock::new(&self.git, os("HEAD"))?;
+        let (packed_lock, packed) = self.lock_packed_refs()?;
+        let initial = self.head_at(&packed)?;
+        if self.ref_tip_at(name, &packed)?.is_some() {
+            return Err(invalid("Branch already exists"));
+        }
+        if let Some(tip) = initial.tip {
+            self.commit_object(&tip)?;
+        }
+
+        let mut created = RefDirectories::default();
+        let mut paths = BTreeMap::new();
+        paths.insert(name, self.writable_branch(name, &mut created)?);
+        if let Some(current) = initial.name.as_deref().filter(|current| *current != name) {
+            let source = if initial.tip.is_some() {
+                Some(self.writable_branch(current, &mut created)?)
+            } else {
+                // Git locks HEAD when updating its current symbolic target.
+                // An unborn source need not have a directory for its own lock.
+                self.branch_path(current, None)?
+            };
+            if let Some(source) = source {
+                paths.insert(current, source);
+            }
+        }
+        let mut locks = BTreeMap::new();
+        for (&branch, path) in &paths {
+            locks.insert(branch, path.lock()?);
+        }
+        let target_lock = locks.remove(name).expect("new branch locked");
+
+        let verify = |target_tip| -> io::Result<()> {
+            packed_lock.verify()?;
+            self.check_create_switch_state()?;
+            if self.read_packed_refs()? != packed {
+                return Err(invalid("Packed refs changed before switching"));
+            }
+            for (&branch, path) in &paths {
+                let current = some(self.branch_path(branch, None)?, "Branch parent disappeared")?;
+                if path.dir.identity()? != current.dir.identity()? {
+                    return Err(invalid("Branch parent changed before switching"));
+                }
+            }
+            for lock in locks.values() {
+                lock.verify()?;
+            }
+            let head = self.read_head(|current| {
+                // The target lock can require a directory at the old unborn
+                // branch's exact name, which is still absent as a reference.
+                if initial.tip.is_none()
+                    && initial.name.as_deref() == Some(current)
+                    && name
+                        .strip_prefix(current)
+                        .is_some_and(|suffix| suffix.starts_with('/'))
+                    && self
+                        .branch_path(current, None)?
+                        .is_some_and(|path| path.dir.dir(path.leaf).is_ok())
+                {
+                    return Ok(None);
+                }
+                self.ref_tip_at(current, &packed)
+            })?;
+            if head != initial || self.ref_tip_at(name, &packed)? != target_tip {
+                return Err(invalid("HEAD or target branch changed before switching"));
+            }
+            Ok(())
+        };
+
+        let staged_head = head_lock.prepare(format!("ref: refs/heads/{name}\n").as_bytes())?;
+        if let Some(tip) = initial.tip {
+            let staged_ref = target_lock.prepare(format!("{}\n", hex(&tip)).as_bytes())?;
+            verify(None)?;
+            let new_ref = staged_ref.link_absent()?;
+            let switched = new_ref
+                .sync()
+                .and_then(|_| verify(Some(tip)))
+                .and_then(|_| staged_head.replace());
+            if let Err(error) = switched {
+                // A process ignoring the HEAD lock may already have pointed
+                // HEAD at the new branch. Keep the ref if that state is uncertain.
+                let safe_to_rollback = self
+                    .read_head(|current| branch(current).map(|_| None))
+                    .is_ok_and(|head| head.name.as_deref() != Some(name));
+                if !safe_to_rollback {
+                    let _ = new_ref.finish();
+                    return Err(invalid(
+                        "New branch retained because HEAD changed or could not be verified",
+                    ));
+                }
+                if new_ref.rollback().is_err() {
+                    return Err(invalid(
+                        "Could not switch HEAD or roll back the new branch safely",
+                    ));
+                }
+                return Err(error);
+            }
+            let head_sync = self.git.sync();
+            let ref_sync = new_ref.finish();
+            if head_sync.is_err() || ref_sync.is_err() {
+                return Err(invalid("Branch switched, but sync or lock cleanup failed"));
+            }
+        } else {
+            verify(None)?;
+            target_lock.verify()?;
+            staged_head.replace()?;
+            self.git
+                .sync()
+                .map_err(|_| invalid("Branch switched, but HEAD sync failed"))?;
+        }
+        Ok(())
     }
 }
 
