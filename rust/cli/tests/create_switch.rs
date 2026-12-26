@@ -3,31 +3,22 @@
 #[path = "../src/fs.rs"]
 mod cli_fs;
 
+mod common;
 use std::{
     ffi::OsStr,
     fs,
-    os::unix::fs::{symlink, DirBuilderExt, MetadataExt},
+    os::unix::fs::{symlink, MetadataExt},
     path::PathBuf,
     process::{Command, Output},
-    sync::atomic::{AtomicUsize, Ordering},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 const RV: &str = env!("CARGO_BIN_EXE_rv");
-static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 struct Scratch(PathBuf);
 
 impl Scratch {
     fn init(branch: &str) -> Self {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path =
-            std::env::temp_dir().join(format!("rv-switch-new-{}-{stamp}-{id}", std::process::id()));
-        fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+        let path = common::scratch("switch-new");
         let repo = Self(path);
         repo.ok(RV, &["init", "-b", branch]);
         repo
