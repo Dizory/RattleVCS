@@ -5,6 +5,9 @@ __pycache__/
 .env.*
 !.env.example
 .git-local/
+/rust/target/
+/rust/release-check/target/
+/rust/release-check/Cargo.lock
 build/
 dist/
 guest/

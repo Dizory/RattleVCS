@@ -1,2 +1,11 @@
 /scripts/verify-native.sh text eol=lf
 /scripts/native-fixtures.py text eol=lf
+
+# These scripts, sources and receipts are checked byte-for-byte on Linux.
+/ci/r6-runtime/** text=auto eol=lf
+/ci/r6-release/** text=auto eol=lf
+/release/0.30.0/** text=auto eol=lf
+/rust/** text=auto eol=lf
+# Preserve upstream license bytes (including their original line endings).
+/rust/NOTICE/browser/IBM-Plex-OFL.txt -text
+/rust/browser/assets/IBM-Plex-OFL.txt -text
