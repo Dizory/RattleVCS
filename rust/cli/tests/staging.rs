@@ -366,6 +366,7 @@ fn git_applies_full_patch_with_modes_quoted_paths_empty_files_and_split_hunks() 
     );
     let selected = repo.ok(RV, &["diff", "--cached", unusual]);
     assert_eq!(selected.matches("@@ -").count(), 3);
+    assert!(selected.contains(r#""a/деталь \"Б\".txt""#));
     let patch = assert_git_can_apply(&repo, "HEAD");
     assert!(patch.contains("old mode 100644\nnew mode 100755\n"));
     assert!(patch.contains("\\ No newline at end of file\n"));
@@ -457,4 +458,36 @@ fn applying_mixed_hunks_reconstructs_the_exact_git_tree() {
         }
     }
     assert_git_can_apply(&repo, "HEAD");
+}
+
+#[test]
+fn filemode_false_preserves_indexed_executables_and_defaults_new_files_to_regular() {
+    let repo = Scratch::new();
+    let old = repo.0.join("old");
+    let new = repo.0.join("new");
+    fs::write(&old, "base").unwrap();
+    fs::set_permissions(&old, fs::Permissions::from_mode(0o755)).unwrap();
+    repo.ok(RV, &["add", "old"]);
+    repo.ok(RV, &["commit", "-m", "base"]);
+    repo.ok(RV, &["branch", "base"]);
+    repo.ok("git", &["config", "core.filemode", "false"]);
+    fs::set_permissions(&old, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(repo.ok(RV, &["diff"]), "");
+    assert_eq!(repo.ok(RV, &["status"]), "clean\n");
+    fs::write(&old, "new content").unwrap();
+    fs::write(&new, "untouched").unwrap();
+    fs::set_permissions(&new, fs::Permissions::from_mode(0o755)).unwrap();
+    repo.ok(RV, &["add", "new", "old"]);
+    assert!(repo
+        .ok("git", &["ls-files", "-s", "old"])
+        .starts_with("100755 "));
+    assert!(repo
+        .ok("git", &["ls-files", "-s", "new"])
+        .starts_with("100644 "));
+    repo.ok(RV, &["commit", "-m", "changed"]);
+    assert_eq!(repo.ok("git", &["status", "--porcelain"]), "");
+    repo.ok(RV, &["switch", "base"]);
+    assert_eq!(fs::read(old).unwrap(), b"base");
+    assert!(!new.exists());
+    assert_eq!(repo.ok(RV, &["status"]), "clean\n");
 }

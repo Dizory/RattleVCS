@@ -301,7 +301,9 @@ impl Repo {
             self.attrs(path)?;
             let disk=self.disk(path)?;
             let tracked=entries.get(*path).map(|v|(v.fields[6],v.oid));
-            for row in [old.get(*path).copied(),tracked,disk.map(|v|v.entry),wanted.get(*path).copied()]{push(&mut plan,row);}
+            // Only normalize the comparison. Keep the actual inode and mode for custody checks.
+            let observed=disk.map(|v|(self.work_mode(v.entry.0,tracked.map(|r|r.0)),v.entry.1));
+            for row in [old.get(*path).copied(),tracked,observed,wanted.get(*path).copied()]{push(&mut plan,row);}
             disk_rows.push(disk);
         }
         let decisions=some(rv_kernel::dispatch(&plan),"Staged, modified, missing or untracked file would be overwritten")?;

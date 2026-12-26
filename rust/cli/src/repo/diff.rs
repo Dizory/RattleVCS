@@ -63,8 +63,8 @@ impl Repo {
             let mut work = None;
             let new = if staged {
                 index
-            } else if index.is_some() {
-                match self.workdata(path) {
+            } else if let Some((mode, _)) = index {
+                match self.workdata(path, Some(mode)) {
                     Ok((meta, data)) => {
                         let oid = self.put(b'B', &data, false)?;
                         work = Some(data);
@@ -112,10 +112,14 @@ fn label(side: char, path: &[u8]) -> String {
     // Keep ordinary Unicode readable. Git accepts C-style quoting for unusual
     // names, including non-UTF-8 bytes and whitespace at either end.
     if let Ok(name) = std::str::from_utf8(path) {
-        if !name
-            .chars()
-            .any(|c| c.is_control() || c.is_whitespace() || c == '"' || c == '\\')
-        {
+        if !name.chars().any(char::is_control) {
+            if name
+                .chars()
+                .any(|c| c.is_whitespace() || c == '"' || c == '\\')
+            {
+                let escaped = name.replace('\\', "\\\\").replace('"', "\\\"");
+                return format!("\"{side}/{escaped}\"");
+            }
             return format!("{side}/{name}");
         }
     }

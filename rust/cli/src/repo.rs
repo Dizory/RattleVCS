@@ -76,6 +76,15 @@ fn opt<'a>(cfg:&'a Config,group:&str,name:&str)->Option<&'a str>{
     cfg.get(&(group.to_owned(),name.to_owned())).map(String::as_str)
 }
 
+fn core_bool(config: &Config, name: &str, default: bool) -> io::Result<bool> {
+    match opt(config, "core", name).map(str::to_ascii_lowercase).as_deref() {
+        None => Ok(default),
+        Some("true" | "yes" | "on" | "1") => Ok(true),
+        Some("false" | "no" | "off" | "0") => Ok(false),
+        _ => Err(invalid("Invalid core boolean option")),
+    }
+}
+
 pub fn init(parent:Dir,bare:bool,initial:&str)->io::Result<()>{
     branch(initial)?;
     let dir=if bare{parent}else{parent.new_dir(os(".git"))?};
@@ -90,7 +99,9 @@ fn init_layout(dir:&Dir,bare:bool,initial:&str)->io::Result<()>{
     refs.new_dir(os("heads"))?;
     refs.new_dir(os("tags"))?;
     dir.create(os("HEAD"),format!("ref: refs/heads/{initial}\n").as_bytes())?;
-    dir.create(os("config"),format!("[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = {bare}\n\tlogallrefupdates = false\n").as_bytes())?;
+    // A newly created 0644 file can appear executable on Windows drives in WSL.
+    let filemode = bare || dir.regular(os("HEAD"))?.metadata()?.mode() & 0o100 == 0;
+    dir.create(os("config"),format!("[core]\n\trepositoryformatversion = 0\n\tfilemode = {filemode}\n\tbare = {bare}\n\tlogallrefupdates = false\n").as_bytes())?;
     Ok(())
 }
 
@@ -189,7 +200,7 @@ impl PackStore {
 
 #[derive(Clone,Eq,PartialEq)]
 struct Head{name:Option<String>,tip:Option<Oid>}
-pub struct Repo {work:Dir,git:Dir,objects:Dir,heads:Dir,packed:PackStore,config:Config,bare:bool}
+pub struct Repo {work:Dir,git:Dir,objects:Dir,heads:Dir,packed:PackStore,config:Config,bare:bool,filemode:bool}
 
 impl Repo {
     pub fn open(work:Dir,bare:bool)->io::Result<Self>{
@@ -198,11 +209,8 @@ impl Repo {
             if git.exists(os(n))?{return Err(invalid("Unsupported repository state"))}
         }
         let config=cfg(&git.read(os("config"),CAP)?)?;
-        let mode=match opt(&config,"core","bare").unwrap_or("false").to_ascii_lowercase().as_str(){
-            "true"|"yes"|"on"|"1"=>true,
-            "false"|"no"|"off"|"0"=>false,
-            _=>return Err(invalid("Invalid core.bare")),
-        };
+        let mode=core_bool(&config,"bare",false)?;
+        let filemode=core_bool(&config,"filemode",true)?;
         if opt(&config,"core","repositoryformatversion").unwrap_or("0")!="0"
             || opt(&config,"core","worktree").is_some() || bare!=mode {
             return Err(invalid("Expected explicit SHA-1 repository format 0 and matching bare mode"))
@@ -214,7 +222,7 @@ impl Repo {
         }
         let heads=git.dir(os("refs"))?.dir(os("heads"))?;
         let packed=PackStore::load(&objects)?;
-        let result=Self{work,git,objects,heads,packed,config,bare};
+        let result=Self{work,git,objects,heads,packed,config,bare,filemode};
         result.packed_refs()?;
         Ok(result)
     }
@@ -308,7 +316,11 @@ impl Repo {
         Err(invalid("Empty repository path"))
     }
 
-    fn workdata(&self,p:&[u8])->io::Result<([u32;10],Vec<u8>)> {
+    fn work_mode(&self, observed: u32, indexed: Option<u32>) -> u32 {
+        if self.filemode { observed } else { indexed.unwrap_or(0o100644) }
+    }
+
+    fn workdata(&self,p:&[u8],indexed:Option<u32>)->io::Result<([u32;10],Vec<u8>)> {
         if self.bare{return Err(invalid("Working tree not present for bare repository"))}
         let (dir,name)=self.parent(p,true)?;
         let f=dir.regular(&name)?;
@@ -319,11 +331,13 @@ impl Repo {
             || initial.ctime()!=m.ctime() || initial.ctime_nsec()!=m.ctime_nsec() {
             return Err(invalid("Working file changed during read"))
         }
-        Ok((fields(&m,body.len()),body))
+        let mut meta=fields(&m,body.len());
+        meta[6]=self.work_mode(meta[6],indexed);
+        Ok((meta,body))
     }
 
     pub fn hash_file(&self,path:&OsStr,write:bool)->io::Result<Oid>{
-        let (_,body)=self.workdata(safe_path(path)?)?;
+        let (_,body)=self.workdata(safe_path(path)?,None)?;
         self.put(b'B',&body,write)
     }
 
@@ -372,7 +386,7 @@ impl Repo {
         let lock=Lock::new(&self.git,os("index"))?;
         let mut entries=self.read_index()?;
         for raw in paths {
-            let (fields,data)=match self.workdata(raw){
+            let (fields,data)=match self.workdata(raw,entries.get(raw).map(|e|e.fields[6])){
                 Ok(file)=>file,
                 // Only an exact, previously indexed path can stage a deletion.
                 Err(e) if matches!(e.kind(),io::ErrorKind::NotFound|io::ErrorKind::IsADirectory)
@@ -593,7 +607,7 @@ impl Repo {
             let x=if prior==staged{b' '}else if prior.is_none(){b'A'}else if staged.is_none(){b'D'}else{b'M'};
             let mut y=b' ';
             if let Some((mode,id))=staged{
-                match self.workdata(path){
+                match self.workdata(path,Some(mode)){
                     Ok((meta,body))=>if meta[6]!=mode || self.put(b'B',&body,false)?!=id{y=b'M'},
                     Err(e) if matches!(e.kind(),io::ErrorKind::NotFound|io::ErrorKind::IsADirectory)=>y=b'D',
                     Err(e)=>return Err(e),
