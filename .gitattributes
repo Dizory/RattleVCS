@@ -1,4 +1,5 @@
 /scripts/verify-native.sh text eol=lf
+/scripts/verify-native-ui.py text eol=lf
 /scripts/native-fixtures.py text eol=lf
 /scripts/verify_release.py text eol=lf
 /docs/arm64-030.json text eol=lf

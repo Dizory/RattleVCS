@@ -4,6 +4,11 @@ use rv_ui::*;
 
 fn main() {
     let args:Vec<_>=std::env::args().skip(1).collect();
+    if args.as_slice() == ["--css"] {
+        use std::io::Write;
+        std::io::stdout().write_all(CSS).unwrap();
+        return;
+    }
     let l=Locale::from_code(&args[0]).unwrap();
     let shown=[Slug::from_catalog("field-work").unwrap(),Slug::from_catalog("projects").unwrap()];
     let owner=Account{name:"owner",role:Role::Owner};let writer=Account{name:"writer",role:Role::Writer};

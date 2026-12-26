@@ -18,6 +18,14 @@ The runner uses the historical Python modules to generate disposable schema 6
 data for the browser tests. No running server, existing database or deployment
 is involved.
 
+With the Python `playwright` package and its Chromium installed, run
+`python3 -IB scripts/verify-native-ui.py` for an offline browser check.
+It renders 20 fixtures in two languages at five viewport widths. Chromium
+receives the native HTML, CSS and bundled fonts through request interception.
+The checks cover keyboard navigation, the branch menu, clone URL, scoped
+tokens, hidden discussions and merge visibility. No form is submitted and
+server authentication is outside this test.
+
 On this branch `rv add path/to/file` also stages deletion of a tracked file.
 List files explicitly. A missing path absent from the index leaves the entire
 batch unstaged and the index unchanged.

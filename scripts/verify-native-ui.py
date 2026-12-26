@@ -1,0 +1,168 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Render native UI fixtures in Chromium without opening a port or contacting a server."""
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+
+from playwright.sync_api import sync_playwright
+
+
+ROOT = Path(__file__).resolve().parents[1] / "rust"
+ORIGIN = "https://rv.invalid"
+VIEWS = (
+    "login", "login-error", "repos", "repos-search", "accounts", "repo-settings",
+    "tokens", "tokens-issued", "tokens-scoped", "code-tree", "code-file",
+    "code-markdown", "pull-list", "pull-detail", "pull-stale", "issue-list",
+    "issue-detail", "discussion-list", "discussion-detail", "discussion-hidden",
+)
+WIDTHS = (320, 390, 768, 1024, 1440)
+CSP = ("default-src 'none'; style-src 'self'; font-src 'self'; "
+       "frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+
+
+def render_pages(target):
+    messages = subprocess.check_output(
+        ["cargo", "build", "--locked", "--offline", "-p", "rv-ui", "--example", "parity",
+         "--target-dir", target, "--message-format=json-render-diagnostics"], cwd=ROOT,
+    )
+    binary, = [m["executable"] for m in map(json.loads, messages.splitlines())
+               if m.get("executable") and m["target"]["name"] == "parity"]
+    pages = {(lang, view): subprocess.check_output([binary, lang, view])
+             for lang in ("ru", "en") for view in VIEWS}
+    return pages, subprocess.check_output([binary, "--css"])
+
+
+def check_code_menu(page, width):
+    # Navigate to the main landmark using the skip link, then open both menus.
+    page.locator("a.skip").focus()
+    page.keyboard.press("Enter")
+    assert page.locator("main:focus").count() == 1
+    page.locator(".gh-menu-button").click()
+    assert page.locator("#workspace-drawer").is_visible()
+    page.keyboard.press("Escape")
+    assert page.locator("#workspace-drawer").is_hidden()
+    assert "Forge Instrument Sans" in page.locator("main").evaluate("e => getComputedStyle(e).fontFamily")
+    assert "Forge Instrument Mono" in page.locator(".wb-clone-field input").evaluate(
+        "e => getComputedStyle(e).fontFamily")
+
+    for summary, control in ((".account-trigger", ".wb-profile select"),
+                             (".branch-trigger", '#branch a[href$="branch=main"]'),
+                             (".gh-code-menu > summary", ".wb-clone-field input")):
+        trigger = page.locator(summary)
+        trigger.press("Enter")
+        field = page.locator(control)
+        box = field.bounding_box()
+        assert box and 0 <= box["x"] and box["x"] + box["width"] <= width + 1, control
+        if control.endswith("input"):
+            field.press("Control+a")
+            selected = page.evaluate("window.getSelection().toString()")
+            assert selected == "https://repo.example.invalid/git/field-work.git"
+            assert not field.is_editable()
+        trigger.press("Enter")
+        assert field.is_hidden()
+
+
+def check_view(page, lang, view):
+    assert page.locator("html").get_attribute("lang") == lang
+    assert page.locator("main#content h1").count() == 1
+    assert page.locator("script, iframe, object, embed").count() == 0
+    assert page.locator("[id]").evaluate_all("es => new Set(es.map(e => e.id)).size === es.length")
+    assert page.locator("form").evaluate_all("fs => fs.every(f => new URL(f.action).origin === location.origin)")
+    assert page.locator("select[name=locale]").input_value() == lang
+    assert page.locator(".token-secret").count() == int(view == "tokens-issued")
+    assert page.locator('form[action="/pulls/merge"]').count() == int(view == "pull-detail")
+    content = page.locator("main").text_content()
+    assert "must not leak" not in content
+    if view == "login":
+        form = page.locator("#signin-form")
+        assert not form.evaluate("f => f.checkValidity()")
+        form.locator("input[name=username]").fill("owner")
+        form.locator("input[type=password]").fill("synthetic")
+        assert form.evaluate("f => f.checkValidity()")
+    elif view == "login-error":
+        assert "Login <failed> & retry." in page.locator("#signin-feedback").text_content()
+    elif view == "tokens-scoped":
+        options = page.locator('form:has(input[value=write]) select[name=slug] option:enabled')
+        assert options.evaluate_all("os => os.map(o => o.value)") == ["field-work"]
+    elif view == "pull-detail":
+        for branch, digit in (("source", "1"), ("target", "2")):
+            assert page.locator(f"#pull-merge input[name=expected_{branch}]").input_value() == digit * 40
+    elif view == "discussion-hidden":
+        assert "Use <parts> & tags" not in content and "<unsafe>" not in content
+        assert not page.locator("main form").count()
+    elif view in ("issue-detail", "discussion-detail"):
+        assert "<unsafe> & details" in content and not page.locator("unsafe").count()
+    elif view == "code-markdown":
+        assert not page.locator('a[href*="bad.invalid"], img[src*="bad.invalid"]').count()
+
+
+def main():
+    if not __debug__:
+        raise SystemExit("Run without -O to enable assertions")
+    with TemporaryDirectory(prefix="rv-ui-") as target:
+        pages, css = render_pages(target)
+    assets = {ORIGIN + "/assets/forge.css": ("text/css", css)}
+    for font in (ROOT / "browser/assets").glob("*.woff2"):
+        assets[ORIGIN + "/assets/" + font.name] = ("font/woff2", font.read_bytes())
+    errors = []
+    seen = set()
+
+    def serve(route):
+        request = route.request
+        if request.method == "GET" and request.url in assets:
+            seen.add(request.url)
+            content_type, body = assets[request.url]
+            return route.fulfill(content_type=content_type, body=body)
+        if request.method == "GET" and request.url == url and request.resource_type == "document":
+            return route.fulfill(content_type="text/html; charset=utf-8", body=html,
+                                 headers={"Content-Security-Policy": CSP})
+        errors.append(f"Unexpected request to {request.url}")
+        route.abort()
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        context = browser.new_context(service_workers="block")
+        context.route("**/*", serve)
+        page = context.new_page()
+        page.set_default_timeout(5000)
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.on("console", lambda message: errors.append(message.text) if message.type == "error" else None)
+        for (lang, view), html in pages.items():
+            url = f"{ORIGIN}/{lang}/{view}"
+            try:
+                page.goto(url)
+                if view == "login":
+                    # Platforms with Segoe UI can choose it before the bundled fallback.
+                    assert page.evaluate("""async () => {
+                        const fonts = [...document.fonts];
+                        await Promise.all(fonts.map(f => f.load()));
+                        return fonts.length === 3 && fonts.every(f => f.status === 'loaded');
+                    }""")
+                page.evaluate("document.fonts.ready")
+                check_view(page, lang, view)
+                for width in WIDTHS:
+                    page.set_viewport_size({"width": width, "height": 812})
+                    page.emulate_media(color_scheme="dark" if width in (390, 1024) else "light")
+                    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), width
+                    if view == "code-tree":
+                        check_code_menu(page, width)
+                    assert not errors, errors
+            except Exception as exc:
+                exc.add_note(f"Native UI fixture {lang}/{view}, viewport {page.viewport_size}")
+                raise
+        assert seen == assets.keys(), assets.keys() - seen
+        # Compare independent builds without retaining generated pages.
+        sums = [f"{hashlib.sha256(body).hexdigest()}  {lang}-{view}.html\n"
+                for (lang, view), body in pages.items()]
+        sums.append(f"{hashlib.sha256(css).hexdigest()}  forge.css\n")
+        print("Rendered SHA256SUMS digest:", hashlib.sha256("".join(sums).encode()).hexdigest())
+        print(f"Chromium {browser.version}: {len(pages)} localized views, "
+              f"{len(WIDTHS)} widths, all assets loaded. No live server tested.")
+        browser.close()
+
+
+if __name__ == "__main__":
+    main()
