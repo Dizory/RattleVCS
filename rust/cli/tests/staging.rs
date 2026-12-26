@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 use std::{
+    fmt::Write,
     fs,
     os::unix::fs::{symlink, DirBuilderExt, PermissionsExt},
     path::PathBuf,
@@ -267,4 +268,193 @@ fn file_directory_replacements_need_explicit_paths_in_both_directions() {
     assert_eq!(repo.ok("git", &["show", "HEAD:a"]), "third");
     assert_eq!(repo.ok("git", &["show", "HEAD^:a/b"]), "second");
     repo.ok("git", &["fsck", "--strict"]);
+}
+
+#[test]
+fn diff_separates_worktree_and_index_and_does_not_modify_either() {
+    let repo = Scratch::new();
+    let path = repo.0.join("-file");
+    fs::write(&path, "start\nv1\nend\n").unwrap();
+    repo.ok(RV, &["add", "--", "-file"]);
+    repo.ok(RV, &["commit", "-m", "base"]);
+    fs::write(&path, "start\nv2\nend\n").unwrap();
+    fs::write(repo.0.join("other"), "other\n").unwrap();
+    repo.ok(RV, &["add", "--", "-file", "other"]);
+    fs::write(&path, "start\nv3\nend\n").unwrap();
+    fs::write(repo.0.join("untracked"), "not included").unwrap();
+    let index = repo.0.join(".git/index");
+    let before = fs::read(&index).unwrap();
+    let staged = repo.ok(RV, &["diff", "--staged", "--", "-file"]);
+    assert!(staged.contains(" start\n-v1\n+v2\n end\n"));
+    assert!(!staged.contains("other"));
+    assert_eq!(repo.ok(RV, &["diff", "--cached", "--", "-file"]), staged);
+    let unstaged = repo.ok(RV, &["diff"]);
+    assert!(unstaged.contains(" start\n-v2\n+v3\n end\n"));
+    assert!(!unstaged.contains("untracked"));
+    assert_eq!(fs::read(&index).unwrap(), before);
+    assert_eq!(fs::read(&path).unwrap(), b"start\nv3\nend\n");
+    assert_eq!(unstaged, repo.ok("git", &["diff", "--full-index"]));
+    assert_eq!(
+        staged,
+        repo.ok("git", &["diff", "--cached", "--full-index", "--", "-file"])
+    );
+    for args in [
+        &["diff", "-file"][..],
+        &["diff", "--staged", "--worktree"],
+        &["diff", "--", "../outside"],
+        &["diff", ".git/config"],
+    ] {
+        assert!(!repo.run(RV, args).status.success());
+    }
+}
+
+fn assert_git_can_apply(repo: &Scratch, from: &str) -> String {
+    let tree = repo.ok("git", &["write-tree"]);
+    let patch = repo.ok(RV, &["diff", "--staged"]);
+    fs::write(repo.0.join(".git/test.patch"), &patch).unwrap();
+    repo.ok("git", &["read-tree", from]);
+    repo.ok("git", &["apply", "--cached", "--check", ".git/test.patch"]);
+    repo.ok("git", &["apply", "--cached", ".git/test.patch"]);
+    assert_eq!(repo.ok("git", &["write-tree"]), tree);
+    patch
+}
+
+#[test]
+fn git_applies_full_patch_with_modes_quoted_paths_empty_files_and_split_hunks() {
+    let repo = Scratch::new();
+    let unusual = "деталь \"Б\".txt";
+    let mut text = String::new();
+    for i in 0..35 {
+        writeln!(text, "line {i}").unwrap();
+    }
+    for (name, body) in [
+        (unusual, text.as_str()),
+        ("gone", "no newline"),
+        ("empty", ""),
+        ("executable", "run\n"),
+        ("crlf", "before\r\nlast"),
+    ] {
+        fs::write(repo.0.join(name), body).unwrap();
+    }
+    repo.ok(RV, &["add", unusual, "gone", "empty", "executable", "crlf"]);
+    let initial = assert_git_can_apply(&repo, "--empty");
+    assert!(initial.contains("@@ -0,0 +1 @@"));
+    repo.ok(RV, &["commit", "-m", "initial"]);
+    let changed = text
+        .replace("line 1\n", "a\nb\n")
+        .replace("line 15\n", "")
+        .replace("line 34\n", "new last");
+    fs::write(repo.0.join(unusual), changed).unwrap();
+    fs::write(repo.0.join("crlf"), "after\r\nlast\n").unwrap();
+    fs::set_permissions(repo.0.join("executable"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::remove_file(repo.0.join("gone")).unwrap();
+    fs::remove_file(repo.0.join("empty")).unwrap();
+    fs::write(repo.0.join("new name"), "\nadded\n").unwrap();
+    fs::write(repo.0.join("blank"), "").unwrap();
+    repo.ok(
+        RV,
+        &[
+            "add",
+            unusual,
+            "gone",
+            "empty",
+            "new name",
+            "blank",
+            "executable",
+            "crlf",
+        ],
+    );
+    let selected = repo.ok(RV, &["diff", "--cached", unusual]);
+    assert_eq!(selected.matches("@@ -").count(), 3);
+    let patch = assert_git_can_apply(&repo, "HEAD");
+    assert!(patch.contains("old mode 100644\nnew mode 100755\n"));
+    assert!(patch.contains("\\ No newline at end of file\n"));
+    assert!(patch.contains("@@ -1 +0,0 @@\n-no newline"));
+    assert_eq!(repo.ok(RV, &["diff"]), "");
+    repo.ok("git", &["fsck", "--strict"]);
+}
+
+#[test]
+fn diff_reports_binary_content_and_rejects_unsafe_worktree_without_partial_output() {
+    let repo = Scratch::new();
+    fs::write(repo.0.join("b"), b"secret\0data").unwrap();
+    fs::write(repo.0.join("a"), b"a").unwrap();
+    repo.ok(RV, &["add", "a", "b"]);
+    let patch = repo.ok(RV, &["diff", "--staged", "b"]);
+    assert!(patch.contains("Binary files /dev/null and b/b differ"));
+    assert!(!patch.contains("secret"));
+    repo.ok(RV, &["commit", "-m", "base"]);
+    fs::write(repo.0.join("a"), b"modified").unwrap();
+    fs::remove_file(repo.0.join("b")).unwrap();
+    assert!(repo
+        .ok(RV, &["diff"])
+        .contains("Binary files a/b and /dev/null differ"));
+    symlink("a", repo.0.join("b")).unwrap();
+    let failed = repo.run(RV, &["diff"]);
+    assert!(!failed.status.success() && failed.stdout.is_empty());
+    assert_eq!(repo.ok(RV, &["diff", "--staged"]), "");
+}
+
+#[test]
+fn large_changed_span_remains_an_applicable_patch() {
+    let repo = Scratch::new();
+    let file = repo.0.join("wide");
+    let middle = "common\n".repeat(1600);
+    fs::write(&file, format!("one\n{middle}two\n")).unwrap();
+    repo.ok(RV, &["add", "wide"]);
+    repo.ok(RV, &["commit", "-m", "base"]);
+    fs::write(&file, format!("three\n{middle}four\n")).unwrap();
+    repo.ok(RV, &["add", "wide"]);
+    let patch = assert_git_can_apply(&repo, "HEAD");
+    assert_eq!(patch.matches("@@ -").count(), 2);
+    assert!(patch.len() < 500);
+}
+
+#[test]
+fn diff_handles_non_utf8_paths_and_rejects_excessive_text_atomically() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+    let repo = Scratch::new();
+    let unusual = OsStr::from_bytes(b"dir-\xff");
+    fs::write(repo.0.join(unusual), "original\n").unwrap();
+    fs::write(repo.0.join("a"), "first\n").unwrap();
+    repo.ok("git", &["add", "-A"]);
+    let patch = assert_git_can_apply(&repo, "--empty");
+    assert!(patch.contains(r#""b/dir-\377""#));
+    repo.ok(RV, &["commit", "-m", "unusual path"]);
+    fs::write(repo.0.join("a"), "second\n").unwrap();
+    fs::write(repo.0.join(unusual), "\n".repeat(100_001)).unwrap();
+    let failed = repo.run(RV, &["diff"]);
+    assert!(!failed.status.success() && failed.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("100000 lines"));
+    assert!(repo.ok(RV, &["diff", "a"]).contains("+second\n"));
+}
+
+#[test]
+fn applying_mixed_hunks_reconstructs_the_exact_git_tree() {
+    let repo = Scratch::new();
+    // Repeated lines, inserts at hunk boundaries and differing final newlines.
+    for pass in 0..2 {
+        for variant in 0..54 {
+            let mut text = String::new();
+            for i in 0..47 {
+                let phase = (i * 13 + variant * 7) % (variant + 3);
+                if pass == 1 && phase == 1 {
+                    continue;
+                }
+                if pass == 1 && phase == 2 {
+                    text.push_str("added\n");
+                }
+                writeln!(text, "{}", i % (variant % 6 + 1)).unwrap();
+            }
+            if (variant + pass) % 3 == 0 {
+                text.pop();
+            }
+            fs::write(repo.0.join(format!("версия-{variant}")), text).unwrap();
+        }
+        repo.ok("git", &["add", "-A"]);
+        if pass == 0 {
+            repo.ok(RV, &["commit", "-m", "base"]);
+        }
+    }
+    assert_git_can_apply(&repo, "HEAD");
 }

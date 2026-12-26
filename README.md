@@ -28,6 +28,13 @@ Only the staged form is supported. It cannot discard working files.
 When replacing a file with a directory or vice versa, name both paths,
 for example `rv add config config/default.toml`. No directory is added recursively.
 
+Review tracked worktree changes with `rv diff` and the next commit with
+`rv diff --staged` (alias `--cached`). Both accept exact paths after `--`.
+Text patches use three lines of context and full object IDs. Files containing
+NUL bytes are reported as binary without emitting their payload. Diffs are
+limited to 100,000 lines per text input and 16 MiB of output. Over the search
+budget, changed spans are replaced as a whole, preserving their contents.
+
 `rv --version` now shows `dev` for local builds. Release builds use the
 same compiled `RV_RELEASE_VERSION` as the browser and release checker.
 
