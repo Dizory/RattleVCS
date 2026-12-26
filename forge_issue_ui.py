@@ -5,7 +5,7 @@ from forge_i18n import translate
 from forge_issues import (
     MAX_BODY_BYTES, MAX_COMMENT_BYTES, MAX_DISCUSSION_CHARS, MAX_TITLE_BYTES, MAX_TITLE_CHARS,
 )
-from forge_ui import _csrf, _e, _empty, _icon, _record_time, _tr, repo_header
+from forge_ui import _csrf, _e, _empty, _icon, _record_time, _tr, _state_filter, _page_links, repo_header
 
 
 def _url(slug, number=None):
@@ -86,13 +86,15 @@ def issue_list(ctx):
             f'<span class="record-meta" aria-label="{_tr("issue.list.comment_count", count=count)}">{_icon("comment")}{count}</span>'
             if type(count) is int and count > 0 else ""
         )
-        rows.append(f'''<li><a class="pull-row issue-row forge-record-row" href="{_e(_url(slug, number))}">
+        state = _status(issue)
+        state = state if state in ("open", "closed") else "unknown"
+        rows.append(f'''<li data-state="{state}"><a class="pull-row issue-row forge-record-row" href="{_e(_url(slug, number))}">
           <span class="record-glyph">{_icon('done' if _status(issue) == 'closed' else 'issue')}</span>
           <span class="record"><span class="pull-title" dir="auto">{_e(title)}</span>
             <span class="pull-row-meta"><span class="pull-id">#{_e(number)}</span>{author_label}{when_label}{count_label}</span></span>
           {_state(issue)}<span class="row-arrow">{_icon("chevron")}</span>
         </a></li>''')
-    listing = '<ul class="pull-list">' + "".join(rows) + '</ul>' if rows else (
+    listing = _state_filter(rows, ("open", "closed"), "issue-page-filter") if rows else (
         _empty("issue", translate("issue.list.empty"), translate("issue.list.empty_hint")))
     counts = ctx.get("issue_counts", ctx.get("counts"))
     count_hint = ""
@@ -103,7 +105,7 @@ def issue_list(ctx):
     return (
         repo_header(ctx, "issues", translate("repo.issues"), subtitle=translate("issue.list.lede"),
                     heading_extra=_create(ctx, slug, True))
-        + f'''<section class="panel" aria-labelledby="issues-title">
+        + f'''<section class="panel wb-list-frame" aria-labelledby="issues-title">
           <header class="panel-header"><h2 id="issues-title">{_tr("issue.list.heading")}</h2>{count_hint}</header>
           {listing}{_pager(slug, None, ctx.get("next_before"))}
         </section>'''
@@ -169,10 +171,11 @@ def issue_detail(ctx):
                 f'{_record_time(issue.get("closed_at"))}</p>')
     return (
         repo_header(ctx, "issues", title, item_id=number, heading_extra=_state(issue, detail=True))
-        + f'''<section class="panel pull-section" aria-labelledby="issue-description-title">
+        + _page_links([("issue-description-title", "issue.create.description"), ("issue-comments-title", "issue.comments.heading")])
+        + f'''<div class="wb-details-workspace"><section class="panel pull-section" aria-labelledby="issue-description-title">
           <header class="panel-header"><h2 id="issue-description-title">{_tr("issue.create.description")}</h2></header>
           <div class="pull-description">{metadata}{body}{done}</div>
           <div class="pull-actions">{_action(ctx, slug, issue, number)}</div>
         </section>'''
-        + _comments(ctx, slug, issue, number)
+        + _comments(ctx, slug, issue, number) + "</div>"
     )

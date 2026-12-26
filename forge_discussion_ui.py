@@ -138,15 +138,15 @@ def _list(ctx):
     audit = (f'<a class="button button-neutral" href="{_e(base + "/audit")}">{_tr("discussion.audit.title")}</a>'
              if _admin(ctx) else "")
     create = _new_topic(ctx)
-    toolbar = f'<div class="discussion-heading-actions">{audit}{create}</div>' if audit or create else ""
+    toolbar = create
     category = ctx.get("selected_category")
     filters = {"category": category} if type(category) is int else {}
     return (
         repo_header(ctx, "discussions", _t("repo.discussions"), subtitle=_t("discussion.list.subtitle"),
                     heading_extra=toolbar)
-        + f'''<section class="panel" aria-labelledby="discussion-list-title">
+        + f'''<section class="panel wb-list-frame" aria-labelledby="discussion-list-title">
           <header class="panel-header"><h2 id="discussion-list-title">{_tr("discussion.list.topics")}</h2></header>
-          {_category_filter(ctx, base)}{listing}{_pager(base, "before", ctx.get("next_before"), **filters)}
+          <div class="wb-discussion-toolbar">{_category_filter(ctx, base)}{audit}</div>{listing}{_pager(base, "before", ctx.get("next_before"), **filters)}
         </section>'''
         + _new_category(ctx)
     )
@@ -292,4 +292,4 @@ def render(view, ctx):
         title, content = _title(ctx["topic"]), _detail(ctx)
     else:
         raise ValueError("unknown discussion view")
-    return repo_document({**ctx, "_ui_localized": True}, _t("repo.discussions"), title, content)
+    return repo_document({**ctx, "_ui_localized": True}, _t("repo.discussions"), title, content, tab="discussions")

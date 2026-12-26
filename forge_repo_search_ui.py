@@ -107,4 +107,4 @@ def render(ctx, *, path="", term="", mode="content", result=None, stale=False):
     limits = (f'<p class="record-meta repo-search-limits">'
               f'{_tr("search.limits", total=MAX_TEXT_BYTES // (1024*1024), file=MAX_FILE_BYTES // 1024)}</p>')
     return repo_document({**ctx, "_ui_localized": True}, title, title,
-                         header + controls + (_results(ctx, result) if result is not None else "") + limits)
+                         header + controls + (_results(ctx, result) if result is not None else "") + limits, tab="search")

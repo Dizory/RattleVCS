@@ -28,6 +28,7 @@ import forge_discussion_routes as discussion_routes
 
 APP = Path(__file__).resolve().parent
 COOKIE = "__Host-rvsession"
+FONTS=frozenset("/assets/forge-instrument-"+x+".woff2" for x in ("sans-regular","sans-bold","mono"))
 GIT_ROUTE = re.compile(r"/git/([a-z0-9][a-z0-9-]{0,62})\.git(/.*)")
 REPO_ROUTE = re.compile(r"/r/([a-z0-9][a-z0-9-]{0,62})")
 ARCHIVE_ROUTE = re.compile(r"/r/([a-z0-9][a-z0-9-]{0,62})/archive[.]zip")
@@ -321,6 +322,8 @@ class Handler(BaseHTTPRequestHandler):
             if wm:return wakes.serve(self,wm)
             m=agent_http.ROUTE.fullmatch(self.path)
             if m:return agent_http.serve(self,m)
+        if self.path in FONTS and self.command in ("GET","HEAD"):
+            return self.reply(200,(APP/"ui-fonts"/self.path.rsplit("/",1)[1]).read_bytes(),"font/woff2")
         if self.path=="/assets/forge.css" and self.command in ("GET","HEAD"):
             return self.reply(200,svc.css,"text/css; charset=utf-8")
         if svc.lfs is not None:

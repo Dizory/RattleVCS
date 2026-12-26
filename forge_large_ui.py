@@ -613,7 +613,7 @@ def render_tags(context):
     ctx = dict(context)
     if (ctx.get("large_mode_enabled") is not True or ctx.get("large_tags_enabled") is not True
             or ctx.get("permission") not in _ALLOWED or not good_slug(ctx.get("slug"))):
-        return repo_document(ctx, "Теги", "Теги", _error("Теги недоступны."))
+        return repo_document(ctx, "Теги", "Теги", _error("Теги недоступны."), tab="large_tags")
     listing, count, has_tags = _tags_list(ctx)
     badge = f'<span class="count">{count}</span>' if count is not None else ""
     heading = repo_header(ctx, "large_tags", "Теги",
@@ -622,7 +622,7 @@ def render_tags(context):
       <header class="panel-header"><h2 id="large-tags-list-title">Теги репозитория</h2>{badge}</header>
       {listing}
     </section>'''
-    return repo_document(ctx, "Теги", "Теги", heading + content + _tag_publish_help(ctx, has_tags))
+    return repo_document(ctx, "Теги", "Теги", heading + content + _tag_publish_help(ctx, has_tags), tab="large_tags")
 
 
 def _tag_settings(ctx):
