@@ -1,1 +1,2 @@
 /scripts/verify-native.sh text eol=lf
+/scripts/native-fixtures.py text eol=lf

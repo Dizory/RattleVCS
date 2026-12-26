@@ -9,10 +9,12 @@ The native server and `rv` CLI live in [rust/](rust/). The
 Changes on this development branch are separate from that release.
 
 Run `bash scripts/verify-native.sh` from the repository root as a non-root
-Linux or WSL2 user with Git, Rust and Cargo (tested with 1.85.1), GCC and
+Linux or WSL2 user with Git, Python 3.11+, Rust and Cargo (tested with 1.85.1), GCC and
 development libraries for OpenSSL, SQLite, zlib and libcurl. It tests the Rust
 workspace and the standalone release checker with temporary repositories.
-Three browser tests requiring external fixtures and deployment checks are excluded.
+The runner uses the historical Python modules to generate disposable schema 6
+data for the browser tests. No running server, existing database or deployment
+is involved.
 
 On this branch `rv add path/to/file` also stages deletion of a tracked file.
 List files explicitly. A missing path absent from the index leaves the entire

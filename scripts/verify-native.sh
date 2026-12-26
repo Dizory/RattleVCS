@@ -15,7 +15,10 @@ export RV_GIT_QA_EMPTY_ROOT
 RV_GIT_QA_EMPTY_ROOT=$(mktemp -d "$scratch/rv-pure-git-qa.XXXXXXXX")
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
-unset RV_REPO_FACTS_QA_DB RV_UI_UNBORN_QA_ROOT RV_UI_CODE_QA_ROOT
+python3 -I -B ../scripts/native-fixtures.py "$scratch/browser"
+export RV_REPO_FACTS_QA_DB="$scratch/browser/auth/auth.sqlite3"
+export RV_UI_UNBORN_QA_ROOT="$scratch/browser/unborn.git"
+export RV_UI_CODE_QA_ROOT="$scratch/browser/code.git"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$scratch/target}"
 export RV_RELEASE_VERSION=0.30.0
 
@@ -37,14 +40,10 @@ for build in unset 'invalid' "$RV_RELEASE_VERSION"; do
     )
 done
 
-# Without external data these tests return immediately and would count as passed.
-cargo test --locked --offline --workspace --all-targets -- \
-    --skip repo_facts::tests::actual_old029_fixture \
-    --skip repo_facts::git_code_tests::native_unborn_repository \
-    --skip repo_facts::git_code_tests::native_git_fixture_code
+cargo test --locked --offline --workspace --all-targets
 
 # The release checker is a standalone workspace shipped without a lockfile.
 mkdir "$scratch/checker"
 cp release-check/{Cargo.toml,main.rs,status.rs,json.rs} "$scratch/checker/"
 cargo test --offline --manifest-path "$scratch/checker/Cargo.toml"
-echo 'Native tests passed. Three optional browser fixtures, packaged images and deployments were not exercised.'
+echo 'Native tests passed with synthetic legacy and Git data. Images and deployments were not exercised.'
