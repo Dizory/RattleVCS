@@ -1,5 +1,6 @@
 """Contract tests for the server-rendered Forge markup."""
 
+from html import escape
 from html.parser import HTMLParser
 import re
 import unittest
@@ -85,7 +86,9 @@ class ForgeMarkupTests(unittest.TestCase):
         self.assertIn("Бинарный файл", binary)
         self.assertFalse(Markup(binary).start("pre"))
         text = render("repo", {**base, "snap": {"branch": "main", "path": "empty.txt", "text": ""}})
-        self.assertEqual(len(Markup(text).start("pre")), 1)
+        self.assertIn("Файл пуст.", text)
+        self.assertIn("0 строк · 0 Б", text)
+        self.assertFalse(Markup(text).start("pre"))
         unsafe_text = render("repo", {**base, "snap": {
             "branch": "main", "path": "source", "text": "</code></pre><img src=x>\n<&"}})
         self.assertEqual(len(Markup(unsafe_text).start("pre")), 1)
@@ -570,7 +573,8 @@ class ForgeMarkupTests(unittest.TestCase):
         self.assertFalse(any("download" in link for link in doc.start("a")))
         disabled = render("repo", {**ctx, "lfs_enabled": False})
         self.assertNotIn('id="lfs-pointer"', disabled)
-        self.assertIn('<code>' + raw + '</code>', disabled)
+        self.assertIn('<code>' + raw + '<br aria-hidden="true"></code>', disabled)
+        self.assertEqual(disabled.count('<span id="L'), 3)
         self.assertNotIn('id="lfs-pointer"', render("repo", {**ctx, "snap": {**snap, "preview_limited": True}}))
 
     def test_lfs_pointer_rejects_noncanonical_and_unrecognized_text_without_hiding_source(self):
@@ -591,7 +595,8 @@ class ForgeMarkupTests(unittest.TestCase):
                 }})
                 doc = Markup(html)
                 self.assertNotIn('id="lfs-pointer"', html)
-                self.assertIn({"class": "source", "tabindex": "0", "aria-label": "Содержимое файла"}, doc.start("pre"))
+                self.assertIn({"class": "source numbered", "tabindex": "0", "aria-label": "Содержимое файла"}, doc.start("pre"))
+                self.assertIn("<code>" + escape(bad), html)
                 self.assertFalse(doc.start("img"))
 
     def test_tracked_readme_pointer_is_not_treated_as_markdown(self):

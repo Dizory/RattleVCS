@@ -528,11 +528,45 @@ git add .gitattributes</code></pre>
     </details>'''
 
 
+# Limit extra markup even for a file consisting entirely of newlines. The
+# source itself stays in a single escaped text node for selection and copying.
+MAX_LINE_LINKS = 4096
+
+
+def _line_count(text):
+    # HTML normalizes CRLF and bare CR to LF. A final separator ends the
+    # last line and does not create another numbered, empty line.
+    return (text.count("\n") + text.count("\r") - text.count("\r\n")
+            + int(bool(text) and not text.endswith(("\n", "\r"))))
+
+
+def _file_stats(text):
+    n = _line_count(text)
+    if i18n.locale() == "ru" and not 11 <= n % 100 <= 14:
+        key = ("code.lines_one" if n % 10 == 1 else
+               "code.lines_few" if 2 <= n % 10 <= 4 else "code.lines_other")
+    else:
+        key = "code.lines_one" if n == 1 else "code.lines_other"
+    return _tr(key, count=n, size=format(len(text.encode("utf-8")), ",").replace(",", "\u202f"))
+
+
+def _numbered_source(text, *, large=False):
+    count = min(_line_count(text), MAX_LINE_LINKS)
+    gutter = "".join(
+        f'<span id="L{i}"><a href="#L{i}" tabindex="-1" aria-label="{_tr("search.line", line=i)}"></a></span>'
+        for i in range(1, count + 1))
+    attrs = 'class="source readme-source numbered" id="large-file-preview"' if large else 'class="source numbered"'
+    # A final HTML break keeps a trailing LF when Chromium copies a selection.
+    end = '<br aria-hidden="true">' if text.endswith(("\n", "\r")) else ""
+    return (f'<pre {attrs} tabindex="0" aria-label="{_tr("code.file_content")}">'
+            f'<span class="source-lines">{gutter}</span><code>{_e(text)}{end}</code></pre>')
+
+
 def _source_preview(ctx, text):
-    source = f'''<pre class="source" tabindex="0" aria-label="{_tr('code.file_content')}"><code>''' + _e(text) + '</code></pre>'
     pointer = _lfs_pointer_data(text) if ctx.get("lfs_enabled") is True else None
     if pointer is None:
-        return source
+        return _numbered_source(text) if text else f'<p class="panel-note">{_tr("code.file_empty")}</p>'
+    source = f'''<pre class="source" tabindex="0" aria-label="{_tr('code.file_content')}"><code>''' + _e(text) + '</code></pre>'
     oid, size = pointer
     byte_count = format(size, ",").replace(",", "\u202f")
     return f'''<section class="lfs-pointer" id="lfs-pointer" aria-labelledby="lfs-pointer-title">
@@ -718,8 +752,10 @@ def _repo(ctx):
     crumbs = _part_breadcrumbs(slug, branch, path) if path else ""
     if is_file:
         node_name = path.rsplit("/", 1)[-1] if path else ""
+        summary = (_file_stats(text) if isinstance(text, str) and not (binary or preview_limited)
+                   else _tr("wb.preview"))
         file_context = (f'<header class="panel-header wb-file-head"><h2 id="files-title" dir="auto">{_e(node_name) if node_name else title}</h2>'
-                        f'<span class="wb-file-kind">{_tr("wb.preview")}</span>{history}</header>')
+                        f'<span class="wb-file-kind">{summary}</span>{history}</header>')
     elif tip:
         file_context = (f'<div class="revision-strip">{_icon("commit")}<h2 id="files-title" class="sr-only">{title}</h2>'
                         f'<span class="revision-subject">{_e(subject) if subject else _tr("code.current_commit")}</span>'
@@ -806,6 +842,8 @@ def _repo_subnav(ctx, active="code", detail=False):
             continue
         if section == "discussions" and (ctx.get("discussions_enabled") is not True
                                           or ctx.get("permission") not in ("viewer", "contributor", "owner")):
+            continue
+        if section == "issues" and ctx.get("large_mode_enabled") is True and ctx.get("large_mode_issues") is False:
             continue
         if section == "pulls" and ctx.get("large_mode_enabled") is True and ctx.get("large_pr_enabled") is not True:
             continue

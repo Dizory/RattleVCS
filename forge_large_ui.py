@@ -9,7 +9,7 @@ from forge_auth import good_slug
 from forge_refs import good_branch
 from forge_ui import (_clone_endpoint, _commits, _csrf, _e, _empty, _error, _icon,
                       _readme_text, _locale_attr, _tr, _repo_breadcrumb, _repo_can_admin, _repo_section_url,
-                      _code_search_link, repo_document, repo_header)
+                      _code_search_link, _numbered_source, repo_document, repo_header)
 
 
 _ALLOWED = ("owner", "contributor", "viewer")
@@ -375,7 +375,7 @@ def _file_content(view, *, downloadable=False):
         if text is not None:
             notice = (f"""<p class="panel-note">{_tr('code.first_16')}</p>"""
                       if clipped or view.get("preview_truncated") is True else "")
-            return notice + (f'''<pre class="source readme-source" id="large-file-preview" tabindex="0" aria-label="{_tr('code.file_content')}"><code>{_e(text)}</code></pre>''')
+            return notice + _numbered_source(text, large=True)
     explanation = {
         "binary": _tr('code.binary_preview'),
         "large": _tr('code.preview_text_limit'),
@@ -493,7 +493,10 @@ def render_repo(context):
         content = _main({**ctx, "tip": None}) + _git({**ctx, "tip": None}) + _limits(ctx)
     else:
         content = _explorer(ctx, browse)
-    return repo_document(ctx, "Репозиторий", ctx["slug"], _heading(ctx) + content)
+    # Older Large Git contexts can omit the opt-in tab flags. Keep the
+    # workspace-level navigation consistent with the repository tools.
+    nav = {**ctx, "large_mode_enabled": True, "large_mode_issues": ctx.get("large_mode_issues") is True}
+    return repo_document(nav, "Репозиторий", ctx["slug"], _heading(ctx) + content)
 
 
 def _history_settings(ctx):

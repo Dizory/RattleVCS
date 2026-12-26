@@ -2,7 +2,7 @@
 from forge_i18n import translate as t
 from forge_repo_search import MAX_FILE_BYTES, MAX_QUERY_BYTES, MAX_QUERY_CHARS, MAX_TEXT_BYTES
 from forge_repo_search_routes import base, result_href
-from forge_ui import _csrf, _e, _empty, _icon, _tr, repo_document, repo_header
+from forge_ui import MAX_LINE_LINKS, _csrf, _e, _empty, _icon, _tr, repo_document, repo_header
 
 _REASONS = {
     "entries": "search.stop_entries", "objects": "search.stop_objects",
@@ -80,10 +80,14 @@ def _summary(result):
 def _results(ctx, result):
     rows = []
     for row in result["results"]:
+        # Preserve the snapshot and path chosen by the authorized search.
+        href = result_href(ctx, row, result["tip"])
+        if type(row["line"]) is int and 1 <= row["line"] <= MAX_LINE_LINKS:
+            href += f'#L{row["line"]}'
         line = f'<span class="record-meta">{_tr("search.line", line=row["line"])}</span>' if row["line"] is not None else ""
         sample = f'<p class="pr-text" dir="auto"><code>{_markup(row)}</code></p>' if row["snippet"] is not None else ""
         rows.append(f'''<li><div class="comment-meta"><a class="pull-title pr-text"
-          href="{_e(result_href(ctx,row,result["tip"]))}" dir="auto">{_e(row["path"])}</a>{line}</div>{sample}</li>''')
+          href="{_e(href)}" dir="auto">{_e(row["path"])}</a>{line}</div>{sample}</li>''')
     if rows:
         listing = '<ol id="repo-search-results" class="comment-list">' + "".join(rows) + "</ol>"
     else:

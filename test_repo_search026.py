@@ -310,11 +310,21 @@ const modes=[
    const target=new URL(await link.getAttribute('href'), cfg.origin);
    assert.equal(target.searchParams.get(dim.slug===cfg.large?'tip':'expected_tip'),dim.slug===cfg.large?cfg.feature:cfg.main);
    assert.equal(target.searchParams.get('path'),cfg.file);
+   assert.equal(target.hash,'#L2');
    await p.evaluate(()=>document.fonts.ready);
    assert.deepEqual(await p.evaluate(()=>[innerWidth,document.documentElement.scrollWidth]),[dim.w,dim.w]);
    await p.screenshot({path:path.join(cfg.screenshots,dim.filename),fullPage:true});
    await link.click();
    assert.equal(new URL(p.url()).searchParams.get('path'),cfg.file);
+   assert.equal(new URL(p.url()).hash,'#L2');
+   await p.locator('.source-lines > #L2:target').waitFor();
+   assert.equal(await p.locator('.source-lines > span').count(),3);
+   assert.equal(await p.locator('.source b').count(),0);
+   assert.ok((await p.locator('.source > code').textContent()).includes('<b>'+cfg.term+'</b>'));
+   await p.locator('#L3 > a').click();
+   assert.equal(new URL(p.url()).hash,'#L3');
+   assert.equal(new URL(p.url()).search,target.search);
+   assert.deepEqual(await p.evaluate(()=>[innerWidth,document.documentElement.scrollWidth]),[dim.w,dim.w]);
    assert.equal(external,0);assert.equal(errors,0);
    await ctx.close();
   }
