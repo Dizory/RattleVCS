@@ -208,12 +208,12 @@
   "renderer_followup": {
     "arm64_ui_browser_tests_passed": 32,
     "chromium_amd64": "161.0.8219.4",
-    "css_sha256": "a38f67af2af7e8b813d6be68998fa6e346fe9c77ca5ec5785153220c3a0daf11",
+    "css_sha256": "02d4563edbffcd439e693e02c119c692f94291a501218ebee43c7c670d772e56",
     "identical_amd64_arm64_outputs": 41,
     "live_server": false,
     "locales": ["ru", "en"],
-    "rendered_sha256sums_digest": "65c91cf026ec6f18f86b99ad7b5f107f174ddbb5d4a90e6bb8a3ca4e53f0f3e4",
-    "source": "c91bfdca58faf9c156bdecca2d1a89e057aaff3d",
+    "rendered_sha256sums_digest": "99c8f7c5e9a5b5ec25019b6a9a2ee9d4b08dbbebe19c9df1ebcae7a0b0698949",
+    "source": "063c369521fc0cbcec4f44aae80fdb7765acd480",
     "views_per_locale": 20,
     "widths_px": [320, 390, 768, 1024, 1440]
   },
