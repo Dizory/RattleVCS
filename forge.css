@@ -996,12 +996,17 @@ textarea:hover { border-color: var(--muted); }
   scrollbar-width: thin; overscroll-behavior-inline: contain;
 }
 .gh-app .wb-tab-strip a {
+  position: relative; isolation: isolate;
   display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; gap: .44rem;
   padding: .48rem .63rem; margin-bottom: 0; min-height: 2.65rem; font-size: .875rem;
   color: var(--wb-text); font-weight: 490; border-bottom: 2px solid transparent; white-space: nowrap;
 }
 .gh-app .wb-tab-strip a .icon { color: var(--wb-muted); }
-.gh-app .wb-tab-strip a:hover { background: var(--wb-hover); border-radius: .32rem .32rem 0 0; }
+/* Inset only the highlight. Keep the whole tab clickable and its underline fixed. */
+.gh-app .wb-tab-strip a:hover::before {
+  content: ""; position: absolute; inset: .25rem 0; z-index: -1;
+  background: var(--wb-hover); border-radius: .375rem; pointer-events: none;
+}
 .gh-app .wb-tab-strip a[aria-current] { border-bottom-color: var(--gh-tab); font-weight: 650; }
 .gh-app .wb-tab-strip a:focus-visible { outline-offset: -3px; }
 .gh-app .wb-tab-short { display: none; }
