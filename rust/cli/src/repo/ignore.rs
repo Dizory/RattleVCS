@@ -385,7 +385,11 @@ mod tests {
                 std::env::temp_dir().join(format!("rv-ignore-{}-{nonce}", std::process::id()));
             fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
             let repo = Self(path);
-            let out = repo.git(&[OsStr::new("init"), OsStr::new("-q")]);
+            let out = repo.git(&[
+                OsStr::new("init"),
+                OsStr::new("-q"),
+                OsStr::new("--template="),
+            ]);
             assert!(
                 out.status.success(),
                 "{}",
@@ -458,6 +462,7 @@ mod tests {
         let repo = Scratch::new();
         let mut rules = Rules::default();
         let exclude = b"*.local\nchoice\n";
+        fs::create_dir_all(repo.0.join(".git/info")).unwrap();
         fs::write(repo.0.join(".git/info/exclude"), exclude).unwrap();
         rules.extend(b"", exclude).unwrap();
 
