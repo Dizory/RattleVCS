@@ -36,6 +36,23 @@ def render_pages(target):
 
 
 def check_code_menu(page, width):
+    # Hover highlights must leave the tab's target and active line intact.
+    tab = page.locator('.wb-tab-strip a[href$="/issues"]')
+    active = page.locator(".wb-tab-strip a[aria-current]")
+    line = active.evaluate("e => getComputedStyle(e).borderBottomColor")
+    height = tab.bounding_box()["height"]
+    tab.hover()
+    assert tab.bounding_box()["height"] == height
+    assert tab.evaluate("""e => {
+        const bg = getComputedStyle(e, '::before'), rect = e.getBoundingClientRect();
+        return bg.backgroundColor !== 'rgba(0, 0, 0, 0)' &&
+            parseFloat(bg.top) > 0 && bg.top === bg.bottom &&
+            parseFloat(bg.height) < rect.height &&
+            [rect.top + 1, rect.bottom - 1].every(y =>
+                document.elementFromPoint(rect.x + rect.width / 2, y)?.closest('a') === e);
+    }""")
+    assert active.evaluate("e => getComputedStyle(e).borderBottomColor") == line
+
     # Navigate to the main landmark using the skip link, then open both menus.
     page.locator("a.skip").focus()
     page.keyboard.press("Enter")
