@@ -8,7 +8,45 @@ The native server and `rv` CLI live in [rust/](rust/). The
 [0.30.0-rc.1 notes](release/0.30.0/README.md) describe the published snapshot.
 Changes on this development branch are separate from that release.
 See the [physical ARM64 test report (Russian)](docs/arm64-030.ru.md)
-and [machine-readable results](docs/arm64-030.json) for the scope of both runs.
+and [machine-readable results](docs/arm64-030.json) for the scope of each run.
+
+On the primary repository, sign in and open **Code search** to find literal,
+case-sensitive text or paths in a branch. Narrow the search with a folder.
+Content hits link to the matching line in the file preview (through line
+4096). Links carry the branch tip. A changed branch returns HTTP 409 so you
+can rerun the search against the new commit. The search term stays out of
+the URL. Binary data and LFS payloads are excluded from text search.
+
+The ordinary native profile accepts files up to 128 KiB per Git blob.
+Commit and tree objects keep the 64 KiB limit including the Git header.
+The graph is still limited to 128 objects and 1 MiB. Use Git LFS for larger files.
+
+#### A local review with rv
+
+From the root of a test repository with a commit and an edited tracked file,
+try the following commands. Creating a branch at HEAD preserves the worktree
+and index. The last two commands stage tracked changes and show the result.
+
+```sh
+rv switch -c feature/review
+rv log --oneline -n 5
+rv show --name-status HEAD
+rv status --porcelain=v1
+rv diff --numstat HEAD
+rv add -u
+rv diff --cached
+```
+
+`rv diff main HEAD` compares two commits, including in a bare repository.
+`rv show HEAD:path/to/file` writes the exact file bytes to standard output.
+Revisions support HEAD, local branches, full lowercase SHA-1 IDs and one
+first-parent suffix such as `~2`. Patches report additions and deletions
+separately. Repository-local `.gitignore` files and `.git/info/exclude`
+apply to untracked files. Use `rv check-ignore -- path/to/file` to check a
+path and `rv ls-files --stage` to inspect the index. See the [Russian command
+guide](docs/native-workflow.ru.md) for flags, exit codes and limits.
+
+#### Developer checks
 
 Run `bash scripts/verify-native.sh` from the repository root as a non-root
 Linux or WSL2 user with Git, Python 3.11+, Rust and Cargo (tested with 1.85.1), GCC and
@@ -20,11 +58,14 @@ is involved.
 
 With the Python `playwright` package and its Chromium installed, run
 `python3 -IB scripts/verify-native-ui.py` for an offline browser check.
-It renders 20 fixtures in two languages at five viewport widths. Chromium
+It renders 24 fixtures in two languages at five viewport widths. Chromium
 receives the native HTML, CSS and bundled fonts through request interception.
 The checks cover keyboard navigation, the branch menu, clone URL, scoped
-tokens, hidden discussions and merge visibility. No form is submitted and
+tokens, hidden discussions, merge visibility, search links and a 128 KiB
+source preview with 4096 lines. No form is submitted and
 server authentication is outside this test.
+
+#### Staging and reviewing exact files
 
 On this branch `rv add path/to/file` also stages deletion of a tracked file.
 List files explicitly. A missing path absent from the index leaves the entire

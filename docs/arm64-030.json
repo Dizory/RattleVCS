@@ -217,5 +217,87 @@
     "views_per_locale": 20,
     "widths_px": [320, 390, 768, 1024, 1440]
   },
+  "search_and_git_followup": {
+    "source": "b325f2507aa36a9092fd361a0c425dd61ecfed44",
+    "synthetic_data_only": true,
+    "native_tests": {
+      "arm64_passed": 232,
+      "arm64_executables": 50,
+      "git_version_arm64": "2.43.0",
+      "arm64_cli_sha256": "511dd452de0564284bc772fc12cdf80211956e3b0e0a5f030f8a20236d129790",
+      "amd64_cli_sha256": "a84ab898253cadce89cae2640fb01921410c264ff72e292a1e9e95d26887a969"
+    },
+    "rendering": {
+      "chromium_amd64": "161.0.8219.4",
+      "locales": [
+        "ru",
+        "en"
+      ],
+      "views_per_locale": 24,
+      "widths_px": [
+        320,
+        390,
+        768,
+        1024,
+        1440
+      ],
+      "identical_amd64_arm64_outputs": 49,
+      "css_sha256": "57ee5c82b23e822e524caa513564ae13afe38e1a4beabd594defe06ea009386f",
+      "rendered_sha256sums_digest": "452ced9c0ca673341008ea1f9b3ba4211923d55d3599ad7f93f7fa7354f74ac6"
+    },
+    "isolated_native_oci": {
+      "stage": "PASS",
+      "client": "PASS",
+      "rebind": "PASS",
+      "source_image_id": "sha256:929a863a2a163ad098842ecd4848b10bf9d7b71d5a4716ea8d2d3160b98b79c1",
+      "runtime_sha256": "e60c3e194a9d75cdacdfb0ddf54622f12064b6a0c9b9757cad89d856c3b57e64",
+      "components": {
+        "rv-browser": "6eccde71bdb293fea56518e2509eca4e6722be3d2af44f3477d96cdd5b4a699a",
+        "rv-edge": "0f34fc2bd48d9369b057ce0b1c0a633db3851e0b0b0f629abcc03c18404c3fc6",
+        "rv-enroll": "74da235d5d40a8915d1c5924fb490d09b456237a8e79e9a4e926bd9fc69f4a05",
+        "rv-instance-init": "5102a5340c240feeabd87809774c08ddbbe02166da250a5653425018b30781e8",
+        "rv-mcp-reader": "11812d419656f1f863f3b6de46dc7688ed9fb4632910d7eda75ef8937eb68282",
+        "rv-owner-service": "10376a2b3b827552a35bcf70c64deb5c81c90f4329eab44af54e5a0c7bd63419",
+        "rv-owner-supervisor": "799aa22a040ee98b0b715bdad3302142909811a87e829613eb6c526df71147d9",
+        "rv-rust-collab": "933cd0eae366ad02a582972c75f40d268c1adf033c450b25d788c04936d6c639"
+      },
+      "receipt_sha256": "556934e7827598e0730442bdfc4f82951a313c3f0e7e1e6ad2eeaa969c15c2de",
+      "cgroup_peak_bytes": 279711744,
+      "elapsed_seconds": 129,
+      "git_lfs": "3.6.1",
+      "mcp_sdk": "1.29.0",
+      "actual_sigterm_verified_clean_handback": true,
+      "manual_rebind_after_witnessed_stop": true,
+      "fresh_namespace_second_verified_stop": true,
+      "no_host_ports_or_external_interfaces": true,
+      "cold_git_lfs_issue_pr_readback": true,
+      "checks": {
+        "accepted_blob_bytes": 131072,
+        "actual_browser_login": true,
+        "actual_mcp_read_write_pr_merge": true,
+        "content_code_bytes": 916168,
+        "content_code_http": 200,
+        "content_open_http": 200,
+        "content_results_http": 200,
+        "moved_link_http": 409,
+        "native_search_numbered_source_moved_branch": true,
+        "path_code_bytes": 22262,
+        "path_code_http": 200,
+        "path_open_http": 200,
+        "path_results_http": 200,
+        "rejected_blob_bytes": 131073,
+        "stale_search_http": 409,
+        "stock_git_one_step_review_and_read_pat_denial": true,
+        "stock_git_oversized_blob_refused_denial": {
+          "category": "remote_ref_rejected",
+          "direct_acl_proven": false,
+          "exit": 1,
+          "http_status": null
+        },
+        "stock_git_review_exact_clone_fsck": true,
+        "stock_lfs_bytes": 65536
+      }
+    }
+  },
   "synthetic_data_only": true
 }
