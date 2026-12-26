@@ -51,6 +51,7 @@ fn ordinary_fixture(root:&Path) -> (PathBuf,String,String) {
     let relative="док/фреза.txt";
     fs::write(work.join(relative),format!("первая\n{}\n",SYMPTOM)).unwrap();
     fs::write(work.join("bin"),[0,1,2,3]).unwrap();
+    fs::write(work.join("mixed.txt"),"alpha\r\nряд\rmark 1\rmark 2\r\n").unwrap();
     git(&work,&["add","-A"]);
     git(&work,&["commit","-qm","История Git"]);
     let first=git(&work,&["rev-parse","HEAD"]).trim().to_owned();
@@ -109,6 +110,16 @@ fn legacy_029_git_oracle_and_custody() {
         prepare_read(File::open(&repo).unwrap(),MARKER,ReadOp::Search,&args,stop)
     };
     let opened=||File::open(&repo).unwrap();
+    let mixed=vec![arg("query","mark"),arg("branch","main"),arg("expected_tip",&tip)];
+    let wire=run(&repo,ReadOp::Search,&mixed);
+    assert!(wire.contains("\"line\":2") && wire.matches("\"snippet\":").count()==1);
+    let page=prepare_read(opened(),MARKER,ReadOp::SearchPage,&mixed,stop).unwrap()
+        .finish_search(opened(),MARKER,stop,||true).unwrap();
+    let hits:Vec<_>=page.hits.iter().map(|h|{
+        let m=h.location.as_ref().unwrap();
+        (m.line,m.snippet.as_str(),m.start,m.end)
+    }).collect();
+    assert_eq!(hits,[(3,"mark 1",0,4),(4,"mark 2",0,4)]);
     let report=search("content","Кам",&tip).unwrap().finish_search(opened(),MARKER,stop,||true).unwrap();
     assert_eq!(report.binary,1);
     assert_eq!(report.stop,None);

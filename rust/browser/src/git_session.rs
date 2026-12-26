@@ -95,7 +95,7 @@ impl<'a> Repository<'a> {
     }
 
     pub fn search(&self, args: &Params) -> Result<SearchReport, ReadError> {
-        self.prepare(ReadOp::Search, args)?.finish_search(
+        self.prepare(ReadOp::SearchPage, args)?.finish_search(
             self.root()?,
             &self.registration,
             self.until,

@@ -162,7 +162,7 @@ fn actual_registered_git_search_highlights_unicode_without_markup() {
     let result = rv_git::prepare_read(
         open(),
         &registration,
-        rv_git::ReadOp::Search,
+        rv_git::ReadOp::SearchPage,
         &request.args().unwrap(),
         stop,
     )
@@ -203,7 +203,7 @@ fn actual_registered_git_search_highlights_unicode_without_markup() {
     let paths = rv_git::prepare_read(
         open(),
         &registration,
-        rv_git::ReadOp::Search,
+        rv_git::ReadOp::SearchPage,
         &by_path.args().unwrap(),
         stop,
     )

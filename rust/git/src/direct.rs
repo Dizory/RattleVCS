@@ -15,7 +15,14 @@ unsafe extern "C" {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ReadOp { Branches, Browse, Search }
+pub enum ReadOp {
+    Branches,
+    Browse,
+    Search,
+    /// Use the same line endings as an HTML source preview. Machine clients
+    /// retain the original LF-delimited search contract.
+    SearchPage,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ReadError { Invalid, Unavailable, Stale, TooLarge, Denied }
@@ -76,7 +83,8 @@ pub fn prepare_read(
     args:&Params,
     until:Instant,
 )->Result<PreparedRead,ReadError> {
-    let cap=if op==ReadOp::Search {5} else {4};
+    let searching=matches!(op,ReadOp::Search|ReadOp::SearchPage);
+    let cap=if searching {5} else {4};
     let until=until.min(Instant::now()+Duration::from_secs(cap));
     if Instant::now()>=until{return Err(ReadError::Unavailable)}
     if args.len()>6 || args.iter().enumerate().any(|(i,(key,_))|args[..i].iter().any(|(other,_)|key==other)){
@@ -86,9 +94,11 @@ pub fn prepare_read(
         ReadOp::Branches if args.is_empty()=>Input::Branches,
         ReadOp::Branches=>return Err(ReadError::Invalid),
         ReadOp::Browse=>Input::Browse(browse(args).ok_or(ReadError::Invalid)?),
-        ReadOp::Search=>Input::Search(storage::search::Selection::parse(args).ok_or(ReadError::Invalid)?),
+        ReadOp::Search|ReadOp::SearchPage=>Input::Search(
+            storage::search::Selection::parse(args,op==ReadOp::SearchPage).ok_or(ReadError::Invalid)?
+        ),
     };
-    let fallback=if op==ReadOp::Search{ReadError::Unavailable}else{ReadError::Invalid};
+    let fallback=if searching{ReadError::Unavailable}else{ReadError::Invalid};
     let repo=owned(root,registration).ok_or(fallback)?;
     let refs=repo.refs(until).ok_or(fallback)?;
     let packed=if op==ReadOp::Branches{None}else{Some(storage::Catalogue::load(&repo,until).ok_or(fallback)?)};

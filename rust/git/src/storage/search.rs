@@ -25,12 +25,12 @@ static LAST:Mutex<Option<Instant>>=Mutex::new(None);
 pub enum Failure { Invalid, Stale, Unavailable }
 enum Stop { Limit(&'static str), Invalid, Unavailable }
 
-pub struct Selection {query:String,branch:String,tip:String,path:String,content:bool,limit:usize}
+pub struct Selection {query:String,branch:String,tip:String,path:String,content:bool,limit:usize,html_lines:bool}
 fn good_segment(s:&str)->bool{
     graph_links::name_ok(s.as_bytes())&&!s.chars().any(unicode::name)
 }
 impl Selection {
-    pub fn parse(p:&Params)->Option<Self>{
+    pub fn parse(p:&Params,html_lines:bool)->Option<Self>{
         let mut q=None;let mut branch=None;let mut tip=None;
         let mut path=String::new();let mut content=true;let mut limit=20;
         for (k,v) in p {
@@ -51,7 +51,7 @@ impl Selection {
            (!path.is_empty()&&(path.split('/').count()>MAX_PARTS||path.split('/').any(|p|!good_segment(p)))){
             return None;
         }
-        Some(Self{query,branch,tip,path,content,limit})
+        Some(Self{query,branch,tip,path,content,limit,html_lines})
     }
 }
 pub fn reserve()->Option<()>{
@@ -237,6 +237,13 @@ impl Reader<'_> {
         };
         if b.text_bytes+raw.len()>TEXT_BYTES{return Err(Stop::Limit("text-bytes"))}
         b.text_bytes+=raw.len();b.text_files+=1;
+        // HTML parses both CRLF and lone CR as a single newline. Charge the
+        // original bytes and keep the Git and MCP representations untouched.
+        let normalized;
+        let text=if s.html_lines && text.contains('\r') {
+            normalized=text.replace("\r\n","\n").replace('\r',"\n");
+            normalized.as_str()
+        }else{text};
         let width=s.query.chars().count();
         for (i,line) in text.split('\n').enumerate(){
             if i%128==0{b.clock()?;}
