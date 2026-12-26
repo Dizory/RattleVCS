@@ -111,7 +111,7 @@ impl NativePack{
 fn canonical(kind:Kind,body:&[u8])->io::Result<Vec<u8>>{
     let tag=std::str::from_utf8(kind.wire()).map_err(|_|refused())?;
     let mut raw=format!("{tag} {}\0",body.len()).into_bytes();
-    if raw.len()+body.len()>OBJECT{return Err(refused());}
+    if raw.len()+body.len()>rv_kernel::ordinary_limits::canonical_limit(kind.wire()){return Err(refused());}
     raw.extend_from_slice(body);
     Ok(raw)
 }
@@ -248,7 +248,7 @@ impl Incoming {
             }
             let raw=canonical(node.kind,&node.body)?;
             let bytes=core.call(b"E",&raw,COMPRESSED,stop)?;
-            if bytes.is_empty()||core.call(b"D",&bytes,OBJECT,stop)?!=raw{return Err(refused());}
+            if bytes.is_empty()||core.call(b"D",&bytes,raw.len(),stop)?!=raw{return Err(refused());}
             total+=bytes.len();
             if total>EXPORT{return Err(refused());}
             stage.push(Loose{id:*id,raw,bytes});
@@ -306,7 +306,7 @@ impl Quarantine{
             linux::private_directory(&fan,linux::mount(&objects)?)?;
             if !linux::install_loose(&fan,&name[2..],dev,&item.bytes)? {
                 let compressed=linux::read_file(&fan,&name[2..],dev,COMPRESSED)?;
-                if core.call(b"D",&compressed,OBJECT,stop)?!=item.raw{return Err(refused());}
+                if core.call(b"D",&compressed,item.raw.len(),stop)?!=item.raw{return Err(refused());}
                 linux::fsync_loose(&fan,&name[2..],dev,COMPRESSED)?;
             }
         }

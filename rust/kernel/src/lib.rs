@@ -2,6 +2,8 @@
 // Local binary framing: P{B,T,C}payload -> +git-canonical-object
 // Ugit-canonical-object -> +{B,T,C}payload; otherwise '-'.
 mod length;
+#[path="../../ordinary_limits.rs"]
+pub mod ordinary_limits;
 pub mod graph_links;
 mod decision;
 mod plan;

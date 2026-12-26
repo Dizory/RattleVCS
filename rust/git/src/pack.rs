@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 pub const MAX_PACK: usize = 512*1024;
 pub const MAX_IDX: usize = 64*1024;
-const MAX_OBJECT: usize = 64*1024;
+const MAX_OBJECT: usize = crate::ordinary_limits::BLOB_BYTES;
 const MAX_ENTRIES: usize = 512;
 const MAX_CHAIN: usize = 16;
 const MAX_CHAIN_BYTES: usize = 2*1024*1024;
@@ -202,6 +202,7 @@ fn object_id(kind: u8, data: &[u8]) -> Option<Vec<u8>> {
 }
 
 fn object_name(kind: u8, data: &[u8], expected: &[u8]) -> Option<()> {
+    if kind!=3 && data.len()>crate::ordinary_limits::METADATA_BYTES { return None; }
     if &object_id(kind,data)?[..] != expected { return None; }
     Some(())
 }

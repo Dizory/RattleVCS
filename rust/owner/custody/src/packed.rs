@@ -14,7 +14,7 @@ const MAX_PAIRS:usize=4;
 const TOTAL_PAIR_BYTES:usize=2*1024*1024;
 const MAX_NAMES:usize=512;
 const REPLAY_BYTES:usize=32*1024*1024;
-pub const BODY:usize=64*1024;
+use rv_kernel::ordinary_limits::body_limit;
 
 #[derive(Default)]
 struct Parts {
@@ -158,9 +158,9 @@ impl PackedObjects{
  }
  pub fn object(&self,id:&Oid,kind:&[u8],until:Instant)->io::Result<Vec<u8>>{
   let backing=self.pairs.iter().find(|p|p.names.binary_search(id).is_ok()).ok_or_else(bad)?;
-  let kind=match kind{b"commit"=>1,b"tree"=>2,b"blob"=>3,_=>return Err(bad())};
-  let mut out=self.call(&backing.frame,"get",Some(id),BODY+2,until)?;
-  if out.get(..2)!=Some(&[b'+',kind]){return Err(bad());}
+  let want=match kind{b"commit"=>1,b"tree"=>2,b"blob"=>3,_=>return Err(bad())};
+  let mut out=self.call(&backing.frame,"get",Some(id),body_limit(kind)+2,until)?;
+  if out.get(..2)!=Some(&[b'+',want]){return Err(bad());}
   Ok(out.split_off(2))
  }
 }

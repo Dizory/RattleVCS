@@ -5,8 +5,8 @@ use std::io;
 use std::path::PathBuf;
 use std::time::Instant;
 
-pub(crate) const COMPRESSED: usize = 65_536;
-pub(crate) const OBJECT: usize = 65_536;
+pub(crate) use rv_kernel::ordinary_limits::{LOOSE_BYTES as COMPRESSED,METADATA_BYTES as OBJECT};
+use rv_kernel::ordinary_limits::canonical_limit;
 const TREE_ROWS: usize = 64;
 
 #[derive(Debug)]
@@ -84,7 +84,7 @@ impl Source {
         if linux::mount(&f)?!=mid{return Err(bad());}
         let (compressed,_)=linux::read_observed(&f,COMPRESSED)?;
         if compressed.is_empty() { return Err(bad()); }
-        let raw = g.call(b"D",&compressed,OBJECT,stop)?;
+        let raw = g.call(b"D",&compressed,canonical_limit(typ),stop)?;
         if g.call(b"H",&raw,20,stop)? != *wanted { return Err(bad()); }
         let nul = raw.iter().take(32).position(|&b| b == 0).ok_or_else(bad)?;
         let header = &raw[..nul];
@@ -163,7 +163,7 @@ fn packed_body(cat:&Catalogue<'_>,id:&[u8;20],kind:&[u8],stop:Instant)->io::Resu
     // anchored packed/loose closure before publishing a reference.
     let body=cat.object(id,kind,stop)?;
     let size_header=kind.len()+2+body.len().to_string().len();
-    if size_header+body.len()>OBJECT{return Err(bad());}
+    if size_header+body.len()>canonical_limit(kind){return Err(bad());}
     Ok(body)
 }
 pub(crate) fn commit_links(body:&[u8],guest:&Guest,stop:Instant)->io::Result<([u8;20],Vec<[u8;20]>)> {

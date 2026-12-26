@@ -12,7 +12,7 @@ const MAX_PAIRS:usize=4;
 const TOTAL_PAIR_BYTES:usize=2*1024*1024;
 const MAX_NAMES:usize=512;
 const REPLAY_BYTES:usize=32*1024*1024;
-const OBJECT:usize=64*1024;
+use rv_kernel::ordinary_limits::body_limit;
 
 fn bad()->io::Error {io::Error::new(io::ErrorKind::InvalidData,"backing object store unavailable")}
 fn entries(d:&File)->io::Result<std::fs::ReadDir> {
@@ -148,7 +148,7 @@ impl<'a> Catalogue<'a> {
     pub fn object(&self,id:&[u8;20],kind:&[u8],stop:Instant)->io::Result<Vec<u8>> {
         let backing=self.pairs.iter().find(|p|p.names.binary_search(id).is_ok()).ok_or_else(bad)?;
         let want=match kind {b"commit"=>1,b"tree"=>2,b"blob"=>3,_=>return Err(bad())};
-        let mut out=self.call(&backing.frame,"get",Some(id),OBJECT+2,stop)?;
+        let mut out=self.call(&backing.frame,"get",Some(id),body_limit(kind)+2,stop)?;
         if out.get(..2)!=Some(&[b'+',want]) {return Err(bad());}
         Ok(out.split_off(2))
     }

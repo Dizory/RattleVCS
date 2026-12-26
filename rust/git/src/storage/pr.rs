@@ -10,8 +10,7 @@ use std::{
 };
 
 const COUNT:usize=128;
-const CANONICAL:usize=65_536;
-const COMPRESSED:usize=65_600;
+use crate::ordinary_limits::{canonical_limit,LOOSE_BYTES as COMPRESSED};
 const TREE_ROWS:usize=64;
 const GRAPH:usize=1024*1024;
 const STORED_COUNT:usize=512;
@@ -138,13 +137,13 @@ fn read_object(repo:&Repo,packs:&Catalogue,id:&Id,kind:Kind,until:Instant)
         let before=stamp(&f,repo.mid).ok_or(ReadError::Invalid)?;
         let bytes=read(&f,COMPRESSED,repo.mid).ok_or(ReadError::Invalid)?;
         if bytes.is_empty() || stamp(&f,repo.mid)!=Some(before){return Err(ReadError::Stale)}
-        (zlib::decode_bounded(&bytes,CANONICAL).ok_or(ReadError::Invalid)?,Some(before))
+        (zlib::decode_bounded(&bytes,canonical_limit(tag)).ok_or(ReadError::Invalid)?,Some(before))
     }else{
         let body=packs.object(&hex(id),tag,until).ok_or(ReadError::Invalid)?;
         let mut frame=tag.to_vec();frame.push(b' ');frame.extend(body.len().to_string().bytes());frame.push(0);frame.extend(body);
         (frame,None)
     };
-    if raw.len()>CANONICAL || oid::digest_bytes(&raw).ok_or(ReadError::Unavailable)?!=*id{
+    if raw.len()>canonical_limit(tag) || oid::digest_bytes(&raw).ok_or(ReadError::Unavailable)?!=*id{
         return Err(ReadError::Invalid)
     }
     let cut=raw.iter().take(32).position(|&b|b==0).ok_or(ReadError::Invalid)?;

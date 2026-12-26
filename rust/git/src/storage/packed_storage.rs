@@ -123,7 +123,7 @@ impl Catalogue{
    self.work.set(self.work.get().checked_sub(row.idx.len()+row.pack.len())?);
    let (typ,raw)=pack::read(&row.idx,&row.pack,&name)?;
    let want=if kind==b"commit"{1}else if kind==b"tree"{2}else if kind==b"blob"{3}else{return None};
-   if typ!=want||raw.len()>64*1024||Instant::now()>=until{return None}
+   if typ!=want||raw.len()>crate::ordinary_limits::body_limit(kind)||Instant::now()>=until{return None}
    return Some(raw)
   }
   None

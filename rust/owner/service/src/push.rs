@@ -111,7 +111,7 @@ impl NativePack{
 fn canonical(kind:Kind,body:&[u8])->io::Result<Vec<u8>>{
     let tag=std::str::from_utf8(kind.wire()).map_err(|_|refused())?;
     let mut raw=format!("{tag} {}\0",body.len()).into_bytes();
-    if raw.len()+body.len()>OBJECT{return Err(refused());}
+    if raw.len()+body.len()>rv_kernel::ordinary_limits::canonical_limit(kind.wire()){return Err(refused());}
     raw.extend_from_slice(body);
     Ok(raw)
 }
@@ -269,7 +269,7 @@ impl Incoming {
             }
             let raw=canonical(node.kind,&node.body)?;
             let bytes=core.call(b"E",&raw,COMPRESSED,stop)?;
-            if bytes.is_empty()||core.call(b"D",&bytes,OBJECT,stop)?!=raw{return Err(refused());}
+            if bytes.is_empty()||core.call(b"D",&bytes,raw.len(),stop)?!=raw{return Err(refused());}
             total+=bytes.len();
             if total>EXPORT{return Err(refused());}
             stage.push(Loose{id:*id,raw,bytes});
@@ -327,13 +327,30 @@ impl Quarantine{
             linux::private_directory(&fan,linux::mount(&objects)?)?;
             if !linux::install_loose(&fan,&name[2..],dev,&item.bytes)? {
                 let compressed=linux::read_file(&fan,&name[2..],dev,COMPRESSED)?;
-                if core.call(b"D",&compressed,OBJECT,stop)?!=item.raw{return Err(refused());}
+                if core.call(b"D",&compressed,item.raw.len(),stop)?!=item.raw{return Err(refused());}
                 linux::fsync_loose(&fan,&name[2..],dev,COMPRESSED)?;
             }
         }
         objects.sync_all()?;
         repo.anchored()?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn blob_limit_counts_file_bytes_separately_from_git_and_zlib_framing() {
+    let stop = Instant::now() + std::time::Duration::from_secs(3);
+    let data = vec![b'x'; 128 * 1024 + 1];
+    let raw = canonical(Kind::Blob, &data[..128 * 1024]).unwrap();
+    assert!(raw.starts_with(b"blob 131072\0"));
+    let encoded = Guest.call(b"E", &raw, COMPRESSED, stop).unwrap();
+    assert!(encoded.len() > raw.len());
+    assert_eq!(Guest.call(b"D", &encoded, raw.len(), stop).unwrap(), raw);
+    assert!(canonical(Kind::Blob, &data).is_err());
+    for kind in [Kind::Tree, Kind::Commit] {
+        assert!(canonical(kind, &data[..64 * 1024]).is_err());
+        assert!(canonical(kind, &data[..64 * 1024 - 16]).is_ok());
     }
 }
 

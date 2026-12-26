@@ -52,6 +52,7 @@ fn ordinary_fixture(root:&Path) -> (PathBuf,String,String) {
     fs::write(work.join(relative),format!("первая\n{}\n",SYMPTOM)).unwrap();
     fs::write(work.join("bin"),[0,1,2,3]).unwrap();
     fs::write(work.join("mixed.txt"),"alpha\r\nряд\rmark 1\rmark 2\r\n").unwrap();
+    fs::write(work.join("packed-edge.txt"),edge_file('p')).unwrap();
     git(&work,&["add","-A"]);
     git(&work,&["commit","-qm","История Git"]);
     let first=git(&work,&["rev-parse","HEAD"]).trim().to_owned();
@@ -64,7 +65,8 @@ fn ordinary_fixture(root:&Path) -> (PathBuf,String,String) {
     assert!(packed.contains("refs/heads/archive"));
     assert!(fs::read_dir(bare.join("objects/pack")).unwrap().any(|e|e.unwrap().path().extension().is_some_and(|s|s=="pack")));
     fs::write(work.join("loose.txt"),"loose object\n").unwrap();
-    git(&work,&["add","loose.txt"]);
+    fs::write(work.join("loose-edge.txt"),edge_file('l')).unwrap();
+    git(&work,&["add","loose.txt","loose-edge.txt"]);
     git(&work,&["commit","-qm","Loose addition"]);
     git(&work,&["push","-q",remote,"main",&format!("{first}:refs/heads/feature/cam")]);
     assert!(bare.join("refs/heads/feature/cam").is_file());
@@ -72,6 +74,11 @@ fn ordinary_fixture(root:&Path) -> (PathBuf,String,String) {
     assert_ne!(tip,first);
     git(&bare,&["fsck","--strict","--full"]);
     (bare,tip,first)
+}
+
+fn edge_file(ch:char)->String {
+    let tail="\npreview-edge\n";
+    ch.to_string().repeat(128 * 1024 - tail.len()) + tail
 }
 
 #[test]
@@ -110,6 +117,19 @@ fn legacy_029_git_oracle_and_custody() {
         prepare_read(File::open(&repo).unwrap(),MARKER,ReadOp::Search,&args,stop)
     };
     let opened=||File::open(&repo).unwrap();
+    for (name,ch) in [("packed-edge.txt",'p'),("loose-edge.txt",'l')] {
+        let body=run(&repo,ReadOp::Browse,&vec![arg("section","file"),arg("path",name)]);
+        let expected=git(&repo,&["show",&format!("main:{name}")]);
+        assert!(expected==edge_file(ch));
+        let mut quoted=String::new();
+        json::escape(&mut quoted,&expected);
+        assert!(body.contains(&format!("\"text\":{quoted},\"binary\":false,\"preview_limited\":false")));
+    }
+    let near_limit=search("content","preview-edge",&tip).unwrap()
+        .finish_search(opened(),MARKER,stop,||true).unwrap();
+    assert_eq!(near_limit.hits.len(),2);
+    assert_eq!(near_limit.oversized,0);
+    assert!(near_limit.hits.iter().all(|h|h.location.as_ref().unwrap().line==2));
     let mixed=vec![arg("query","mark"),arg("branch","main"),arg("expected_tip",&tip)];
     let wire=run(&repo,ReadOp::Search,&mixed);
     assert!(wire.contains("\"line\":2") && wire.matches("\"snippet\":").count()==1);

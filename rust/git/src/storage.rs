@@ -250,7 +250,7 @@ impl Repo{
       if selected.dir{return None}
       let blob=self.object(&selected.id,b"blob",&mut total,until,packed)?;
       let mut out=String::from("{\"path\":");super::json::escape(&mut out,&spec.path);
-      let large=blob.len()>128*1024;
+      let large=blob.len()>crate::ordinary_limits::BLOB_BYTES;
       let preview=if large{None}else{std::str::from_utf8(&blob).ok().filter(|v|
        !v.bytes().any(|b|b<32&&!matches!(b,9|10|13)||b==127))};
       out.push_str(",\"text\":");

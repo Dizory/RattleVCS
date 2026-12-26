@@ -9,8 +9,7 @@ use std::io;
 use std::time::Instant;
 
 const COUNT:usize=128;
-const OBJECT:usize=65_536;
-const COMPRESSED:usize=65_600;
+use rv_kernel::ordinary_limits::{canonical_limit,LOOSE_BYTES as COMPRESSED,METADATA_BYTES as OBJECT};
 const TREE_ROWS:usize=64;
 const GRAPH:usize=1024*1024;
 const STORED_COUNT:usize=512;
@@ -74,7 +73,7 @@ fn get(repo:&File,mid:u64,oid:Id,kind:Kind,core:&Core,packed:&PackedObjects,stop
  let (raw,stamp)=if let Some(file)=loose(repo,mid,oid)?{
   let (compressed,stamp)=files::content(&file,COMPRESSED,mid)?;
   if compressed.is_empty(){return Err(bad());}
-  (core.call(b"D",&compressed,OBJECT,stop)?,Some(stamp))
+  (core.call(b"D",&compressed,canonical_limit(tag),stop)?,Some(stamp))
  }else{
   let body=packed.object(&oid,tag,stop)?;
   let mut raw=format!("{} {}\0",std::str::from_utf8(tag).map_err(|_|bad())?,body.len()).into_bytes();
@@ -83,7 +82,7 @@ fn get(repo:&File,mid:u64,oid:Id,kind:Kind,core:&Core,packed:&PackedObjects,stop
  };
  // The RPO1 reader already verifies OIDs; match the shared canonical
  // header/body frame as consumed by the unchanged Rattle graph/writer.
- if core.call(b"H",&raw,20,stop)?!=oid{return Err(bad());}
+ if raw.len()>canonical_limit(tag)||core.call(b"H",&raw,20,stop)?!=oid{return Err(bad());}
  let nul=raw.iter().take(32).position(|&c|c==0).ok_or_else(bad)?;
  if nul<=tag.len()+1||!raw.starts_with(tag)||raw[tag.len()]!=b' ' {return Err(bad());}
  let digits=&raw[tag.len()+1..nul];
