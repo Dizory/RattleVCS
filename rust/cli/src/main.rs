@@ -129,12 +129,17 @@ Commands:
   hash-object [-w] FILE           Get or write a Git blob ID
   cat-file (-p|-t|-s) OID         Inspect a Git object
   add PATH...                     Stage files or their tracked deletions
+  add (-u|--update) [--] [PATH...] Stage tracked modifications and deletions
+  ls-files [-s|--stage] [-z] [--] [PATH...]
+                                  List cached files or their index entries
   restore --staged PATH...        Unstage files without changing the working tree
   diff [OPTIONS] [HEAD] [--] [PATH...]
                                   Show worktree, staged or HEAD changes
   commit -m MESSAGE               Commit the current index
-  status                          Show staged and worktree changes
-  log [--oneline] [-n N] [REV]     Show first-parent history
+  status [--short|-s|--porcelain[=v1]] [-z]
+         [-uno|--untracked-files=no|normal|all]
+                                  Show staged and worktree changes
+  log [--oneline] [-n N] [REV]    Show first-parent history
   show REV:PATH                   Print a file from a revision
   rev-parse --verify REV          Print a verified commit ID
   branch [NAME]                   List or create a branch
@@ -215,11 +220,8 @@ beginning with '-'. Diff errors exit 2.");
                 _=>return Err(invalid("Expected cat-file type, pretty or size"))
             }
         },
-        "add"=>{
-            let paths=args.strip_prefix(&[OsString::from("--")]).unwrap_or(args);
-            if args.first().is_some_and(|p|p.as_bytes().starts_with(b"-") && p!="--"){return Err(invalid("Use -- before paths beginning with '-'"))}
-            r.add(paths)?;
-        },
+        "add"=>r.add(args)?,
+        "ls-files"=>r.ls_files(args,io::stdout().lock())?,
         "restore" => {
             let args = args.strip_prefix(&[OsString::from("--staged")])
                 .ok_or_else(||invalid("Usage: rv restore --staged [--] PATH..."))?;
@@ -242,14 +244,7 @@ beginning with '-'. Diff errors exit 2.");
         "rev-parse" if args.len() == 2 && args[0] == "--verify" => {
             println!("{}", hex(&r.verify_revision(as_str(&args[1])?)?));
         }
-        "status" if args.is_empty()=>{
-            let rows=r.status()?;
-            if rows.is_empty(){println!("clean")}
-            else {
-                let mut out=io::stdout().lock();
-                for (st,path) in rows{out.write_all(&st)?;out.write_all(b" ")?;out.write_all(&path)?;out.write_all(b"\n")?;}
-            }
-        },
+        "status"=>r.status(args,io::stdout().lock())?,
         "branch" if args.is_empty()=>{
             for (current,name) in r.branches()?{println!("{}{}",if current{"* "}else{"  "},name);}
         },

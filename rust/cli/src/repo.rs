@@ -381,27 +381,6 @@ impl Repo {
         Ok(b)
     }
 
-    pub fn add(&self,paths:&[OsString])->io::Result<()>{
-        let paths=index_paths(paths)?;
-        let lock=Lock::new(&self.git,os("index"))?;
-        let mut entries=self.read_index()?;
-        for raw in paths {
-            let (fields,data)=match self.workdata(raw,entries.get(raw).map(|e|e.fields[6])){
-                Ok(file)=>file,
-                // Only an exact, previously indexed path can stage a deletion.
-                Err(e) if matches!(e.kind(),io::ErrorKind::NotFound|io::ErrorKind::IsADirectory)
-                    && entries.contains_key(raw)=>{
-                    entries.remove(raw);
-                    continue
-                }
-                Err(e)=>return Err(e),
-            };
-            let oid=self.put(b'B',&data,true)?;
-            entries.insert(raw.to_vec(),Entry{fields,oid});
-        }
-        lock.install(&Self::encode_index(&entries)?)
-    }
-
     fn committed_files(&self, head: &Head) -> io::Result<Flat> {
         match head.tip {
             Some(id) => self.flat(&self.commit_object(&id)?.0),
@@ -565,48 +544,6 @@ impl Repo {
         Ok(())
     }
 
-    fn work_names(dir:&Dir,prefix:&[u8],depth:usize,out:&mut Vec<Vec<u8>>)->io::Result<()>{
-        if depth>64{return Err(invalid("Working tree depth exceeds limit"))}
-        for name in dir.names(100_000)?{
-            if prefix.is_empty() && name==os(".git"){continue}
-            let mut p=prefix.to_vec();p.extend(name.as_bytes());safe_path(OsStr::from_bytes(&p))?;
-            match dir.dir(&name){
-                Ok(sub)=>{p.push(b'/');Self::work_names(&sub,&p,depth+1,out)?;}
-                Err(e) if e.kind()==io::ErrorKind::NotADirectory=>{
-                    dir.regular(&name)?;out.push(p);
-                    if out.len()>100_000{return Err(invalid("Working tree exceeds limit"))}
-                },
-                Err(e)=>return Err(e),
-            }
-        }
-        Ok(())
-    }
-
-    pub fn status(&self)->io::Result<Vec<([u8;2],Vec<u8>)>>{
-        if self.bare{return Err(invalid("No working tree for bare repository"))}
-        let committed=self.committed_files(&self.head()?)?;
-        let entries=self.read_index()?;
-        let names:BTreeSet<&Vec<u8>>=committed.keys().chain(entries.keys()).collect();
-        let mut rows=Vec::new();
-        for path in names{
-            let prior=committed.get(path).copied();
-            let staged=entries.get(path).map(|v|(v.fields[6],v.oid));
-            let x=if prior==staged{b' '}else if prior.is_none(){b'A'}else if staged.is_none(){b'D'}else{b'M'};
-            let mut y=b' ';
-            if let Some((mode,id))=staged{
-                match self.workdata(path,Some(mode)){
-                    Ok((meta,body))=>if meta[6]!=mode || self.put(b'B',&body,false)?!=id{y=b'M'},
-                    Err(e) if matches!(e.kind(),io::ErrorKind::NotFound|io::ErrorKind::IsADirectory)=>y=b'D',
-                    Err(e)=>return Err(e),
-                }
-            }
-            if [x,y]!=[b' ';2]{rows.push(([x,y],path.clone()));}
-        }
-        let mut files=Vec::new();Self::work_names(&self.work,&[],0,&mut files)?;
-        for p in files{if !entries.contains_key(&p){rows.push((*b"??",p));}}
-        Ok(rows)
-    }
-
     pub fn export(&self,branch_name:&str)->io::Result<Vec<u8>>{
         let tip=some(self.ref_tip(branch_name)?,"Unknown branch")?;
         let mut seen=BTreeMap::<Oid,u8>::new();
@@ -674,3 +611,5 @@ mod checkout;
 mod diff;
 mod history;
 pub use history::history_count;
+mod index_work;
+mod work_status;
