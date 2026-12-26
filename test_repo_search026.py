@@ -296,6 +296,14 @@ const modes=[
      assert.equal(new URL(p.url()).searchParams.get('branch'),'feature/cam');
    }
    const form=p.locator('#repo-search-form');
+   const branchSelect=await p.locator('#repo-search-branch select').boundingBox();
+   const branchPick=await p.locator('#repo-search-branch button').boundingBox();
+   assert.ok(branchSelect.x+branchSelect.width < branchPick.x);
+   assert.ok(Math.abs(branchSelect.y+branchSelect.height-branchPick.y-branchPick.height)<2);
+   const fields=await form.evaluate(f=>['[name=query]','[name=mode]','[name=path]','button']
+       .map(s=>f.querySelector(s).getBoundingClientRect().toJSON()));
+   if(dim.w>=1024) assert.ok(fields.every(b=>Math.abs(b.bottom-fields[0].bottom)<2));
+   else assert.ok(Math.abs(fields[0].width-fields[3].width)<2);
    await form.getByLabel('Что найти').fill(cfg.term);
    await form.getByLabel('Папка в репозитории').fill('src');
    await form.getByRole('button',{name:'Найти совпадения'}).click();
