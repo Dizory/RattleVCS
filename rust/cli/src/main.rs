@@ -99,7 +99,7 @@ fn init_at(base:&Path,cmd:&str,args:&[OsString],bare_global:bool)->io::Result<()
     Ok(())
 }
 
-fn run()->io::Result<()>{
+fn run()->io::Result<ExitCode>{
     let all:Vec<OsString>=env::args_os().skip(1).collect();
     let mut pos=0;let mut base=PathBuf::from(".");let mut bare=false;
     loop{
@@ -117,7 +117,7 @@ fn run()->io::Result<()>{
     if args.is_empty() {
         if cmd=="--version" {
             println!("rv {} (RattleVCS, native Rust)",release_status::installed().unwrap_or("dev"));
-            return Ok(())
+            return Ok(ExitCode::SUCCESS)
         }
         if matches!(cmd,"--help"|"-h"|"help") {
             println!("Usage: rv [-C DIR] [--bare] COMMAND
@@ -130,7 +130,8 @@ Commands:
   cat-file (-p|-t|-s) OID         Inspect a Git object
   add PATH...                     Stage files or their tracked deletions
   restore --staged PATH...        Unstage files without changing the working tree
-  diff [--staged] [PATH...]       Show worktree or staged changes
+  diff [OPTIONS] [HEAD] [--] [PATH...]
+                                  Show worktree, staged or HEAD changes
   commit -m MESSAGE               Commit the current index
   status                          Show staged and worktree changes
   log [--oneline] [-n N] [REV]     Show first-parent history
@@ -143,24 +144,45 @@ Commands:
   pack-objects BRANCH             Write a complete pack to stdout
   index-pack                      Validate a pack from stdin and write IDX
 
-Use -- before file names starting with '-'. Use diff --cached as an alias for diff --staged.
 Log accepts --max-count=N as an alias for -n N. Counts range from 0 to 10000.
-REV accepts HEAD, a local branch, or a full lowercase commit ID, with optional ~N (first parents).");
-            return Ok(())
+REV accepts HEAD, a local branch, or a full lowercase commit ID, with optional ~N (first parents).
+
+Diff options
+  --staged, --cached              Compare the index with HEAD
+  --name-only, --name-status, --numstat
+                                  Select a summary format. Add -z for raw paths.
+  --exit-code                     Exit 1 when there are changes
+  --quiet                         Suppress output and exit 1 when there are changes
+  --no-renames                    Show additions and deletions separately (default)
+
+Diff compares the index with the worktree by default. With HEAD, it compares
+the commit with tracked worktree files. Use -- before paths named HEAD or
+beginning with '-'. Diff errors exit 2.");
+            return Ok(ExitCode::SUCCESS)
         }
     }
-    if cmd=="init"||cmd=="init-bare"{return init_at(&base,cmd,args,bare)}
+    if cmd=="init"||cmd=="init-bare"{return init_at(&base,cmd,args,bare).map(|()| ExitCode::SUCCESS)}
     if cmd=="seed-bare" && (args.len()==3 || (args.len()==4 && args[3]=="--source-bare")){
         let branch=as_str(&args[1])?;
         let source=base.join(&args[0]);let destination=base.join(&args[2]);
         let id=repo::seed_bare(&source,args.len()==4,branch,&destination)?;
         println!("Seeded {branch} at {}; source unchanged",hex(&id));
-        return Ok(())
+        return Ok(ExitCode::SUCCESS)
     }
     if cmd=="index-pack" && args.is_empty(){
         let mut bytes=Vec::new();io::stdin().take((repo::CAP+21) as u64).read_to_end(&mut bytes)?;
         let idx=rv_kernel::pack_reader::index_packet(&bytes).ok_or_else(||invalid("Complete pack refused"))?;
-        io::stdout().write_all(&idx)?;return Ok(())
+        io::stdout().write_all(&idx)?;return Ok(ExitCode::SUCCESS)
+    }
+    if cmd == "diff" {
+        return Ok(match run_diff(&base, bare, args) {
+            Ok(false) => ExitCode::SUCCESS,
+            Ok(true) => ExitCode::FAILURE,
+            Err(e) => {
+                eprintln!("rv: {e}");
+                ExitCode::from(2)
+            }
+        });
     }
     let r=Repo::open(Dir::from_path(&base)?,bare)?;
     match cmd {
@@ -203,13 +225,6 @@ REV accepts HEAD, a local branch, or a full lowercase commit ID, with optional ~
                 .ok_or_else(||invalid("Usage: rv restore --staged [--] PATH..."))?;
             r.restore_staged(file_args(args)?)?;
         }
-        "diff" => {
-            let (staged, paths) = match args.split_first() {
-                Some((flag, rest)) if flag == "--staged" || flag == "--cached" => (true, rest),
-                _ => (false, args),
-            };
-            io::stdout().lock().write_all(&r.diff(staged, file_args(paths)?)?)?;
-        }
         "commit" if args.len()==2 && (args[0]=="-m"||args[0]=="--message")=>{
             println!("{}",hex(&r.commit(as_str(&args[1])?)?));
         },
@@ -250,9 +265,18 @@ REV accepts HEAD, a local branch, or a full lowercase commit ID, with optional ~
         "pack-objects" if args.len()==1=>io::stdout().write_all(&r.export(as_str(&args[0])?)?)?,
         _=>return Err(invalid("Unsupported command or arguments")),
     }
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
 fn main()->ExitCode{
-    match run(){Ok(())=>ExitCode::SUCCESS,Err(e)=>{eprintln!("rv: {e}");ExitCode::FAILURE}}
+    match run(){Ok(code)=>code,Err(e)=>{eprintln!("rv: {e}");ExitCode::FAILURE}}
+}
+
+fn run_diff(base: &Path, bare: bool, args: &[OsString]) -> io::Result<bool> {
+    let repo = Repo::open(Dir::from_path(base)?, bare)?;
+    let (output, differs_with_exit_code) = repo.diff(args)?;
+    let mut stdout = io::stdout().lock();
+    stdout.write_all(&output)?;
+    stdout.flush()?;
+    Ok(differs_with_exit_code)
 }
