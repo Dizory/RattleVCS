@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: MIT
+mod common;
 use std::{
     ffi::OsStr,
     fs,
     io::Write,
-    os::unix::{
-        ffi::OsStrExt,
-        fs::{symlink, DirBuilderExt},
-    },
+    os::unix::{ffi::OsStrExt, fs::symlink},
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 const RV: &str = env!("CARGO_BIN_EXE_rv");
@@ -18,13 +15,7 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     fn new() -> Self {
-        let time = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path =
-            std::env::temp_dir().join(format!("rv-ignore-cli-{}-{time}", std::process::id()));
-        fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+        let path = common::scratch("ignore-cli");
         let repo = Self(path);
         repo.ok(RV, &["init"]);
         repo

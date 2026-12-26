@@ -1,27 +1,19 @@
 // SPDX-License-Identifier: MIT
+mod common;
 use std::{
     fs,
-    os::unix::fs::{symlink, DirBuilderExt},
+    os::unix::fs::symlink,
     path::PathBuf,
     process::{Command, Output},
-    sync::atomic::{AtomicUsize, Ordering},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 const RV: &str = env!("CARGO_BIN_EXE_rv");
-static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 struct Scratch(PathBuf);
 
 impl Scratch {
     fn new() -> Self {
-        let at = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("rv-refs-{}-{at}-{id}", std::process::id()));
-        fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+        let path = common::scratch("refs");
         Self(path)
     }
 

@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: MIT
+mod common;
 use std::{
     ffi::OsStr,
     fs,
     os::unix::{
         ffi::OsStrExt,
-        fs::{symlink, DirBuilderExt, PermissionsExt},
+        fs::{symlink, PermissionsExt},
     },
     path::PathBuf,
     process::{Command, Output},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 const RV: &str = env!("CARGO_BIN_EXE_rv");
@@ -17,12 +17,7 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     fn new() -> Self {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!("rv-diff-{}-{nonce}", std::process::id()));
-        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let dir = common::scratch("diff");
         let repo = Self(dir);
         repo.ok(RV, &["init"]);
         repo
