@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Read-only patches and summaries for exact paths. Git is only a test oracle.
-use super::{core_bool, hex, index_paths, invalid, Flat, Oid, Repo, CAP};
+use super::{core_bool, hex, index_paths, invalid, Flat, Index, Oid, Repo, CAP};
 use std::{
     collections::{BTreeSet, HashMap},
     ffi::OsString,
@@ -23,30 +23,31 @@ enum Format {
 }
 
 #[derive(Default)]
-struct Options<'a> {
+struct Options {
     staged: bool,
-    head: bool,
     format: Format,
     nul: bool,
     quiet: bool,
     exit_code: bool,
-    paths: &'a [OsString],
+    operands: Vec<usize>,
+    last_option: Option<usize>,
+    separator: Option<usize>,
 }
 
-impl<'a> Options<'a> {
-    fn parse(args: &'a [OsString]) -> io::Result<Self> {
+impl Options {
+    fn parse(args: &[OsString]) -> io::Result<Self> {
         let mut options = Self::default();
         for (i, arg) in args.iter().enumerate() {
+            if arg == "--" {
+                options.separator = Some(i);
+                break;
+            }
+            if !arg.as_bytes().starts_with(b"-") {
+                options.operands.push(i);
+                continue;
+            }
+            options.last_option = Some(i);
             let format = match arg.as_bytes() {
-                b"--" => {
-                    options.paths = &args[i + 1..];
-                    break;
-                }
-                b"HEAD" if options.head => return Err(invalid("Specify HEAD at most once")),
-                b"HEAD" => {
-                    options.head = true;
-                    continue;
-                }
                 b"--staged" | b"--cached" => {
                     options.staged = true;
                     continue;
@@ -67,17 +68,10 @@ impl<'a> Options<'a> {
                 b"--name-only" => Format::NameOnly,
                 b"--name-status" => Format::NameStatus,
                 b"--numstat" => Format::Numstat,
-                flag if flag.starts_with(b"-") => {
+                _ => {
                     return Err(invalid(
                         "Unknown diff option. Use -- before paths beginning with '-'",
                     ));
-                }
-                _ => {
-                    options.paths = &args[i..];
-                    if options.paths.iter().any(|p| p.as_bytes().starts_with(b"-")) {
-                        return Err(invalid("Put diff options before paths and use -- before paths beginning with '-'"));
-                    }
-                    break;
                 }
             };
             if options.format != Format::Patch && options.format != format {
@@ -92,6 +86,12 @@ impl<'a> Options<'a> {
         }
         Ok(options)
     }
+}
+
+struct Selection<'a> {
+    before: Option<&'a str>,
+    after: Option<&'a str>,
+    paths: &'a [OsString],
 }
 
 // Buffer the result so a failed read cannot leave a partial diff on stdout.
@@ -115,8 +115,10 @@ impl Write for DiffOutput {
 impl Repo {
     pub fn diff(&self, args: &[OsString]) -> io::Result<(Vec<u8>, bool)> {
         let options = Options::parse(args)?;
-        if self.bare {
-            return Err(invalid("No working tree for bare repository"));
+        let selection = self.diff_selection(&options, args)?;
+        let compare_commits = selection.after.is_some();
+        if self.bare && !compare_commits {
+            return Err(invalid("Bare repository diff requires two revisions"));
         }
         let quote_high_bytes = if options.format != Format::Patch && !options.nul && !options.quiet
         {
@@ -124,37 +126,67 @@ impl Repo {
         } else {
             true
         };
-        let entries = self.read_index()?;
-        let head = if options.staged || options.head {
-            let head = self.head()?;
-            if options.head && head.tip.is_none() {
-                return Err(invalid("HEAD does not point to a commit"));
-            }
-            self.committed_files(&head)?
+        let entries = if compare_commits {
+            Index::new()
         } else {
-            Flat::new()
+            self.read_index()?
         };
-        let names: BTreeSet<&[u8]> = if options.paths.is_empty() {
+        if options.separator.is_none() && !self.bare {
+            for revision in [selection.before, selection.after].into_iter().flatten() {
+                let path = revision.as_bytes();
+                // A staged deletion may only have a file in the current HEAD.
+                if self.diff_path_exists(path, &entries)?
+                    || (options.staged && self.head_has_file(path)?)
+                {
+                    return Err(invalid(
+                        "Ambiguous diff revision and path. Use REV -- or -- PATH",
+                    ));
+                }
+            }
+        }
+        let before = match selection.before {
+            Some(revision) => self.revision_files(revision)?,
+            None if options.staged => self.committed_files(&self.head()?)?,
+            None => Flat::new(),
+        };
+        let after = match selection.after {
+            Some(revision) => self.revision_files(revision)?,
+            None => Flat::new(),
+        };
+        let names: BTreeSet<&[u8]> = if selection.paths.is_empty() {
             entries
                 .keys()
-                .chain(head.keys())
+                .chain(before.keys())
+                .chain(after.keys())
                 .map(Vec::as_slice)
                 .collect()
         } else {
-            index_paths(options.paths)?
+            let names = index_paths(selection.paths)?;
+            if options.separator.is_none() {
+                for &path in &names {
+                    if !before.contains_key(path) && !self.diff_path_exists(path, &entries)? {
+                        return Err(invalid(
+                            "Unknown diff revision or path. Use -- before exact paths",
+                        ));
+                    }
+                }
+            }
+            names
         };
         let mut out = DiffOutput::default();
         let mut changed = false;
         let mut budget = 2_000_000;
         for path in names {
             let index = entries.get(path).map(|e| (e.fields[6], e.oid));
-            let old = if options.staged || options.head {
-                head.get(path).copied()
+            let old = if options.staged || selection.before.is_some() {
+                before.get(path).copied()
             } else {
                 index
             };
             let mut work = None;
-            let new = if options.staged {
+            let new = if compare_commits {
+                after.get(path).copied()
+            } else if options.staged {
                 index
             } else if let Some((mode, _)) = index {
                 match self.workdata(path, Some(mode)) {
@@ -209,6 +241,65 @@ impl Repo {
             }
         }
         Ok((out.0, changed && (options.quiet || options.exit_code)))
+    }
+
+    fn diff_selection<'a>(
+        &self,
+        options: &Options,
+        args: &'a [OsString],
+    ) -> io::Result<Selection<'a>> {
+        let count = if options.separator.is_some() || self.bare {
+            options.operands.len()
+        } else {
+            let mut count = 0;
+            for &i in options.operands.iter().take(2) {
+                let Some(word) = args[i].to_str() else { break };
+                if !self.revision_candidate(word)? {
+                    break;
+                }
+                count += 1;
+            }
+            count
+        };
+        let limit = if options.staged { 1 } else { 2 };
+        if count > limit {
+            return Err(invalid(
+                "Diff accepts up to two revisions and --staged accepts one",
+            ));
+        }
+        let paths = if let Some(separator) = options.separator {
+            &args[separator + 1..]
+        } else if let Some(&i) = options.operands.get(count) {
+            if count == 2 || options.last_option.is_some_and(|flag| flag > i) {
+                return Err(invalid(
+                    "Put diff options before paths and use -- with two revisions and paths",
+                ));
+            }
+            &args[i..]
+        } else {
+            &[]
+        };
+        let mut revisions = options.operands[..count].iter().map(|&i| {
+            args[i]
+                .to_str()
+                .ok_or_else(|| invalid("Expected a UTF-8 diff revision"))
+        });
+        Ok(Selection {
+            before: revisions.next().transpose()?,
+            after: revisions.next().transpose()?,
+            paths,
+        })
+    }
+
+    fn diff_path_exists(&self, path: &[u8], entries: &Index) -> io::Result<bool> {
+        if entries.contains_key(path) {
+            return Ok(true);
+        }
+        match self.parent(path, true) {
+            Ok((dir, name)) => dir.exists(&name),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        }
     }
 
     fn diff_blob(&self, entry: Option<Version>) -> io::Result<Vec<u8>> {

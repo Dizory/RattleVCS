@@ -133,8 +133,8 @@ Commands:
   ls-files [-s|--stage] [-z] [--] [PATH...]
                                   List cached files or their index entries
   restore --staged PATH...        Unstage files without changing the working tree
-  diff [OPTIONS] [HEAD] [--] [PATH...]
-                                  Show worktree, staged or HEAD changes
+  diff [OPTIONS] [REV [REV]] [--] [PATH...]
+                                  Compare the worktree, index or two commits
   commit -m MESSAGE               Commit the current index
   status [--short|-s|--porcelain[=v1]] [-z]
          [-uno|--untracked-files=no|normal|all]
@@ -153,16 +153,18 @@ Log accepts --max-count=N as an alias for -n N. Counts range from 0 to 10000.
 REV accepts HEAD, a local branch, or a full lowercase commit ID, with optional ~N (first parents).
 
 Diff options
-  --staged, --cached              Compare the index with HEAD
+  --staged, --cached              Compare the index with one revision (default HEAD)
   --name-only, --name-status, --numstat
                                   Select a summary format. Add -z for raw paths.
   --exit-code                     Exit 1 when there are changes
   --quiet                         Suppress output and exit 1 when there are changes
   --no-renames                    Show additions and deletions separately (default)
 
-Diff compares the index with the worktree by default. With HEAD, it compares
-the commit with tracked worktree files. Use -- before paths named HEAD or
-beginning with '-'. Diff errors exit 2.");
+Diff compares the index with the worktree by default. One revision compares
+that commit with tracked worktree files. Two revisions also work with --bare.
+Use HEAD, a local branch, a full commit ID or a first-parent suffix such as HEAD~1.
+Use REV -- to select a revision and -- PATH to select a literal path.
+Diff errors exit 2.");
             return Ok(ExitCode::SUCCESS)
         }
     }

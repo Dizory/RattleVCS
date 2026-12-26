@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use super::{invalid, parse_oid, safe_path, some, tree_rows, Commit, Oid, Repo};
+use super::{branch, invalid, parse_oid, safe_path, some, tree_rows, Commit, Flat, Oid, Repo};
 use std::{collections::BTreeSet, ffi::OsStr, io};
 
 const MAX_COMMITS: usize = 10_000;
@@ -24,6 +24,16 @@ fn account_message(bytes: &mut usize, message: &[u8]) -> io::Result<()> {
 }
 
 impl Repo {
+    // Classify a positional diff argument without loading a commit or walking
+    // its ancestry. Explicit revisions always go through `revision` directly.
+    pub(super) fn revision_candidate(&self, value: &str) -> io::Result<bool> {
+        let base = value.split_once('~').map_or(value, |(base, _)| base);
+        if base == "HEAD" || base.starts_with("refs/heads/") || parse_oid(base.as_bytes()).is_ok() {
+            return Ok(true);
+        }
+        Ok(branch(base).is_ok() && self.ref_tip(base)?.is_some())
+    }
+
     fn revision(&self, revision: &str) -> io::Result<(Oid, Commit)> {
         let (base, hops) = match revision.split_once('~') {
             Some((base, "")) => (base, 1),
@@ -59,6 +69,11 @@ impl Repo {
 
     pub fn verify_revision(&self, revision: &str) -> io::Result<Oid> {
         Ok(self.revision(revision)?.0)
+    }
+
+    pub(super) fn revision_files(&self, revision: &str) -> io::Result<Flat> {
+        let (_, (tree, _, _)) = self.revision(revision)?;
+        self.flat(&tree)
     }
 
     pub fn log(
@@ -97,14 +112,8 @@ impl Repo {
         let mut parts = safe_path(path)?.split(|&b| b == b'/').peekable();
         let (_, (mut tree, _, _)) = self.revision(revision)?;
         while let Some(part) = parts.next() {
-            let (kind, body) = self.get(&tree)?;
-            if kind != b'T' {
-                return Err(invalid("Tree points to non-tree object"));
-            }
-            let (mode, _, child) = some(
-                tree_rows(&body)?
-                    .into_iter()
-                    .find(|(_, name, _)| name == part),
+            let (mode, child) = some(
+                self.tree_entry(&tree, part)?,
                 "Path does not exist in revision",
             )?;
             if parts.peek().is_some() {
@@ -124,5 +133,33 @@ impl Repo {
             }
         }
         Err(invalid("Empty repository path"))
+    }
+
+    pub(super) fn head_has_file(&self, path: &[u8]) -> io::Result<bool> {
+        let Some(tip) = self.head()?.tip else {
+            return Ok(false);
+        };
+        let (mut tree, _, _) = self.commit_object(&tip)?;
+        let mut parts = path.split(|&b| b == b'/').peekable();
+        while let Some(part) = parts.next() {
+            let Some((mode, child)) = self.tree_entry(&tree, part)? else {
+                return Ok(false);
+            };
+            if mode != 0o40000 {
+                return Ok(parts.peek().is_none());
+            }
+            tree = child;
+        }
+        Ok(false)
+    }
+
+    fn tree_entry(&self, tree: &Oid, part: &[u8]) -> io::Result<Option<(u32, Oid)>> {
+        let (kind, body) = self.get(tree)?;
+        if kind != b'T' {
+            return Err(invalid("Tree points to non-tree object"));
+        }
+        Ok(tree_rows(&body)?
+            .into_iter()
+            .find_map(|(mode, name, child)| (name == part).then_some((mode, child))))
     }
 }

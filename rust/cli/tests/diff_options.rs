@@ -291,7 +291,7 @@ fn exit_codes_distinguish_changes_from_read_and_usage_errors() {
         &["diff", "--wrong"][..],
         &["diff", "-"],
         &["diff", "-z"],
-        &["diff", "HEAD", "HEAD"],
+        &["diff", "--staged", "HEAD", "HEAD"],
         &["diff", "--name-status", "--name-only"],
         &["diff", "a", "--quiet"],
         &["diff", "--", "a", "../bad"],
@@ -344,4 +344,274 @@ fn text_and_input_limits_do_not_leave_partial_summaries() {
     assert!(repo
         .error(&["diff", "--name-only"])
         .contains("supported bounds"));
+}
+
+#[test]
+fn revisions_compare_commits_index_and_worktree_like_stock_git() {
+    let repo = Scratch::new();
+    let raw = OsStr::from_bytes(b"-raw-\xff");
+    repo.write("first", b"base\r\n");
+    repo.write("removed", b"old file\n");
+    repo.write("binary", b"old\0binary\n");
+    repo.write("mode", b"unchanged\n");
+    repo.write(raw, b"raw base\n");
+    repo.ok("git", &["add", "-A"]);
+    let base = String::from_utf8(repo.ok(RV, &["commit", "-m", "base"])).unwrap();
+    let base = base.trim_end();
+    repo.ok(RV, &["branch", "baseline"]);
+
+    repo.ok("git", &["rm", "removed"]);
+    repo.write("first", b"committed\r\n");
+    repo.write("new", b"new file\n");
+    repo.write("binary", b"new\0binary\n");
+    repo.write(raw, b"raw committed\n");
+    fs::set_permissions(repo.0.join("mode"), fs::Permissions::from_mode(0o755)).unwrap();
+    repo.ok("git", &["add", "-A"]);
+    repo.ok(RV, &["commit", "-m", "tip"]);
+
+    repo.write("first", b"staged\r\n");
+    repo.write("added-in-index", b"index\n");
+    repo.ok(RV, &["add", "first", "added-in-index"]);
+    repo.write("first", b"worktree\r\n");
+    repo.write("added-in-index", b"worktree after add\n");
+    repo.write("removed", b"recreated as untracked\n");
+
+    for format in [
+        &["--name-only"][..],
+        &["--name-status"],
+        &["--numstat"],
+        &["--name-only", "-z"],
+        &["--name-status", "-z"],
+        &["--numstat", "-z"],
+    ] {
+        for source in [
+            &["HEAD~1", "HEAD"][..],
+            &["HEAD", base, "--"],
+            &["--staged", "baseline"],
+            &["--cached", "refs/heads/baseline~0", "--"],
+            &["baseline", "--"],
+        ] {
+            let args: Vec<_> = format.iter().chain(source).copied().collect();
+            repo.compare_with_git(&args);
+        }
+    }
+    repo.compare_with_git(&[
+        "HEAD~", "HEAD", "--", "first", "new", "removed", "binary", "mode",
+    ]);
+    for (args, line) in [
+        (&["baseline", "--", "first"][..], &b"+worktree\r\n"[..]),
+        (
+            &["--staged", "baseline", "--", "first"],
+            &b"+staged\r\n"[..],
+        ),
+        (&["HEAD~1", "HEAD", "--", "first"], &b"+committed\r\n"[..]),
+    ] {
+        assert!(repo.compare_with_git(args).ends_with(line));
+    }
+
+    let args: Vec<_> = ["diff", "-z", "--numstat", "HEAD~1", "HEAD", "--"]
+        .map(OsStr::new)
+        .into_iter()
+        .chain([raw])
+        .collect();
+    assert_eq!(repo.ok(RV, &args), b"1\t1\t-raw-\xff\0");
+    assert_eq!(repo.ok(RV, &args), repo.ok("git", &args));
+    assert_eq!(
+        repo.ok(RV, &["rev-parse", "--verify", "HEAD"]),
+        repo.ok("git", &["rev-parse", "refs/heads/main"])
+    );
+    repo.ok("git", &["fsck", "--strict"]);
+}
+
+#[test]
+fn names_shared_by_revisions_and_paths_require_a_separator() {
+    let repo = Scratch::new();
+    repo.write("other", b"base\n");
+    repo.ok(RV, &["add", "other"]);
+    repo.ok(RV, &["commit", "-m", "base"]);
+    repo.ok(RV, &["branch", "same"]);
+    repo.write("same", b"tip\n");
+    repo.ok(RV, &["add", "same"]);
+    repo.ok(RV, &["commit", "-m", "tip"]);
+    repo.write("same", b"work\n");
+    repo.write("HEAD~bad", b"literal suffix\n");
+    repo.ok(RV, &["add", "HEAD~bad"]);
+    for args in [
+        &["diff", "same"][..],
+        &["diff", "--staged", "same"],
+        &["diff", "same", "HEAD"],
+        &["diff", "HEAD~bad"],
+    ] {
+        assert!(repo.error(args).contains("Ambiguous"));
+    }
+    assert_eq!(
+        repo.compare_with_git(&["--name-status", "--", "same"]),
+        b"M\tsame\n"
+    );
+    assert_eq!(
+        repo.compare_with_git(&["--name-status", "same", "--", "same"]),
+        b"A\tsame\n"
+    );
+    assert_eq!(
+        repo.compare_with_git(&["--name-only", "same", "HEAD", "--"]),
+        b"same\n"
+    );
+    assert_eq!(
+        repo.compare_with_git(&["--staged", "--name-only", "--", "HEAD~bad"]),
+        b"HEAD~bad\n"
+    );
+
+    repo.ok("git", &["rm", "-f", "same"]);
+    assert!(repo
+        .error(&["diff", "--staged", "same"])
+        .contains("Ambiguous"));
+    assert_eq!(
+        repo.compare_with_git(&["--staged", "--name-status", "--", "same"]),
+        b"D\tsame\n"
+    );
+    symlink("does-not-exist", repo.0.join("same")).unwrap();
+    assert!(repo.error(&["diff", "same"]).contains("Ambiguous"));
+    assert!(repo.compare_with_git(&["same", "--", "same"]).is_empty());
+    assert_eq!(
+        fs::read_link(repo.0.join("same")).unwrap(),
+        PathBuf::from("does-not-exist")
+    );
+    repo.ok("git", &["fsck", "--strict"]);
+}
+
+#[test]
+fn commit_comparisons_ignore_index_and_worktree_file_contents() {
+    let repo = Scratch::new();
+    repo.write("tracked", b"before\n");
+    repo.ok(RV, &["add", "tracked"]);
+    repo.ok(RV, &["commit", "-m", "base"]);
+    repo.ok(RV, &["branch", "base"]);
+    repo.write("tracked", b"after\n");
+    repo.ok(RV, &["add", "tracked"]);
+    repo.ok(RV, &["commit", "-m", "tip"]);
+    let patch = repo.compare_with_git(&["HEAD~1", "HEAD"]);
+    repo.ok(
+        "git",
+        &["clone", "--bare", "--no-local", ".", "archive.git"],
+    );
+    repo.ok("git", &["-C", "archive.git", "pack-refs", "--all"]);
+    assert!(!repo.0.join("archive.git/refs/heads/base").exists());
+    assert_eq!(
+        repo.ok(
+            "git",
+            &[
+                "-C",
+                "archive.git",
+                "diff",
+                "--full-index",
+                "refs/heads/base",
+                "HEAD"
+            ]
+        ),
+        patch
+    );
+    repo.ok("git", &["-C", "archive.git", "fsck", "--strict"]);
+
+    repo.write("archive.git/index", b"invalid index");
+    assert_eq!(
+        repo.ok(
+            RV,
+            &[
+                "-C",
+                "archive.git",
+                "--bare",
+                "diff",
+                "refs/heads/base",
+                "HEAD"
+            ]
+        ),
+        patch
+    );
+    assert_eq!(
+        repo.ok(
+            RV,
+            &[
+                "-C",
+                "archive.git",
+                "--bare",
+                "diff",
+                "--name-status",
+                "HEAD~",
+                "HEAD",
+                "--",
+                "tracked"
+            ]
+        ),
+        b"M\ttracked\n"
+    );
+    repo.error(&["-C", "archive.git", "--bare", "diff", "HEAD"]);
+    repo.error(&["-C", "archive.git", "--bare", "diff", "--staged"]);
+
+    let index = repo.0.join(".git/index");
+    let valid_index = fs::read(&index).unwrap();
+    repo.write(".git/index", b"invalid index");
+    fs::remove_file(repo.0.join("tracked")).unwrap();
+    symlink("missing", repo.0.join("tracked")).unwrap();
+    assert_eq!(repo.ok(RV, &["diff", "HEAD~1", "HEAD"]), patch);
+    assert!(repo.ok(RV, &["diff", "--quiet", "HEAD", "HEAD"]).is_empty());
+    let changed = repo.run(RV, &["diff", "--quiet", "HEAD~1", "HEAD"]);
+    assert_eq!(changed.status.code(), Some(1));
+    assert!(changed.stdout.is_empty() && changed.stderr.is_empty());
+    repo.error(&["diff", "HEAD"]);
+    assert_eq!(fs::read(&index).unwrap(), b"invalid index");
+    fs::write(index, valid_index).unwrap();
+    repo.error(&["diff", "HEAD~1", "--", "tracked"]);
+    repo.ok("git", &["fsck", "--strict"]);
+}
+
+#[test]
+fn invalid_revisions_and_missing_objects_fail_without_output() {
+    let repo = Scratch::new();
+    for (body, message) in [(b"base\n".as_slice(), "base"), (b"tip\n", "tip")] {
+        repo.write("tracked", body);
+        repo.ok(RV, &["add", "tracked"]);
+        repo.ok(RV, &["commit", "-m", message]);
+    }
+    for args in [
+        &["diff", "typo"][..],
+        &["diff", "typo", "--"],
+        &["diff", "HEAD~1", "missing"],
+        &["diff", "HEAD~10001"],
+        &["diff", "HEAD~3"],
+        &["diff", "HEAD^"],
+        &["diff", "HEAD~1..HEAD", "--"],
+        &["diff", "HEAD~1", "HEAD", "HEAD", "--"],
+        &["diff", "--staged", "HEAD~1", "HEAD", "--"],
+        &["diff", "HEAD~1", "HEAD", "--", "../outside"],
+    ] {
+        repo.error(args);
+    }
+    assert!(repo
+        .ok(RV, &["diff", "HEAD~1", "HEAD", "--", "missing"])
+        .is_empty());
+    let malformed = repo.run(
+        RV,
+        &[
+            OsStr::new("diff"),
+            OsStr::from_bytes(b"\xff"),
+            OsStr::new("--"),
+        ],
+    );
+    assert_eq!(malformed.status.code(), Some(2));
+    assert!(malformed.stdout.is_empty());
+
+    let blob = String::from_utf8(repo.ok("git", &["rev-parse", "HEAD:tracked"])).unwrap();
+    let blob = blob.trim_end();
+    repo.error(&["diff", "HEAD~1", blob, "--"]);
+    let object = repo
+        .0
+        .join(".git/objects")
+        .join(&blob[..2])
+        .join(&blob[2..]);
+    let bytes = fs::read(&object).unwrap();
+    fs::remove_file(&object).unwrap();
+    repo.error(&["diff", "--name-status", "HEAD~1", "HEAD"]);
+    repo.error(&["diff", "--quiet", "HEAD~1", "HEAD"]);
+    fs::write(object, bytes).unwrap();
+    repo.ok("git", &["fsck", "--strict"]);
 }
