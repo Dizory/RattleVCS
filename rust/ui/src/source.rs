@@ -4,7 +4,7 @@
 use crate::{escape, Locale};
 use std::fmt::Write as _;
 
-const MAX_LINE_LINKS: usize = 4096;
+pub(super) const MAX_LINE_LINKS: usize = 4096;
 // Leave room for chrome and history within the browser's 1 MiB page limit.
 // A worst-case 128 KiB source still fits after escaping every character.
 const PREVIEW_BYTES: usize = 896 * 1024;
