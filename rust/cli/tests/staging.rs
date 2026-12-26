@@ -237,3 +237,34 @@ fn restore_checks_file_directory_conflicts_on_the_final_index() {
     assert_eq!(repo.ok("git", &["diff", "--cached"]), "");
     assert_eq!(fs::read(file.join("b")).unwrap(), b"second");
 }
+
+#[test]
+fn file_directory_replacements_need_explicit_paths_in_both_directions() {
+    let repo = Scratch::new();
+    let file = repo.0.join("a");
+    fs::write(&file, "first").unwrap();
+    repo.ok(RV, &["add", "a"]);
+    repo.ok(RV, &["commit", "-m", "file"]);
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(&file).unwrap();
+    fs::write(file.join("b"), "second").unwrap();
+    assert_eq!(repo.ok(RV, &["status"]), " D a\n?? a/b\n");
+    assert!(!repo.run(RV, &["add", "a/b"]).status.success());
+    repo.ok(RV, &["add", "a/b", "a"]);
+    assert_eq!(repo.ok(RV, &["status"]), "D  a\nA  a/b\n");
+    repo.ok(RV, &["commit", "-m", "nested file"]);
+    fs::remove_dir_all(&file).unwrap();
+    symlink("does-not-exist", &file).unwrap();
+    assert!(!repo.run(RV, &["add", "a/b"]).status.success());
+    assert_eq!(repo.ok("git", &["ls-files"]), "a/b\n");
+    fs::remove_file(&file).unwrap();
+    fs::write(&file, "third").unwrap();
+    assert_eq!(repo.ok(RV, &["status"]), " D a/b\n?? a\n");
+    assert!(!repo.run(RV, &["add", "a"]).status.success());
+    repo.ok(RV, &["add", "a", "a/b"]);
+    assert_eq!(repo.ok(RV, &["status"]), "A  a\nD  a/b\n");
+    repo.ok(RV, &["commit", "-m", "file again"]);
+    assert_eq!(repo.ok("git", &["show", "HEAD:a"]), "third");
+    assert_eq!(repo.ok("git", &["show", "HEAD^:a/b"]), "second");
+    repo.ok("git", &["fsck", "--strict"]);
+}

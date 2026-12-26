@@ -97,7 +97,9 @@ impl Dir {
 
     pub fn regular(&self,name:&OsStr)->io::Result<File>{
         let f=OpenOptions::new().read(true).custom_flags(OPEN_FLAGS).open(self.path(name)?)?;
-        if !f.metadata()?.is_file(){return Err(invalid("Expected regular file"))}
+        let meta=f.metadata()?;
+        if meta.is_dir(){return Err(io::ErrorKind::IsADirectory.into())}
+        if !meta.is_file(){return Err(invalid("Expected regular file"))}
         Ok(f)
     }
 

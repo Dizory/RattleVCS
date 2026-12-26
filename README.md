@@ -23,6 +23,8 @@ commit. This restores the index entry from HEAD and leaves the working
 tree untouched. Newly added files become untracked, even before the first
 commit. Specify exact files, using `--` before names that start with a dash.
 Only the staged form is supported. It cannot discard working files.
+When replacing a file with a directory or vice versa, name both paths,
+for example `rv add config config/default.toml`. No directory is added recursively.
 
 `rv --version` now shows `dev` for local builds. Release builds use the
 same compiled `RV_RELEASE_VERSION` as the browser and release checker.

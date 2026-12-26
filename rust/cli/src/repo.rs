@@ -287,21 +287,30 @@ impl Repo {
         }
     }
 
-    fn parent(&self,raw:&[u8],make:bool)->io::Result<(Dir,OsString)>{
+    fn parent(&self,raw:&[u8],missing_under_file:bool)->io::Result<(Dir,OsString)>{
         safe_path(OsStr::from_bytes(raw))?;
         let mut parts=raw.split(|&b|b==b'/').peekable();
         let mut d=self.work.clone_fd()?;
         while let Some(p)=parts.next(){
             let name=OsStr::from_bytes(p);
             if parts.peek().is_none(){return Ok((d,name.to_os_string()))}
-            d=if make{d.ensure_dir(name)?}else{d.dir(name)?};
+            d=match d.dir(name) {
+                Ok(dir) => dir,
+                Err(e) if missing_under_file && e.kind() == io::ErrorKind::NotADirectory => {
+                    // A regular file can replace the old parent directory. Reject
+                    // symlinks and special files even if the kernel also reports ENOTDIR.
+                    d.regular(name)?;
+                    return Err(io::ErrorKind::NotFound.into());
+                }
+                Err(e) => return Err(e),
+            };
         }
         Err(invalid("Empty repository path"))
     }
 
     fn workdata(&self,p:&[u8])->io::Result<([u32;10],Vec<u8>)> {
         if self.bare{return Err(invalid("Working tree not present for bare repository"))}
-        let (dir,name)=self.parent(p,false)?;
+        let (dir,name)=self.parent(p,true)?;
         let f=dir.regular(&name)?;
         let initial=f.metadata()?;
         let body=read_file(&f,CAP)?;
@@ -366,7 +375,8 @@ impl Repo {
             let (fields,data)=match self.workdata(raw){
                 Ok(file)=>file,
                 // Only an exact, previously indexed path can stage a deletion.
-                Err(e) if e.kind()==io::ErrorKind::NotFound && entries.contains_key(raw)=>{
+                Err(e) if matches!(e.kind(),io::ErrorKind::NotFound|io::ErrorKind::IsADirectory)
+                    && entries.contains_key(raw)=>{
                     entries.remove(raw);
                     continue
                 }
@@ -585,7 +595,7 @@ impl Repo {
             if let Some((mode,id))=staged{
                 match self.workdata(path){
                     Ok((meta,body))=>if meta[6]!=mode || self.put(b'B',&body,false)?!=id{y=b'M'},
-                    Err(e) if e.kind()==io::ErrorKind::NotFound=>y=b'D',
+                    Err(e) if matches!(e.kind(),io::ErrorKind::NotFound|io::ErrorKind::IsADirectory)=>y=b'D',
                     Err(e)=>return Err(e),
                 }
             }
