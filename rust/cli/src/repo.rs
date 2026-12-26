@@ -570,6 +570,8 @@ mod checkout;
 mod diff;
 mod history;
 pub use history::history_count;
+mod ignore;
 mod index_work;
 mod local_refs;
+mod work_ignore;
 mod work_status;

@@ -1,24 +1,29 @@
 // SPDX-License-Identifier: MIT
-use super::{core_bool, hex, index_paths, os, Entry, Repo};
+use super::{core_bool, hex, index_paths, os, work_ignore::IgnorePaths, Entry, Repo};
 use crate::{
     file_args,
     fs::{invalid, Lock},
 };
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     io::{self, Write},
     os::unix::ffi::OsStrExt,
 };
 
 impl Repo {
     pub fn add(&self, args: &[OsString]) -> io::Result<()> {
-        let (update, paths) = match args.split_first() {
-            Some((flag, rest)) if flag == "-u" || flag == "--update" => (true, file_args(rest)?),
-            Some((flag, rest)) if flag == "--" => (false, rest),
+        let (update, force, paths) = match args.split_first() {
+            Some((flag, rest)) if flag == "-u" || flag == "--update" => {
+                (true, false, file_args(rest)?)
+            }
+            Some((flag, rest)) if flag == "-f" || flag == "--force" => {
+                (false, true, file_args(rest)?)
+            }
+            Some((flag, rest)) if flag == "--" => (false, false, rest),
             Some((flag, _)) if flag.as_bytes().starts_with(b"-") => {
                 return Err(invalid("Use -- before paths beginning with '-'"));
             }
-            _ => (false, args),
+            _ => (false, false, args),
         };
         if self.bare {
             return Err(invalid("Working tree not present for bare repository"));
@@ -38,6 +43,26 @@ impl Repo {
             return Err(invalid(
                 "add --update requires exact paths present in the index",
             ));
+        }
+        if !update && !force {
+            let mut untracked = paths
+                .iter()
+                .filter(|path| !entries.contains_key(*path))
+                .peekable();
+            if untracked.peek().is_some() {
+                let mut ignores = IgnorePaths::new(self)?;
+                for path in untracked {
+                    if ignores.ignored(path, false)? {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!(
+                                "Path {:?} is ignored. Use add -f to stage it explicitly",
+                                OsStr::from_bytes(path)
+                            ),
+                        ));
+                    }
+                }
+            }
         }
 
         let mut changed = false;

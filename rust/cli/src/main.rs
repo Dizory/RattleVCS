@@ -128,8 +128,10 @@ Commands:
   seed-bare SRC BRANCH DEST       Seed a new private bare repo
   hash-object [-w] FILE           Get or write a Git blob ID
   cat-file (-p|-t|-s) OID         Inspect a Git object
-  add PATH...                     Stage files or their tracked deletions
+  add [-f|--force] [--] PATH...    Stage files or their tracked deletions
   add (-u|--update) [--] [PATH...] Stage tracked modifications and deletions
+  check-ignore [-q|--quiet] [-z] [--no-index] [--] PATH...
+                                  Check exact paths against local ignore rules
   ls-files [-s|--stage] [-z] [--] [PATH...]
                                   List cached files or their index entries
   restore --staged PATH...        Unstage files without changing the working tree
@@ -191,7 +193,19 @@ Diff errors exit 2.");
             }
         });
     }
-    let r=Repo::open(Dir::from_path(&base)?,bare)?;
+    let repo = Dir::from_path(&base).and_then(|dir| Repo::open(dir, bare));
+    if cmd == "check-ignore" {
+        let code = match repo.and_then(|r| r.check_ignore(args, io::stdout().lock())) {
+            Ok(true) => ExitCode::SUCCESS,
+            Ok(false) => ExitCode::FAILURE,
+            Err(e) => {
+                eprintln!("rv: {e}");
+                ExitCode::from(2)
+            }
+        };
+        return Ok(code);
+    }
+    let r=repo?;
     match cmd {
         "hash-object"=>{
             let mut write=false;let mut end_flags=false;let mut path=None;

@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: MIT
-use super::{core_bool, index_work::write_path, os, Index, Repo};
+use super::{
+    core_bool,
+    index_work::write_path,
+    os,
+    work_ignore::{entry_type, WorkIgnore},
+    Index, Repo,
+};
 use crate::fs::{invalid, safe_path, Dir};
 use std::{
     collections::BTreeSet,
@@ -104,10 +110,10 @@ impl Repo {
 
         if !matches!(untracked, Untracked::None) {
             let mut files = Vec::new();
-            Self::work_names(&self.work, &[], 0, &mut files)?;
+            let mut ignores = WorkIgnore::at_root(self)?;
+            Self::work_names(&self.work, &[], 0, &entries, &mut ignores, &mut files)?;
             let mut paths: Vec<_> = files
                 .into_iter()
-                .filter(|path| !entries.contains_key(path))
                 .filter_map(|path| match untracked {
                     Untracked::Normal => untracked_directory(path, &entries),
                     _ => Some(path),
@@ -126,6 +132,8 @@ impl Repo {
         dir: &Dir,
         prefix: &[u8],
         depth: usize,
+        entries: &Index,
+        ignores: &mut WorkIgnore,
         out: &mut Vec<Vec<u8>>,
     ) -> io::Result<()> {
         if depth > 64 {
@@ -136,21 +144,28 @@ impl Repo {
                 continue;
             }
             let mut path = prefix.to_vec();
+            if !prefix.is_empty() {
+                path.push(b'/');
+            }
             path.extend(name.as_bytes());
             safe_path(OsStr::from_bytes(&path))?;
-            match dir.dir(&name) {
-                Ok(sub) => {
-                    path.push(b'/');
-                    Self::work_names(&sub, &path, depth + 1, out)?;
+            let kind = entry_type(dir, &name)?.ok_or(io::ErrorKind::NotFound)?;
+            if (!kind.is_dir() && entries.contains_key(&path))
+                || ignores.ignored(&path, kind.is_dir())?
+            {
+                continue;
+            }
+            if kind.is_dir() {
+                let sub = dir.dir(&name)?;
+                let mark = ignores.enter(&sub, &path)?;
+                Self::work_names(&sub, &path, depth + 1, entries, ignores, out)?;
+                ignores.leave(mark);
+            } else {
+                dir.regular(&name)?;
+                out.push(path);
+                if out.len() > 100_000 {
+                    return Err(invalid("Working tree exceeds limit"));
                 }
-                Err(e) if e.kind() == io::ErrorKind::NotADirectory => {
-                    dir.regular(&name)?;
-                    out.push(path);
-                    if out.len() > 100_000 {
-                        return Err(invalid("Working tree exceeds limit"));
-                    }
-                }
-                Err(e) => return Err(e),
             }
         }
         Ok(())
