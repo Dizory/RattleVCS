@@ -37,7 +37,11 @@ class Workbench(unittest.TestCase):
     def test_shell_has_natural_navigation_no_fake_state_and_escapes_repo_content(self):
         html = render("repo", STATE)
         doc = Document(html)
-        self.assertIn('class="forge-appbar"', html)
+        self.assertEqual(len([h for h in doc.nodes("header")
+                              if "forge-appbar" in h.get("class", "").split()]), 1)
+        self.assertTrue(any(x.get("popovertarget") == "workspace-drawer" for x in doc.nodes("button")))
+        self.assertTrue(any(x.get("id") == "workspace-drawer" and x.get("popover") == "auto"
+                            for x in doc.nodes("aside")))
         self.assertNotIn('class="sidebar"', html)
         self.assertEqual(len(doc.nodes("h1")), 1)
         self.assertFalse(doc.nodes("script"))
@@ -48,8 +52,9 @@ class Workbench(unittest.TestCase):
         self.assertIn("Клонировать", html)
         self.assertIn("&lt;script&gt;not HTML&lt;/script&gt;", html)
         self.assertNotIn("plain<bad>", html)
-        self.assertIn('class="code-tags-empty"', html)
-        self.assertNotIn('class="code-tags-empty" open', html)
+        self.assertTrue(any(x.get("href") == "#repo-tags" for x in doc.nodes("a")))
+        self.assertTrue(any(x.get("id") == "repo-tags" and x.get("aria-labelledby") == "repo-tags-title"
+                            for x in doc.nodes("section")))
 
     def test_tree_uses_real_branch_names_and_limited_useful_type_not_fake_dates(self):
         html = render("repo", STATE)

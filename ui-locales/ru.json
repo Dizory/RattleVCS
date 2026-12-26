@@ -1,6 +1,5 @@
 {
   "chrome.account_menu": "Меню аккаунта",
-  "chrome.all_repos": "Все репозитории",
   "chrome.apply": "Применить",
   "chrome.apply_language": "Применить язык",
   "chrome.find": "Найти",
@@ -74,7 +73,6 @@
   "code.git_push_branch": "указывает на этот репозиторий, отправляйте изменения в",
   "code.git_token": "токен Git",
   "code.git_token_scope": "для этого репозитория.",
-  "code.history": "История",
   "code.history_after_push": "История появится после отправки первого коммита.",
   "code.history_missing": "История этого снимка недоступна.",
   "code.history_partial": "Показана часть истории по первому родителю.",
@@ -625,7 +623,6 @@
   "repo.issue": "Задача",
   "repo.issues": "Задачи",
   "repo.large_tags": "Теги",
-  "repo.more": "Ещё",
   "repo.private": "Приватный",
   "repo.pull": "Запрос на слияние",
   "repo.pulls": "Запросы на слияние",
@@ -694,7 +691,6 @@
   "search.whole": "Весь репозиторий",
   "wb.branch_history": "История ветки",
   "wb.close_menu": "Закрыть рабочую навигацию",
-  "wb.code_actions": "Другие действия с кодом",
   "wb.detail.sections": "На этой странице",
   "wb.filter.all": "Все",
   "wb.filter.closed": "Закрытые",
@@ -709,6 +705,5 @@
   "wb.resources": "Материалы",
   "wb.settings.sections": "Разделы настроек",
   "wb.workspace": "Рабочая область",
-  "wb.workspace_access": "Доступ к репозиторию",
   "wb.workspace_repos": "Доступные репозитории"
 }

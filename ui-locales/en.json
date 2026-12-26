@@ -1,6 +1,5 @@
 {
   "chrome.account_menu": "Account menu",
-  "chrome.all_repos": "All repositories",
   "chrome.apply": "Apply",
   "chrome.apply_language": "Apply language",
   "chrome.find": "Find",
@@ -74,7 +73,6 @@
   "code.git_push_branch": "points to this repository, push changes to",
   "code.git_token": "Git token",
   "code.git_token_scope": "for this repository.",
-  "code.history": "History",
   "code.history_after_push": "History appears after you push the first commit.",
   "code.history_missing": "History is unavailable for this snapshot.",
   "code.history_partial": "Only part of the first-parent history is shown.",
@@ -625,7 +623,6 @@
   "repo.issue": "Issue",
   "repo.issues": "Issues",
   "repo.large_tags": "Tags",
-  "repo.more": "More",
   "repo.private": "Private",
   "repo.pull": "Pull request",
   "repo.pulls": "Pull requests",
@@ -694,7 +691,6 @@
   "search.whole": "Entire repository",
   "wb.branch_history": "Branch history",
   "wb.close_menu": "Close workspace navigation",
-  "wb.code_actions": "More code actions",
   "wb.detail.sections": "On this page",
   "wb.filter.all": "All",
   "wb.filter.closed": "Closed",
@@ -709,6 +705,5 @@
   "wb.resources": "Resources",
   "wb.settings.sections": "Settings sections",
   "wb.workspace": "Workspace",
-  "wb.workspace_access": "Repository access",
   "wb.workspace_repos": "Available repositories"
 }

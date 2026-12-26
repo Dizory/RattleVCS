@@ -34,6 +34,7 @@ class I18n(unittest.TestCase):
         catalogs, _ = i18n.catalogs()
         expected = set(_KNOWN_MESSAGES.values()) | set(_SECTION_TITLES.values())
         expected |= {"repo." + name for name in ui._REPO_SECTIONS}
+        expected |= {"wb.filter." + state for state in ("all", "open", "closed", "merged")}
         expected |= set(search_ui._REASONS.values()) | set(search_ui._SKIPPED.values())
         for name in ("forge_ui.py", "forge_repo_search_ui.py", "forge_large_ui.py", "forge_issue_ui.py", "forge_agent_mention_ui.py", "forge_discussion_ui.py"):
             module = ast.parse((HERE / name).read_text())
@@ -41,7 +42,7 @@ class I18n(unittest.TestCase):
                 # Also covers explicit membership choices such as roles instead
                 # of silently overlooking them because they use a map.
                 if (isinstance(node, ast.Constant) and isinstance(node.value, str)
-                        and re.fullmatch(r"(?:chrome|nav|login|repos|repo|search|error|issue|discussion)(?:\.[a-z_]+)+", node.value)):
+                        and re.fullmatch(r"(?:chrome|nav|login|repos|repo|search|error|issue|discussion|wb)(?:\.[a-z_]+)+", node.value)):
                     expected.add(node.value)
         from test_owner_i18n029 import owner_catalog_keys
         expected |= owner_catalog_keys()

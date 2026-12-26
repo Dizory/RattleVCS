@@ -5,7 +5,7 @@ import re
 import unittest
 from urllib.parse import parse_qs, urlsplit
 
-from forge_ui import render
+from forge_ui import _repo_section_url, render
 
 
 class Markup(HTMLParser):
@@ -128,7 +128,9 @@ class ForgeMarkupTests(unittest.TestCase):
         code = render("repo", ctx)
         self.assertIn("Веток пока нет", code)
         self.assertNotIn('action="/access"', code)
-        self.assertIn("/r/one%22%26/settings", code)
+        self.assertEqual(_repo_section_url(slug, "settings"), "/r/one%22%26/settings")
+        self.assertNotIn("/r/one%22%26/settings", code)
+        self.assertIn('href="/r/one/settings"', render("repo", {**ctx, "slug": "one"}))
         html = render("repo_settings", ctx)
         self.assertIn("Участник (только чтение)", html)
         self.assertIn("Роль «Чтение» не разрешает отправлять изменения.", html)
@@ -252,7 +254,10 @@ class ForgeMarkupTests(unittest.TestCase):
         slug = 'one/q?"'
         html = render("repo", {**READER, "slug": slug})
         doc = Markup(html)
-        self.assertIn("/r/one%2Fq%3F%22/pulls", [a.get("href") for a in doc.start("a")])
+        self.assertEqual(_repo_section_url(slug, "pulls"), "/r/one%2Fq%3F%22/pulls")
+        self.assertNotIn("/r/one%2Fq%3F%22/pulls", [a.get("href") for a in doc.start("a")])
+        doc = Markup(render("repo", {**READER, "slug": "machine"}))
+        self.assertIn("/r/machine/pulls", [a.get("href") for a in doc.start("a")])
         self.assertTrue(any(x.get("aria-label") == "Разделы репозитория" for x in doc.start("nav")))
         self.assertNotIn("/pulls", render("repos", {**READER, "repos": [slug]}))
 
@@ -390,7 +395,9 @@ class ForgeMarkupTests(unittest.TestCase):
         self.assertIn("/r/machines?branch=main&path=README+%26+docs.md", hrefs)
         self.assertIn("Приватный", html)
         self.assertIn('id="readme"', html)
-        self.assertIn('id="clone-url">https://git.example.test/git/machines.git', html)
+        self.assertIn('id="clone-url" class="sr-only">https://git.example.test/git/machines.git', html)
+        self.assertTrue(any(x.get("value") == ctx["clone_url"] and "readonly" in x
+                            for x in doc.start("input")))
         self.assertIn("<p>&lt;img src=x&gt;</p><h3>Source</h3>", html)
         self.assertFalse(doc.start("img"))
         self.assertFalse(doc.start("script"))
@@ -405,7 +412,9 @@ class ForgeMarkupTests(unittest.TestCase):
         self.assertIn("В корне этой ветки нет README", render("repo", {**ctx, "readme": None}))
         unsafe = render("repo", {**ctx, "clone_url": "https://secret:password@git.example.test/git/machines.git"})
         self.assertNotIn("password@git", unsafe)
-        self.assertIn('id="clone-url">/git/machines.git', unsafe)
+        self.assertIn('id="clone-url" class="sr-only">/git/machines.git', unsafe)
+        self.assertTrue(any(x.get("value") == "/git/machines.git" and "readonly" in x
+                            for x in Markup(unsafe).start("input")))
 
     def test_pr_unified_diff_is_escaped_and_its_limits_are_explicit(self):
         data = {**OWNER, "slug": "one", "permission": "owner", "pull": {"id": 7, "state": "open"},
