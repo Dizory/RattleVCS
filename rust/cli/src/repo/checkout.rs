@@ -155,7 +155,7 @@ impl Repo {
 
     fn merge_object(&self,files:&Flat,old:Oid,new:Oid,branch_name:&str)->io::Result<Oid>{
         let entries:Index=files.iter().map(|(path,(mode,oid))|{
-            let mut fields=[0;10];fields[6]=*mode;(path.clone(),Entry{fields,oid:*oid})
+            (path.clone(),Entry::from_tree(*mode,*oid))
         }).collect();
         let tree=self.tree(&entries)?;
         let now=SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_|invalid("Clock unavailable"))?.as_secs();

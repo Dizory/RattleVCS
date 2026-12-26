@@ -60,7 +60,7 @@ fn run()->io::Result<()>{
             return Ok(())
         }
         if matches!(cmd,"--help"|"-h"|"help") {
-            println!("Usage: rv [-C DIR] [--bare] COMMAND\n\nCommands:\n  init [-b BRANCH] [DIR]        Initialize a local repository\n  init-bare [-b BRANCH] DIR     Create a new bare repository\n  seed-bare SRC BRANCH DEST     Seed a new private bare repo\n  hash-object [-w] FILE         Get or write a Git blob ID\n  cat-file (-p|-t|-s) OID       Inspect a Git object\n  add PATH...                  Stage files or their tracked deletions\n  commit -m MESSAGE            Commit the current index\n  status                       Show staged and worktree changes\n  log                          Show first-parent history\n  branch [NAME]                List or create a branch\n  switch [--detach] TARGET     Switch a clean working tree\n  checkout [--detach] TARGET   Alias for switch\n  merge [--ff-only] BRANCH     Merge a branch conservatively\n  pack-objects BRANCH          Write a complete pack to stdout\n  index-pack                   Validate a pack from stdin and write IDX");
+            println!("Usage: rv [-C DIR] [--bare] COMMAND\n\nCommands:\n  init [-b BRANCH] [DIR]        Initialize a local repository\n  init-bare [-b BRANCH] DIR     Create a new bare repository\n  seed-bare SRC BRANCH DEST     Seed a new private bare repo\n  hash-object [-w] FILE         Get or write a Git blob ID\n  cat-file (-p|-t|-s) OID       Inspect a Git object\n  add PATH...                  Stage files or their tracked deletions\n  restore --staged PATH...     Unstage files without changing the working tree\n  commit -m MESSAGE            Commit the current index\n  status                       Show staged and worktree changes\n  log                          Show first-parent history\n  branch [NAME]                List or create a branch\n  switch [--detach] TARGET     Switch a clean working tree\n  checkout [--detach] TARGET   Alias for switch\n  merge [--ff-only] BRANCH     Merge a branch conservatively\n  pack-objects BRANCH          Write a complete pack to stdout\n  index-pack                   Validate a pack from stdin and write IDX");
             return Ok(())
         }
     }
@@ -113,6 +113,17 @@ fn run()->io::Result<()>{
             if args.first().is_some_and(|p|p.as_bytes().starts_with(b"-") && p!="--"){return Err(invalid("Use -- before paths beginning with '-'"))}
             r.add(paths)?;
         },
+        "restore" => {
+            let args = args.strip_prefix(&[OsString::from("--staged")])
+                .ok_or_else(||invalid("Usage: rv restore --staged [--] PATH..."))?;
+            let paths = match args.strip_prefix(&[OsString::from("--")]) {
+                Some(paths) => paths,
+                None if args.iter().any(|a| a.as_bytes().starts_with(b"-")) =>
+                    return Err(invalid("Use -- before paths beginning with '-'")),
+                None => args,
+            };
+            r.restore_staged(paths)?;
+        }
         "commit" if args.len()==2 && (args[0]=="-m"||args[0]=="--message")=>{
             println!("{}",hex(&r.commit(as_str(&args[1])?)?));
         },

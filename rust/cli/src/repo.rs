@@ -13,12 +13,26 @@ type Oid=[u8;20];
 pub type Flat=BTreeMap<Vec<u8>,(u32,Oid)>;
 #[derive(Clone,Copy)]
 struct Entry{fields:[u32;10],oid:Oid}
+impl Entry {
+    fn from_tree(mode: u32, oid: Oid) -> Self {
+        // No worktree stat information is valid for a tree-derived entry.
+        let mut fields = [0; 10];
+        fields[6] = mode;
+        Self { fields, oid }
+    }
+}
 type Index=BTreeMap<Vec<u8>,Entry>;
 pub type Commit=(Oid,Vec<Oid>,Vec<u8>);
 pub type TreeRow=(u32,Vec<u8>,Oid);
 type Config=BTreeMap<(String,String),String>;
 
 fn os(s:&str)->&OsStr{OsStr::new(s)}
+fn index_paths(paths: &[OsString]) -> io::Result<BTreeSet<&[u8]>> {
+    if paths.is_empty() || paths.len() > 100_000 {
+        return Err(invalid("Provide a bounded list of file paths"));
+    }
+    paths.iter().map(|p| safe_path(p)).collect()
+}
 fn some<T>(v:Option<T>,msg:&'static str)->io::Result<T>{v.ok_or_else(||invalid(msg))}
 pub fn hex(oid:&Oid)->String{
     use std::fmt::Write;let mut s=String::with_capacity(40);
@@ -331,6 +345,9 @@ impl Repo {
         let mut w=(entries.len() as u32).to_be_bytes().to_vec();
         for (path,e) in entries{
             safe_path(OsStr::from_bytes(path))?;
+            if path.iter().enumerate().any(|(i,&b)|b==b'/' && entries.contains_key(&path[..i])){
+                return Err(invalid("Index file/directory conflict"))
+            }
             if w.len()+62+path.len()>CAP-20{return Err(invalid("Index exceeds size limit"))}
             for v in e.fields{w.extend(v.to_be_bytes())}
             w.extend(e.oid);w.extend((path.len() as u16).to_be_bytes());w.extend(path);
@@ -342,13 +359,10 @@ impl Repo {
     }
 
     pub fn add(&self,paths:&[OsString])->io::Result<()>{
-        if paths.is_empty() || paths.len()>100_000{return Err(invalid("Provide a bounded list of paths to add"))}
+        let paths=index_paths(paths)?;
         let lock=Lock::new(&self.git,os("index"))?;
         let mut entries=self.read_index()?;
-        let mut seen=BTreeSet::new();
-        for p in paths {
-            let raw=safe_path(p)?;
-            if !seen.insert(raw){continue}
+        for raw in paths {
             let (fields,data)=match self.workdata(raw){
                 Ok(file)=>file,
                 // Only an exact, previously indexed path can stage a deletion.
@@ -361,10 +375,49 @@ impl Repo {
             let oid=self.put(b'B',&data,true)?;
             entries.insert(raw.to_vec(),Entry{fields,oid});
         }
-        if entries.keys().any(|path|path.iter().enumerate().any(|(i,&b)|b==b'/'&&entries.contains_key(&path[..i]))){
-            return Err(invalid("Index file/directory conflict"))
-        }
         lock.install(&Self::encode_index(&entries)?)
+    }
+
+    fn committed_files(&self, head: &Head) -> io::Result<Flat> {
+        match head.tip {
+            Some(id) => self.flat(&self.commit_object(&id)?.0),
+            None => Ok(Flat::new()),
+        }
+    }
+
+    /// Reset only the named index entries to HEAD, including on an unborn branch.
+    /// Worktree paths are never opened, created, or removed.
+    pub fn restore_staged(&self, paths: &[OsString]) -> io::Result<()> {
+        if self.bare {
+            return Err(invalid("No working tree for bare repository"));
+        }
+        let paths = index_paths(paths)?;
+        let lock = Lock::new(&self.git, os("index"))?;
+        let mut entries = self.read_index()?;
+        let head = self.head()?;
+        let committed = self.committed_files(&head)?;
+        let mut changed = false;
+        for path in paths {
+            let staged = entries.get(path).map(|e| (e.fields[6], e.oid));
+            match committed.get(path).copied() {
+                None if staged.is_none() => return Err(invalid("Path absent from HEAD and index")),
+                None => { entries.remove(path); }
+                Some(row) if staged == Some(row) => continue,
+                Some((mode, oid)) => { entries.insert(path.to_vec(), Entry::from_tree(mode, oid)); }
+            }
+            changed = true;
+        }
+        if !changed {
+            return Ok(());
+        }
+        let index = Self::encode_index(&entries)?;
+        // Use the same lock order as commit, and keep the ref stable at publication.
+        let _head = Lock::new(&self.git, os("HEAD"))?;
+        let _branch = head.name.as_deref().map(|n| Lock::new(&self.heads, os(n))).transpose()?;
+        if self.head()? != head {
+            return Err(invalid("HEAD changed before index update"));
+        }
+        lock.install(&index)
     }
 
     fn tree(&self,entries:&Index)->io::Result<Oid>{
@@ -520,7 +573,7 @@ impl Repo {
 
     pub fn status(&self)->io::Result<Vec<([u8;2],Vec<u8>)>>{
         if self.bare{return Err(invalid("No working tree for bare repository"))}
-        let committed=self.head()?.tip.map(|id|self.commit_object(&id).and_then(|row|self.flat(&row.0))).transpose()?.unwrap_or_default();
+        let committed=self.committed_files(&self.head()?)?;
         let entries=self.read_index()?;
         let names:BTreeSet<&Vec<u8>>=committed.keys().chain(entries.keys()).collect();
         let mut rows=Vec::new();

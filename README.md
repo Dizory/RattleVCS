@@ -18,6 +18,15 @@ On this branch `rv add path/to/file` also stages deletion of a tracked file.
 List files explicitly. A missing path absent from the index leaves the entire
 batch unstaged and the index unchanged.
 
+Use `rv restore --staged path/to/file` to remove a change from the next
+commit. This restores the index entry from HEAD and leaves the working
+tree untouched. Newly added files become untracked, even before the first
+commit. Specify exact files, using `--` before names that start with a dash.
+Only the staged form is supported. It cannot discard working files.
+
+`rv --version` now shows `dev` for local builds. Release builds use the
+same compiled `RV_RELEASE_VERSION` as the browser and release checker.
+
 ### Historical implementation through 0.29
 
 RattleVCS is a self-hosted, experimental Git-compatible forge. The repository engine is our own Rattle implementation; clients can use ordinary Git over HTTPS. A Python service handles accounts, the web interface, repository APIs, collaboration and bounded orchestration. Git is a client and interoperability oracle in our tests, not the server implementation.
