@@ -151,11 +151,9 @@ fn pointer(text:&str)->Option<(&str,&str)>{
     Some((oid,size))
 }
 fn preview(l:Locale,text:&str,show_lfs:bool)->String{
+    let Some((oid,size))=show_lfs.then(||pointer(text)).flatten()else{return source::numbered(l,text)};
     let source=format!("{}{}</code></pre>",fill(SOURCE_PREVIEW_0,&[&l.tr("code.file_content")]),escape(text));
-    let Some((oid,size))=show_lfs.then(||pointer(text)).flatten()else{return source};
-    let mut bytes=String::new();
-    let n=size.len();
-    for (i,b) in size.bytes().enumerate(){if i>0&&(n-i)%3==0{bytes.push('\u{202f}')};bytes.push(b as char)}
+    let bytes=source::grouped_bytes(size);
     fill(SOURCE_PREVIEW_1,&[&icon("archive"),&l.tr("code.lfs_pointer"),&l.tr("code.lfs_size"),&bytes,&l.tr("code.bytes_suffix"),
         &l.tr("code.lfs_hash"),oid,&l.tr("code.lfs_download_explanation"),&l.tr("code.lfs_unverified"),&l.tr("code.lfs_raw"),&source])
 }
@@ -257,7 +255,11 @@ pub fn render(c:Chrome<'_>,s:Code<'_>)->Result<String,Denial>{
         let context=if file {
             let at=s.path.rsplit('/').next().unwrap_or("");
             let n=if at.is_empty(){title}else{escape(at)};
-            fill(REPO_9,&[&n,&l.tr("wb.preview"),&history])
+            let summary=match s.node{
+                Node::Text(text) if text.len()<=128*1024=>source::stats(l,text),
+                _=>l.tr("wb.preview"),
+            };
+            fill(REPO_9,&[&n,&summary,&history])
         }else if let Some(tip)=s.tip.or_else(||s.commits.first().map(|c|c.oid)){
             let subject=s.commits.first().filter(|c|c.oid==tip&&!c.subject.is_empty()).map_or_else(||l.tr("code.current_commit"),|c|escape(c.subject));
             fill(REPO_10,&[&icon("commit"),&title,&subject,tip.0,tip.short(8),&history])

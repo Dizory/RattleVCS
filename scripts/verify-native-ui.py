@@ -82,6 +82,46 @@ def check_code_menu(page, width):
         assert field.is_hidden()
 
 
+def check_source(page, lang, width):
+    pre = page.locator("pre.source.numbered")
+    assert pre.get_attribute("tabindex") == "0"
+    text = pre.locator("code").text_content()
+    assert text.startswith('fn main() {\n    let x = "<a>";\n\n') and text.endswith("}\n")
+    assert pre.locator("code a").count() == 0
+    assert pre.locator(".source-lines a").count() == 7
+    expected = ("7 строк · {} Б" if lang == "ru" else "7 lines · {} B").format(len(text.encode()))
+    assert page.locator(".wb-file-kind").inner_text() == expected
+    pre.evaluate("e => e.scrollLeft = 0")
+    number = pre.locator("#L4 a")
+    assert number.get_attribute("aria-label") == ("Строка 4" if lang == "ru" else "Line 4")
+    assert number.get_attribute("tabindex") == "-1"
+    number.click()
+    assert page.url.endswith("#L4")
+    assert pre.locator(".source-lines > :target").evaluate("""e => {
+        const code = e.closest('pre').querySelector('code').firstChild;
+        const offset = code.data.indexOf('Кириллица');
+        const r = new Range();
+        r.setStart(code, offset); r.setEnd(code, offset + 1);
+        const t = r.getBoundingClientRect(), l = e.getBoundingClientRect();
+        return Math.abs(l.top + l.height / 2 - t.top - t.height / 2) < 2 &&
+            getComputedStyle(e).backgroundColor !== getComputedStyle(e.previousSibling).backgroundColor;
+    }""")
+    assert pre.evaluate("e => e.scrollHeight <= e.clientHeight + 1")
+    if width <= 390:
+        before = number.bounding_box()["x"]
+        assert pre.evaluate("e => { e.scrollLeft = 120; return e.scrollLeft > 0 }")
+        assert abs(number.bounding_box()["x"] - before) < 1
+        pre.evaluate("e => e.scrollLeft = 0")
+    if width == 1024:
+        pre.evaluate("""e => {
+            const s = getSelection(), r = new Range();
+            r.selectNodeContents(e); s.removeAllRanges(); s.addRange(r);
+        }""")
+        page.keyboard.press("Control+c")
+        assert page.evaluate("navigator.clipboard.readText()") == text
+        page.evaluate("getSelection().removeAllRanges()")
+
+
 def check_view(page, lang, view):
     assert page.locator("html").get_attribute("lang") == lang
     assert page.locator("main#content h1").count() == 1
@@ -141,7 +181,8 @@ def main():
 
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
-        context = browser.new_context(service_workers="block")
+        context = browser.new_context(service_workers="block",
+                                      permissions=["clipboard-read", "clipboard-write"])
         context.route("**/*", serve)
         page = context.new_page()
         page.set_default_timeout(5000)
@@ -166,6 +207,8 @@ def main():
                     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), width
                     if view == "code-tree":
                         check_code_menu(page, width)
+                    elif view == "code-file":
+                        check_source(page, lang, width)
                     assert not errors, errors
             except Exception as exc:
                 exc.add_note(f"Native UI fixture {lang}/{view}, viewport {page.viewport_size}")

@@ -91,6 +91,27 @@ fn repo<'a>(s:Slug<'a>)->RepoChrome<'a>{RepoChrome{slug:s,active:RepoTab::Code,f
     assert!(!html.contains("git lfs track"));
     assert!(html.contains(r#"id="clone-url" class="sr-only">/git/field-work.git"#));
 }
+#[test] fn file_view_preserves_source_and_does_not_number_lfs_or_binary_metadata(){
+    use rv_ui::code::*;
+    let repos=[slug("field-work")];
+    let text="\n\t</code><script>1</script>\r\nЮ\n";
+    let req=Code{repo:repo(repos[0]),permission:Permission::Viewer,branch:"main",branches:&["main"],
+        path:"src/тест.rs",node:Node::Text(text),commits:&[],tip:None,readme:ReadmeStatus::Hidden,
+        tags:None,actions:Actions{lfs:true,..Actions::default()},canonical_origin:None};
+    let view=|node|render(c(Role::Reader,&repos),Code{node,..req}).unwrap();
+    let html=view(Node::Text(text));
+    assert!(html.contains(&format!("3 lines · {} B",text.len())));
+    assert!(html.contains(r##"id="L2"><a href="#L2" tabindex="-1" aria-label="Line 2""##));
+    assert!(html.contains(&format!("<code>{}<br aria-hidden=\"true\"></code>",escape(text))));
+    assert!(!html.contains("<script>"));
+    assert!(view(Node::Text("")).contains("The file is empty."));
+    let pointer=format!("version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 10000\n","a".repeat(64));
+    let source=view(Node::Text(&pointer));
+    assert!(source.contains(&format!("<code>{pointer}</code>")));
+    for node in [Node::Text(&pointer),Node::Binary,Node::Limited,Node::Unavailable,Node::Text("")]{
+        assert!(!view(node).contains("source-lines"));
+    }
+}
 #[test] fn pr_form_only_for_same_reviewed_refs_and_enabled_authorized_route(){
     use rv_ui::{code::{Oid,Permission},pr::*};
     let repos=[slug("field-work")];let mut r=repo(repos[0]);let a=Oid::from_git("1111111111111111111111111111111111111111").unwrap();

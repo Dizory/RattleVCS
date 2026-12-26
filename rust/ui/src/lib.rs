@@ -6,6 +6,7 @@
 mod approved;
 mod approved_code;
 pub mod code;
+mod source;
 mod readme;
 mod approved_pr;
 pub mod pr;

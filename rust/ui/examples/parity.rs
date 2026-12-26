@@ -2,6 +2,16 @@
 //! Deterministic fixtures for the pinned Final2/Login-R2 renderer oracle.
 use rv_ui::*;
 
+const FILE: &str = concat!(
+    "fn main() {\n",
+    "    let x = \"<a>\";\n",
+    "\n",
+    "    // Кириллица и & в тексте\n",
+    "    println!(\"{}\", x);\n",
+    "    // A long line checks horizontal scrolling without moving the gutter on a narrow device.\n",
+    "}\n",
+);
+
 fn main() {
     let args:Vec<_>=std::env::args().skip(1).collect();
     if args.as_slice() == ["--css"] {
@@ -46,7 +56,7 @@ fn main() {
         "code-tree"|"code-file"|"code-markdown"=>code::render(c,code::Code{
             repo,permission:code::Permission::Owner,branch:"feature/work",branches:&branches,
             path:if args[1]=="code-file"{"src/часть.rs"}else{""},
-            node:if args[1]=="code-file"{code::Node::Text("let x = \"<a>\";")}else{code::Node::Tree{entries:&catalog,omitted:false}},
+            node:if args[1]=="code-file"{code::Node::Text(FILE)}else{code::Node::Tree{entries:&catalog,omitted:false}},
             commits:&history,tip:Some(src),readme:if args[1]=="code-markdown"{
                code::ReadmeStatus::Existing(code::Readme{path:"README.md",preview:code::Node::Text(
                  "# Summary\r\n\r\nA **strong** `inline` *em* _hint_ __bold__ [local](https://bad.invalid) ![alt](https://bad.invalid).\r\n\r\n- item\r\n  2. nested\r\n  - item\r\n\r\n> a\r\n> > b\r\n\r\n~~~ code\r\n<svg>text</svg>\r\n~~~\r\n\r\n---\r\n[safe]: javascript:bad\r\n")})

@@ -1087,6 +1087,55 @@ textarea:hover { border-color: var(--muted); }
 .gh-app .wb-file-head h2 { min-width: 0; overflow-wrap: anywhere; font-family: var(--mono); }
 .gh-app .wb-file-kind { color: var(--wb-muted); margin-inline-start: auto; }
 .gh-app .source-tree .source { margin: 0; min-height: 7rem; }
+/* Source text stays in one code node. Line links scroll in the same grid cell. */
+.source.numbered {
+  --line-height: 1.7em;
+  --gutter: 3.85rem;
+  display: grid; grid-template-columns: minmax(max-content, 1fr);
+  align-content: start; isolation: isolate; overflow: auto;
+  margin: 0; padding: .6rem 0; line-height: var(--line-height);
+  white-space: pre; overflow-wrap: normal; direction: ltr;
+  background: linear-gradient(to right, var(--wb-raised) calc(var(--gutter) - 1px),
+    var(--wb-rule) calc(var(--gutter) - 1px) var(--gutter), var(--wb-surface) var(--gutter));
+}
+.source.numbered > * { grid-area: 1 / 1; }
+.source.numbered > code {
+  padding: 0 1rem 0 calc(var(--gutter) + 1rem);
+  font: inherit; line-height: var(--line-height); tab-size: 4;
+}
+.source.numbered > code:has(> br) {
+  margin-block-end: calc(-1 * var(--line-height));
+  max-height: 100%; overflow: clip;
+}
+.source-lines {
+  counter-reset: source-line; pointer-events: none;
+  user-select: none; -webkit-user-select: none;
+}
+.source-lines > span {
+  display: block; height: var(--line-height); scroll-margin-block: min(8rem, 24vh);
+  counter-increment: source-line;
+}
+.source-lines a {
+  display: block; position: sticky; left: 0; z-index: 1;
+  width: var(--gutter); height: 100%; padding-right: .9rem;
+  pointer-events: auto; font: inherit; font-variant-numeric: tabular-nums;
+  text-align: right; text-decoration: none; color: var(--wb-muted);
+  background: var(--wb-raised); border-right: 1px solid var(--wb-rule);
+}
+.source-lines a::before { content: counter(source-line); }
+.source-lines a:hover, .source-lines a:focus-visible {
+  color: var(--gh-link); text-decoration: underline; outline-offset: -2px;
+}
+.source-lines > :target, .source-lines > :target a { background: var(--gh-selection); }
+.source-lines > :target a {
+  color: var(--gh-selection-ink); font-weight: 700;
+  box-shadow: inset 3px 0 var(--gh-link);
+}
+@media (max-width: 35rem) {
+  .source.numbered { --gutter: 3.2rem; }
+  .source.numbered > code { padding-left: calc(var(--gutter) + .62rem); }
+  .source-lines a { padding-right: .52rem; }
+}
 .gh-app .gh-branch-history { margin-top: 1.1rem; }
 .gh-app .gh-branch-history .history-note { display: block; }
 .gh-app .readme-markdown { max-width: 80ch; }
