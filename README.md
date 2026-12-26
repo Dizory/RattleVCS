@@ -35,6 +35,21 @@ NUL bytes are reported as binary without emitting their payload. Diffs are
 limited to 100,000 lines per text input and 16 MiB of output. Over the search
 budget, changed spans are replaced as a whole, preserving their contents.
 
+#### PowerShell and WSL2
+
+Build the CLI in the project's `rust/` directory under x86-64 Linux with
+`cargo build --locked --offline --release -p rv-cli`. In PowerShell 7, run
+`./scripts/rv.ps1 --version`. The script uses the default WSL2 distribution
+and the current directory. When that distribution defaults to root, it runs
+the CLI as UID and GID 1000 via `setpriv`. Use relative paths with forward
+slashes and quote the literal separator in PowerShell, e.g.
+`./scripts/rv.ps1 add '--' -file`. Commit identity comes from local Git
+configuration or the `GIT_AUTHOR_NAME` and `GIT_AUTHOR_EMAIL` variables.
+
+On drives that mark newly created files as executable, `rv init` writes
+`core.filemode=false`. With this setting, `rv add` keeps existing executable
+bits in the index and treats new files as regular files.
+
 `rv --version` now shows `dev` for local builds. Release builds use the
 same compiled `RV_RELEASE_VERSION` as the browser and release checker.
 
