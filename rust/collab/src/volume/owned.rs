@@ -7,7 +7,7 @@ use super::{at, by_id, decimal, dir_ok, exact_file, fdmid, ident,
 use std::{fs::File, io::{Read,Write}, os::fd::{AsRawFd,FromRawFd},
     os::unix::{fs::MetadataExt,net::UnixStream}, path::{Path,PathBuf}};
 unsafe extern "C" {
-    fn fcntl(fd:i32,cmd:i32,arg:i32)->i32;
+    fn fcntl(fd:i32,cmd:i32,...)->i32;
     fn flock(fd:i32,operation:i32)->i32;
     fn recv(fd:i32,buf:*mut u8,size:usize,flags:i32)->isize;
     fn __errno_location()->*const i32;

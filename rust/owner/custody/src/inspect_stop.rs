@@ -4,8 +4,9 @@
 //! stop signal, dead PID or operator fence; those are separate requirements.
 use crate::{Admission,Anchor,Db,ROW,DONE,TEXT,core::{self,Core},files::{self,bad},graph,ledger::Journal,packed::PackedObjects,policy::Policy,refs::Fixture,stop_census::{Budget,Digest}};
 use std::{ffi::c_void,fs::File,io::{self,Read},os::unix::fs::MetadataExt,path::Path,time::{Duration,Instant}};
-extern "C"{fn sqlite3_progress_handler(db:*mut c_void,n:i32,callback:Option<extern "C" fn(*mut c_void)->i32>,ctx:*mut c_void);}
-extern "C" fn expired(p:*mut c_void)->i32{ i32::from(Instant::now()>=unsafe{*(p.cast::<Instant>())}) }
+extern "C"{fn sqlite3_progress_handler(db:*mut c_void,n:i32,callback:Option<unsafe extern "C" fn(*mut c_void)->i32>,ctx:*mut c_void);}
+// SQLite receives a pointer to the deadline for the lifetime of Progress.
+unsafe extern "C" fn expired(p:*mut c_void)->i32{ i32::from(Instant::now()>=unsafe{*(p.cast::<Instant>())}) }
 struct Progress<'a>(&'a Db);
 impl Drop for Progress<'_>{fn drop(&mut self){unsafe{sqlite3_progress_handler(self.0.0,0,None,std::ptr::null_mut())}}}
 fn with_database<T>(root:&Path,until:Instant,consume:impl FnOnce(&Db)->io::Result<T>)->io::Result<T>{

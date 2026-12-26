@@ -30,7 +30,7 @@ unsafe extern "C"{
  fn unlinkat(fd:i32,name:*const u8,flags:i32)->i32;
  fn renameat2(old:i32,old_nm:*const u8,new:i32,new_nm:*const u8,flags:u32)->i32;
  fn flock(fd:i32,operation:i32)->i32;
- fn fcntl(fd:i32,command:i32,arg:i32)->i32;
+ fn fcntl(fd:i32,command:i32,...)->i32;
  fn recv(fd:i32,buf:*mut u8,len:usize,flags:i32)->isize;
  fn __errno_location()->*const i32;
  fn geteuid()->u32;
