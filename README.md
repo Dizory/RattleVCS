@@ -31,6 +31,14 @@ for example `rv add config config/default.toml`. No directory is added recursive
 `rv --version` now shows `dev` for local builds. Release builds use the
 same compiled `RV_RELEASE_VERSION` as the browser and release checker.
 
+To check [0.30.0-rc.1 downloads](https://github.com/Dizory/RattleVCS/releases/tag/v0.30.0-rc.1)
+offline, place both sets of three files in one directory and run
+`python3 -IB scripts/verify_release.py arm64 ./downloads` (or use `amd64`).
+This compares all six files to the tracked release plan, checks the notices,
+source and runtime manifests and validates the Docker config and layers in
+memory. It does not load or start images. The checks depend on having a
+trusted copy of the release plan and do not establish publisher identity.
+
 ### Historical implementation through 0.29
 
 RattleVCS is a self-hosted, experimental Git-compatible forge. The repository engine is our own Rattle implementation; clients can use ordinary Git over HTTPS. A Python service handles accounts, the web interface, repository APIs, collaboration and bounded orchestration. Git is a client and interoperability oracle in our tests, not the server implementation.
