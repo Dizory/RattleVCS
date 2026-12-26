@@ -2,6 +2,24 @@
 
 [Русский](README.ru.md) · [Architecture & limits](docs/architecture.md) · [Contribute](CONTRIBUTING.md) · [Security](SECURITY.md)
 
+### Native 0.30 development
+
+The native server and `rv` CLI live in [rust/](rust/). The
+[0.30.0-rc.1 notes](release/0.30.0/README.md) describe the published snapshot.
+Changes on this development branch are separate from that release.
+
+Run `bash scripts/verify-native.sh` from the repository root as a non-root
+Linux or WSL2 user with Git, Rust and Cargo (tested with 1.85.1), GCC and
+development libraries for OpenSSL, SQLite, zlib and libcurl. It tests the Rust
+workspace and the standalone release checker with temporary repositories.
+Three browser tests requiring external fixtures and deployment checks are excluded.
+
+On this branch `rv add path/to/file` also stages deletion of a tracked file.
+List files explicitly. A missing path absent from the index leaves the entire
+batch unstaged and the index unchanged.
+
+### Historical implementation through 0.29
+
 RattleVCS is a self-hosted, experimental Git-compatible forge. The repository engine is our own Rattle implementation; clients can use ordinary Git over HTTPS. A Python service handles accounts, the web interface, repository APIs, collaboration and bounded orchestration. Git is a client and interoperability oracle in our tests, not the server implementation.
 
 This is the main development repository for **all of RattleVCS**, not a translation mirror. The initial public source cut is based on Forge **0.26**. A source version is not a promise that a particular server is running it.
