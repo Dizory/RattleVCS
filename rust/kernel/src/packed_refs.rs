@@ -41,6 +41,12 @@ fn refname_ok(name: &[u8]) -> bool {
 // F<raw file> -> '+' + repeated "<oid> <local-branch>\n", in file order.
 // File need not claim or be sorted. All input lines must end in LF.
 pub fn parse(d: &[u8]) -> Option<Vec<u8>> {
+    parse_with(d, |branch| super::refs::local(branch).is_some())
+}
+
+/// Parse the same packed-refs format with a caller's local branch policy.
+/// The legacy packet parser above retains its original namespace.
+pub fn parse_with(d: &[u8], valid_branch: impl Fn(&[u8]) -> bool) -> Option<Vec<u8>> {
     if d.len() > MAX_BYTES { return None; }
     let mut result = Vec::new();
     result.push(b'+');
@@ -75,9 +81,8 @@ pub fn parse(d: &[u8]) -> Option<Vec<u8>> {
             }
             if super::starts(name,b"refs/heads/") {
                 let branch = &name[11..];
-                if super::refs::local(branch).is_none() {
-                    // Preserve the restricted branch namespace: ignoring a
-                    // nested name here could allow creation of its prefix.
+                if !valid_branch(branch) {
+                    // Omitting an unsupported branch could hide a collision.
                     return None;
                 }
                 super::add(&mut result, &line[..41]);

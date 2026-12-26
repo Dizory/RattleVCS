@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MIT
 use crate::fs::{invalid,read_file,safe_path,Dir,Lock};
-use rv_kernel::{canonical,canonical_parts,graph_links,index,oid,pack_reader,packed_refs,refs,zlib};
+use rv_kernel::{canonical,canonical_parts,graph_links,index,oid,pack_reader,zlib};
 use std::{
     collections::{BTreeMap,BTreeSet},env,
     ffi::{OsStr,OsString},fs::Metadata,io,
     os::unix::{ffi::OsStrExt,fs::MetadataExt},
     path::Path,time::{SystemTime,UNIX_EPOCH},
 };
+use local_refs::{branch,RefDirectories};
 
 pub const CAP:usize=16*1024*1024;
 type Oid=[u8;20];
@@ -47,8 +48,6 @@ pub fn parse_oid(s:&[u8])->io::Result<Oid>{
     for (out,bs) in r.iter_mut().zip(s.chunks_exact(2)){*out=val(bs[0])<<4|val(bs[1]);}
     Ok(r)
 }
-
-pub fn branch(s:&str)->io::Result<&str>{some(refs::local(s.as_bytes()),"Unsupported local branch name")?;Ok(s)}
 
 fn cfg(data:&[u8])->io::Result<Config>{
     let s=std::str::from_utf8(data).map_err(|_|invalid("Unsupported config encoding"))?;
@@ -140,7 +139,13 @@ pub fn seed_bare(source:&Path,source_bare:bool,branch_name:&str,dest:&Path)->io:
     if result.commit_object(&tip)?!=reference || src.ref_tip(branch_name)?!=Some(tip){
         return Err(invalid("Seed readback mismatch or source branch changed"))
     }
-    Lock::new(&result.heads,os(branch_name))?.install_absent(format!("{}\n",hex(&tip)).as_bytes())?;
+    let (_packed_lock,packed)=result.lock_packed_refs()?;
+    if result.ref_tip_at(branch_name,&packed)?.is_some(){
+        return Err(invalid("Seed branch already exists"))
+    }
+    let mut created=RefDirectories::default();
+    result.writable_branch(branch_name,&mut created)?.lock()?
+        .install_absent(format!("{}\n",hex(&tip)).as_bytes())?;
     Ok(tip)
 }
 
@@ -226,39 +231,6 @@ impl Repo {
         result.packed_refs()?;
         Ok(result)
     }
-
-    fn packed_refs(&self)->io::Result<BTreeMap<String,Oid>>{
-        if self.git.exists(os("packed-refs.lock"))?{return Err(invalid("Packed refs update in progress"))}
-        let Some(bytes)=self.git.read_opt(os("packed-refs"),CAP)? else{return Ok(BTreeMap::new())};
-        let out=some(packed_refs::parse(&bytes),"Malformed or unsupported packed-refs")?;
-        let mut rows=BTreeMap::new();
-        for row in out[1..].split(|&b|b==b'\n').filter(|v|!v.is_empty()){
-            let n=std::str::from_utf8(&row[41..]).map_err(|_|invalid("Malformed packed ref name"))?;
-            rows.insert(branch(n)?.to_owned(),parse_oid(&row[..40])?);
-        }
-        Ok(rows)
-    }
-
-    fn ref_tip(&self,name:&str)->io::Result<Option<Oid>>{
-        branch(name)?;
-        match self.heads.read_opt(os(name),41)? {
-            Some(data)=>Ok(Some(parse_oid(some(data.strip_suffix(b"\n"),"Malformed branch ref")?)?)),
-            None=>Ok(self.packed_refs()?.get(name).copied()),
-        }
-    }
-
-    fn head(&self)->io::Result<Head>{
-        let data=self.git.read(os("HEAD"),128)?;
-        let data=some(data.strip_suffix(b"\n"),"Malformed HEAD")?;
-        if let Some(name)=data.strip_prefix(b"ref: refs/heads/"){
-            let name=std::str::from_utf8(name).map_err(|_|invalid("Malformed HEAD"))?;
-            Ok(Head{name:Some(branch(name)?.to_owned()),tip:self.ref_tip(name)?})
-        }else{
-            Ok(Head{name:None,tip:Some(parse_oid(data)?)})
-        }
-    }
-
-    pub fn has_branch(&self,name:&str)->io::Result<bool>{Ok(self.ref_tip(name)?.is_some())}
 
     pub fn get(&self,id:&Oid)->io::Result<(u8,Vec<u8>)>{
         let text=hex(id);
@@ -416,8 +388,14 @@ impl Repo {
         let index = Self::encode_index(&entries)?;
         // Use the same lock order as commit, and keep the ref stable at publication.
         let _head = Lock::new(&self.git, os("HEAD"))?;
-        let _branch = head.name.as_deref().map(|n| Lock::new(&self.heads, os(n))).transpose()?;
-        if self.head()? != head {
+        let (_packed_lock, packed) = self.lock_packed_refs()?;
+        if self.head_at(&packed)? != head {
+            return Err(invalid("HEAD changed before index update"));
+        }
+        let mut created = RefDirectories::default();
+        let branch_path = head.name.as_deref().map(|name| self.writable_branch(name, &mut created)).transpose()?;
+        let _branch = branch_path.as_ref().map(|path| path.lock()).transpose()?;
+        if self.head_at(&packed)? != head {
             return Err(invalid("HEAD changed before index update"));
         }
         lock.install(&index)
@@ -478,10 +456,13 @@ impl Repo {
         }
         let initial=self.head()?;
         let _index=Lock::new(&self.git,os("index"))?;
-        let _head=if initial.name.is_some(){Some(Lock::new(&self.git,os("HEAD"))?)}else{None};
-        let (dir,name)=match initial.name.as_deref(){Some(n)=>(&self.heads,os(n)),None=>(&self.git,os("HEAD"))};
-        let target=Lock::new(dir,name)?;
-        if self.head()?!=initial{return Err(invalid("HEAD changed"))}
+        let mut head_lock=Some(Lock::new(&self.git,os("HEAD"))?);
+        let (_packed_lock,packed)=self.lock_packed_refs()?;
+        if self.head_at(&packed)?!=initial{return Err(invalid("HEAD changed"))}
+        let mut created=RefDirectories::default();
+        let name_path=initial.name.as_deref().map(|name|self.writable_branch(name,&mut created)).transpose()?;
+        let target=match name_path.as_ref(){Some(path)=>path.lock()?,None=>head_lock.take().expect("HEAD held")};
+        if self.head_at(&packed)?!=initial{return Err(invalid("HEAD changed"))}
         let tree=self.tree(&self.read_index()?)?;
         let mut body=format!("tree {}\n",hex(&tree));
         if let Some(prev)=initial.tip{
@@ -494,31 +475,9 @@ impl Repo {
             && opt(&self.config,"user","name").is_none(){author.clone()}else{self.identity("COMMITTER",now)?};
         body.push_str(&format!("author {author}\ncommitter {committer}\n\n{message}\n"));
         let id=self.put(b'C',body.as_bytes(),true)?;
-        if self.head()?!=initial{return Err(invalid("HEAD changed before ref update"))}
+        if self.head_at(&packed)?!=initial{return Err(invalid("HEAD changed before ref update"))}
         target.install(format!("{}\n",hex(&id)).as_bytes())?;
         Ok(id)
-    }
-
-    pub fn branches(&self)->io::Result<Vec<(bool,String)>>{
-        let h=self.head()?;
-        let mut names:BTreeSet<String>=self.packed_refs()?.into_keys().collect();
-        for name in self.heads.names(100_000)?{
-            let name=name.into_string().map_err(|_|invalid("Unsupported ref encoding"))?;
-            branch(&name)?;self.ref_tip(&name)?;names.insert(name);
-        }
-        Ok(names.into_iter().map(|n|(h.name.as_ref()==Some(&n),n)).collect())
-    }
-
-    pub fn new_branch(&self,name:&str)->io::Result<()>{
-        branch(name)?;
-        let h=self.head()?;
-        let id=some(h.tip,"Cannot branch before first commit")?;
-        self.commit_object(&id)?;
-        let lock=Lock::new(&self.heads,os(name))?;
-        if self.ref_tip(name)?.is_some() || self.head()?!=h{
-            return Err(invalid("Branch already exists or HEAD changed"))
-        }
-        lock.install_absent(format!("{}\n",hex(&id)).as_bytes())
     }
 
     fn flat(&self,tree:&Oid)->io::Result<Flat>{
@@ -612,4 +571,5 @@ mod diff;
 mod history;
 pub use history::history_count;
 mod index_work;
+mod local_refs;
 mod work_status;

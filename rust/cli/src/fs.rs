@@ -54,6 +54,11 @@ impl Dir {
 
     pub fn clone_fd(&self)->io::Result<Self>{Ok(Self(self.0.try_clone()?))}
 
+    pub fn identity(&self) -> io::Result<(u64, u64)> {
+        let meta = self.0.metadata()?;
+        Ok((meta.dev(), meta.ino()))
+    }
+
     fn anchor(&self)->PathBuf {PathBuf::from(format!("/proc/self/fd/{}",self.0.as_raw_fd()))}
 
     pub fn resolved(&self)->io::Result<PathBuf>{fs::read_link(self.anchor())}

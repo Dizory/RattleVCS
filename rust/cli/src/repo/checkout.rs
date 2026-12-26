@@ -3,6 +3,7 @@
 //! Git lock files protect cooperating clients. If an external writer changes
 //! worktree entries during the operation, abort or leave a recovery journal.
 use super::{branch,hex,parse_oid,some,Entry,Flat,Head,Index,Oid,Repo,CAP};
+use super::local_refs::{PackedRefs,RefDirectories};
 use crate::fs::{invalid,read_file,safe_path,Dir,Lock};
 use std::{
     collections::{BTreeMap,BTreeSet},env,
@@ -186,7 +187,8 @@ impl Repo {
 
     #[allow(clippy::too_many_arguments)]
     fn checkout_install(&self,txn:&Dir,changes:&mut [Change],index:Lock<'_>,ix:&[u8],dest:Lock<'_>,target:&[u8],
-        initial:&Head,initial_target:Option<(&str,Oid)>,made:&mut Vec<(Dir,OsString)>,index_changed:&mut bool
+        initial:&Head,initial_target:Option<(&str,Oid)>,packed:&PackedRefs,
+        made:&mut Vec<(Dir,OsString)>,index_changed:&mut bool
     )->io::Result<()> {
         for p in changes {
             let capture=self.disk(&p.path)?;
@@ -205,7 +207,7 @@ impl Repo {
             }
             d.sync()?;txn.sync()?;
         }
-        if self.head()?!=*initial || initial_target.map(|(branch,oid)|self.ref_tip(branch).map(|p|p!=Some(oid))).transpose()?.unwrap_or(false){
+        if self.head_at(packed)?!=*initial || initial_target.map(|(branch,oid)|self.ref_tip_at(branch,packed).map(|p|p!=Some(oid))).transpose()?.unwrap_or(false){
             return Err(invalid("HEAD or target changed before checkout commit"))
         }
         index.replace(ix)?;
@@ -265,16 +267,22 @@ impl Repo {
         if !detach{branch(target)?;}
         let index_lock=Lock::new(&self.git,os("index"))?;
         let mut head_lock=Some(Lock::new(&self.git,os("HEAD"))?);
-        let initial=self.head()?;
+        let (_packed_lock,packed)=self.lock_packed_refs()?;
+        let initial=self.head_at(&packed)?;
         let old_id=some(initial.tip,"Commit before switching")?;
         if merge && (detach || initial.name.is_none()){return Err(invalid("Check out a branch before merging"))}
+        let new_id=if detach{parse_oid(target.as_bytes())?}else{some(self.ref_tip_at(target,&packed)?,"Unknown branch")?};
         let mut names=BTreeSet::new();
         if let Some(n)=initial.name.as_deref(){names.insert(n);}
         if !detach{names.insert(target);}
+        let mut created=RefDirectories::default();
+        let mut ref_paths=BTreeMap::new();
+        for n in names{ref_paths.insert(n,self.writable_branch(n,&mut created)?);}
         let mut locks=BTreeMap::new();
-        for n in names{locks.insert(n,Lock::new(&self.heads,os(n))?);}
-        if self.head()?!=initial{return Err(invalid("HEAD changed"))}
-        let new_id=if detach{parse_oid(target.as_bytes())?}else{some(self.ref_tip(target)?,"Unknown branch")?};
+        for (&n,path) in &ref_paths{locks.insert(n,path.lock()?);}
+        if self.head_at(&packed)?!=initial || (!detach && self.ref_tip_at(target,&packed)?!=Some(new_id)){
+            return Err(invalid("HEAD or target changed"))
+        }
         let three=if merge{
             match self.ancestry(old_id,new_id,false)?.0{
                 1=>return Ok("Already up to date".to_owned()),
@@ -377,7 +385,7 @@ impl Repo {
         let mut made=Vec::new();
         let mut index_changed=false;
         if let Err(e)=self.checkout_install(&txn,&mut changes,index_lock,&ix,dest,&ref_bytes,&initial,
-            if detach{None}else{Some((target,new_id))},&mut made,&mut index_changed)
+            if detach{None}else{Some((target,new_id))},&packed,&mut made,&mut index_changed)
         {
             if self.rollback(&txn,&changes,&made,index_changed,&ix,before).is_err(){
                 return Err(invalid("Checkout rollback incomplete; preserve journal and stop"))
@@ -386,7 +394,14 @@ impl Repo {
             return Err(e)
         }
         // Ref was already advanced successfully; never rollback after this point.
-        if self.git.sync().and_then(|_|self.heads.sync()).is_err(){
+        let sync=self.git.sync().and_then(|_| {
+            if merge {
+                let name=initial.name.as_deref().expect("merge on named branch");
+                ref_paths[name].sync()?;
+            }
+            Ok(())
+        });
+        if sync.is_err(){
             return Err(invalid("Checkout applied, but reference sync failed; preserve journal"))
         }
         drop(current_lock);
