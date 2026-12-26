@@ -12,6 +12,9 @@ type Version = (u32, Oid);
 type Line<'a> = (u8, &'a [u8]);
 const CONTEXT: usize = 3;
 const MAX_LINES: usize = 100_000;
+const COMPARISON_BUDGET: usize = 2_000_000;
+
+mod show;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Format {
@@ -95,15 +98,20 @@ struct Selection<'a> {
 }
 
 // Buffer the result so a failed read cannot leave a partial diff on stdout.
-#[derive(Default)]
-struct DiffOutput(Vec<u8>);
+struct DiffOutput {
+    bytes: Vec<u8>,
+    format: Format,
+    nul: bool,
+    quote_high_bytes: bool,
+    budget: usize,
+}
 
 impl Write for DiffOutput {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        if data.len() > CAP - self.0.len() {
+        if data.len() > CAP - self.bytes.len() {
             return Err(invalid("Diff exceeds 16 MiB. Select fewer files"));
         }
-        self.0.extend_from_slice(data);
+        self.bytes.extend_from_slice(data);
         Ok(data.len())
     }
 
@@ -120,12 +128,7 @@ impl Repo {
         if self.bare && !compare_commits {
             return Err(invalid("Bare repository diff requires two revisions"));
         }
-        let quote_high_bytes = if options.format != Format::Patch && !options.nul && !options.quiet
-        {
-            core_bool(&self.config, "quotepath", true)?
-        } else {
-            true
-        };
+        let mut out = DiffOutput::new(self, options.format, options.nul, options.quiet)?;
         let entries = if compare_commits {
             Index::new()
         } else {
@@ -173,9 +176,7 @@ impl Repo {
             }
             names
         };
-        let mut out = DiffOutput::default();
         let mut changed = false;
-        let mut budget = 2_000_000;
         for path in names {
             let index = entries.get(path).map(|e| (e.fields[6], e.oid));
             let old = if options.staged || selection.before.is_some() {
@@ -210,37 +211,9 @@ impl Repo {
                 // even if an untracked file now exists at the same path.
                 None
             };
-            if old == new {
-                continue;
-            }
-            let before = self.diff_blob(old)?;
-            let after = match work {
-                Some(data) => data,
-                None => self.diff_blob(new)?,
-            };
-            changed = true;
-            if options.quiet {
-                continue;
-            }
-            match options.format {
-                Format::Patch => out.file(path, old, new, &before, &after, &mut budget)?,
-                Format::NameOnly => out.path(path, options.nul, quote_high_bytes)?,
-                Format::NameStatus => {
-                    let status = match (old, new) {
-                        (None, _) => b'A',
-                        (_, None) => b'D',
-                        _ => b'M',
-                    };
-                    out.write_all(&[status, if options.nul { 0 } else { b'\t' }])?;
-                    out.path(path, options.nul, quote_high_bytes)?;
-                }
-                Format::Numstat => {
-                    out.numstat(&before, &after, &mut budget)?;
-                    out.path(path, options.nul, quote_high_bytes)?;
-                }
-            }
+            changed |= out.change(self, path, old, new, work, options.quiet)?;
         }
-        Ok((out.0, changed && (options.quiet || options.exit_code)))
+        Ok((out.bytes, changed && (options.quiet || options.exit_code)))
     }
 
     fn diff_selection<'a>(
@@ -345,13 +318,68 @@ fn label(side: char, path: &[u8]) -> String {
 }
 
 impl DiffOutput {
-    fn path(&mut self, path: &[u8], nul: bool, quote_high_bytes: bool) -> io::Result<()> {
-        if nul {
+    fn new(repo: &Repo, format: Format, nul: bool, quiet: bool) -> io::Result<Self> {
+        let quote_high_bytes = if format != Format::Patch && !nul && !quiet {
+            core_bool(&repo.config, "quotepath", true)?
+        } else {
+            true
+        };
+        Ok(Self {
+            bytes: Vec::new(),
+            format,
+            nul,
+            quote_high_bytes,
+            budget: COMPARISON_BUDGET,
+        })
+    }
+
+    fn change(
+        &mut self,
+        repo: &Repo,
+        path: &[u8],
+        old: Option<Version>,
+        new: Option<Version>,
+        work: Option<Vec<u8>>,
+        quiet: bool,
+    ) -> io::Result<bool> {
+        if old == new {
+            return Ok(false);
+        }
+        let before = repo.diff_blob(old)?;
+        let after = match work {
+            Some(data) => data,
+            None => repo.diff_blob(new)?,
+        };
+        if quiet {
+            return Ok(true);
+        }
+        match self.format {
+            Format::Patch => self.file(path, old, new, &before, &after)?,
+            Format::NameOnly => self.path(path)?,
+            Format::NameStatus => {
+                let status = match (old, new) {
+                    (None, _) => b'A',
+                    (_, None) => b'D',
+                    _ => b'M',
+                };
+                self.write_all(&[status, if self.nul { 0 } else { b'\t' }])?;
+                self.path(path)?;
+            }
+            Format::Numstat => {
+                self.numstat(&before, &after)?;
+                self.path(path)?;
+            }
+        }
+        Ok(true)
+    }
+
+    fn path(&mut self, path: &[u8]) -> io::Result<()> {
+        if self.nul {
             self.write_all(path)?;
             return self.write_all(b"\0");
         }
         if path.iter().all(|&b| {
-            b >= 32 && b != 127 && b != b'"' && b != b'\\' && (b < 128 || !quote_high_bytes)
+            b >= 32 && b != 127 && b != b'"' && b != b'\\' && (b < 128 || !self.quote_high_bytes)
         }) {
             self.write_all(path)?;
             return self.write_all(b"\n");
@@ -369,21 +397,21 @@ impl DiffOutput {
                 12 => self.write_all(b"\\f")?,
                 b'\r' => self.write_all(b"\\r")?,
                 32..=126 => self.write_all(&[byte])?,
-                128..=255 if !quote_high_bytes => self.write_all(&[byte])?,
+                128..=255 if !self.quote_high_bytes => self.write_all(&[byte])?,
                 _ => write!(self, "\\{byte:03o}")?,
             }
         }
         self.write_all(b"\"\n")
     }
 
-    fn numstat(&mut self, before: &[u8], after: &[u8], budget: &mut usize) -> io::Result<()> {
+    fn numstat(&mut self, before: &[u8], after: &[u8]) -> io::Result<()> {
         if before.contains(&0) || after.contains(&0) {
             return self.write_all(b"-\t-\t");
         }
         if before == after {
             return self.write_all(b"0\t0\t");
         }
-        let lines = edits(before, after, budget, true)?;
+        let lines = edits(before, after, &mut self.budget, true)?;
         let additions = lines.iter().filter(|&&(op, _)| op == b'+').count();
         let deletions = lines.iter().filter(|&&(op, _)| op == b'-').count();
         write!(self, "{additions}\t{deletions}\t")
@@ -396,7 +424,6 @@ impl DiffOutput {
         new: Option<Version>,
         before: &[u8],
         after: &[u8],
-        budget: &mut usize,
     ) -> io::Result<()> {
         let a = label('a', path);
         let b = label('b', path);
@@ -425,7 +452,7 @@ impl DiffOutput {
         if before.contains(&0) || after.contains(&0) {
             return writeln!(self, "Binary files {a} and {b} differ");
         }
-        let lines = edits(before, after, budget, false)?;
+        let lines = edits(before, after, &mut self.budget, false)?;
         writeln!(self, "--- {a}\n+++ {b}")?;
         self.hunks(&lines)
     }

@@ -34,7 +34,7 @@ impl Repo {
         Ok(branch(base).is_ok() && self.ref_tip(base)?.is_some())
     }
 
-    fn revision(&self, revision: &str) -> io::Result<(Oid, Commit)> {
+    pub(super) fn revision(&self, revision: &str) -> io::Result<(Oid, Commit)> {
         let (base, hops) = match revision.split_once('~') {
             Some((base, "")) => (base, 1),
             Some((base, count)) => (base, history_count(count)?),

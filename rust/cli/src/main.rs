@@ -142,6 +142,8 @@ Commands:
          [-uno|--untracked-files=no|normal|all]
                                   Show staged and worktree changes
   log [--oneline] [-n N] [REV]    Show first-parent history
+  show [OPTIONS] [REV] [--] [PATH...]
+                                  Show a commit and its changes (default HEAD)
   show REV:PATH                   Print a file from a revision
   rev-parse --verify REV          Print a verified commit ID
   branch [NAME]                   List or create a branch
@@ -166,7 +168,15 @@ Diff compares the index with the worktree by default. One revision compares
 that commit with tracked worktree files. Two revisions also work with --bare.
 Use HEAD, a local branch, a full commit ID or a first-parent suffix such as HEAD~1.
 Use REV -- to select a revision and -- PATH to select a literal path.
-Diff errors exit 2.");
+Diff errors exit 2.
+
+Show options
+  --name-only, --name-status, --numstat
+                                  Select a summary format
+  -s, --no-patch                  Show commit details only
+
+Show compares a commit with its first parent. A root commit adds its files.
+Use -- before exact paths.");
             return Ok(ExitCode::SUCCESS)
         }
     }
@@ -247,16 +257,7 @@ Diff errors exit 2.");
             println!("{}",hex(&r.commit(as_str(&args[1])?)?));
         },
         "log" => log(&r, args)?,
-        "show" if args.len() == 1 => {
-            let spec = args[0].as_bytes();
-            let colon = spec
-                .iter()
-                .position(|&b| b == b':')
-                .ok_or_else(|| invalid("Expected rv show REV:PATH"))?;
-            let revision = as_str(OsStr::from_bytes(&spec[..colon]))?;
-            let blob = r.revision_blob(revision, OsStr::from_bytes(&spec[colon + 1..]))?;
-            io::stdout().lock().write_all(&blob)?;
-        }
+        "show" => io::stdout().lock().write_all(&r.show(args)?)?,
         "rev-parse" if args.len() == 2 && args[0] == "--verify" => {
             println!("{}", hex(&r.verify_revision(as_str(&args[1])?)?));
         }
