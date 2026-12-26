@@ -345,9 +345,19 @@ impl Repo {
         if paths.is_empty() || paths.len()>100_000{return Err(invalid("Provide a bounded list of paths to add"))}
         let lock=Lock::new(&self.git,os("index"))?;
         let mut entries=self.read_index()?;
+        let mut seen=BTreeSet::new();
         for p in paths {
             let raw=safe_path(p)?;
-            let (fields,data)=self.workdata(raw)?;
+            if !seen.insert(raw){continue}
+            let (fields,data)=match self.workdata(raw){
+                Ok(file)=>file,
+                // Only an exact, previously indexed path can stage a deletion.
+                Err(e) if e.kind()==io::ErrorKind::NotFound && entries.contains_key(raw)=>{
+                    entries.remove(raw);
+                    continue
+                }
+                Err(e)=>return Err(e),
+            };
             let oid=self.put(b'B',&data,true)?;
             entries.insert(raw.to_vec(),Entry{fields,oid});
         }
