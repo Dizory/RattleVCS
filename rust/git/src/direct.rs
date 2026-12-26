@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Direct, checked Git read seam. No child process, IPC, or emulator.
 //! Caller retains shared repository lock and validates tenant/registered root
-//! at both boundaries. Only finish may return the computed response.
+//! at both boundaries. Both result formats share one final authorization check.
 use crate::{json::{Field,Params},storage};
 use std::{
     fs::File,
@@ -63,6 +63,7 @@ pub struct PreparedRead {
     refs:Vec<(String,String)>,
     packed:Option<storage::Catalogue>,
     body:String,
+    search:Option<crate::SearchReport>,
     until:Instant,
 }
 
@@ -91,19 +92,24 @@ pub fn prepare_read(
     let repo=owned(root,registration).ok_or(fallback)?;
     let refs=repo.refs(until).ok_or(fallback)?;
     let packed=if op==ReadOp::Branches{None}else{Some(storage::Catalogue::load(&repo,until).ok_or(fallback)?)};
+    let mut search=None;
     let body=match spec{
         Input::Branches=>storage::json_branches(&refs),
         Input::Browse(selection)=>repo.tree(&refs,&selection,until,packed.as_ref()).ok_or(fallback)?,
-        Input::Search(selection)=>storage::search::run(&repo,&refs,&selection,packed.as_ref().ok_or(fallback)?,until)
+        Input::Search(selection)=>{
+            let (body, report)=storage::search::run(&repo,&refs,&selection,packed.as_ref().ok_or(fallback)?,until)
             .map_err(|err|match err{
                 storage::search::Failure::Invalid=>ReadError::Invalid,
                 storage::search::Failure::Unavailable=>ReadError::Unavailable,
                 storage::search::Failure::Stale=>ReadError::Stale,
-            })?,
+            })?;
+            search=Some(report);
+            body
+        }
     };
     if body.len()>1024*1024{return Err(ReadError::TooLarge)}
     if Instant::now()>=until{return Err(ReadError::Unavailable)}
-    Ok(PreparedRead{repo,refs,packed,body,until})
+    Ok(PreparedRead{repo,refs,packed,body,search,until})
 }
 
 impl PreparedRead {
@@ -117,6 +123,30 @@ impl PreparedRead {
         until:Instant,
         authorize:impl FnOnce()->bool,
     )->Result<String,ReadError> {
+        self.validate(fresh_root,registration,until,authorize)?;
+        Ok(self.body)
+    }
+
+    /// Return the search matches without requiring a second parser for
+    /// private JSON. Consumes the same single-use authorization witness.
+    pub fn finish_search(
+        self,
+        fresh_root:File,
+        registration:&[u8],
+        until:Instant,
+        authorize:impl FnOnce()->bool,
+    )->Result<crate::SearchReport,ReadError> {
+        self.validate(fresh_root,registration,until,authorize)?;
+        self.search.ok_or(ReadError::Invalid)
+    }
+
+    fn validate(
+        &self,
+        fresh_root:File,
+        registration:&[u8],
+        until:Instant,
+        authorize:impl FnOnce()->bool,
+    )->Result<(),ReadError> {
         let until=until.min(self.until);
         if Instant::now()>=until{return Err(ReadError::Unavailable)}
         let fresh=owned(fresh_root,registration).ok_or(ReadError::Denied)?;
@@ -129,6 +159,6 @@ impl PreparedRead {
         }
         if !authorize(){return Err(ReadError::Denied)}
         if Instant::now()>=until{return Err(ReadError::Unavailable)}
-        Ok(self.body)
+        Ok(())
     }
 }

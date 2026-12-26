@@ -104,6 +104,29 @@ fn legacy_029_git_oracle_and_custody() {
     let p=run(&repo,ReadOp::Search,&vec![arg("query",SYMPTOM),arg("branch","main"),arg("expected_tip",&tip)]);
     assert!(p.contains(literal)&&p.contains(SYMPTOM)&&p.contains("\"line\":2"));
     let stop=Instant::now()+Duration::from_secs(4);
+    let search=|mode:&str,query:&str,oid:&str|{
+        let args=vec![arg("query",query),arg("branch","main"),arg("expected_tip",oid),arg("mode",mode)];
+        prepare_read(File::open(&repo).unwrap(),MARKER,ReadOp::Search,&args,stop)
+    };
+    let opened=||File::open(&repo).unwrap();
+    let report=search("content","Кам",&tip).unwrap().finish_search(opened(),MARKER,stop,||true).unwrap();
+    assert_eq!(report.binary,1);
+    assert_eq!(report.stop,None);
+    assert_eq!(report.hits.len(),1);
+    assert_eq!(report.hits[0].path,literal);
+    let loc=report.hits[0].location.as_ref().unwrap();
+    assert_eq!((loc.line,loc.start,loc.end),(2,9,12));
+    assert_eq!(loc.snippet,SYMPTOM);
+    let by_name=search("path","фреза",&tip).unwrap().finish_search(opened(),MARKER,stop,||true).unwrap();
+    assert_eq!(by_name.text_files,0);
+    assert_eq!(by_name.hits[0].path,literal);
+    assert!(by_name.hits[0].location.is_none());
+    assert!(matches!(search("content",SYMPTOM,&first),Err(ReadError::Stale)));
+    let private=||search("content",SYMPTOM,&tip).unwrap();
+    assert!(matches!(private().finish_search(opened(),MARKER,stop,||false),Err(ReadError::Denied)));
+    assert!(matches!(private().finish_search(opened(),b"other-registration",stop,||true),Err(ReadError::Denied)));
+    let refs=prepare_read(opened(),MARKER,ReadOp::Branches,&vec![],stop).unwrap();
+    assert!(matches!(refs.finish_search(opened(),MARKER,stop,||true),Err(ReadError::Invalid)));
     // Writer profile additionally requires private fan-out dirs. The same
     // stock-created fixture now uses those exact .29 owner-only modes.
     for entry in fs::read_dir(repo.join("objects")).unwrap(){

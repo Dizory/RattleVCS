@@ -65,15 +65,40 @@ pub fn reserve()->Option<()>{
     *seen=Some(now);Some(())
 }
 
+/// The UI consumes the same bounded matches as the machine protocol. A text
+/// hit stores Unicode scalar offsets, exactly as defined by the wire format.
+pub struct SearchHit {
+    pub path: String,
+    pub location: Option<SearchLocation>,
+}
+
+pub struct SearchLocation {
+    pub line: usize,
+    pub snippet: String,
+    pub start: usize,
+    pub end: usize,
+}
+
+pub struct SearchReport {
+    pub hits: Vec<SearchHit>,
+    pub stop: Option<&'static str>,
+    pub entries: usize,
+    pub text_files: usize,
+    pub binary: usize,
+    pub lfs: usize,
+    pub oversized: usize,
+    pub path_encoding: usize,
+}
+
 struct Budget {
     limit:usize,until:Instant,entries:usize,objects:usize,read_bytes:usize,text_files:usize,text_bytes:usize,
     binary:usize,lfs:usize,oversized:usize,path_encoding:usize,rows:Vec<String>,estimate:usize,wire:usize,
-    reason:Option<&'static str>,
+    reason:Option<&'static str>,hits:Vec<SearchHit>,
 }
 impl Budget {
     fn new(limit:usize,until:Instant)->Self{
         Self{limit,until,entries:0,objects:0,read_bytes:0,text_files:0,text_bytes:0,
-             binary:0,lfs:0,oversized:0,path_encoding:0,rows:Vec::new(),estimate:0,wire:0,reason:None}
+             binary:0,lfs:0,oversized:0,path_encoding:0,rows:Vec::new(),estimate:0,wire:0,reason:None,hits:Vec::new()}
     }
     fn clock(&self)->Result<(),Stop>{if Instant::now()<self.until{Ok(())}else{Err(Stop::Limit("time"))}}
     fn object(&mut self)->Result<(),Stop>{
@@ -96,9 +121,15 @@ impl Budget {
             out.push_str(&format!(",\"span\":[{},{}]}}",a,b));
         }else{out.push_str(",\"line\":null,\"snippet\":null,\"span\":null}");}
         if self.wire+out.len()+1>WIRE_BYTES{return Err(Stop::Limit("output"))}
+        self.hits.push(SearchHit {
+            path: path.into(),
+            location: location.map(|(line, snippet, start, end)| SearchLocation {
+                line, snippet: snippet.into(), start, end,
+            }),
+        });
         self.estimate+=estimate;self.wire+=out.len()+1;self.rows.push(out);Ok(())
     }
-    fn render(self,s:&Selection)->String{
+    fn render(self,s:&Selection)->(String,SearchReport){
         let mut out=String::from("{\"branch\":");json::escape(&mut out,&s.branch);
         out.push_str(",\"tip\":");json::escape(&mut out,&s.tip);
         out.push_str(",\"path\":");json::escape(&mut out,&s.path);
@@ -109,7 +140,11 @@ impl Budget {
         if let Some(r)=self.reason {json::escape(&mut out,r);}else{out.push_str("null");}
         out.push_str(&format!(",\"skipped\":{{\"binary\":{},\"lfs\":{},\"oversized\":{},\"path_encoding\":{}}},\"stats\":{{\"entries\":{},\"object_reads\":{},\"text_files\":{},\"text_bytes\":{},\"read_bytes\":{}}}}}",
           self.binary,self.lfs,self.oversized,self.path_encoding,self.entries,self.objects,self.text_files,self.text_bytes,self.read_bytes));
-        out
+        let report = SearchReport {
+            hits:self.hits, stop:self.reason, entries:self.entries, text_files:self.text_files,
+            binary:self.binary, lfs:self.lfs, oversized:self.oversized, path_encoding:self.path_encoding,
+        };
+        (out,report)
     }
 }
 
@@ -261,7 +296,7 @@ fn scan(r:&mut Reader,s:&Selection,b:&mut Budget)->Result<(),Stop>{
     Ok(())
 }
 
-pub fn run(repo:&Repo,refs:&Rows,s:&Selection,pack:&Catalogue,until:Instant)->Result<String,Failure>{
+pub fn run(repo:&Repo,refs:&Rows,s:&Selection,pack:&Catalogue,until:Instant)->Result<(String,SearchReport),Failure>{
     if refs.iter().find(|(branch,_)|branch==&s.branch).map(|(_,id)|id)!=Some(&s.tip){return Err(Failure::Stale)}
     let mut budget=Budget::new(s.limit,until-CHECK_DELAY);
     let mut reader=Reader{repo,pack,physical:0};
