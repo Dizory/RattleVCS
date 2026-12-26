@@ -261,6 +261,8 @@ fn unborn_and_invalid_inputs_do_not_emit_partial_output() {
     repo.rejects(&["log", "HEAD"]);
     repo.rejects(&["rev-parse", "--verify", "HEAD"]);
     repo.rejects(&["show", "HEAD:file"]);
+    repo.rejects(&["show", "HEAD"]);
+    repo.rejects(&["show"]);
 
     fs::create_dir(repo.0.join("docs")).unwrap();
     let tip = repo.commit("docs/file", b"present", "valid");
@@ -294,7 +296,9 @@ fn unborn_and_invalid_inputs_do_not_emit_partial_output() {
     repo.rejects(&["log", "--all"]);
     repo.rejects(&["log", "HEAD", "main"]);
     repo.rejects(&["log", "-n", "0", "missing"]);
-    repo.rejects(&["show", "HEAD"]);
+    let details = repo.ok(RV, &["show", "HEAD"]);
+    assert!(details.starts_with(format!("commit {tip}\n").as_bytes()));
+    assert_eq!(details, repo.ok(RV, &["show"]));
     for path in [
         "",
         "docs",
