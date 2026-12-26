@@ -53,6 +53,17 @@ fn main() {
              &[RepositoryGrant{user:writer,grant:Grant::Viewer},RepositoryGrant{user:reader,grant:Grant::Contributor}]).unwrap(),
         "tokens"|"tokens-issued"|"tokens-scoped"=>tokens(c,&[Pat{id:PatId::from_store(args.get(2).map_or("Abcdefgh-ijkl_mnopqrsA",String::as_str)).unwrap(),label:"Tool <A> & CI",slug:shown[0],scope:Scope::Read,expires_at:args.get(3).map_or(4102444800,|x|x.parse().unwrap())}],
                if args[1]=="tokens-scoped"{&shown[..1]}else{&shown}, 0, (args[1]=="tokens-issued").then_some(IssuedPat("fixture<&>"))),
+        "search-results"|"search-stale"|"search-path"=>{
+            let by_path=args[1]=="search-path";
+            let stale=args[1]=="search-stale";
+            let hits=[search::Hit{path:"src/часть.rs",line:(!by_path).then_some(2),
+                snippet:(!by_path).then_some(("    let x = \"","<a>","\";"))}];
+            let results=search::Results{hits:&hits,stop:by_path.then_some("entries"),entries:8,
+                text_files:if by_path{0}else{4},binary:if by_path{0}else{1},lfs:0,oversized:0,path_encoding:0};
+            search::render(c,search::Search{repo,branches:&branches,branch:"feature/work",
+                tip:Some(if stale{dst}else{src}),path:"src",query:if by_path{"часть"}else{"<a>"},
+                by_path,stale,results:(!stale).then_some(results)}).unwrap()
+        }
         "code-tree"|"code-file"|"code-markdown"=>code::render(c,code::Code{
             repo,permission:code::Permission::Owner,branch:"feature/work",branches:&branches,
             path:if args[1]=="code-file"{"src/часть.rs"}else{""},

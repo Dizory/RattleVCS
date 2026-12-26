@@ -271,46 +271,55 @@ pub struct CodeEntry{pub name:String,pub path:String,pub dir:bool}
 pub struct CodeCommit{pub oid:String,pub subject:String}
 pub enum CodeNode{Tree(Vec<CodeEntry>,bool),Text(String),Binary,Limited}
 pub struct CodeFacts{pub branch:String,pub branches:Vec<(String,String)>,pub path:String,pub tip:Option<String>,pub history:Vec<CodeCommit>,pub node:CodeNode,pub readme:Option<(String,CodeNode)>}
-pub fn parse_code(input:&str)->Option<(&str,String,String)>{
+pub(super) struct Target {pub branch:String,pub path:String,pub expected_tip:Option<String>}
+impl Target {
+ pub fn moved(&self,branches:&[(String,String)])->bool{
+  self.expected_tip.as_ref().is_some_and(|expected| !branches.iter().any(|(b,id)|b==&self.branch&&id==expected))
+ }
+}
+pub fn parse_code(input:&str)->Option<(&str,Target)>{
  let (p,q)=input.split_once('?').unwrap_or((input,""));
  let slug=p.strip_prefix("/r/")?;rv_ui::Slug::from_catalog(slug)?;
- let mut branch=None;let mut path=None;
+ Some((slug,parse_target(q)?))
+}
+pub(super) fn parse_target(q:&str)->Option<Target>{
+ let mut branch=None;let mut path=None;let mut expected_tip=None;
  if !q.is_empty(){for a in q.split('&'){
  let (k,v)=a.split_once('=')?;
- match k{"branch" if branch.is_none()=>branch=Some(browser_issue::unquote(v.as_bytes(),192)?),"path" if path.is_none()=>path=Some(browser_issue::unquote(v.as_bytes(),4094)?),_=>return None}
+ match k{
+  "branch" if branch.is_none()=>branch=Some(browser_issue::unquote(v.as_bytes(),192)?),
+  "path" if path.is_none()=>path=Some(browser_issue::unquote(v.as_bytes(),4094)?),
+  "expected_tip" if expected_tip.is_none()&&rv_git::hex_id(v.as_bytes())=>expected_tip=Some(v.to_owned()),
+  _=>return None
+ }
  }}
+ if expected_tip.is_some() && branch.as_ref().is_none_or(|b|b.is_empty()){return None}
  let branch=branch.filter(|s|!s.is_empty()).unwrap_or("main".into());let path=path.unwrap_or_default();
- if path.split('/').count()>64||(!path.is_empty()&&path.split('/').any(|p|p.is_empty()||matches!(p,"."|".."))) {return None}
- Some((slug,branch,path))
+ if !valid_path(&path)||!rv_git::valid_branch(branch.as_bytes()){return None}
+ Some(Target{branch,path,expected_tip})
+}
+pub(super) fn valid_path(path:&str)->bool{
+ path.len()<=4094 && !path.chars().any(char::is_control) && path.split('/').count()<=64 &&
+ (path.is_empty() || path.split('/').all(|p| !p.is_empty() && !matches!(p,"."|"..")))
+}
+pub(super) fn decode_branches(json:&str)->Option<Vec<(String,String)>>{
+ git_wire::branches(json)
 }
 pub(super) fn code_actor(f:&volume::Fence,slug:&str,d:&[u8;32])->Option<Option<Actor>>{
  let db=Db::open(f,false)?;db.check_schema(f,false)?;
  let a=actor(&db,f,slug,d)?;human_auth::finish(f,db)?;Some(a)
 }
-/// Must be called under the real owner exclusive publication gate, or the
-/// already-held exclusive cold copy lease. Never call from an unguarded lane.
-pub(super) fn code_facts(f:&volume::Fence,slug:&str,branch:String,path:String,d:&[u8;32],a:&Actor)->Option<CodeFacts>{
- use rv_git::{ReadOp,json::Field};
- let h=f.maintenance()?;
- if h.is_hot()&&h.agent_grants(slug).is_none()&&!h.browser_peer(slug){return None}
- let stop=Instant::now()+Duration::from_secs(4);
- let root=||copy_lease::dir(&h.repos,&format!("{slug}.git"));
- let reg=copy_lease::read(&root()?,".rv-forge-registration",128)?;
- if !reg.strip_prefix(format!("{slug}:").as_bytes()).is_some_and(copy_lease::code){return None}
- let read=|op,args:&rv_git::json::Params|{
-  let old=rv_git::prepare_read(root()?,&reg,op,args,stop).ok()?;
-  let fresh=root()?;
-  if copy_lease::read(&fresh,".rv-forge-registration",128)?!=reg{return None}
-  old.finish(fresh,&reg,stop,||f.live().is_some()&&authorized(f,slug,d,a)==Some(true)).ok()
- };
- let branches=git_wire::branches(&read(ReadOp::Branches,&vec![])?)?;
+pub(super) fn code_facts(repo:&git_session::Repository<'_>,target:Target,branches:Vec<(String,String)>)->Option<CodeFacts>{
+ use rv_git::json::Field;
+ if target.moved(&branches){return None}
+ let Target{branch,path,..}=target;
  let tip=branches.iter().find(|(b,_)|b==&branch).map(|(_,o)|o.clone());
  if tip.is_none()&&(branch!="main"||!path.is_empty()){return None}
  let request=|section:&str,selected:&str|->Option<String>{
   let mut args=vec![("branch".into(),Field::Text(branch.clone())),("section".into(),Field::Text(section.to_owned()))];
   if !selected.is_empty(){args.push(("path".into(),Field::Text(selected.to_owned())))}
   if let Some(t)=&tip{args.push(("expected_tip".into(),Field::Text(t.clone())))}
-  read(ReadOp::Browse,&args)
+  repo.browse(&args)
  };
  let history=git_wire::history(&request("history","")?,tip.as_deref())?;
  let node=if path.is_empty(){let (list,omitted)=git_wire::tree(&request("tree","")?,"",tip.as_deref())?;CodeNode::Tree(list,omitted)}else{
@@ -325,7 +334,6 @@ pub(super) fn code_facts(f:&volume::Fence,slug:&str,branch:String,path:String,d:
   let picked=["readme.md","readme.markdown","readme.mdown","readme.txt","readme"].iter().find_map(|want|v.iter().find(|e|!e.dir&&e.name.eq_ignore_ascii_case(want)));
   if let Some(e)=picked{Some((e.path.clone(),git_wire::file(&request("file",&e.path)?,&e.path,tip.as_deref()?)?))}else{None}
  }else{None}}else{None};
- if Instant::now()>=stop||authorized(f,slug,d,a)!=Some(true){return None}
  Some(CodeFacts{branch,branches,path,tip,history,node,readme})
 }
 #[cfg(test)]mod git_code_tests{

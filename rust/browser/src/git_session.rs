@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: MIT
+//! A browser read keeps the publication gate from the first session check
+//! through rendering. The cold profile already holds an exclusive copy lease.
+use super::{copy_lease, repo_facts as facts, volume};
+use rv_git::{json::Params, prepare_read, PreparedRead, ReadError, ReadOp, SearchReport};
+use std::fs::File;
+use std::time::{Duration, Instant};
+
+pub(super) struct Repository<'a> {
+    fence: &'a volume::Fence,
+    slug: &'a str,
+    session: &'a [u8; 32],
+    pub actor: facts::Actor,
+    _gate: Option<File>,
+    registration: Vec<u8>,
+    until: Instant,
+}
+
+impl<'a> Repository<'a> {
+    pub fn open(
+        fence: &'a volume::Fence,
+        slug: &'a str,
+        session: &'a [u8; 32],
+        timeout: Duration,
+    ) -> Result<Self, ReadError> {
+        let h = fence.maintenance().ok_or(ReadError::Unavailable)?;
+        let gate = h.hot_gate().ok_or(ReadError::Unavailable)?;
+        if h.is_hot() && h.agent_grants(slug).is_none() && !h.browser_peer(slug) {
+            return Err(ReadError::Denied);
+        }
+        let actor = facts::code_actor(fence, slug, session)
+            .ok_or(ReadError::Unavailable)?
+            .filter(|a| (1..=3).contains(&a.access) && a.visible.iter().any(|name| name == slug))
+            .ok_or(ReadError::Denied)?;
+        let root =
+            copy_lease::dir(&h.repos, &format!("{slug}.git")).ok_or(ReadError::Unavailable)?;
+        let registration =
+            copy_lease::read(&root, ".rv-forge-registration", 128).ok_or(ReadError::Unavailable)?;
+        if !registration
+            .strip_prefix(format!("{slug}:").as_bytes())
+            .is_some_and(copy_lease::code)
+        {
+            return Err(ReadError::Unavailable);
+        }
+        Ok(Self {
+            fence,
+            slug,
+            session,
+            actor,
+            _gate: gate,
+            registration,
+            until: Instant::now() + timeout,
+        })
+    }
+
+    fn root(&self) -> Result<File, ReadError> {
+        let h = self.fence.maintenance().ok_or(ReadError::Unavailable)?;
+        let file = copy_lease::dir(&h.repos, &format!("{}.git", self.slug))
+            .ok_or(ReadError::Unavailable)?;
+        if copy_lease::read(&file, ".rv-forge-registration", 128).as_ref()
+            != Some(&self.registration)
+        {
+            return Err(ReadError::Denied);
+        }
+        Ok(file)
+    }
+
+    fn prepare(&self, op: ReadOp, args: &Params) -> Result<PreparedRead, ReadError> {
+        prepare_read(self.root()?, &self.registration, op, args, self.until)
+    }
+
+    pub fn authorized(&self) -> Option<bool> {
+        if Instant::now() >= self.until {
+            return None;
+        }
+        self.fence.live()?;
+        let valid = facts::authorized(self.fence, self.slug, self.session, &self.actor)?;
+        (Instant::now() < self.until).then_some(valid)
+    }
+
+    fn read(&self, op: ReadOp, args: &Params) -> Result<String, ReadError> {
+        self.prepare(op, args)?
+            .finish(self.root()?, &self.registration, self.until, || {
+                self.authorized() == Some(true)
+            })
+    }
+
+    pub fn branches(&self) -> Result<Vec<(String, String)>, ReadError> {
+        let json = self.read(ReadOp::Branches, &vec![])?;
+        facts::decode_branches(&json).ok_or(ReadError::Unavailable)
+    }
+
+    pub fn browse(&self, args: &Params) -> Option<String> {
+        self.read(ReadOp::Browse, args).ok()
+    }
+
+    pub fn search(&self, args: &Params) -> Result<SearchReport, ReadError> {
+        self.prepare(ReadOp::Search, args)?.finish_search(
+            self.root()?,
+            &self.registration,
+            self.until,
+            || self.authorized() == Some(true),
+        )
+    }
+}

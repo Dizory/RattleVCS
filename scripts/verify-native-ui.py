@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
+from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import sync_playwright
 
@@ -17,6 +18,7 @@ VIEWS = (
     "tokens", "tokens-issued", "tokens-scoped", "code-tree", "code-file",
     "code-markdown", "pull-list", "pull-detail", "pull-stale", "issue-list",
     "issue-detail", "discussion-list", "discussion-detail", "discussion-hidden",
+    "search-results", "search-stale", "search-path",
 )
 WIDTHS = (320, 390, 768, 1024, 1440)
 CSP = ("default-src 'none'; style-src 'self'; font-src 'self'; "
@@ -122,6 +124,33 @@ def check_source(page, lang, width):
         page.evaluate("getSelection().removeAllRanges()")
 
 
+def check_search(page, view):
+    form = page.locator("#repo-search-form")
+    assert form.get_attribute("method") == "post"
+    assert form.get_attribute("action") == "/r/field-work/search"
+    fields = form.evaluate("e => Object.fromEntries(new FormData(e))")
+    assert set(fields) == {"branch", "expected_tip", "mode", "path", "query", "csrf"}
+    assert fields["branch"] == "feature/work" and fields["path"] == "src"
+    assert page.locator("#repo-search-branch input[name=query]").count() == 0
+    assert page.locator("#repo-search-branch select").input_value() == "feature/work"
+    assert fields["expected_tip"] == ("2" if view == "search-stale" else "1") * 40
+    if view == "search-stale":
+        assert page.locator("#repo-search-results").count() == 0
+        assert page.locator("#repo-search-title + [role=status], .comparison-note[role=status]").is_visible()
+        return
+    by_path = view == "search-path"
+    assert fields["mode"] == ("path" if by_path else "content")
+    assert page.locator("#repo-search-incomplete").count() == int(by_path)
+    target = urlsplit(page.locator("#repo-search-results a").get_attribute("href"))
+    assert target.path == "/r/field-work" and not target.netloc
+    assert parse_qs(target.query) == {"branch": ["feature/work"], "expected_tip": ["1" * 40],
+                                      "path": ["src/часть.rs"]}
+    assert target.fragment == ("" if by_path else "L2")
+    if not by_path:
+        assert page.locator("#repo-search-results mark").text_content() == "<a>"
+        assert page.locator("#repo-search-results code a").count() == 0
+
+
 def check_view(page, lang, view):
     assert page.locator("html").get_attribute("lang") == lang
     assert page.locator("main#content h1").count() == 1
@@ -154,6 +183,8 @@ def check_view(page, lang, view):
         assert "<unsafe> & details" in content and not page.locator("unsafe").count()
     elif view == "code-markdown":
         assert not page.locator('a[href*="bad.invalid"], img[src*="bad.invalid"]').count()
+    elif view.startswith("search-"):
+        check_search(page, view)
 
 
 def main():

@@ -60,3 +60,14 @@ fn default_budget_still_applies_to_non_code_and_failures() {
         assert!(!wire.contains("private"));
     }
 }
+
+#[test]
+fn search_obeys_code_budget_and_its_own_cooldown() {
+    let html = format!("<!doctype html>{}", "a".repeat(browser_issue::MAX_PAGE));
+    let wire = response(Delivery::Search, 200, &html);
+    assert!(wire.ends_with(&html));
+    let rate = response(Delivery::Search, 429, "busy");
+    assert!(rate.contains("Retry-After: 1\r\n"));
+    let regular = response(Delivery::Standard, 429, "busy");
+    assert!(regular.contains("Retry-After: 30\r\n"));
+}

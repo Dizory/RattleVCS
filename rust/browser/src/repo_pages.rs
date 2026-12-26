@@ -108,17 +108,19 @@ pub(super) fn render_code(a:&facts::Actor,slug:&str,loc:ui::Locale,f:&facts::Cod
 }
 pub(super) const MAX_CODE_PAGE:usize=1024*1024;
 pub fn code_page(f:&volume::Fence,path:&str,cookies:&[&str],flags:CodeFeatures)->Reply{
- let Some((slug,branch,path))=facts::parse_code(path)else{return bad_view()};
+ let Some((slug,target))=facts::parse_code(path)else{return bad_view()};
  let l=browser_discussion::locale(cookies);
  let loc=if l.ru{ui::Locale::Ru}else{ui::Locale::En};
  let d=match human_auth::cookie(cookies){Some(Some(v))=>v,Some(None)=>return not_found(),None=>return bad_head()};
- let Some(h)=f.maintenance()else{return unavailable()};
- let Some(_gate)=h.hot_gate()else{return unavailable()};
- let a=match facts::code_actor(f,slug,&d){Some(Some(a))=>a,Some(None)=>return not_found(),None=>return unavailable()};
- let Some(view)=facts::code_facts(f,slug,branch,path,&d,&a)else{return unavailable()};
- let Some(body)=render_code(&a,slug,loc,&view,&f.origin,flags)else{return unavailable()};
+ let repo=match git_session::Repository::open(f,slug,&d,Duration::from_secs(4)){
+  Ok(repo)=>repo,Err(rv_git::ReadError::Denied)=>return not_found(),Err(_)=>return unavailable(),
+ };
+ let Ok(branches)=repo.branches()else{return unavailable()};
+ if target.moved(&branches){return answer(409,l.t("Ветка изменилась. Откройте поиск заново.","The branch moved. Reopen search."))}
+ let Some(view)=facts::code_facts(&repo,target,branches)else{return unavailable()};
+ let Some(body)=render_code(&repo.actor,slug,loc,&view,&f.origin,flags)else{return unavailable()};
  if body.len()>MAX_CODE_PAGE{return unavailable()}
- match facts::authorized(f,slug,&d,&a){Some(true)=>(200,body),Some(false)=>not_found(),None=>unavailable()}
+ match repo.authorized(){Some(true)=>(200,body),Some(false)=>not_found(),None=>unavailable()}
 }
 
 /// Checked fallback only for cold, independently registered, pristine

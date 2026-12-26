@@ -3,7 +3,9 @@ mod owned_fd;
 mod external_trust;
 mod merge_issue_grant;
 mod repo_facts;
+mod git_session;
 mod repo_pages;
+mod repo_search;
 mod frontend;
 mod printable;
 mod volume;
@@ -336,11 +338,12 @@ fn browser_denied_lang(l:browser_discussion::Words)->Reply{
                 "Page unavailable. Use an existing Forge session or ask the repository owner."))
 }
 struct Browser {
+ search:repo_search::ScanGate,
  owned_fd:bool,pending:repo_create::Pending,brake:human_auth::Brake,pat:pat::Permits,acl:repo_acl::Pending,agent:agent_id::Permits,
 }
 // The route, never an incoming path prefix or request header, selects the
 // delivery budget after its own authorization and rendering checks.
-enum Delivery { Standard, Asset(frontend::Asset), Code }
+enum Delivery { Standard, Asset(frontend::Asset), Code, Search }
 fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie:i64,state:&mut Browser,cookie_head:&mut Option<human_auth::Header>,receipt:&mut Option<pat::Receipt>,delivery:&mut Delivery)->Reply{
  if !head.is_ascii(){return bad_head()}
  let s=match str::from_utf8(head){Ok(v)=>v,Err(_)=>return bad_head()};
@@ -410,12 +413,16 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
   return agent_id::route(stream,initial,f,&mut state.agent,receipt,method,path,origin,site,mode,dest,ct,len,&cookies)
  }
  if let Some(repo)=path.strip_prefix("/r/"){
-  // A branch/path query belongs only to the exact Code route. Strip it
-  // before validating the repository slug, but retain the raw target when
-  // passing it into the bounded parser. Never send queries to mutation routes.
+  // Only the exact read routes can carry queries. Each handler validates
+  // its own raw target. Never send queries to mutation routes.
   let route=repo.split_once('?').map_or(repo,|(p,_)|p);
   let (slug,op)=route.split_once('/').unwrap_or((route,""));
   if !copy_lease::slug(slug){return not_found();}
+  if op=="search" && !peer_read {
+   let result=repo_search::route(stream,initial,f,slug,&mut state.search,method,path,origin,site,mode,dest,ct,len,&cookies);
+   if matches!(result.0,200|429){*delivery=Delivery::Search}
+   return result
+  }
   if matches!(op.split('/').next(),Some("issues"|"discussions"|"pulls")){
    if method!="GET"{return method_denied()}
    if mode!=Some("navigate")||dest!=Some("document")||!matches!(site,Some("none")|Some("same-origin")){return untrusted()}
@@ -439,7 +446,7 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
   if method!="GET"{return method_denied();}
   if mode!=Some("navigate")||dest!=Some("document")||!matches!(site,Some("none")|Some("same-origin")){return untrusted();}
   if !initial.is_empty()||ct.is_some()||len.is_some_and(|v|v!="0"){return bad_head();}
-  let result=repo_pages::code_page(f,path,&cookies,repo_pages::CodeFeatures{discussions:true,peer_read,..Default::default()});
+  let result=repo_pages::code_page(f,path,&cookies,repo_pages::CodeFeatures{discussions:true,search:!peer_read,peer_read,..Default::default()});
   // No fallback for unreadable Git or any stale requested branch/path.
   // The earlier maintenance UX is only allowed when the exact registered
   // empty tree is proven under exclusive cold lease, not merely a 503.
@@ -467,9 +474,10 @@ fn readiness(f:&volume::Fence,cookie:i64)->bool{
  })()==Some(true)
 }
 fn send(stream:&mut TcpStream,mut code:u16,mut body:&str,auth_head:Option<human_auth::Header>,pat_page:Option<pat::Receipt>,delivery:Delivery){
+ let search=matches!(delivery,Delivery::Search);
  let limit=match delivery{
   Delivery::Asset(a)=>return frontend::send_asset(stream,a),
-  Delivery::Code if code==200&&body.starts_with("<!doctype html>")&&auth_head.is_none()&&pat_page.is_none()=>repo_pages::MAX_CODE_PAGE,
+  Delivery::Code|Delivery::Search if code==200&&body.starts_with("<!doctype html>")&&auth_head.is_none()&&pat_page.is_none()=>repo_pages::MAX_CODE_PAGE,
   _=>browser_issue::MAX_PAGE,
  };
  let cookie=if code==303 {match auth_head {
@@ -486,7 +494,7 @@ fn send(stream:&mut TcpStream,mut code:u16,mut body:&str,auth_head:Option<human_
  let location=if code==303{let h=format!("Location: {}\r\n",body);body="";h}else{String::new()};
  let mut h=format!("HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: same-origin\r\nContent-Security-Policy: default-src 'none'; style-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'\r\nCross-Origin-Resource-Policy: same-origin\r\nX-Robots-Tag: noindex\r\nConnection: close\r\n{}",code,reason,kind,size,location);
  let stop=Instant::now()+Duration::from_secs(2);
- if code==429{h.push_str("Retry-After: 30\r\n");}
+ if code==429{h.push_str(if search{"Retry-After: 1\r\n"}else{"Retry-After: 30\r\n"});}
  if secret.is_some(){
   h=h.replace("Referrer-Policy: same-origin","Referrer-Policy: no-referrer")
     .replace("default-src 'none';",&format!("default-src 'none'; script-src '{}';",pat::NO_REPLAY_CSP));
@@ -552,7 +560,7 @@ fn serve_owned_fd(slug:&str,authority:&str,channel:&str,hot:&[String],merge:Opti
  let Some(h)=f.maintenance()else{return false};
  let cookie={let Some(_gate)=h.hot_gate()else{return false};let Some(n)=schema_cookie(&f)else{return false};if repo_create::ready(&f).is_none(){return false}n};
  if c.set_read_timeout(Some(Duration::from_millis(200))).is_err()||c.set_write_timeout(Some(Duration::from_secs(2))).is_err()||c.send(b"RVB1").ok()!=Some(4){return false}
- let mut state=Browser{owned_fd:true,pending:repo_create::Pending::new(),brake:human_auth::Brake::new(),pat:pat::Permits::new(),acl:repo_acl::Pending::new(),agent:agent_id::Permits::new()};
+ let mut state=Browser{search:repo_search::ScanGate::new(),owned_fd:true,pending:repo_create::Pending::new(),brake:human_auth::Brake::new(),pat:pat::Permits::new(),acl:repo_acl::Pending::new(),agent:agent_id::Permits::new()};
  let mut done=0usize;let lifetime=Instant::now();
  while done<192&&lifetime.elapsed()<Duration::from_secs(240)&&h.owner_alive(){
   match owned_fd::recv_stream(&c){
@@ -571,7 +579,7 @@ fn serve(slug:&str,authority:&str,port:u16,hot:Option<&[String]>)->bool{
  if listener.set_nonblocking(true).is_err(){return false}
  let local=match listener.local_addr(){Ok(a)=>a,Err(_)=>return false};
  println!("LISTEN {}",local);if io::stdout().flush().is_err(){return false}
- let mut done=0usize;let lifetime=Instant::now();let mut state=Browser{owned_fd:false,pending:repo_create::Pending::new(),brake:human_auth::Brake::new(),pat:pat::Permits::new(),acl:repo_acl::Pending::new(),agent:agent_id::Permits::new()};
+ let mut done=0usize;let lifetime=Instant::now();let mut state=Browser{search:repo_search::ScanGate::new(),owned_fd:false,pending:repo_create::Pending::new(),brake:human_auth::Brake::new(),pat:pat::Permits::new(),acl:repo_acl::Pending::new(),agent:agent_id::Permits::new()};
  while done<128&&lifetime.elapsed()<Duration::from_secs(240)&&f.maintenance().is_some_and(|h|h.owner_alive()){
   match listener.accept(){
    Ok((mut stream,_))=>{

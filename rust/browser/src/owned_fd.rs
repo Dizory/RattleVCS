@@ -57,6 +57,7 @@ pub fn lane<'a>(path:&'a str,method:&str)->Option<(Lane,Option<&'a str>)>{
  }
  let (p,q)=path.split_once('?').map_or((path,false),|(p,_)|(p,true));let rest=p.strip_prefix("/r/")?;
  let (name,op)=rest.split_once('/').unwrap_or((rest,""));if !slug(name)||p.ends_with('/'){return None}
+ if op=="search" && (method=="GET" || (method=="POST" && !q)){return Some((Lane::Nested,Some(name)))}
  if matches!(op,"settings"|"settings/set"|"tokens"|"tokens/issue"|"tokens/revoke")&&!q{return Some((Lane::Gate,Some(name)))}
  if op.is_empty()||matches!(op.split('/').next(),Some("issues"|"discussions"|"pulls")){return Some((Lane::Nested,Some(name)))}
  None
