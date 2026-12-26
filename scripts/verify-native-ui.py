@@ -151,6 +151,30 @@ def check_search(page, view):
         assert page.locator("#repo-search-results code a").count() == 0
 
 
+def check_search_layout(page, width):
+    # Keep the branch action beside its selector. On desktop all search
+    # controls share one row, even when the query hint wraps in Russian.
+    metrics = page.evaluate("""() => {
+        const box = s => document.querySelector(s).getBoundingClientRect();
+        const branch = box('#repo-search-branch select');
+        const pick = box('#repo-search-branch button');
+        const form = box('#repo-search-form');
+        const fields = ['[name=query]', '[name=mode]', '[name=path]', 'button']
+            .map(s => box('#repo-search-form ' + s));
+        return {
+            branch: Math.abs(branch.bottom - pick.bottom) < 2 && branch.right < pick.left,
+            row: fields.every(b => Math.abs(b.bottom - fields[0].bottom) < 2),
+            full: Math.abs(fields[0].width - fields[3].width) < 2,
+            fits: fields.every(b => b.left >= form.left && b.right <= form.right)
+        };
+    }""")
+    assert metrics["branch"] and metrics["fits"], metrics
+    if width >= 1024:
+        assert metrics["row"], metrics
+    if width <= 390:
+        assert metrics["full"], metrics
+
+
 def check_view(page, lang, view):
     assert page.locator("html").get_attribute("lang") == lang
     assert page.locator("main#content h1").count() == 1
@@ -256,6 +280,8 @@ def main():
                         check_code_menu(page, width)
                     elif view == "code-file":
                         check_source(page, lang, width)
+                    elif view.startswith("search-"):
+                        check_search_layout(page, width)
                     assert not errors, errors
             except Exception as exc:
                 exc.add_note(f"Native UI fixture {lang}/{view}, viewport {page.viewport_size}")

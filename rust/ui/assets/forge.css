@@ -620,12 +620,38 @@ textarea:hover { border-color: var(--muted); }
   .discussion-reply.depth-3 { margin-inline-start: 1.05rem; }
 }
 
-/* Use the existing neutral Forge tokens rather than the browser's yellow mark. */
+/* Repository search keeps branch selection separate from the pinned query. */
+#repo-search-branch, #repo-search-form { max-width: none; }
+#repo-search-branch {
+  grid-template-columns: minmax(0, 25rem) max-content;
+  gap: .6rem; padding-bottom: .35rem;
+}
+#repo-search-branch label { grid-template-columns: max-content minmax(0, 1fr); align-items: center; gap: .8rem; }
+#repo-search-form { padding-top: .55rem; }
+#repo-search-results .pull-title { color: var(--gh-link); }
+#repo-search-results .pull-title:hover { text-decoration: underline; }
+#repo-search-results .pr-text > code { display: block; tab-size: 4; }
 .repo-search-match {
-  color: var(--accent-ink);
-  background: var(--accent-tint);
-  box-shadow: inset 0 -1px var(--accent);
-  font-weight: 700;
+  background: #fff1a8; color: #503800; font-weight: 700; border-radius: .18rem;
+}
+@media (prefers-color-scheme: dark) {
+  .repo-search-match { background: #644d0b; color: #fff4bc; }
+}
+@supports (grid-template-rows: subgrid) {
+  @media (min-width: 60rem) {
+    #repo-search-form {
+      grid-template-columns: minmax(0, 2fr) minmax(12rem, 1fr) minmax(0, 1fr) max-content;
+      grid-template-rows: auto auto auto; row-gap: .38rem;
+    }
+    #repo-search-form label { grid-row: 1 / 3; grid-template-rows: subgrid; align-self: stretch; }
+    #repo-search-form .pr-wide { grid-area: 1 / 1 / 4 / 2; }
+    #repo-search-form > .button { grid-area: 2 / 4; }
+  }
+}
+@media (max-width: 35rem) {
+  #repo-search-branch label { grid-template-columns: minmax(0,1fr); gap: .38rem; }
+  #repo-search-form { gap: .6rem; }
+  #repo-search-form > .button { justify-self: stretch; }
 }
 .repo-search-limits { margin-top: .7rem; }
 
