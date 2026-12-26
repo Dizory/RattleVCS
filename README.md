@@ -7,6 +7,8 @@
 The native server and `rv` CLI live in [rust/](rust/). The
 [0.30.0-rc.1 notes](release/0.30.0/README.md) describe the published snapshot.
 Changes on this development branch are separate from that release.
+See the [physical ARM64 test report (Russian)](docs/arm64-030.ru.md)
+and [machine-readable results](docs/arm64-030.json) for the scope of both runs.
 
 Run `bash scripts/verify-native.sh` from the repository root as a non-root
 Linux or WSL2 user with Git, Python 3.11+, Rust and Cargo (tested with 1.85.1), GCC and
