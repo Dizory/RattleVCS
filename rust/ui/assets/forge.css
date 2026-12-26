@@ -1122,7 +1122,7 @@ textarea:hover { border-color: var(--muted); }
   text-align: right; text-decoration: none; color: var(--wb-muted);
   background: var(--wb-raised); border-right: 1px solid var(--wb-rule);
 }
-.source-lines a::before { content: counter(source-line); }
+.source-lines a:empty::before { content: counter(source-line); }
 .source-lines a:hover, .source-lines a:focus-visible {
   color: var(--gh-link); text-decoration: underline; outline-offset: -2px;
 }

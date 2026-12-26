@@ -6,8 +6,9 @@ use std::fmt::Write as _;
 
 pub(super) const MAX_LINE_LINKS: usize = 4096;
 // Leave room for chrome and history within the browser's 1 MiB page limit.
-// A worst-case 128 KiB source still fits after escaping every character.
+// The storage reader accepts at most 128 KiB of text.
 const PREVIEW_BYTES: usize = 896 * 1024;
+const _: () = assert!(128 * 1024 * 5 + MAX_LINE_LINKS * 63 + 512 <= PREVIEW_BYTES);
 
 fn line_count(text: &str) -> usize {
     // Match HTML's treatment of CR and CRLF, including a final empty line.
@@ -51,6 +52,21 @@ pub(super) fn stats(locale: Locale, text: &str) -> String {
     )
 }
 
+// Only for the text node inside <code>. Quotes are ordinary text here.
+// Bounding the expansion to 5 bytes leaves room for all 4096 line links.
+fn code_text(text: &str) -> String {
+    let mut body = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => body.push_str("&amp;"),
+            '<' => body.push_str("&lt;"),
+            '>' => body.push_str("&gt;"),
+            _ => body.push(ch),
+        }
+    }
+    body
+}
+
 pub(super) fn numbered(locale: Locale, text: &str) -> String {
     if text.is_empty() {
         return format!(
@@ -58,23 +74,30 @@ pub(super) fn numbered(locale: Locale, text: &str) -> String {
             locale.tr("code.file_empty")
         );
     }
-    let body = escape(text);
+    let body = code_text(text);
+    let lines = line_count(text).min(MAX_LINE_LINKS);
+    // Localized links use at most 96 bytes each in either locale. Dense
+    // previews use the number itself as the link's accessible name (<=63 B).
+    let compact = body.len() + lines * 96 + 512 > PREVIEW_BYTES;
     let mut html = format!(
         r#"<pre class="source numbered" tabindex="0" aria-label="{}"><span class="source-lines">"#,
         locale.tr("code.file_content"),
     );
-    for n in 1..=line_count(text).min(MAX_LINE_LINKS) {
-        let start = html.len();
+    for n in 1..=lines {
+        if compact {
+            write!(
+                html,
+                r##"<span id="L{n}"><a href="#L{n}" tabindex="-1">{n}</a></span>"##
+            )
+            .unwrap();
+            continue;
+        }
         let label = locale.named("search.line", "{line}", &n.to_string());
         write!(
             html,
             r##"<span id="L{n}"><a href="#L{n}" tabindex="-1" aria-label="{label}"></a></span>"##
         )
         .unwrap();
-        if html.len() + body.len() + 64 > PREVIEW_BYTES {
-            html.truncate(start);
-            break;
-        }
     }
     html.push_str("</span><code>");
     html.push_str(&body);
@@ -126,15 +149,24 @@ mod tests {
 
     #[test]
     fn links_are_bounded_without_truncating_the_source() {
-        for text in [
-            "\n".repeat(128 * 1024),
-            "\n".repeat(8192) + &"'".repeat(120 * 1024),
-        ] {
-            let html = numbered(Locale::Ru, &text);
-            assert!(html.len() <= PREVIEW_BYTES);
-            assert!(html.contains(&format!("<code>{}", escape(&text))));
-            assert!(html.contains(r#"id="L1""#));
-            assert!(!html.contains(r#"id="L4097""#));
+        for ch in ["\n", "'", "&", "<"] {
+            let text = "\n".repeat(4095) + &ch.repeat(128 * 1024 - 4095);
+            for locale in [Locale::Ru, Locale::En] {
+                let html = numbered(locale, &text);
+                assert!(html.len() <= PREVIEW_BYTES);
+                assert!(html.contains(&format!("<code>{}", code_text(&text))));
+                assert!(html.contains(r#"id="L1""#));
+                assert!(html.contains(r#"id="L4096""#));
+                assert!(!html.contains(r#"id="L4097""#));
+            }
         }
+    }
+
+    #[test]
+    fn quotes_stay_text_and_cannot_end_the_code_element() {
+        assert_eq!(
+            code_text(r#"'"</code>&lt;>"#),
+            r#"'"&lt;/code&gt;&amp;lt;&gt;"#
+        );
     }
 }

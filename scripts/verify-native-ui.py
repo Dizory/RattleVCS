@@ -18,7 +18,7 @@ VIEWS = (
     "tokens", "tokens-issued", "tokens-scoped", "code-tree", "code-file",
     "code-markdown", "pull-list", "pull-detail", "pull-stale", "issue-list",
     "issue-detail", "discussion-list", "discussion-detail", "discussion-hidden",
-    "search-results", "search-stale", "search-path",
+    "search-results", "search-stale", "search-path", "code-dense",
 )
 WIDTHS = (320, 390, 768, 1024, 1440)
 CSP = ("default-src 'none'; style-src 'self'; font-src 'self'; "
@@ -183,6 +183,22 @@ def check_view(page, lang, view):
         assert "<unsafe> & details" in content and not page.locator("unsafe").count()
     elif view == "code-markdown":
         assert not page.locator('a[href*="bad.invalid"], img[src*="bad.invalid"]').count()
+    elif view == "code-dense":
+        pre = page.locator("pre.source.numbered")
+        assert pre.locator(".source-lines a").count() == 4096
+        assert pre.locator("code").text_content() == ("&" * 31 + "\n") * 4096
+        last = pre.locator("#L4096 a")
+        assert last.text_content() == "4096"
+        assert last.evaluate("a => getComputedStyle(a,'::before').content") == "none"
+        last.click()
+        assert page.url.endswith("#L4096")
+        assert pre.locator(".source-lines > :target").evaluate("""e => {
+            const text = e.closest('pre').querySelector('code').firstChild;
+            const r = new Range();
+            r.setStart(text, 4095 * 32); r.setEnd(text, 4095 * 32 + 1);
+            const t = r.getBoundingClientRect(), l = e.getBoundingClientRect();
+            return Math.abs(l.top + l.height / 2 - t.top - t.height / 2) < 2;
+        }""")
     elif view.startswith("search-"):
         check_search(page, view)
 

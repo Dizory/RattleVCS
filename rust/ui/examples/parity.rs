@@ -42,6 +42,15 @@ fn main() {
     let changes=[pr::Change{path:"src/file.rs",state:pr::ChangeState::Modified,
         diff:pr::Diff::Text("@@ -1 +1 @@\n-old <a>\n+new <b>\n"),executable:None}];
     let all_actions=pr::Actions{create:true,merge:true,close:true,comment:true};
+    let dense;
+    let file=match args[1].as_str(){
+        "code-file"=>Some(FILE),
+        "code-dense"=>{
+            dense=("&".repeat(31)+"\n").repeat(4096);
+            Some(dense.as_str())
+        }
+        _=>None,
+    };
     let html=match args[1].as_str() {
         "login"=>login(l,None),
         "login-error"=>login(l,Some(Notice{text:"Login <failed> & retry.",russian_fallback:false})),
@@ -64,10 +73,10 @@ fn main() {
                 tip:Some(if stale{dst}else{src}),path:"src",query:if by_path{"часть"}else{"<a>"},
                 by_path,stale,results:(!stale).then_some(results)}).unwrap()
         }
-        "code-tree"|"code-file"|"code-markdown"=>code::render(c,code::Code{
+        "code-tree"|"code-file"|"code-dense"|"code-markdown"=>code::render(c,code::Code{
             repo,permission:code::Permission::Owner,branch:"feature/work",branches:&branches,
-            path:if args[1]=="code-file"{"src/часть.rs"}else{""},
-            node:if args[1]=="code-file"{code::Node::Text(FILE)}else{code::Node::Tree{entries:&catalog,omitted:false}},
+            path:if file.is_some(){"src/часть.rs"}else{""},
+            node:if let Some(source)=file{code::Node::Text(source)}else{code::Node::Tree{entries:&catalog,omitted:false}},
             commits:&history,tip:Some(src),readme:if args[1]=="code-markdown"{
                code::ReadmeStatus::Existing(code::Readme{path:"README.md",preview:code::Node::Text(
                  "# Summary\r\n\r\nA **strong** `inline` *em* _hint_ __bold__ [local](https://bad.invalid) ![alt](https://bad.invalid).\r\n\r\n- item\r\n  2. nested\r\n  - item\r\n\r\n> a\r\n> > b\r\n\r\n~~~ code\r\n<svg>text</svg>\r\n~~~\r\n\r\n---\r\n[safe]: javascript:bad\r\n")})
