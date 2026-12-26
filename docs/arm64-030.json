@@ -205,5 +205,17 @@
     "source_manifest": "1f0705ad8a6016eb12cc63d848eaac6d2ca2b96d5609f1e4a695ec2da602780c",
     "tag": "v0.30.0-rc.1"
   },
+  "renderer_followup": {
+    "arm64_ui_browser_tests_passed": 32,
+    "chromium_amd64": "161.0.8219.4",
+    "css_sha256": "a38f67af2af7e8b813d6be68998fa6e346fe9c77ca5ec5785153220c3a0daf11",
+    "identical_amd64_arm64_outputs": 41,
+    "live_server": false,
+    "locales": ["ru", "en"],
+    "rendered_sha256sums_digest": "65c91cf026ec6f18f86b99ad7b5f107f174ddbb5d4a90e6bb8a3ca4e53f0f3e4",
+    "source": "c91bfdca58faf9c156bdecca2d1a89e057aaff3d",
+    "views_per_locale": 20,
+    "widths_px": [320, 390, 768, 1024, 1440]
+  },
   "synthetic_data_only": true
 }
