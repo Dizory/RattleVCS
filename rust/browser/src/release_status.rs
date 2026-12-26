@@ -3,7 +3,7 @@
 pub fn card(ru:bool)->String{
  let t=|r:&'static str,e:&'static str|if ru{r}else{e};
  let mut s=format!("<section class=\"panel\" id=\"server-release-check\"><h2>{}</h2><p>{}</p>",t("Обновления сервера","Server updates"),t("Ежедневная проверка стабильных релизов. Автоустановки нет.","Daily stable release check. No automatic installation."));
- let installed=option_env!("RV_RELEASE_VERSION").filter(|v|status::version(v).is_some());
+ let installed=status::installed();
  if let Some(v)=installed {s.push_str(&format!("<p>{}: <code>{v}</code></p>",t("Установлено","Installed")));}
  else {s.push_str(t("<p>Версия сборки не задана.</p>","<p>Build version not configured.</p>"));}
  if let Some(r)=status::read().filter(|x|Some(x.installed.as_str())==installed&&status::now().is_some_and(|n|x.checked<=n&&n-x.checked<=172800)){

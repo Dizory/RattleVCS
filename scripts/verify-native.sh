@@ -19,6 +19,24 @@ unset RV_REPO_FACTS_QA_DB RV_UI_UNBORN_QA_ROOT RV_UI_CODE_QA_ROOT
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$scratch/target}"
 export RV_RELEASE_VERSION=0.30.0
 
+# A development build must not advertise a crate version as a server release.
+for build in unset 'invalid' "$RV_RELEASE_VERSION"; do
+    (
+        expected=dev
+        case "$build" in
+            unset) unset RV_RELEASE_VERSION ;;
+            invalid) export RV_RELEASE_VERSION=0.30.0-invalid ;;
+            *) expected=$build ;;
+        esac
+        cargo build --locked --offline --quiet -p rv-cli
+        actual=$(RV_RELEASE_VERSION=9.9.9 "$CARGO_TARGET_DIR/debug/rv" --version)
+        [[ $actual == "rv $expected (RattleVCS, native Rust)" ]] || {
+            echo "Unexpected CLI version for $build build: $actual" >&2
+            exit 1
+        }
+    )
+done
+
 # Without external data these tests return immediately and would count as passed.
 cargo test --locked --offline --workspace --all-targets -- \
     --skip repo_facts::tests::actual_old029_fixture \

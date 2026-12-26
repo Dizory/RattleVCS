@@ -75,8 +75,8 @@ fn due(last:Instant,at:Instant)->bool{at.saturating_duration_since(last)>=DAY}
 fn main(){
  let args:Vec<_>=std::env::args().skip(1).collect();
  if args==["--query"]{if let Some(tag)=query(){print!("{tag}");return}std::process::exit(1)}
- let installed=match (option_env!("RV_RELEASE_VERSION"),args.as_slice()){
-  (Some(v),[]) if status::version(v).is_some()=>v,
+ let installed=match (status::installed(),args.as_slice()){
+  (Some(v),[])=>v,
   _=>{eprintln!("Release checker disabled: build requires a stable RV_RELEASE_VERSION");return}
  };
  if unsafe{geteuid()}==0{eprintln!("Release checker must be non-root");return}

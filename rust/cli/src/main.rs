@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MIT
 mod fs;
 mod repo;
+// Use only the compiled version. The CLI never reads the sidecar's status file.
+#[allow(dead_code)]
+#[path="../../release-check/status.rs"]
+mod release_status;
 use std::{env,ffi::{OsStr,OsString},io::{self,Read,Write},os::unix::ffi::OsStrExt,path::{Path,PathBuf},process::ExitCode};
 use fs::{invalid,Dir};
 use repo::{hex,parse_oid,Repo};
@@ -52,7 +56,7 @@ fn run()->io::Result<()>{
     let args=&all[pos+1..];
     if args.is_empty() {
         if cmd=="--version" {
-            println!("rv {} (RattleVCS, native Rust)",option_env!("CARGO_PKG_VERSION").unwrap_or("0.1.0"));
+            println!("rv {} (RattleVCS, native Rust)",release_status::installed().unwrap_or("dev"));
             return Ok(())
         }
         if matches!(cmd,"--help"|"-h"|"help") {

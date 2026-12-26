@@ -12,6 +12,11 @@ pub fn version(raw:&str)->Option<[u32;3]> {
  for c in &mut v {let p=parts.next()?;if p.is_empty()||p.len()>10||!p.bytes().all(|b|b.is_ascii_digit())||p.len()>1&&p.starts_with('0'){return None}*c=p.parse().ok()?;}
  if parts.next().is_some(){return None}Some(v)
 }
+/// The release build sets this once for the CLI, browser and update checker.
+/// A Cargo package version only identifies an individual workspace crate.
+pub fn installed() -> Option<&'static str> {
+    option_env!("RV_RELEASE_VERSION").filter(|raw| version(raw).is_some())
+}
 pub fn utc(epoch:u64)->Option<String>{
  if epoch>253402300799{return None}
  // Gregorian civil date from days since Unix epoch.
