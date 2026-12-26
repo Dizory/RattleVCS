@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: MIT
+use super::{invalid, parse_oid, safe_path, some, tree_rows, Commit, Oid, Repo};
+use std::{collections::BTreeSet, ffi::OsStr, io};
+
+const MAX_COMMITS: usize = 10_000;
+const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
+
+pub fn history_count(value: &str) -> io::Result<usize> {
+    if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) {
+        match value.parse::<usize>() {
+            Ok(count) if count <= MAX_COMMITS => return Ok(count),
+            _ => {}
+        }
+    }
+    Err(invalid("Expected a decimal history count from 0 to 10000"))
+}
+
+fn account_message(bytes: &mut usize, message: &[u8]) -> io::Result<()> {
+    *bytes = bytes
+        .checked_add(message.len())
+        .filter(|&size| size <= MAX_MESSAGE_BYTES)
+        .ok_or_else(|| invalid("History exceeds limit"))?;
+    Ok(())
+}
+
+impl Repo {
+    fn revision(&self, revision: &str) -> io::Result<(Oid, Commit)> {
+        let (base, hops) = match revision.split_once('~') {
+            Some((base, "")) => (base, 1),
+            Some((base, count)) => (base, history_count(count)?),
+            None => (revision, 0),
+        };
+        let mut id = if base == "HEAD" {
+            some(self.head()?.tip, "HEAD has no commit")?
+        } else if let Ok(id) = parse_oid(base.as_bytes()) {
+            id
+        } else {
+            some(
+                self.ref_tip(base.strip_prefix("refs/heads/").unwrap_or(base))?,
+                "Unknown local branch",
+            )?
+        };
+
+        let mut seen = BTreeSet::new();
+        let mut bytes = 0;
+        for _ in 0..hops {
+            if !seen.insert(id) {
+                return Err(invalid("Cyclic history"));
+            }
+            let (_, parents, message) = self.commit_object(&id)?;
+            account_message(&mut bytes, &message)?;
+            id = some(parents.first().copied(), "First parent does not exist")?;
+        }
+        if seen.contains(&id) {
+            return Err(invalid("Cyclic history"));
+        }
+        Ok((id, self.commit_object(&id)?))
+    }
+
+    pub fn verify_revision(&self, revision: &str) -> io::Result<Oid> {
+        Ok(self.revision(revision)?.0)
+    }
+
+    pub fn log(
+        &self,
+        revision: Option<&str>,
+        limit: Option<usize>,
+    ) -> io::Result<Vec<(Oid, Vec<u8>)>> {
+        let mut start = revision.map(|rev| self.revision(rev)).transpose()?;
+        let mut current = match &start {
+            Some((id, _)) => Some(*id),
+            None => self.head()?.tip,
+        };
+        let mut items = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut bytes = 0;
+
+        while let Some(id) = current {
+            if limit == Some(items.len()) {
+                break;
+            }
+            if seen.len() >= MAX_COMMITS || !seen.insert(id) {
+                return Err(invalid("Cyclic or oversized history"));
+            }
+            let (_, parents, message) = match start.take() {
+                Some((_, commit)) => commit,
+                None => self.commit_object(&id)?,
+            };
+            account_message(&mut bytes, &message)?;
+            items.push((id, message));
+            current = parents.first().copied();
+        }
+        Ok(items)
+    }
+
+    pub fn revision_blob(&self, revision: &str, path: &OsStr) -> io::Result<Vec<u8>> {
+        let mut parts = safe_path(path)?.split(|&b| b == b'/').peekable();
+        let (_, (mut tree, _, _)) = self.revision(revision)?;
+        while let Some(part) = parts.next() {
+            let (kind, body) = self.get(&tree)?;
+            if kind != b'T' {
+                return Err(invalid("Tree points to non-tree object"));
+            }
+            let (mode, _, child) = some(
+                tree_rows(&body)?
+                    .into_iter()
+                    .find(|(_, name, _)| name == part),
+                "Path does not exist in revision",
+            )?;
+            if parts.peek().is_some() {
+                if mode != 0o40000 {
+                    return Err(invalid("Path component is not a tree"));
+                }
+                tree = child;
+            } else {
+                if mode == 0o40000 {
+                    return Err(invalid("Path names a tree, expected a file"));
+                }
+                let (kind, blob) = self.get(&child)?;
+                if kind != b'B' {
+                    return Err(invalid("Tree file points to non-blob object"));
+                }
+                return Ok(blob);
+            }
+        }
+        Err(invalid("Empty repository path"))
+    }
+}

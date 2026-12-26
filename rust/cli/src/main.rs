@@ -23,6 +23,57 @@ fn file_args(args: &[OsString]) -> io::Result<&[OsString]> {
     }
 }
 
+fn log(r: &Repo, args: &[OsString]) -> io::Result<()> {
+    let mut args = args.iter();
+    let mut oneline = false;
+    let mut limit = None;
+    let mut revision = None;
+    while let Some(arg) = args.next() {
+        let arg = as_str(arg)?;
+        match arg {
+            "--oneline" => oneline = true,
+            "-n" | "--max-count" => {
+                let count = args.next().ok_or_else(|| invalid("Missing history count"))?;
+                limit = Some(repo::history_count(as_str(count)?)?);
+            }
+            _ if arg.starts_with("--max-count=") => {
+                limit = Some(repo::history_count(&arg["--max-count=".len()..])?);
+            }
+            _ if arg.starts_with('-') => return Err(invalid("Unknown log option")),
+            _ => {
+                if revision.replace(arg).is_some() {
+                    return Err(invalid("Expected at most one start revision"));
+                }
+            }
+        }
+    }
+
+    let items = r.log(revision, limit)?;
+    let mut out = io::stdout().lock();
+    for (id, message) in items {
+        let id = hex(&id);
+        let message = String::from_utf8_lossy(&message);
+        if oneline {
+            let lines = message
+                .lines()
+                .map(|line| line.trim_end_matches(|c: char| c.is_ascii_whitespace()))
+                .skip_while(|line| line.is_empty())
+                .take_while(|line| !line.is_empty());
+            let mut subject = String::new();
+            for line in lines {
+                if !subject.is_empty() {
+                    subject.push(' ');
+                }
+                subject.push_str(line);
+            }
+            writeln!(out, "{} {subject}", &id[..7])?;
+        } else {
+            writeln!(out, "commit {id}\n{}", message.trim_end_matches('\n'))?;
+        }
+    }
+    Ok(())
+}
+
 fn init_at(base:&Path,cmd:&str,args:&[OsString],bare_global:bool)->io::Result<()>{
     let mut at=0;let mut initial="main";let mut target=None;let mut end_flags=false;
     while let Some(a)=args.get(at){
@@ -82,7 +133,9 @@ Commands:
   diff [--staged] [PATH...]       Show worktree or staged changes
   commit -m MESSAGE               Commit the current index
   status                          Show staged and worktree changes
-  log                             Show first-parent history
+  log [--oneline] [-n N] [REV]     Show first-parent history
+  show REV:PATH                   Print a file from a revision
+  rev-parse --verify REV          Print a verified commit ID
   branch [NAME]                   List or create a branch
   switch [--detach] TARGET        Switch a clean working tree
   checkout [--detach] TARGET      Alias for switch
@@ -90,7 +143,9 @@ Commands:
   pack-objects BRANCH             Write a complete pack to stdout
   index-pack                      Validate a pack from stdin and write IDX
 
-Use -- before file names starting with '-'. Use diff --cached as an alias for diff --staged.");
+Use -- before file names starting with '-'. Use diff --cached as an alias for diff --staged.
+Log accepts --max-count=N as an alias for -n N. Counts range from 0 to 10000.
+REV accepts HEAD, a local branch, or a full lowercase commit ID, with optional ~N (first parents).");
             return Ok(())
         }
     }
@@ -158,9 +213,20 @@ Use -- before file names starting with '-'. Use diff --cached as an alias for di
         "commit" if args.len()==2 && (args[0]=="-m"||args[0]=="--message")=>{
             println!("{}",hex(&r.commit(as_str(&args[1])?)?));
         },
-        "log" if args.is_empty()=>{
-            for (id,msg) in r.log()?{println!("commit {}\n{}",hex(&id),String::from_utf8_lossy(&msg).trim_end_matches('\n'));}
-        },
+        "log" => log(&r, args)?,
+        "show" if args.len() == 1 => {
+            let spec = args[0].as_bytes();
+            let colon = spec
+                .iter()
+                .position(|&b| b == b':')
+                .ok_or_else(|| invalid("Expected rv show REV:PATH"))?;
+            let revision = as_str(OsStr::from_bytes(&spec[..colon]))?;
+            let blob = r.revision_blob(revision, OsStr::from_bytes(&spec[colon + 1..]))?;
+            io::stdout().lock().write_all(&blob)?;
+        }
+        "rev-parse" if args.len() == 2 && args[0] == "--verify" => {
+            println!("{}", hex(&r.verify_revision(as_str(&args[1])?)?));
+        }
         "status" if args.is_empty()=>{
             let rows=r.status()?;
             if rows.is_empty(){println!("clean")}

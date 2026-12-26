@@ -520,19 +520,6 @@ impl Repo {
         Ok(id)
     }
 
-    pub fn log(&self)->io::Result<Vec<(Oid,Vec<u8>)>>{
-        let mut current=self.head()?.tip;
-        let mut items=Vec::new();let mut seen=BTreeSet::new();let mut bytes=0usize;
-        while let Some(id)=current{
-            if seen.len()>=10_000 || !seen.insert(id){return Err(invalid("Cyclic or oversized history"))}
-            let (_,parents,msg)=self.commit_object(&id)?;
-            bytes=bytes.checked_add(msg.len()).ok_or_else(||invalid("History exceeds limit"))?;
-            if bytes>64*1024*1024{return Err(invalid("History exceeds limit"))}
-            items.push((id,msg));current=parents.first().copied();
-        }
-        Ok(items)
-    }
-
     pub fn branches(&self)->io::Result<Vec<(bool,String)>>{
         let h=self.head()?;
         let mut names:BTreeSet<String>=self.packed_refs()?.into_keys().collect();
@@ -685,3 +672,5 @@ pub fn tree_rows(body:&[u8])->io::Result<Vec<TreeRow>>{
 
 mod checkout;
 mod diff;
+mod history;
+pub use history::history_count;
