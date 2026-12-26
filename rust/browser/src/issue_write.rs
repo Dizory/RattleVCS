@@ -338,7 +338,10 @@ fn browser_denied_lang(l:browser_discussion::Words)->Reply{
 struct Browser {
  owned_fd:bool,pending:repo_create::Pending,brake:human_auth::Brake,pat:pat::Permits,acl:repo_acl::Pending,agent:agent_id::Permits,
 }
-fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie:i64,state:&mut Browser,cookie_head:&mut Option<human_auth::Header>,receipt:&mut Option<pat::Receipt>,asset:&mut Option<frontend::Asset>)->Reply{
+// The route, never an incoming path prefix or request header, selects the
+// delivery budget after its own authorization and rendering checks.
+enum Delivery { Standard, Asset(frontend::Asset), Code }
+fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie:i64,state:&mut Browser,cookie_head:&mut Option<human_auth::Header>,receipt:&mut Option<pat::Receipt>,delivery:&mut Delivery)->Reply{
  if !head.is_ascii(){return bad_head()}
  let s=match str::from_utf8(head){Ok(v)=>v,Err(_)=>return bad_head()};
  let mut lines=s.split("\r\n");let mut first=lines.next().unwrap_or("").split(' ');
@@ -397,7 +400,7 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
  if let Some((kind,bytes))=frontend::asset(path){
   if !matches!(method,"HEAD"|"GET"){return method_denied()}
   if !initial.is_empty() || ct.is_some() || len.is_some_and(|s|s!="0"){return bad_head()}
-  *asset=Some(frontend::Asset{kind,bytes,head:method=="HEAD"});return answer(200,"")
+  *delivery=Delivery::Asset(frontend::Asset{kind,bytes,head:method=="HEAD"});return answer(200,"")
  }
  if path=="/locale"{return frontend::change_locale(stream,initial,f,cookie_head,method,origin,site,mode,dest,ct,len,&cookies);}
  if auth_path{
@@ -443,6 +446,7 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
   if result.0==503 && repo==route && repo_pages::known_cold_empty(f,slug,&cookies){
    return maintenance_pages::code(f,slug,&cookies)
   }
+  if result.0==200{*delivery=Delivery::Code}
   return result;
  }
  repo_create::route(stream,initial,f,&mut state.pending,method,path,origin,site,mode,dest,ct,len,&cookies)
@@ -462,14 +466,19 @@ fn readiness(f:&volume::Fence,cookie:i64)->bool{
   db.identity(f)?;db.control(b"COMMIT\0")?;db.close()?;Some(ok)
  })()==Some(true)
 }
-fn send(stream:&mut TcpStream,mut code:u16,mut body:&str,auth_head:Option<human_auth::Header>,pat_page:Option<pat::Receipt>){
+fn send(stream:&mut TcpStream,mut code:u16,mut body:&str,auth_head:Option<human_auth::Header>,pat_page:Option<pat::Receipt>,delivery:Delivery){
+ let limit=match delivery{
+  Delivery::Asset(a)=>return frontend::send_asset(stream,a),
+  Delivery::Code if code==200&&body.starts_with("<!doctype html>")&&auth_head.is_none()&&pat_page.is_none()=>repo_pages::MAX_CODE_PAGE,
+  _=>browser_issue::MAX_PAGE,
+ };
  let cookie=if code==303 {match auth_head {
  Some(human_auth::Header::Install(t)) if body=="/"=>Some(human_auth::Header::Install(t)),
  Some(human_auth::Header::Clear) if body=="/login"=>Some(human_auth::Header::Clear),
  Some(human_auth::Header::Locale(l)) if frontend::target(body)==body=>Some(human_auth::Header::Locale(l)),
  _=>None,
  }}else{None};
- if body.len()>browser_issue::MAX_PAGE{code=503;body=r#"{"error":"invalid response"}"#;}
+ if body.len()>limit{code=503;body=r#"{"error":"invalid response"}"#;}
  let reason=match code{200=>"OK",201=>"Created",303=>"See Other",401=>"Unauthorized",429=>"Too Many Requests",403=>"Forbidden",404=>"Not Found",405=>"Method Not Allowed",409=>"Conflict",413=>"Content Too Large",503=>"Service Unavailable",_=>"Bad Request"};
  let secret=if matches!(code,200|201){pat_page}else{None};
  let size=if let Some(p)=secret.as_ref(){p.intro.len()+p.prefix.len()+43+p.outro.len()}else if code==303{0}else{body.len()};
@@ -524,12 +533,14 @@ fn complete(stream:&mut TcpStream){
  unsafe{human_auth::wipe(&mut buf);}
 }
 fn dispatch(stream:&mut TcpStream,f:&volume::Fence,cookie:i64,state:&mut Browser){
- let mut auth_head=None;let mut receipt=None;let mut asset=None;
+ let mut auth_head=None;let mut receipt=None;let mut delivery=Delivery::Standard;
  let (code,body)=match packet(stream){
-  Some((head,tail))=>http(stream,&head,tail,f,cookie,state,&mut auth_head,&mut receipt,&mut asset),None=>bad_head(),
+  Some((head,tail))=>http(stream,&head,tail,f,cookie,state,&mut auth_head,&mut receipt,&mut delivery),None=>bad_head(),
  };
- if let Some(a)=asset{frontend::send_asset(stream,a)}else{send(stream,code,&body,auth_head,receipt)}complete(stream);
+ send(stream,code,&body,auth_head,receipt,delivery);complete(stream);
 }
+#[cfg(test)]
+mod delivery_tests;
 fn serve_owned_fd(slug:&str,authority:&str,channel:&str,hot:&[String],merge:Option<copy_lease::MergeConfig<'_>>,external:Option<external_trust::External>)->bool{
  use std::os::{fd::FromRawFd,unix::net::UnixDatagram};
  unsafe extern "C"{fn fcntl(fd:i32,cmd:i32,...)->i32;}

@@ -106,6 +106,7 @@ pub(super) fn render_code(a:&facts::Actor,slug:&str,loc:ui::Locale,f:&facts::Cod
  code::render(c,code::Code{repo:r,permission,branch:&f.branch,branches:&branches,path:&f.path,node,commits:&committed,tip,readme,tags:None,
  actions:code::Actions{named_branches:flags.branch_create,lfs:flags.lfs,archive:flags.archive},canonical_origin:Some(origin)}).ok()
 }
+pub(super) const MAX_CODE_PAGE:usize=1024*1024;
 pub fn code_page(f:&volume::Fence,path:&str,cookies:&[&str],flags:CodeFeatures)->Reply{
  let Some((slug,branch,path))=facts::parse_code(path)else{return bad_view()};
  let l=browser_discussion::locale(cookies);
@@ -116,7 +117,7 @@ pub fn code_page(f:&volume::Fence,path:&str,cookies:&[&str],flags:CodeFeatures)-
  let a=match facts::code_actor(f,slug,&d){Some(Some(a))=>a,Some(None)=>return not_found(),None=>return unavailable()};
  let Some(view)=facts::code_facts(f,slug,branch,path,&d,&a)else{return unavailable()};
  let Some(body)=render_code(&a,slug,loc,&view,&f.origin,flags)else{return unavailable()};
- if body.len()>1024*1024{return unavailable()}
+ if body.len()>MAX_CODE_PAGE{return unavailable()}
  match facts::authorized(f,slug,&d,&a){Some(true)=>(200,body),Some(false)=>not_found(),None=>unavailable()}
 }
 
