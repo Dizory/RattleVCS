@@ -160,6 +160,13 @@ pub(super) fn write_path(
         for &byte in path {
             match byte {
                 b'"' | b'\\' => out.write_all(&[b'\\', byte])?,
+                7 => out.write_all(b"\\a")?,
+                8 => out.write_all(b"\\b")?,
+                b'\t' => out.write_all(b"\\t")?,
+                b'\n' => out.write_all(b"\\n")?,
+                11 => out.write_all(b"\\v")?,
+                12 => out.write_all(b"\\f")?,
+                b'\r' => out.write_all(b"\\r")?,
                 byte if octal(byte) => write!(out, "\\{byte:03o}")?,
                 _ => out.write_all(&[byte])?,
             }

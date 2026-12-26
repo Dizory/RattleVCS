@@ -374,34 +374,8 @@ impl DiffOutput {
     }
 
     fn path(&mut self, path: &[u8]) -> io::Result<()> {
-        if self.nul {
-            self.write_all(path)?;
-            return self.write_all(b"\0");
-        }
-        if path.iter().all(|&b| {
-            b >= 32 && b != 127 && b != b'"' && b != b'\\' && (b < 128 || !self.quote_high_bytes)
-        }) {
-            self.write_all(path)?;
-            return self.write_all(b"\n");
-        }
-        self.write_all(b"\"")?;
-        for &byte in path {
-            match byte {
-                b'"' => self.write_all(b"\\\"")?,
-                b'\\' => self.write_all(b"\\\\")?,
-                7 => self.write_all(b"\\a")?,
-                8 => self.write_all(b"\\b")?,
-                b'\t' => self.write_all(b"\\t")?,
-                b'\n' => self.write_all(b"\\n")?,
-                11 => self.write_all(b"\\v")?,
-                12 => self.write_all(b"\\f")?,
-                b'\r' => self.write_all(b"\\r")?,
-                32..=126 => self.write_all(&[byte])?,
-                128..=255 if !self.quote_high_bytes => self.write_all(&[byte])?,
-                _ => write!(self, "\\{byte:03o}")?,
-            }
-        }
-        self.write_all(b"\"\n")
+        let (nul, quote_high) = (self.nul, self.quote_high_bytes);
+        super::index_work::write_path(self, path, nul, quote_high, false)
     }
 
     fn numstat(&mut self, before: &[u8], after: &[u8]) -> io::Result<()> {
