@@ -383,5 +383,152 @@
       }
     }
   },
+  "file_history_followup": {
+    "date_utc": "2026-12-27",
+    "source": "4de4a29f990d162e331056d86342c005fb3abdf9",
+    "synthetic_data_only": true,
+    "native_tests": {
+      "amd64_passed": 275,
+      "arm64_passed": 275,
+      "arm64_executables": 59,
+      "matching_sorted_test_names_sha256": "76d13e3936b9dc483c8a40e58c24869c29ce3cd815c1def234afb82616309012",
+      "git_version_amd64": "2.43.0",
+      "git_version_arm64": "2.43.0",
+      "cli_comparison_script": "scripts/verify-native-cli.py",
+      "cli_comparison_script_sha256": "a9d28e22e44baa7f5ce3ec5b965cb424cc62846f613769081425e69957a87c94",
+      "cli_comparisons_per_arch": 703,
+      "cli_history_length": 10,
+      "cli_repack_after": 5,
+      "arm64_cli_sha256": "43759f5c857713776d8a304637103d921beed9bb6bceee6ac57ef95ba9e25bda",
+      "amd64_cli_sha256": "a814f228f58081ca4e4cc6c1f56dbdaa4631e18643e65a0c12626ff22590d08e",
+      "windows_pwsh7_wsl2_grep_and_blame": true
+    },
+    "rendering": {
+      "chromium_amd64": "161.0.8219.4",
+      "locales": [
+        "ru",
+        "en"
+      ],
+      "views_per_locale": 32,
+      "widths_px": [
+        320,
+        390,
+        768,
+        1024,
+        1440
+      ],
+      "identical_amd64_arm64_outputs": 65,
+      "css_sha256": "27de245e575715d1a0189c53717ab1f18d7d6b38ed685f3a819995f7abab388f",
+      "rendered_sha256sums_digest": "da35c0c1d3099d098d72674ec8962ea841e8695b57c842fe55460d80fae86ad9",
+      "search_to_source_journeys": 10
+    },
+    "isolated_native_oci": {
+      "source_image_id": "sha256:e1f81ae6040f25a03c33aed742c98c78af2bc03a77df1061617dd582463ca511",
+      "runtime_sha256": "3cf9887b0c044234af03d6dbd3a3f4c2b0a2523fdb8288e69d1fcc6505ad6070",
+      "components": 20,
+      "server_executable_sha256": {
+        "rv-browser": "ef67af1be2c3a8f2fa959d75ff6e3492d802de23fa87e4d198a25977e8bd748c",
+        "rv-edge": "43716d37647a7c16aebd272ea519d223dbfcc4e4998dc5f8e3709eccbf4b30fb",
+        "rv-enroll": "8c487572aa2694734f382d4dc9ff37579f115acbe5ca94b19727ba4a74e6382e",
+        "rv-instance-init": "48d289799ddb3817a716c5f8d93f19a128ee742a7c3c6015e28e929b0b3d103e",
+        "rv-mcp-reader": "1b80eaec6d52aa065bb20d35cc5add1e74e62162b652d27b4c1c6273afa607f3",
+        "rv-owner-service": "63d796964ae61540edcefd2da4d017c8566dc384dafa080e669db1c46ba844b3",
+        "rv-owner-supervisor": "77323fcaea26eb2bd03b10cdee3f8b855eeaa89ea6c082ee9acd7f8d54da8006",
+        "rv-rust-collab": "c391545280cdad1184acb2338b7e0f9ea383177412a730e80b1ea0277a01cc10"
+      },
+      "receipt_sha256": "55b1dab21173d6725beed0901f2ed5e9d3ccd87980d1b0c6a1d3117173d2f30c",
+      "stage_sha256": "01e592df7f5ea55c9388bf4a4e7cc80466e2c041dec232bf9f1a0b4adbececcf",
+      "client_sha256": "34fc1f52718aa94cc891641c3fb6a5d60809625b75c0cf2a045acc327946c52d",
+      "no_host_ports_or_external_interfaces": true,
+      "actual_sigterm_verified_clean_handback": true,
+      "fsck_after_stop": true,
+      "https_client": "httpx 0.26.0",
+      "checks": {
+        "actual_browser_login": true,
+        "binary_notice": true,
+        "blame_exact_git": true,
+        "changed_line": 2,
+        "deleted_history": true,
+        "exact_checkout": true,
+        "exact_versions": 2,
+        "file_history": true,
+        "first_line": 1,
+        "git_pushes": 3,
+        "grep_exact_git": true,
+        "http_status": 200,
+        "isolated_netns_and_mount_dns": true,
+        "old_version_and_lines": true,
+        "patch_at_path": true,
+        "previous_parent_reached": true,
+        "push_ms": [
+          1532,
+          1543,
+          1564
+        ],
+        "review_tip": "2d5877ade164609771094fba01a1be477308118e",
+        "root_commit": true,
+        "ru_binary": true,
+        "rv_commit_and_push": true,
+        "rv_matches_git": true,
+        "rv_readback": true,
+        "stale_links_409": 6,
+        "stock_git_two_pushes": true,
+        "utf8_space_link": true,
+        "utf8_space_snapshot": true,
+        "versions_survive_unrelated_commit": true
+      }
+    },
+    "python_pilot": {
+      "source": "635a33d26227eb63625b22c883d4efa8bedbd72a",
+      "test_host": "linux/amd64",
+      "selected_tests_passed": 153,
+      "source_checks_passed": 45,
+      "original_helpers_regression_tests_passed": 30,
+      "localized_https_ordinary_and_large": true,
+      "stock_git_search_https": true,
+      "physical_arm64": {
+        "host": "linux/arm64",
+        "isolated_network": true,
+        "container_cpu_limit": 2,
+        "container_memory_mib": 512,
+        "original_source": "a3357551bcef90e9b6b76407ce3207c504f98d54",
+        "image_id": "sha256:d4ab826bd5bfe51bf9c8af35492258c94aaff9b1afb1148d566a1512f19e2ca5",
+        "helper_target": "aarch64-unknown-linux-musl",
+        "wire_comparisons": 18,
+        "pack_comparisons": 86,
+        "reader_core_sha256": "d3285ad4db1b888d6fb5cd4ed4a1ebbcdaa987db79dffea107069fc3222f06c8",
+        "reader_pack_sha256": "1e3900e06ada1a9b0b737a3650949b5a969e47459ac2c169d403edff412425a0",
+        "fixture_sha256": "ebf24a077b96e5a3c740422234ea8e343f66fc2096bdae49beafd2f2e3417bae",
+        "http_checks": 12,
+        "first_parent_commits": 21,
+        "visible_changes": 20,
+        "request_deadline_seconds": 12,
+        "listed_and_oldest_visible_status": 200,
+        "first_hidden_status": 404,
+        "stale_tip_status": 409,
+        "times_single_request_seconds": {
+          "loose": {
+            "prior_list_http": 400,
+            "prior_list": 12.145,
+            "list": 1.121,
+            "revision_2": 1.042
+          },
+          "packed": {
+            "prior_list_http": 400,
+            "prior_list": 12.123,
+            "list": 0.84,
+            "revision_2": 0.858
+          },
+          "large": {
+            "prior_list_http": 200,
+            "prior_list": 5.111,
+            "list": 0.82,
+            "revision_2": 0.58
+          }
+        },
+        "identical_builds_from_two_directories": true
+      }
+    }
+  },
   "synthetic_data_only": true
 }

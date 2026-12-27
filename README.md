@@ -19,16 +19,29 @@ the URL. Binary data and LFS payloads are excluded from text search.
 
 Open a commit in the primary repository's branch history to compare it with
 its first parent. Choose a file to see the changed lines, turn on line
-wrapping or follow the first added line to the source at the branch tip.
-The viewer covers the 20 most recent commits along the first-parent chain.
-Moving the branch invalidates old comparison links. Reopen the history
-to get current links.
+wrapping or follow the first added line to the source at that revision.
+
+Open **File history** from a file or its diff to see changes to that exact
+path in the 20 most recent first-parent commits. Choose a subject to open
+the corresponding patch or **View file** to read that version. If the branch
+moves, reopen the history to get current links.
 
 The ordinary native profile accepts files up to 128 KiB per Git blob.
 Commit and tree objects keep the 64 KiB limit including the Git header.
 The graph is still limited to 128 objects and 1 MiB. Use Git LFS for larger files.
 
 #### A local review with rv
+
+Use the same revision to find a line and see who last changed it. Substitute
+the text, path and line range for your repository.
+
+```sh
+rv grep -n -F 'fn main' HEAD -- src
+rv blame -L 1,10 HEAD -- src/main.rs
+```
+
+Without a revision, `rv grep` searches tracked working files and `rv blame`
+reads `HEAD`. Use `rv grep --cached` for the staged version.
 
 From the root of a test repository with a commit and an edited tracked file,
 try the following commands. Creating a branch at HEAD preserves the worktree
@@ -64,21 +77,24 @@ The runner uses the historical Python modules to generate disposable schema 6
 data for the browser tests. No running server, existing database or deployment
 is involved.
 
-The native checks include [496 comparisons with stock Git](scripts/verify-native-cli.py).
+The native checks include [703 comparisons with stock Git](scripts/verify-native-cli.py).
 To check an existing Linux binary separately, run
 `python3 -IB scripts/verify-native-cli.py /path/to/rv` as a non-root user.
-It stages files in independent indexes, compares directory history and
-diffs, repacks objects halfway through and finishes with `git fsck --strict`.
+It stages files in independent indexes and compares directory history,
+diffs, fixed-string searches and line attribution. It repacks objects halfway
+through and finishes with `git fsck --strict`.
 
 With the Python `playwright` package and its Chromium installed, run
 `python3 -IB scripts/verify-native-ui.py` for an offline browser check.
-It renders 28 fixtures in two languages at five viewport widths. Chromium
+It renders 32 fixtures in two languages at five viewport widths. Chromium
 receives the native HTML, CSS and bundled fonts through request interception.
 The checks cover keyboard navigation, the branch menu, clone URL, scoped
 tokens, hidden discussions, merge visibility, search links, a 128 KiB
 source preview with 4096 lines and commit views for text, binary files,
-initial commits and empty changes. No form is submitted and
-server authentication is outside this test.
+initial commits and empty changes. They also cover file history, navigation
+between revisions and unchanged files. Ten additional runs follow the
+links from a search result through history and the patch to an exact line.
+The browser test leaves form submission and server login to integration tests.
 
 #### Staging and reviewing a directory
 
