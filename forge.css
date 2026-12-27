@@ -177,6 +177,28 @@ input:hover, select:hover { border-color: var(--muted); }
 .timeline-node .icon { width: 1.04rem; height: 1.04rem; }
 .commit-subject { display: block; overflow-wrap: anywhere; font-size: .875rem; font-weight: 570; }
 .timeline code { color: var(--muted); font-size: .73rem; }
+.commit-details > summary {
+  display: inline-flex; align-items: center; gap: .3rem; min-height: 1.5rem;
+  padding-inline: .25rem; margin-inline-start: -.25rem; border-radius: .25rem;
+  list-style: none; cursor: pointer;
+}
+.commit-details > summary::-webkit-details-marker { display: none; }
+.commit-details > summary:hover, .commit-details[open] > summary { background: var(--bar); }
+.commit-details > summary .icon { width: .8rem; height: .8rem; color: var(--muted); }
+.commit-details[open] > summary .icon { transform: rotate(180deg); }
+.commit-details-data {
+  display: grid; gap: .38rem; width: fit-content; max-width: 100%; margin: .2rem 0 .25rem;
+  padding: .38rem .55rem; background: var(--bar); border: 1px solid var(--border); border-radius: .35rem;
+}
+.commit-details-data dt { color: var(--muted); font-size: .74rem; }
+.commit-details-data dd { margin: 0; }
+.commit-details-data code {
+  display: block; color: var(--ink); overflow-wrap: anywhere;
+  -webkit-user-select: all; user-select: all;
+}
+@media (pointer: coarse) {
+  .commit-details > summary { min-height: 2.75rem; }
+}
 .repo-actions { display: flex; flex-wrap: wrap; align-items: flex-start; gap: .2rem 1rem; margin-top: 1rem; }
 .repo-actions .repo-disclosure[open] { flex: 1 1 100%; }
 .repo-disclosure summary { display: inline-flex; gap: .4rem; align-items: center; list-style: none; cursor: pointer; min-height: 2rem; color: var(--accent-ink); font-weight: 620; font-size: .85rem; }

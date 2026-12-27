@@ -360,11 +360,20 @@ def _commits(items):
         return _empty("commit", i18n.translate('code.no_commits'), i18n.translate('code.history_after_push'))
     rows = []
     for item in items:
-        oid = str(item.get("oid") or "")
+        value = item.get("oid")
+        oid = str(value or "")
         subject = item.get("subject") or i18n.translate('code.no_commit_subject')
+        revision = f'<code title="{_e(oid)}">{_e(oid[:12])}</code>'
+        if isinstance(value, str) and _commit_oid(oid):
+            revision = f'''<details class="commit-details">
+              <summary aria-label="{_tr('code.commit_details', oid=oid[:12])}">{revision}{_icon("down")}</summary>
+              <dl class="commit-details-data">
+                <div><dt>{_tr('code.full_commit_id')}</dt><dd><code translate="no">{oid}</code></dd></div>
+                <div><dt>{_tr('code.show_in_clone')}</dt><dd><code translate="no">git show {oid}</code></dd></div>
+              </dl>
+            </details>'''
         rows.append(f'<li><span class="timeline-node">{_icon("commit")}</span>'
-                    f'<div><span class="commit-subject">{_e(subject)}</span>'
-                    f'<code title="{_e(oid)}">{_e(oid[:12])}</code></div></li>')
+                    f'<div><span class="commit-subject">{_e(subject)}</span>{revision}</div></li>')
     return '<ol class="timeline">' + "".join(rows) + '</ol>'
 
 
