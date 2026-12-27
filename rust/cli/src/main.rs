@@ -29,6 +29,9 @@ fn log(r: &Repo, args: &[OsString]) -> io::Result<()> {
     let mut limit = None;
     let mut revision = None;
     while let Some(arg) = args.next() {
+        if arg == "--" {
+            break;
+        }
         let arg = as_str(arg)?;
         match arg {
             "--oneline" => oneline = true,
@@ -48,7 +51,7 @@ fn log(r: &Repo, args: &[OsString]) -> io::Result<()> {
         }
     }
 
-    let items = r.log(revision, limit)?;
+    let items = r.log(revision, limit, args.as_slice())?;
     let mut out = io::stdout().lock();
     for (id, message) in items {
         let id = hex(&id);
@@ -143,7 +146,8 @@ Commands:
   status [--short|-s|--porcelain[=v1]] [-z]
          [-uno|--untracked-files=no|normal|all]
                                   Show staged and worktree changes
-  log [--oneline] [-n N] [REV]    Show first-parent history
+  log [--oneline] [-n N] [REV] [-- PATH...]
+                                  Show first-parent history
   show [OPTIONS] [REV] [--] [PATH...]
                                   Show a commit and its changes (default HEAD)
   show REV:PATH                   Print a file from a revision
@@ -158,6 +162,8 @@ Commands:
   index-pack                      Validate a pack from stdin and write IDX
 
 Log accepts --max-count=N as an alias for -n N. Counts range from 0 to 10000.
+Use -- before literal repository-relative files or directories to filter log.
+The filter compares each commit with its first parent. The count limits matches.
 REV accepts HEAD, a local branch, or a full lowercase commit ID, with optional ~N (first parents).
 
 ls-tree also accepts a full tree ID, REV^{{tree}}, or REV:DIR.

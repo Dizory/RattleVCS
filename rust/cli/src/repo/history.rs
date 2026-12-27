@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: MIT
 use super::{branch, invalid, parse_oid, safe_path, some, tree_rows, Commit, Flat, Oid, Repo};
-use std::{collections::BTreeSet, ffi::OsStr, io};
+use std::{
+    collections::BTreeSet,
+    ffi::{OsStr, OsString},
+    io,
+};
+
+mod paths;
+use paths::{PathSelection, TreeComparison};
 
 const MAX_COMMITS: usize = 10_000;
 const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
@@ -80,11 +87,18 @@ impl Repo {
         &self,
         revision: Option<&str>,
         limit: Option<usize>,
+        paths: &[OsString],
     ) -> io::Result<Vec<(Oid, Vec<u8>)>> {
-        let mut start = revision.map(|rev| self.revision(rev)).transpose()?;
-        let mut current = match &start {
-            Some((id, _)) => Some(*id),
-            None => self.head()?.tip,
+        let selection = (!paths.is_empty())
+            .then(|| PathSelection::new(paths))
+            .transpose()?;
+        let mut comparison = TreeComparison::new(self);
+        let (mut current, mut loaded) = match revision {
+            Some(rev) => {
+                let (id, commit) = self.revision(rev)?;
+                (Some(id), Some(commit))
+            }
+            None => (self.head()?.tip, None),
         };
         let mut items = Vec::new();
         let mut seen = BTreeSet::new();
@@ -97,13 +111,26 @@ impl Repo {
             if seen.len() >= MAX_COMMITS || !seen.insert(id) {
                 return Err(invalid("Cyclic or oversized history"));
             }
-            let (_, parents, message) = match start.take() {
-                Some((_, commit)) => commit,
+            let (tree, parents, message) = match loaded.take() {
+                Some(commit) => commit,
                 None => self.commit_object(&id)?,
             };
             account_message(&mut bytes, &message)?;
-            items.push((id, message));
             current = parents.first().copied();
+            if let Some(selection) = &selection {
+                if current.is_some_and(|parent| seen.contains(&parent)) {
+                    return Err(invalid("Cyclic history"));
+                }
+                // Compare with the first parent and retain its commit for the next step.
+                loaded = current
+                    .map(|parent| self.commit_object(&parent))
+                    .transpose()?;
+                let parent_tree = loaded.as_ref().map(|(tree, _, _)| *tree);
+                if !comparison.changed(parent_tree, tree, selection)? {
+                    continue;
+                }
+            }
+            items.push((id, message));
         }
         Ok(items)
     }
