@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote_plus, urlsplit
 
 from playwright.sync_api import sync_playwright
 
@@ -349,6 +349,61 @@ def check_view(page, lang, view):
         check_commit(page, lang, view)
 
 
+def check_journey(page, pages, lang, width):
+    """Follow actual links and keyboard actions, serving only preselected destinations."""
+    root = f"{ORIGIN}/r/field-work"
+    pin = "expected_tip=" + "1" * 40
+    branch = "branch=feature%2Fwork"
+    path = "path=" + quote_plus("src/часть.rs")
+    # Search and commit links encode the same three fields in a different order.
+    hit = f"{root}?{branch}&{pin}&{path}"
+    file = f"{root}?{branch}&{path}&{pin}"
+    history = f"{root}/history?{branch}&{path}&{pin}"
+    older = history + "&rev=" + "2" * 40
+    old_patch = f"{root}/commit/{'2' * 40}?{branch}&{pin}&{path}"
+    patch = f"{root}/commit/{'1' * 40}?{branch}&{pin}&{path}"
+    routes = {
+        hit: "code-file", file: "code-file", history: "file-history", older: "file-version",
+        old_patch: "commit-root", patch: "commit-diff",
+    }
+
+    def navigate(route):
+        req = route.request
+        if req.url not in routes or req.method != "GET" or req.resource_type != "document":
+            return route.fallback()
+        return route.fulfill(content_type="text/html; charset=utf-8",
+                             body=pages[lang, routes[req.url]], headers={"Content-Security-Policy": CSP})
+
+    page.set_viewport_size({"width": width, "height": 812})
+    page.emulate_media(color_scheme="dark" if width == 390 else "light")
+    page.route("**/*", navigate)
+    try:
+        page.goto(f"{ORIGIN}/{lang}/search-results")
+        for selector, url in [
+                ("#repo-search-results a", hit + "#L2"),
+                (".file-history-link", history),
+                (".version-list li:nth-child(2) .version-open", older),
+                (".version-caption a", old_patch + "#patch"),
+                (".review-open", older + "#L1"),
+                (".review-back", history),
+                (".version-list li:first-child .version-change", patch + "#patch"),
+                (".review-open", file + "#L2")]:
+            link = page.locator(selector)
+            assert link.evaluate("a => a.href") == url, (selector, link.get_attribute("href"))
+            if width < 400:
+                link.click()
+            else:
+                link.focus()
+                page.keyboard.press("Enter")
+            page.wait_for_url(url)
+            fragment = urlsplit(url).fragment
+            if fragment:
+                assert page.locator("#" + fragment + ":target").count() == 1
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+    finally:
+        page.unroute("**/*", navigate)
+
+
 def main():
     if not __debug__:
         raise SystemExit("Run without -O to enable assertions")
@@ -418,6 +473,12 @@ def main():
             except Exception as exc:
                 exc.add_note(f"Native UI fixture {lang}/{view}, viewport {page.viewport_size}")
                 raise
+        for lang in ("ru", "en"):
+            url = f"{ORIGIN}/{lang}/search-results"
+            html = pages[lang, "search-results"]
+            for width in WIDTHS:
+                check_journey(page, pages, lang, width)
+                assert not errors, errors
         assert seen == assets.keys(), assets.keys() - seen
         # Compare independent builds without retaining generated pages.
         sums = [f"{hashlib.sha256(body).hexdigest()}  {lang}-{view}.html\n"
@@ -425,7 +486,7 @@ def main():
         sums.append(f"{hashlib.sha256(css).hexdigest()}  forge.css\n")
         print("Rendered SHA256SUMS digest:", hashlib.sha256("".join(sums).encode()).hexdigest())
         print(f"Chromium {browser.version}: {len(pages)} localized views, "
-              f"{len(WIDTHS)} widths, all assets loaded. No live server tested.")
+              f"{len(WIDTHS)} widths, 10 search-to-source journeys, all assets loaded. No live server tested.")
         browser.close()
 
 
