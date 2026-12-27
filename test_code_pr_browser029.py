@@ -84,21 +84,49 @@ async function exercise(browser,mobile) {
     await p.getByRole('button',{name:'Apply language'}).click();
     assert.equal(await p.locator('html').getAttribute('lang'),'ru');
  }
+ const commitDetails=async(expected,part)=>{
+    const details=p.locator('details.commit-details').first();
+    const summary=details.locator('summary');
+    assert.equal(await summary.locator('code').textContent(),expected.slice(0,12));
+    await summary.focus();
+    await p.keyboard.press('Enter');
+    const values=details.locator('.commit-details-data code');
+    await values.first().waitFor();
+    assert.deepEqual(await values.allTextContents(),[expected,'git show '+expected]);
+    for (const value of await values.all()) {
+        await value.click();
+        assert.equal(await p.evaluate(()=>getSelection().toString()),await value.textContent());
+    }
+    await p.evaluate(()=>getSelection().removeAllRanges());
+    await verify();
+    if (mobile) {
+        await p.setViewportSize({width:320,height:820});
+        assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth),320);
+        await p.setViewportSize(dim);
+    }
+    await shot('commit-'+part);
+    await summary.focus();
+    await p.keyboard.press('Space');
+    assert.equal(await details.getAttribute('open'),null);
+ };
  await signin('owner');
 
  phase=name+' regular tree + text';
  await p.getByRole('link',{name:regular,exact:true}).click();
  await title(lang.files).waitFor();
+ await commitDetails(c.main,'tree');
  assert.equal(await p.locator('nav.repo-subnav').getByRole('link',{name:lang.code,exact:true}).count(),1);
  await p.getByRole('link',{name:'src',exact:true}).click();
  await p.getByRole('link',{name:'Post.cs',exact:true}).click();
- await title(lang.file).waitFor();
+ await title('Post.cs').waitFor();
+ assert.equal(await p.locator('.wb-file-head h2').textContent(),'Post.cs');
  assert.ok((await p.locator('.source').innerText()).includes('<i>initial</i>'));
  assert.equal(await p.locator('.source i').count(),0);
  await verify();
 
  phase=name+' ordinary branch form and unchanged layout';
  await go('/r/'+regular);
+ await p.locator('.gh-code-menu > summary').click();
  const newBranch=p.locator('.branch-create');
  await newBranch.locator('summary').click();
  await newBranch.locator('[name=new]').fill('feature/ui-locale');
@@ -118,6 +146,7 @@ async function exercise(browser,mobile) {
  await pr.getByLabel(lang.description,{exact:false}).fill('<b>Fixture review</b>');
  assert.equal(await post('/pulls/create',pr.getByRole('button',{name:lang.open,exact:true}).click()),303);
  const prPath=new URL(p.url()).pathname;
+ await commitDetails(c.source,'pull');
  assert.equal(await p.locator('#pull-comparison-state').innerText(),lang.ready);
  assert.equal(await p.locator('#pull-merge input[name=expected_source]').inputValue(),c.source);
  assert.equal(await p.locator('#pull-merge input[name=expected_target]').inputValue(),c.main);
@@ -160,6 +189,11 @@ async function exercise(browser,mobile) {
  await p.locator('#large-history-link').click();
  await title(lang.history).waitFor();
  assert.ok((await p.locator('#large-history').innerText()).includes('Synthetic initial commit'));
+ await commitDetails(c.main,'large');
+ assert.equal(await p.locator('.repo-subnav').count(),1);
+ const pinnedTree=new URL(await p.locator('.repo-subnav [aria-current]').getAttribute('href'),c.origin);
+ assert.equal(pinnedTree.searchParams.get('tip'),c.main);
+ assert.equal(pinnedTree.searchParams.get('view'),'tree');
  const historic=new URL(p.url());
  assert.equal(historic.searchParams.get('tip'),c.main);
 
@@ -187,6 +221,7 @@ async function exercise(browser,mobile) {
  assert.equal(await post('/pulls/create',largePr.getByRole('button',{name:lang.open,exact:true}).click()),303);
  assert.equal(await p.locator('#pull-comparison-state').innerText(),lang.ready);
  assert.match(await p.locator('.comparison-note').innerText(),/without creating|без создания/);
+ await commitDetails(c.source,'large-pull');
  assert.equal(await p.locator('#pull-merge input[name=expected_source]').inputValue(),c.source);
  assert.equal(await p.locator('#pull-merge input[name=expected_target]').inputValue(),c.main);
  assert.equal(await post('/pulls/merge',p.getByRole('button',{name:lang.merge,exact:true}).click()),303);

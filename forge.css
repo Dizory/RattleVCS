@@ -194,6 +194,7 @@ input:hover, select:hover { border-color: var(--muted); }
 .commit-details-data dd { margin: 0; }
 .commit-details-data code {
   display: block; color: var(--ink); overflow-wrap: anywhere;
+  word-break: break-all; text-wrap: balance; font-size: .79rem;
   -webkit-user-select: all; user-select: all;
 }
 @media (pointer: coarse) {
@@ -970,7 +971,9 @@ textarea:hover { border-color: var(--muted); }
 .forge-main .integration-copy { padding: .7rem .9rem; overflow-wrap: anywhere; }
 .forge-main .integration-copy p + p { margin-top: .42rem; color: var(--wb-muted); }
 .forge-main .integration-copy a { text-decoration: underline; text-underline-offset: .14em; }
-.forge-main .large-code-tools { margin-top: .55rem; justify-content: flex-start; }
+.forge-main .large-code-tools { margin-top: .55rem; justify-content: space-between; flex-wrap: wrap; }
+.large-code-tools .repo-actions { min-width: 0; max-width: 100%; margin-top: 0; }
+.large-code-tools .repo-actions:has(details[open]) { flex: 1 1 100%; }
 
 .wb-list-filter { border: 0; padding: 0; min-inline-size: 0; margin: 0; display: block; }
 .wb-list-filter legend { color: var(--wb-muted); font-size: .74rem; padding: .32rem .6rem .14rem; }

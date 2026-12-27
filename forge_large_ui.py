@@ -8,7 +8,7 @@ import forge_i18n as i18n
 from forge_auth import good_slug
 from forge_refs import good_branch
 from forge_ui import (_clone_endpoint, _commits, _csrf, _e, _empty, _error, _icon,
-                      _readme_text, _locale_attr, _tr, _repo_breadcrumb, _repo_can_admin, _repo_section_url,
+                      _readme_text, _tr, _repo_can_admin, _repo_section_url,
                       _code_search_link, _numbered_source, repo_document, repo_header)
 
 
@@ -22,40 +22,20 @@ _MAX_HISTORY = 20
 _MAX_BRANCHES = 16
 
 
-def _tabs(ctx):
-    slug = ctx["slug"]
-    tabs = [('code', 'file', 'Код', ' aria-current="location"')]
-    if ctx.get("large_mode_issues") is True:
-        tabs.append(('issues', 'issue', 'Задачи', ''))
-    if ctx.get("large_pr_enabled") is True:
-        tabs.append(('pulls', 'pull', 'Запросы на слияние', ''))
-    if ctx.get("large_tags_enabled") is True:
-        tabs.append(('large_tags', 'tag', 'Теги', ''))
-    if _repo_can_admin(ctx):
-        tabs.append(('settings', 'settings', 'Настройки', ''))
-    links = []
-    for page, icon, label, current in tabs:
-        branch = ctx.get("_branch_name")
-        target = (_browse_url(slug, ctx["_branch_heads"][branch], "tree", branch=branch)
-                  if page == "code" and branch in ctx.get("_branch_heads", {}) else _repo_section_url(slug, page))
-        links.append(f'<a href="{_e(target)}"{current}>{_icon(icon)}{_tr("repo." + page)}</a>')
-    return f'<nav class="repo-subnav"{_locale_attr()} aria-label="{_tr("repo.sections")}">' + "".join(links) + "</nav>"
+def tree_tab_url(ctx):
+    """Keep the one workspace Code tab on the displayed Large Git snapshot."""
+    branch, heads = _branch_state(ctx)
+    if branch and branch in heads:
+        return _browse_url(ctx["slug"], heads[branch], "tree", branch=branch)
+    return _repo_section_url(ctx["slug"], "code")
 
 
 def _heading(ctx):
-    slug = ctx["slug"]
     find = _code_search_link(ctx, ctx.get("_branch_name"))
-    search = f'<div class="code-toolbar large-code-tools">{find}</div>' if find else ""
-    return f'''<header class="page-heading repo-page-heading code">
-      <div class="repo-local-identity">
-        {_repo_breadcrumb(slug)}
-        <span class="private-mark">{_icon('lock')}<span{_locale_attr()}>{_tr('repo.private')}</span></span>
-      </div>
-      {_tabs(ctx)}
-      <div class="repo-heading-row"><h1>{_e(slug)}</h1></div>
-      <p class="lede">{_tr('code.large_description')}</p>
-      {_branch_tools(ctx)}{search}
-    </header>'''
+    actions = _branch_tools(ctx) + find
+    toolbar = f'<div class="code-toolbar large-code-tools">{actions}</div>' if actions else ""
+    return repo_header(ctx, "code", ctx["slug"], subtitle=i18n.translate("code.large_description"),
+                       after_heading=toolbar)
 
 
 def _main(ctx):

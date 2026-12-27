@@ -863,6 +863,9 @@ def _repo_subnav(ctx, active="code", detail=False):
             continue
         current = (' aria-current="location"' if detail or section == "code" else ' aria-current="page"') if section == active else ""
         href = _repo_section_url(slug, section)
+        if section == active == "code" and ctx.get("large_mode_enabled") is True:
+            from forge_large_ui import tree_tab_url
+            href = tree_tab_url(ctx)
         if section == "search":
             branch = ctx.get("branch") or (ctx.get("snap") or {}).get("branch")
             if isinstance(branch, str) and branch:

@@ -86,6 +86,11 @@ class Workbench(unittest.TestCase):
                 "browse": {"tip": tip, "branch": "feature/tool", "section": "tree", "path": (), "entries": []}}
         html = render("large_repo", view)
         self.assertIn('class="code-toolbar large-code-tools"', html)
+        self.assertEqual(html.count('<nav class="repo-subnav'), 1)
+        tabs = html.split('<nav class="repo-subnav', 1)[1].split('</nav>', 1)[0].split('>', 1)[1]
+        current = [a["href"] for a in Document(tabs).nodes("a") if a.get("aria-current") == "location"]
+        self.assertEqual(current, ["/r/demo/large?branch=feature%2Ftool&view=tree&tip=" + tip])
+        self.assertEqual(html.count('class="gh-repo-identity"'), 1)
         search = [a["href"] for a in Document(html).nodes("a") if a.get("href", "").startswith("/r/demo/search")]
         self.assertEqual(search, ["/r/demo/search?branch=feature%2Ftool"])
         disabled = render("large_repo", {**view, "repo_search_enabled": False})
