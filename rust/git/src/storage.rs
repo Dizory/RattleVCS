@@ -4,6 +4,7 @@ use super::{branch_policy,graph_links,named_refs,oid,packed_refs,zlib};
 mod packed_storage;
 #[path="storage/search.rs"]
 pub mod search;
+pub mod commit;
 pub use packed_storage::Catalogue;
 use std::fs::{self,File,OpenOptions};
 use std::io::{self,Read};
@@ -203,7 +204,7 @@ impl Repo{
    if row.len()-p<n+20||mode>2{return None}
    let label=row[p..p+n].to_vec();p+=n;
    let id=hex(&row[p..p+20]);p+=20;
-   entries.push(TreeEntry{label,id,dir:mode==0});
+   entries.push(TreeEntry{label,id,dir:mode==0,executable:mode==2});
   }
   (p==row.len()).then_some(entries)
  }
@@ -223,22 +224,14 @@ impl Repo{
    for i in 0..MAX_COMMITS{
     let value=match prev.take(){Some(v)=>v,None=>break};
     if seen.contains(&value){return None}
-    let body=self.object(&value,b"commit",&mut total,until,packed)?;
-    let mut cmd=b"C".to_vec();cmd.extend_from_slice(&body);
-    let data=graph_links::packet(&cmd)?;
-    if data.len()<26||data[0]!=b'+'||data.len()!=26+20*data[5] as usize{return None}
+    let current=commit::parse(&self.object(&value,b"commit",&mut total,until,packed)?)?;
     if spec.history{
-     let offset=u32::from_be_bytes([data[1],data[2],data[3],data[4]]) as usize;
-     let msg=body.get(offset..)?;let pref=&msg[..msg.len().min(256)];
-     let first=pref.iter().position(|x|*x==b'\n');
-     let raw=String::from_utf8_lossy(&pref[..first.unwrap_or(pref.len())]);let mut subj=String::new();
-     for c in raw.chars(){subj.push(if c=='\t'||super::printable::ok(c){c}else{'�'});}
-     if msg.len()>256&&first.is_none(){subj.push('…')}
+     let subj=current.subject;
      if i!=0{history.push(',');}history.push_str("{\"oid\":");super::json::escape(&mut history,&value);
      history.push_str(",\"subject\":");super::json::escape(&mut history,&subj);history.push('}');
     }
-    if i==0{tree=hex(&data[6..26]);}
-    if data[5]!=0{prev=Some(hex(&data[26..46]));}
+    if i==0{tree=current.tree;}
+    prev=current.parent;
     seen.push(value);
    }
    if !spec.path.is_empty(){
@@ -290,7 +283,7 @@ impl Repo{
  }
 }
 
-struct TreeEntry{label:Vec<u8>,id:String,dir:bool}
+struct TreeEntry{label:Vec<u8>,id:String,dir:bool,executable:bool}
 fn hex(oid:&[u8])->String{
  let mut out=String::new();
  let h=b"0123456789abcdef";

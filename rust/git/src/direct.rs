@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Direct, checked Git read seam. No child process, IPC, or emulator.
 //! Caller retains shared repository lock and validates tenant/registered root
-//! at both boundaries. Both result formats share one final authorization check.
+//! at both boundaries. All results share one final authorization check.
 use crate::{json::{Field,Params},storage};
 use std::{
     fs::File,
@@ -170,5 +170,53 @@ impl PreparedRead {
         if !authorize(){return Err(ReadError::Denied)}
         if Instant::now()>=until{return Err(ReadError::Unavailable)}
         Ok(())
+    }
+}
+
+/// A browser-only projection. It is not a new operation on the MCP wire.
+pub struct PreparedCommit {
+    snapshot: PreparedRead,
+    report: crate::CommitReport,
+}
+
+/// Keep the caller's repository gate held until finish. File numbers index
+/// the sorted changes of this exact commit, starting at zero.
+pub fn prepare_commit(
+    root: File,
+    registration: &[u8],
+    branch: &str,
+    expected_tip: &str,
+    oid: &str,
+    file: Option<usize>,
+    until: Instant,
+) -> Result<PreparedCommit, ReadError> {
+    if !crate::valid_branch(branch.as_bytes())
+        || !crate::hex_id(expected_tip.as_bytes())
+        || !crate::hex_id(oid.as_bytes())
+    {
+        return Err(ReadError::Invalid);
+    }
+    let mut snapshot = prepare_read(root, registration, ReadOp::Branches, &vec![], until)?;
+    let tip = snapshot.refs.iter().find(|(b, _)| b == branch).map(|(_, id)| id);
+    let Some(tip) = tip.filter(|id| id.as_str() == expected_tip) else {
+        return Err(ReadError::Stale);
+    };
+    let pack = storage::Catalogue::load(&snapshot.repo, snapshot.until)
+        .ok_or(ReadError::Unavailable)?;
+    let report = storage::commit::read(&snapshot.repo, &pack, tip, oid, file, snapshot.until)?;
+    snapshot.packed = Some(pack);
+    Ok(PreparedCommit { snapshot, report })
+}
+
+impl PreparedCommit {
+    pub fn finish(
+        self,
+        fresh_root: File,
+        registration: &[u8],
+        until: Instant,
+        authorize: impl FnOnce() -> bool,
+    ) -> Result<crate::CommitReport, ReadError> {
+        self.snapshot.validate(fresh_root, registration, until, authorize)?;
+        Ok(self.report)
     }
 }

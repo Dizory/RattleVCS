@@ -3,7 +3,7 @@
 //! No client paths reach the filesystem; all object references come from
 //! canonical Rattle commit/tree records under an authenticated branch pin.
 #[path="unicode.rs"]
-mod unicode;
+pub(super) mod unicode;
 use crate::{branch_policy,graph_links,json::{self,Field,Params}};
 use super::{Catalogue,Repo,Rows,MAX_PATH,MAX_PARTS};
 use std::time::{Duration,Instant};
@@ -148,7 +148,7 @@ impl Budget {
     }
 }
 
-fn lfs(raw:&[u8])->bool{
+pub(super) fn lfs(raw:&[u8])->bool{
     if raw.len()>1024{return false}
     // Python bytes.splitlines semantics for LF, CRLF and CR (drop final empty).
     let mut rows=Vec::new();let mut start=0;let mut at=0;
@@ -169,7 +169,7 @@ fn lfs(raw:&[u8])->bool{
     (1..=19).contains(&size.len())&&(size.len()==1||size[0]!=b'0')&&size.iter().all(u8::is_ascii_digit)&&
     rows[1..n-2].iter().all(|s|s.starts_with(b"ext-"))
 }
-fn control(c:char)->bool{
+pub(super) fn control(c:char)->bool{
     let n=c as u32;
     n<=8||matches!(n,11|12)||(14..=31).contains(&n)||(127..=159).contains(&n)
 }

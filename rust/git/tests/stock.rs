@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Real stock Git as a test-only oracle on an isolated synthetic .29 layout.
+#[path = "stock/commit.rs"]
+mod commit;
 use rv_git::{json::{self,Field,Params},prepare_pr,prepare_read,PrMode,ReadError,ReadOp};
 use std::{
     fs::{self,File,Permissions},

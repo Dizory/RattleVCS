@@ -23,6 +23,8 @@ pub fn hex_id(v:&[u8])->bool{
 
 mod direct;
 pub use direct::{prepare_read,PreparedRead,ReadError,ReadOp};
+pub use direct::{prepare_commit,PreparedCommit};
+pub use storage::commit::{CommitReport,ChangedFile,FilePatch};
 pub use storage::search::{SearchHit,SearchLocation,SearchReport};
 
 const MAX:usize=16*1024*1024;
