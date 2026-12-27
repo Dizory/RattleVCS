@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::{
+    index_work::{directory_paths, has_children, parent_paths, Selection, MAX_PATHS},
     os,
     work_ignore::{entry_type, IgnorePaths, WorkIgnore},
     Entry, Index, Repo, CAP,
@@ -13,11 +14,8 @@ use std::{
     ffi::{OsStr, OsString},
     fs::FileType,
     io,
-    ops::Bound::{Included, Unbounded},
     os::unix::ffi::OsStrExt,
 };
-
-const MAX_PATHS: usize = 100_000;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -29,7 +27,7 @@ enum Mode {
 struct Options<'a> {
     mode: Mode,
     force: bool,
-    paths: BTreeSet<(&'a [u8], bool)>,
+    paths: Selection<'a>,
 }
 
 impl<'a> Options<'a> {
@@ -45,34 +43,17 @@ impl<'a> Options<'a> {
             }
             args = rest;
         }
-        let paths = file_args(args)?;
+        let mut paths = directory_paths(file_args(args)?)?;
         if mode == Mode::Update && force {
             return Err(invalid("Cannot force add --update"));
         }
-        if paths.len() > MAX_PATHS || (paths.is_empty() && mode == Mode::Paths) {
-            return Err(invalid("Provide a bounded list of add paths"));
-        }
-
-        let mut selections = BTreeSet::new();
         if paths.is_empty() {
-            selections.insert((b"".as_slice(), false));
-        }
-        for arg in paths {
-            let raw = arg.as_bytes();
-            if matches!(raw, b"." | b"./") {
-                selections.insert((b"".as_slice(), false));
-                continue;
+            if mode == Mode::Paths {
+                return Err(invalid("Provide a bounded list of add paths"));
             }
-            let raw = raw.strip_prefix(b"./").unwrap_or(raw);
-            let dir_hint = raw.ends_with(b"/");
-            let path = raw.strip_suffix(b"/").unwrap_or(raw);
-            selections.insert((safe_path(OsStr::from_bytes(path))?, dir_hint));
+            paths.insert((b"".as_slice(), false));
         }
-        Ok(Self {
-            mode,
-            force,
-            paths: selections,
-        })
+        Ok(Self { mode, force, paths })
     }
 }
 
@@ -83,22 +64,6 @@ struct Plan<'a> {
     additions: BTreeSet<Vec<u8>>,
     visited: usize,
     addition_bytes: usize,
-}
-
-fn parent_paths(path: &[u8]) -> impl Iterator<Item = &[u8]> {
-    path.iter()
-        .enumerate()
-        .filter(|&(_, &byte)| byte == b'/')
-        .map(|(i, _)| &path[..i])
-}
-
-fn has_index_children(index: &Index, path: &[u8]) -> bool {
-    let mut prefix = path.to_vec();
-    prefix.push(b'/');
-    index
-        .range::<[u8], _>((Included(prefix.as_slice()), Unbounded))
-        .next()
-        .is_some_and(|(key, _)| key.starts_with(&prefix))
 }
 
 fn path_error(path: &[u8], reason: &str) -> io::Error {
@@ -261,7 +226,7 @@ impl Repo {
             // missing directory, or one replaced by a file in -A/-u, selects
             // its old descendants by prefix.
             let descendants = (target.is_none() || dir_hint || options.mode != Mode::Paths)
-                && has_index_children(index, path);
+                && has_children(index, path);
             if descendants {
                 plan.directories.insert(path);
             }

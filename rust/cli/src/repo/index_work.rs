@@ -1,11 +1,68 @@
 // SPDX-License-Identifier: MIT
-use super::{core_bool, hex, index_paths, Repo};
-use crate::{file_args, fs::invalid};
+use super::{core_bool, hex, Repo};
+use crate::{
+    file_args,
+    fs::{invalid, safe_path},
+};
 use std::{
-    ffi::OsString,
+    collections::{BTreeMap, BTreeSet},
+    ffi::{OsStr, OsString},
     io::{self, Write},
+    ops::Bound::{Included, Unbounded},
     os::unix::ffi::OsStrExt,
 };
+
+pub(super) const MAX_PATHS: usize = 100_000;
+
+/// A literal path and whether a trailing slash selects only descendants.
+/// The empty path denotes the worktree root.
+pub(super) type Selection<'a> = BTreeSet<(&'a [u8], bool)>;
+
+pub(super) fn directory_paths(paths: &[OsString]) -> io::Result<Selection<'_>> {
+    if paths.len() > MAX_PATHS {
+        return Err(invalid("Provide a bounded list of paths"));
+    }
+    paths
+        .iter()
+        .map(|arg| {
+            let raw = arg.as_bytes();
+            if matches!(raw, b"." | b"./") {
+                return Ok((b"".as_slice(), false));
+            }
+            let raw = raw.strip_prefix(b"./").unwrap_or(raw);
+            let dir_hint = raw.ends_with(b"/");
+            let path = raw.strip_suffix(b"/").unwrap_or(raw);
+            Ok((safe_path(OsStr::from_bytes(path))?, dir_hint))
+        })
+        .collect()
+}
+
+pub(super) fn parent_paths(path: &[u8]) -> impl Iterator<Item = &[u8]> {
+    path.iter()
+        .enumerate()
+        .filter(|&(_, &byte)| byte == b'/')
+        .map(|(i, _)| &path[..i])
+}
+
+pub(super) fn has_children<T>(files: &BTreeMap<Vec<u8>, T>, path: &[u8]) -> bool {
+    if path.is_empty() {
+        return !files.is_empty();
+    }
+    let mut prefix = path.to_vec();
+    prefix.push(b'/');
+    files
+        .range::<[u8], _>((Included(prefix.as_slice()), Unbounded))
+        .next()
+        .is_some_and(|(key, _)| key.starts_with(&prefix))
+}
+
+pub(super) fn selects(paths: &Selection<'_>, file: &[u8]) -> bool {
+    paths.is_empty()
+        || paths.contains(&(b"".as_slice(), false))
+        || paths.contains(&(file, false))
+        || parent_paths(file)
+            .any(|parent| paths.contains(&(parent, false)) || paths.contains(&(parent, true)))
+}
 
 impl Repo {
     pub fn ls_files(&self, mut args: &[OsString], mut out: impl Write) -> io::Result<()> {
@@ -24,19 +81,11 @@ impl Repo {
             }
             args = rest;
         }
-        let paths = file_args(args)?;
-        let selected = if paths.is_empty() {
-            None
-        } else {
-            Some(index_paths(paths)?)
-        };
+        let paths = directory_paths(file_args(args)?)?;
         let entries = self.read_index()?;
         let quote_high = !nul && core_bool(&self.config, "quotepath", true)?;
         for (path, entry) in entries {
-            if selected
-                .as_ref()
-                .is_some_and(|paths| !paths.contains(path.as_slice()))
-            {
+            if !selects(&paths, &path) {
                 continue;
             }
             if stage {

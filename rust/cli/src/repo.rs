@@ -360,25 +360,51 @@ impl Repo {
         }
     }
 
-    /// Reset only the named index entries to HEAD, including on an unborn branch.
+    /// Reset the selected index entries to HEAD, including on an unborn branch.
     /// Worktree paths are never opened, created, or removed.
     pub fn restore_staged(&self, paths: &[OsString]) -> io::Result<()> {
+        use index_work::{directory_paths, has_children, parent_paths, selects};
+
         if self.bare {
             return Err(invalid("No working tree for bare repository"));
         }
-        let paths = index_paths(paths)?;
+        let paths = directory_paths(paths)?;
+        if paths.is_empty() {
+            return Err(invalid("Provide a bounded list of restore paths"));
+        }
         let lock = Lock::new(&self.git, os("index"))?;
         let mut entries = self.read_index()?;
         let head = self.head()?;
         let committed = self.committed_files(&head)?;
+        for &(path, dir_only) in &paths {
+            let exact = !dir_only && (entries.contains_key(path) || committed.contains_key(path));
+            if !exact && !has_children(&entries, path) && !has_children(&committed, path) {
+                return Err(invalid("Path absent from HEAD and index"));
+            }
+        }
+        let selected: BTreeSet<_> = entries
+            .keys()
+            .chain(committed.keys())
+            .filter(|path| selects(&paths, path))
+            .cloned()
+            .collect();
+
         let mut changed = false;
-        for path in paths {
-            let staged = entries.get(path).map(|e| (e.fields[6], e.oid));
-            match committed.get(path).copied() {
-                None if staged.is_none() => return Err(invalid("Path absent from HEAD and index")),
-                None => { entries.remove(path); }
+        for path in selected {
+            let staged = entries.get(&path).map(|e| (e.fields[6], e.oid));
+            match committed.get(&path).copied() {
+                None => {
+                    entries.remove(&path);
+                }
                 Some(row) if staged == Some(row) => continue,
-                Some((mode, oid)) => { entries.insert(path.to_vec(), Entry::from_tree(mode, oid)); }
+                Some((mode, oid)) => {
+                    // A restored child replaces an indexed file in its parent path.
+                    // Conflicting descendants are already in the selection.
+                    for parent in parent_paths(&path) {
+                        entries.remove(parent);
+                    }
+                    entries.insert(path, Entry::from_tree(mode, oid));
+                }
             }
             changed = true;
         }

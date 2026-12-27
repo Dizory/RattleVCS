@@ -257,7 +257,7 @@ fn ls_files_and_porcelain_match_stock_git_path_formatting() {
         filenames[5],
     ];
     assert_eq!(repo.ok(RV, &selected), b"raw-\xff\0");
-    assert_eq!(repo.ok(RV, &["ls-files", "--", "nest"]), b"");
+    assert_eq!(repo.ok(RV, &["ls-files", "--", "nest"]), b"nest/tracked\n");
     for value in ["true", "false"] {
         repo.ok("git", &["config", "core.quotePath", value]);
         assert_eq!(

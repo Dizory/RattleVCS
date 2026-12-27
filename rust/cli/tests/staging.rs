@@ -214,7 +214,7 @@ fn restore_rejects_bad_batches_and_contended_locks_atomically() {
 }
 
 #[test]
-fn restore_checks_file_directory_conflicts_on_the_final_index() {
+fn restore_replaces_indexed_directory_with_the_file_from_head() {
     let repo = Scratch::new();
     let file = repo.0.join("a");
     fs::write(&file, "first").unwrap();
@@ -224,11 +224,7 @@ fn restore_checks_file_directory_conflicts_on_the_final_index() {
     fs::create_dir(&file).unwrap();
     fs::write(file.join("b"), "second").unwrap();
     repo.ok("git", &["add", "-A"]);
-    let index = repo.0.join(".git/index");
-    let before = fs::read(&index).unwrap();
-    assert!(!repo.run(RV, &["restore", "--staged", "a"]).status.success());
-    assert_eq!(fs::read(&index).unwrap(), before);
-    repo.ok(RV, &["restore", "--staged", "a", "a/b"]);
+    repo.ok(RV, &["restore", "--staged", "a"]);
     assert_eq!(repo.ok("git", &["ls-files"]), "a\n");
     assert_eq!(repo.ok("git", &["diff", "--cached"]), "");
     assert_eq!(fs::read(file.join("b")).unwrap(), b"second");
