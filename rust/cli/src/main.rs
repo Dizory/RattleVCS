@@ -131,7 +131,9 @@ Commands:
   seed-bare SRC BRANCH DEST       Seed a new private bare repo
   hash-object [-w] FILE           Get or write a Git blob ID
   cat-file (-p|-t|-s) OID         Inspect a Git object
-  add [-f|--force] [--] PATH...    Stage files or their tracked deletions
+  add [-f|--force] [--] PATH...    Stage files and directories recursively
+  add (-A|--all) [-f|--force] [--] [PATH...]
+                                  Stage additions, modifications and deletions
   add (-u|--update) [--] [PATH...] Stage tracked modifications and deletions
   check-ignore [-q|--quiet] [-z] [--no-index] [--] PATH...
                                   Check exact paths against local ignore rules

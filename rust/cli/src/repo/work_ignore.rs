@@ -147,6 +147,27 @@ impl IgnorePaths {
             start = end + 1;
         }
     }
+
+    /// Visit an explicitly selected directory using the rules of its parents.
+    /// The visitor can enter and leave scopes during its recursive walk.
+    pub(super) fn visit_dir(
+        &mut self,
+        dir: &Dir,
+        path: &[u8],
+        visit: impl FnOnce(&mut WorkIgnore) -> io::Result<()>,
+    ) -> io::Result<bool> {
+        if path.is_empty() {
+            visit(&mut self.ignores)?;
+            return Ok(true);
+        }
+        if self.ignored(path, true)? {
+            return Ok(false);
+        }
+        let mark = self.ignores.enter(dir, path)?;
+        let result = visit(&mut self.ignores);
+        self.ignores.leave(mark);
+        result.map(|()| true)
+    }
 }
 
 fn tracked(index: &Index, path: &[u8]) -> bool {

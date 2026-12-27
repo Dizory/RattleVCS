@@ -566,6 +566,7 @@ pub fn tree_rows(body:&[u8])->io::Result<Vec<TreeRow>>{
     Ok(rows)
 }
 
+mod add;
 mod checkout;
 mod diff;
 mod history;
