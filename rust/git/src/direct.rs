@@ -190,22 +190,85 @@ pub fn prepare_commit(
     file: Option<usize>,
     until: Instant,
 ) -> Result<PreparedCommit, ReadError> {
+    let selection = file.map_or(
+        storage::commit::Selection::First,
+        storage::commit::Selection::Index,
+    );
+    prepare_commit_selected(root, registration, branch, expected_tip, oid, selection, until)
+}
+
+/// Prepare a commit comparison with a literal changed path selected.
+pub fn prepare_commit_for_path(
+    root: File,
+    registration: &[u8],
+    branch: &str,
+    expected_tip: &str,
+    oid: &str,
+    path: &str,
+    until: Instant,
+) -> Result<PreparedCommit, ReadError> {
+    if !storage::file_history::valid_path(path) {
+        return Err(ReadError::Invalid);
+    }
+    let selection = storage::commit::Selection::Path(path);
+    prepare_commit_selected(root, registration, branch, expected_tip, oid, selection, until)
+}
+
+fn prepare_commit_selected(
+    root: File,
+    registration: &[u8],
+    branch: &str,
+    expected_tip: &str,
+    oid: &str,
+    selection: storage::commit::Selection<'_>,
+    until: Instant,
+) -> Result<PreparedCommit, ReadError> {
     if !crate::valid_branch(branch.as_bytes())
         || !crate::hex_id(expected_tip.as_bytes())
         || !crate::hex_id(oid.as_bytes())
     {
         return Err(ReadError::Invalid);
     }
-    let mut snapshot = prepare_read(root, registration, ReadOp::Branches, &vec![], until)?;
-    let tip = snapshot.refs.iter().find(|(b, _)| b == branch).map(|(_, id)| id);
-    let Some(tip) = tip.filter(|id| id.as_str() == expected_tip) else {
+    let (snapshot, pack) = pinned_branch(root, registration, branch, expected_tip, until)?;
+    let report = storage::commit::read(
+        &snapshot.repo,
+        &pack,
+        expected_tip,
+        oid,
+        selection,
+        snapshot.until,
+    )?;
+    Ok(PreparedCommit {
+        snapshot: snapshot.with_pack(pack),
+        report,
+    })
+}
+
+fn pinned_branch(
+    root: File,
+    registration: &[u8],
+    branch: &str,
+    expected_tip: &str,
+    until: Instant,
+) -> Result<(PreparedRead, storage::Catalogue), ReadError> {
+    let snapshot = prepare_read(root, registration, ReadOp::Branches, &vec![], until)?;
+    if !snapshot
+        .refs
+        .iter()
+        .any(|(name, oid)| name == branch && oid == expected_tip)
+    {
         return Err(ReadError::Stale);
-    };
+    }
     let pack = storage::Catalogue::load(&snapshot.repo, snapshot.until)
         .ok_or(ReadError::Unavailable)?;
-    let report = storage::commit::read(&snapshot.repo, &pack, tip, oid, file, snapshot.until)?;
-    snapshot.packed = Some(pack);
-    Ok(PreparedCommit { snapshot, report })
+    Ok((snapshot, pack))
+}
+
+impl PreparedRead {
+    fn with_pack(mut self, pack: storage::Catalogue) -> Self {
+        self.packed = Some(pack);
+        self
+    }
 }
 
 impl PreparedCommit {
@@ -218,5 +281,59 @@ impl PreparedCommit {
     ) -> Result<crate::CommitReport, ReadError> {
         self.snapshot.validate(fresh_root, registration, until, authorize)?;
         Ok(self.report)
+    }
+}
+
+/// Prepared private file history under the caller's shared repository lock.
+pub struct PreparedFileHistory {
+    snapshot: PreparedRead,
+    history: crate::FileHistory,
+}
+
+/// Read changes to one literal file path in the latest first-parent commits
+/// of a pinned branch. An optional revision selects a preview in that window.
+pub fn prepare_file_history(
+    root: File,
+    registration: &[u8],
+    branch: &str,
+    expected_tip: &str,
+    path: &str,
+    revision: Option<&str>,
+    until: Instant,
+) -> Result<PreparedFileHistory, ReadError> {
+    if !crate::valid_branch(branch.as_bytes())
+        || !crate::hex_id(expected_tip.as_bytes())
+        || !storage::file_history::valid_path(path)
+        || revision.is_some_and(|oid| !crate::hex_id(oid.as_bytes()))
+    {
+        return Err(ReadError::Invalid);
+    }
+    let (snapshot, pack) = pinned_branch(root, registration, branch, expected_tip, until)?;
+    let history = storage::file_history::read(
+        &snapshot.repo,
+        &pack,
+        expected_tip,
+        path,
+        revision,
+        snapshot.until,
+    )?;
+    Ok(PreparedFileHistory {
+        snapshot: snapshot.with_pack(pack),
+        history,
+    })
+}
+
+impl PreparedFileHistory {
+    /// Verify the same registered root, refs, packs and live authorization
+    /// under the caller's still-held shared repository lock.
+    pub fn finish(
+        self,
+        fresh_root: File,
+        registration: &[u8],
+        until: Instant,
+        authorize: impl FnOnce() -> bool,
+    ) -> Result<crate::FileHistory, ReadError> {
+        self.snapshot.validate(fresh_root, registration, until, authorize)?;
+        Ok(self.history)
     }
 }

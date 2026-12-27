@@ -167,12 +167,18 @@ impl Reader<'_> {
     }
 }
 
+pub(crate) enum Selection<'a> {
+    First,
+    Index(usize),
+    Path(&'a str),
+}
+
 pub(crate) fn read(
     repo: &Repo,
     pack: &Catalogue,
     tip: &str,
     requested: &str,
-    file: Option<usize>,
+    selection: Selection<'_>,
     until: Instant,
 ) -> Result<CommitReport> {
     let mut reader = Reader {
@@ -244,11 +250,16 @@ pub(crate) fn read(
                 after: b.map(|v| v.mode),
             });
         }
-        if let Some(item) = report.files.get(file.unwrap_or(0)) {
+        let item = match selection {
+            Selection::First => report.files.first(),
+            Selection::Index(index) => report.files.get(index),
+            Selection::Path(path) => report.files.iter().find(|item| item.path == path),
+        };
+        if let Some(item) = item {
             report.patch = Some(reader.patch(old.get(&item.path), new.get(&item.path))?);
         }
     }
-    if file.is_some() && report.patch.is_none() {
+    if !matches!(selection, Selection::First) && report.patch.is_none() {
         return Err(Invalid);
     }
     if Instant::now() >= until {

@@ -5,6 +5,7 @@ mod packed_storage;
 #[path="storage/search.rs"]
 pub mod search;
 pub mod commit;
+pub mod file_history;
 pub use packed_storage::Catalogue;
 use std::fs::{self,File,OpenOptions};
 use std::io::{self,Read};
