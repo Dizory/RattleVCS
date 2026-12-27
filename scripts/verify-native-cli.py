@@ -62,6 +62,8 @@ def verify(binary: Path, root: Path) -> int:
             # Git can expand its abbreviated IDs on collisions. rv always uses seven digits.
             lines = run("git", "log", "--format=%H %s", *args[2:]).splitlines(keepends=True)
             expected = b"".join(row[:7] + row[40:] for row in lines)
+        elif args[0] == "blame":
+            expected = run("git", "blame", "--first-parent", "--no-renames", *args[1:])
         else:
             expected = run("git", *args, environment=reference)
         actual = run(binary, *args)
@@ -81,7 +83,17 @@ def verify(binary: Path, root: Path) -> int:
         run(binary, "add", "-A" if step % 2 else ".")
         compare("ls-files", "--stage", "-z", reference=stock)
         compare("diff", "--cached", "--name-status", "--no-renames", "-z", reference=stock)
+        # Check the index independently of the files still on disk.
+        compare("grep", "-FIlz", "--cached", "файл", reference=stock)
+        if step:
+            compare("grep", "-FInz", "строка", "HEAD")
         run(binary, "commit", "-m", f"Коммит {step}")
+        compare("grep", "-FIn", "строка")
+        compare("grep", "-FIcz", "файл", "HEAD")
+        compare("grep", "-FIl", "-e", "строка", "HEAD", "--", "src", "doc", "текст")
+        for path in sorted(p for p in NAMES if (repo / p).is_file()):
+            compare("blame", "--line-porcelain", "HEAD", "--", path)
+            compare("blame", "--line-porcelain", "-L", "2,3", "HEAD", "--", path)
         for paths in SELECTORS:
             for flags in (("-r", "--long"), ("-r", "-t"), ("--name-only",)):
                 compare("ls-tree", "-z", *flags, "HEAD", "--", *paths)
