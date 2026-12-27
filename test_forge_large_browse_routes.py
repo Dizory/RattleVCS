@@ -145,6 +145,7 @@ class RouteTests(unittest.TestCase):
             self.assertEqual(self.get(view="versions", tip=PIN, path="узел/план + 2.txt")[2], 200)
         self.assertNotIn("revision", build.call_args.kwargs)
         self.assertNotIn("base", build.call_args.kwargs)
+        self.assertNotIn("blame", build.call_args.kwargs)
         self.assert_slot_free()
 
     def test_comparison_forwards_both_revisions_on_the_selected_branch(self):
@@ -190,6 +191,74 @@ class RouteTests(unittest.TestCase):
                 self.assertEqual(page[2], 503)
                 self.assertNotIn("private preview", str(page[3]))
                 self.assert_slot_free()
+
+    def test_blame_is_bound_to_the_requested_branch_revision_and_start(self):
+        branch, path = "topic", "узел/файл"
+        query = arguments(urlencode(dict(view="versions", tip=PIN, path=path, branch=branch,
+                                         rev=OTHER, blame="4096")), 6)
+        version = dict(oid=OTHER, kind="text", text="first\nsecond")
+        full = [dict(oid=OTHER, line=4), None]
+        response = self.payload(("узел", "файл"), "versions", version=version,
+                                blame_start=4096, blame=full)
+        with patch.object(self.server, "branch_enabled", True), \
+                patch.object(routes.multi, "heads", return_value={"main": OTHER, branch: PIN}) as heads, \
+                patch.object(browse, "view", return_value=response) as build:
+            name, current, code, values = self.get(**query)
+        self.assertEqual((name, current, code), ("large_repo", self.sessions["reader"], 200))
+        self.assertEqual((values["branch"], values["tip"], values["browse"]), (branch, PIN, response))
+        self.assertEqual(heads.call_count, 2)
+        args = build.call_args.kwargs
+        self.assertEqual((args["expected_tip"], args["revision"], args["blame"], args["branch"], args["multiref"]),
+                         (PIN, OTHER, 4096, branch, True))
+        self.assertNotIn("base", args)
+        self.assert_slot_free()
+
+        with patch.object(self.server, "branch_enabled", True), \
+                patch.object(routes.multi, "heads", side_effect=[{branch: PIN}, {branch: OTHER}]), \
+                patch.object(browse, "view", return_value=response):
+            self.assertEqual(self.get(**query)[2], 409)
+        self.handler.responses.clear()
+
+        query = {key: value for key, value in query.items() if key != "branch"}
+        with patch.object(mode, "mode", side_effect=[True, False]), \
+                patch.object(graph, "tip", return_value=PIN), patch.object(browse, "view", return_value=response):
+            with self.assertRaises(FileNotFoundError):
+                self.get(**query)
+
+        def revoke(*args, **kwargs):
+            self.store.grant(SLUG, "reader", "none")
+            return response
+
+        with patch.object(graph, "tip", return_value=PIN), patch.object(browse, "view", side_effect=revoke):
+            with self.assertRaises(FileNotFoundError):
+                self.get(**query)
+        self.assertEqual(self.handler.responses, [])
+        self.assert_slot_free()
+
+    def test_blame_response_requires_matching_start_and_complete_valid_rows(self):
+        version = dict(oid=OTHER, kind="text", text="private preview")
+        response = self.payload(("file",), "versions", version=version)
+        correct = dict(blame_start=1, blame=[dict(oid=OTHER, line=1)])
+        failures = (
+            ({"blame": "1"}, {}),
+            ({"blame": "1"}, {"blame_start": 1}),
+            ({"blame": "1"}, {**correct, "blame_start": True}),
+            ({"blame": "1"}, {**correct, "blame_start": 2}),
+            ({"blame": "1"}, {**correct, "blame": []}),
+            ({"blame": "1"}, {**correct, "blame": [{"oid": "z" * 40, "line": 1}]}),
+            ({}, correct),
+        )
+        with patch.object(graph, "tip", return_value=PIN), patch.object(browse, "view") as build:
+            for selection, returned in failures:
+                build.return_value = {**response, **returned}
+                with self.subTest(selection=selection, returned=returned):
+                    page = self.get(view="versions", tip=PIN, path="file", rev=OTHER, **selection)
+                    self.assertEqual(page[2], 503)
+                    self.assertNotIn("private preview", str(page[3]))
+            build.return_value = {**response, "blame_start": 1, "blame": None}
+            page = self.get(view="versions", tip=PIN, path="file", rev=OTHER, blame="1")
+            self.assertEqual((page[2], page[3]["browse"]["blame"]), (200, None))
+        self.assert_slot_free()
 
     def test_versions_drops_preview_on_changed_branch_or_marker_and_revoked_access(self):
         query = {"view": "versions", "tip": PIN, "path": "file", "rev": OTHER, "base": PIN}
@@ -259,6 +328,11 @@ class RouteTests(unittest.TestCase):
             {"view": "file", "tip": PIN, "path": "file", "rev": OTHER, "base": PIN},
             {"view": "history", "tip": PIN, "base": OTHER},
             {"view": "tree", "tip": PIN, "base": OTHER},
+            {"view": "versions", "tip": PIN, "path": "file", "blame": "1"},
+            {"view": "versions", "tip": PIN, "path": "file", "rev": OTHER, "base": PIN, "blame": "1"},
+            {"view": "file", "tip": PIN, "path": "file", "rev": OTHER, "blame": "1"},
+            *({"view": "versions", "tip": PIN, "path": "file", "rev": OTHER, "blame": value}
+              for value in ("", "0", "01", "+1", "-1", " 1", "1\n", "١", "１", "1.5", "4097", "10000", 1, None)),
         )
         with patch.object(graph, "tip", side_effect=AssertionError("invalid query read graph")), \
                 patch.object(browse, "view", side_effect=AssertionError("invalid query built view")):
@@ -272,6 +346,8 @@ class RouteTests(unittest.TestCase):
             arguments(f"view=versions&tip={PIN}&path=file&rev={OTHER}&%72ev={PIN}", 5)
         with self.assertRaises(ValueError):
             arguments(f"view=versions&tip={PIN}&path=file&rev={OTHER}&base={OTHER}&b%61se={PIN}", 6)
+        with self.assertRaises(ValueError):
+            arguments(f"view=versions&tip={PIN}&path=file&rev={OTHER}&blame=1&b%6came=2", 6)
         self.assertEqual(self.handler.responses, [])
         self.assert_slot_free()
 
@@ -376,6 +452,11 @@ class RouteTests(unittest.TestCase):
         self.assertEqual((versions["version"]["kind"], versions["version"]["text"]),
                          ("text", "exact fixture body\n"))
         self.assertNotIn("base", versions)
+        self.assertNotIn("blame", versions)
+        self.assertNotIn("blame_start", versions)
+        attributed = self.get(view="versions", tip=tip, path="папка/тест.txt", rev=tip, blame="4096")[3]["browse"]
+        self.assertEqual((attributed["blame_start"], attributed["blame"]),
+                         (4096, [dict(oid=tip, line=1)]))
         compared = self.get(view="versions", tip=tip, path="папка/тест.txt", rev=tip, base=tip)[3]["browse"]
         self.assertEqual(compared["base"], compared["version"])
         with self.assertRaises(FileNotFoundError):

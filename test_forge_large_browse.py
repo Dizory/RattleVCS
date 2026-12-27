@@ -3,6 +3,7 @@ from contextlib import nullcontext
 import hashlib
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess as sp
 import tempfile
@@ -47,6 +48,9 @@ class VersionsAdapterTests(unittest.TestCase):
             {"revision": None, "base": self.tip}, {"base": "0" * 40},
             {"base": "A" * 40}, {"base": "a" * 39}, {"base": 9},
             {"section": "file", "base": self.tip},
+            {"revision": None, "blame": 1}, {"section": "file", "blame": 1},
+            {"base": self.tip, "blame": 1}, {"blame": 0}, {"blame": 4097},
+            {"blame": True}, {"blame": "1"},
         )
         with mock.patch.object(graph, "_repo", side_effect=AssertionError("invalid request read repo")):
             for replaced in invalid:
@@ -116,6 +120,39 @@ class VersionsAdapterTests(unittest.TestCase):
             with mock.patch.object(browse, "_commit", side_effect=FileNotFoundError):
                 with self.assertRaises(browse.BrowseError):
                     browse.view(object(), **args)
+
+    def test_blame_is_requested_only_with_a_start_and_keeps_all_rows(self):
+        state = object()
+        args = dict(expected_tip=self.tip, section="versions", path=self.path,
+                    revision=self.revision, deadline=until())
+        version = dict(oid=self.revision, kind="text", text="first\nsecond\r\nthird")
+        rows = [dict(oid=self.tip, line=4), None, dict(oid=self.revision, line=3)]
+        overview = dict(tip=self.tip, version=version)
+        with mock.patch.object(graph, "_repo", return_value=nullcontext(state)), \
+                mock.patch.object(graph, "_tip", return_value=self.tip), \
+                mock.patch.object(forge_git, "_file_versions", return_value=overview) as read:
+            ordinary = browse.view(object(), **args)
+            self.assertNotIn("blame_start", ordinary)
+            self.assertNotIn("blame", ordinary)
+            self.assertNotIn("blame", read.call_args.kwargs)
+
+            read.return_value = {**overview, "blame": rows}
+            attributed = browse.view(object(), blame=4096, **args)
+            self.assertIs(read.call_args.kwargs["blame"], True)
+            self.assertEqual((attributed["blame_start"], attributed["blame"]), (4096, rows))
+
+            read.return_value = {**overview, "blame": None}
+            unavailable = browse.view(object(), blame=1, **args)
+            self.assertEqual((unavailable["blame_start"], unavailable["blame"]), (1, None))
+
+            for unexpected in ({}, {"blame": rows[1:]}, {"blame": None, "blame_start": 1},
+                               {"blame": [{"oid": self.tip, "line": True}, None, None]}):
+                read.return_value = {**overview, **unexpected}
+                with self.subTest(unexpected=unexpected), self.assertRaises(browse.BrowseError):
+                    browse.view(object(), blame=1, **args)
+            read.return_value = {**overview, "blame": rows}
+            with self.assertRaises(browse.BrowseError):
+                browse.view(object(), **args)
 
 
 @unittest.skipUnless(GIT, "stock Git needed to generate PACK browse fixtures")
@@ -314,6 +351,32 @@ class BrowseTests(unittest.TestCase):
             version(first, base=tip)
         with self.assertRaises(browse.BrowseMissing):
             version("1" * 40)
+        git(self.repo, "fsck", "--strict")
+
+    def test_line_history_matches_stock_git_for_a_pinned_historical_revision(self):
+        path = ("каталог", "файл.txt")
+        (self.work / path[0]).mkdir()
+        tracked = self.work.joinpath(*path)
+        tracked.write_bytes("первая\r\nстарая\nбез LF".encode())
+        first = self.commit("Файл создан")
+        tracked.write_bytes("вставка\nпервая\r\nновая\nбез LF".encode())
+        revision = self.commit("Строки изменены")
+        tracked.write_bytes(b"not text\0")
+        tip = self.commit("Теперь двоичный файл")
+        self.publish(tip)
+
+        args = dict(expected_tip=tip, section="versions", path=path, deadline=until())
+        expected = git(self.repo, "blame", "--first-parent", "--line-porcelain", revision, "--", "/".join(path))
+        headers = re.findall(rb"^([0-9a-f]{40}) ([0-9]+) [0-9]+(?: [0-9]+)?$", expected, re.MULTILINE)
+        rows = [dict(oid=oid.decode("ascii"), line=int(line)) for oid, line in headers]
+        self.assertEqual([row["oid"] for row in rows], [revision, first, revision, first])
+
+        result = browse.view(self.repo, revision=revision, blame=2, **args)
+        self.assertEqual((result["tip"], result["version"]["oid"], result["blame_start"], result["blame"]),
+                         (tip, revision, 2, rows))
+        unavailable = browse.view(self.repo, revision=tip, blame=1, **args)
+        self.assertEqual((unavailable["version"]["kind"], unavailable["blame_start"], unavailable["blame"]),
+                         ("binary", 1, None))
         git(self.repo, "fsck", "--strict")
 
     def test_stale_unborn_normal_mode_and_unsafe_input(self):

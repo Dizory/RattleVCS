@@ -15,10 +15,12 @@ import forge_refs as refs
 
 import forge_auth as auth
 import forge_git as git
+import forge_large_browse as browse
 import forge_large_graph as graph
 import forge_large_mode as mode
 
 OID = re.compile(r"[0-9a-f]{40}", re.ASCII)
+BLAME_START = re.compile(r"[1-9][0-9]{0,3}", re.ASCII)
 ZERO = "0" * 40
 READ_PERMISSIONS = frozenset(("owner", "contributor", "viewer"))
 SECTIONS = frozenset(("tree", "file", "history", "versions"))
@@ -47,14 +49,20 @@ def _selection(query, *, branch_enabled=False):
     if (not isinstance(section, str) or section not in SECTIONS
             or not isinstance(pin, str) or not OID.fullmatch(pin) or pin == ZERO):
         raise ValueError("Invalid Large Git view")
+    blame = None
     if section == "versions":
         if keys not in ({"view", "tip", "path"}, {"view", "tip", "path", "rev"},
-                        {"view", "tip", "path", "rev", "base"}):
+                        {"view", "tip", "path", "rev", "base"}, {"view", "tip", "path", "rev", "blame"}):
             raise ValueError("Invalid Large Git view")
         for key in keys & {"rev", "base"}:
             revision = query[key]
             if not isinstance(revision, str) or not OID.fullmatch(revision) or revision == ZERO:
                 raise ValueError("Invalid file revision")
+        if "blame" in query:
+            value = query["blame"]
+            if (not isinstance(value, str) or not BLAME_START.fullmatch(value)
+                    or (blame := int(value)) > browse.MAX_BLAME_LINES):
+                raise ValueError("Invalid file line history start")
     elif keys not in ({"view", "tip"}, {"view", "tip", "path"}):
         raise ValueError("Invalid Large Git view")
     # Same 4094-byte total, 64-segment and 255-byte component limits used by the
@@ -65,7 +73,7 @@ def _selection(query, *, branch_enabled=False):
         raise ValueError("Invalid Large Git path encoding")
     if (section == "history" and "path" in query) or (section in ("file", "versions") and not path):
         raise ValueError("Path does not match Large Git view")
-    return section, pin, path
+    return section, pin, path, blame
 
 
 def _name(slug, session):
@@ -115,9 +123,16 @@ def _matches_version(value, oid):
     return isinstance(value, dict) and value.get("oid") == oid
 
 
-def _serve(handler, slug, section, expected_tip, path, name, token, branch="main", *, revision=None, base=None):
-    import forge_large_browse as browse
+def _matches_blame(content, start):
+    if start is None:
+        return "blame" not in content and "blame_start" not in content
+    returned = content.get("blame_start")
+    return (type(returned) is int and returned == start and "blame" in content
+            and browse.valid_blame(content["blame"], content.get("version")))
 
+
+def _serve(handler, slug, section, expected_tip, path, name, token, branch="main", *,
+           revision=None, base=None, blame=None):
     svc = handler.server
     enabled = bool(getattr(svc,"branch_enabled",False))
     if not refs.good_branch(branch) or (not enabled and branch!="main"):
@@ -154,11 +169,14 @@ def _serve(handler, slug, section, expected_tip, path, name, token, branch="main
                             options["revision"] = revision
                         if base is not None:
                             options["base"] = base
+                        if blame is not None:
+                            options["blame"] = blame
                         content = browse.view(repo, expected_tip=pinned, section=section, path=path,
                                               deadline=time.monotonic() + browse.READ_SECONDS,
                                               **options)
                         if (not isinstance(content, dict) or content.get("tip") != pinned
-                                or content.get("section") != section or content.get("path") != path):
+                                or content.get("section") != section or content.get("path") != path
+                                or not _matches_blame(content, blame)):
                             outcome = "invalid"
                         elif section == "versions":
                             if (not _matches_version(content.get("version"), revision)
@@ -232,9 +250,10 @@ def get(handler, slug, query_dict, session, token):
     """GET/HEAD /r/<slug>/large: a current commit pin is required."""
     name = _name(slug, session)
     _live(handler.server, slug, name, token)
-    section, pinned, path = _selection(query_dict,branch_enabled=bool(getattr(handler.server,"branch_enabled",False)))
+    section, pinned, path, blame = _selection(
+        query_dict, branch_enabled=bool(getattr(handler.server,"branch_enabled",False)))
     return _serve(handler, slug, section, pinned, path, name, token, query_dict.get("branch", "main"),
-                  revision=query_dict.get("rev"), base=query_dict.get("base"))
+                  revision=query_dict.get("rev"), base=query_dict.get("base"), blame=blame)
 
 
 def landing(handler, slug, session, token, *, branch="main"):

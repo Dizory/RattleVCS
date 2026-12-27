@@ -137,6 +137,32 @@ class FileHistoryRouteTests(unittest.TestCase):
             self.assertEqual((view, status), ("error", 404))
             self.assertNotIn("versions", values)
 
+    def test_blame_is_pinned_to_the_requested_commit(self):
+        for rev, n in ((self.before, 1), (self.tip, 4096)):
+            view, _, status, values = self.request(self.args(rev=rev, blame=n))
+            self.assertEqual((view, status), ("file_history", 200))
+            data = values["versions"]
+            self.assertEqual(data["blame_start"], n)
+            self.assertEqual(data["blame"], [{"oid": rev, "line": 1}])
+            self.assertEqual(data["version"]["oid"], rev)
+        for fields, expected in ((self.args(rev=self.outside, blame=1), 404),
+                                 ({**self.args(rev=self.tip, blame=1), "expected_tip": self.before}, 409)):
+            view, _, status, values = self.request(fields)
+            self.assertEqual((view, status), ("error", expected))
+            self.assertNotIn("versions", values)
+
+    def test_blame_never_renders_missing_or_unsolicited_results(self):
+        answer = {"tip": self.tip, "version": {"oid": self.tip}}
+        requested = self.args(rev=self.tip, blame=1)
+        for fields, invalid in ((requested, answer),
+                                (requested, {**answer, "blame": None, "blame_start": 3}),
+                                (requested, {**answer, "blame": [{"oid": self.tip, "line": 0}]}),
+                                (self.args(rev=self.tip), {**answer, "blame": []})):
+            with patch.object(git, "file_versions", return_value=invalid):
+                view, _, status, values = self.request(fields)
+            self.assertEqual((view, status), ("error", 400))
+            self.assertNotIn("versions", values)
+
     def test_comparison_never_renders_mismatched_results(self):
         answer = {"tip": self.tip, "version": {"oid": self.tip}}
         pair = self.args(base=self.before, rev=self.tip)
@@ -154,6 +180,11 @@ class FileHistoryRouteTests(unittest.TestCase):
             del args[field]
             bad.append(urlencode(args))
         bad.append(urlencode(self.args(base=self.before)))
+        bad.append(urlencode(self.args(blame=1)))
+        bad.append(urlencode(self.args(rev=self.tip, base=self.before, blame=1)))
+        bad.append(urlencode(self.args(rev=self.tip, blame=1)) + "&%62lame=1")
+        for value in ("", "0", "01", " 2", "+2", "1.5", "-1", "4097", "١", "10000", "true"):
+            bad.append(urlencode(self.args(rev=self.tip, blame=value)))
         bad.append(urlencode(self.args(base=self.before, rev=self.tip)) + "&%62ase=" + self.before)
         for field in ("expected_tip", "rev", "base"):
             for value in ("", "a" * 39, "0" * 40, "A" * 40, "1" * 41, "HEAD"):

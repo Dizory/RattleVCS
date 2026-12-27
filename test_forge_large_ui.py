@@ -166,6 +166,8 @@ class BrowseUITests(unittest.TestCase):
         self.assertNotIn("<script>", html)
         self.assertIn('<span aria-current="page">Файл %.txt</span>', html)
         self.assertEqual(linked_queries(html), [
+            {"view": ["versions"], "tip": [TIP], "path": ["детали/резцы & углы/Файл %.txt"],
+             "rev": [TIP], "blame": ["1"]},
             {"view": ["versions"], "tip": [TIP], "path": ["детали/резцы & углы/Файл %.txt"]},
             {"view": ["history"], "tip": [TIP]},
             {"view": ["tree"], "tip": [TIP]},

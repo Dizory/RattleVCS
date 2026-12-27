@@ -436,7 +436,8 @@ def _explorer(ctx, browse):
         return _versions_panel(ctx, browse, branch, "/".join(path), large=True)
     header_action = _browse_head(slug, tip, section, branch)
     if section == "file":
-        header_action = _versions_link(slug, tip, branch, "/".join(path), large=True) + header_action
+        text = browse.get("text") if browse.get("kind") == "text" and not browse.get("preview_truncated") else None
+        header_action = _versions_link(slug, tip, branch, "/".join(path), large=True, text=text) + header_action
     pin = _browse_pin(tip, branch)
     downloads = _download_actions(ctx, tip, section, path, branch, browse)
     if section == "history":

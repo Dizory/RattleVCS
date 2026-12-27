@@ -277,10 +277,14 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError()
         query = arguments(raw_query, 5)
         required = {"branch", "path", "expected_tip"}
-        if set(query) not in (required, required | {"rev"}, required | {"base", "rev"}):
+        if set(query) not in (required, required | {"rev"}, required | {"base", "rev"},
+                              required | {"blame", "rev"}):
             raise ValueError()
         branch, path, tip = query["branch"], query["path"], query["expected_tip"]
         base, revision = query.get("base"), query.get("rev")
+        start = query.get("blame")
+        if start is not None and (not re.fullmatch(r"[1-9][0-9]{0,3}", start) or int(start) > git.BLAME_MAX_LINES):
+            raise ValueError()
         if not git.forge_refs.good_branch(branch) or not git._path_parts(path):
             raise ValueError()
         for pin in (tip, base, revision):
@@ -316,7 +320,8 @@ class Handler(BaseHTTPRequestHandler):
             ordinary_repo()
             try:
                 answer = git.file_versions(svc.root, slug, branch, path,
-                                           expected_tip=tip, revision=revision, base=base)
+                                           expected_tip=tip, revision=revision, base=base,
+                                           blame=start is not None)
             except (FileNotFoundError, ValueError) as exc:
                 failure = exc
 
@@ -341,6 +346,11 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError()
             elif not isinstance(version, dict) or version.get("oid") != selected:
                 raise ValueError()
+        if (("blame" in answer) != (start is not None) or "blame_start" in answer
+                or not git.valid_blame(answer.get("blame"), answer.get("version"), max_bytes=git.MAX_TEXT)):
+            raise ValueError()
+        if start is not None:
+            answer["blame_start"] = int(start)
         return self.page("file_history", live_session, slug=slug, branch=branch, path=path,
                          versions=answer, permission=permission)
 

@@ -4,6 +4,7 @@ The outer forge owns authentication/authorization. Browser requests never
 check out a working tree or run system Git. Network writes keep the v0.7
 single-ref, fast-forward-only receive policy and native object validation.
 """
+from array import array
 from contextlib import nullcontext
 from functools import partial
 from pathlib import Path
@@ -33,6 +34,10 @@ MAX_FILE_HISTORY_ENTRIES = 16 * 1024
 MAX_FILE_HISTORY_MESSAGE_BYTES = 4 * 1024 * 1024
 MAX_SUBJECT_BYTES = 256
 MAX_TEXT = 128 * 1024
+BLAME_MAX_BYTES = 1024 * 1024
+BLAME_MAX_LINES = 4096
+BLAME_MAX_COMPARISONS = 2_000_000
+BLAME_RECHECK_SECONDS = .3
 MAX_LISTING_BYTES = 256 * 1024
 MAX_REF_FILES = (forge_refs.MAX_BRANCH_COMPONENTS + 2) * smart_http.MAX_BRANCHES
 MAX_PACKED_REFS = 1024 * 1024
@@ -360,9 +365,185 @@ def _file_version_oid(value):
     return _oid(value.encode("ascii"))
 
 
-def _file_versions(tip, parts, revision, until, *, commit, tree, preview, base=None):
+def valid_blame(rows, version, *, max_bytes):
+    if rows is None:
+        return True
+    if not isinstance(rows, list) or len(rows) > BLAME_MAX_LINES:
+        return False
+    if not isinstance(version, dict) or version.get("kind") != "text":
+        return False
+    text = version.get("text")
+    if not isinstance(text, str) or len(text) > max_bytes:
+        return False
+    try:
+        if len(text.encode("utf-8")) > max_bytes:
+            return False
+    except UnicodeError:
+        return False
+    line_count = text.count("\n") + int(bool(text) and not text.endswith("\n"))
+    if len(rows) != line_count:
+        return False
+    for row in rows:
+        if row is None:
+            continue
+        if (not isinstance(row, dict) or set(row) != {"oid", "line"}
+                or type(row["line"]) is not int or not 1 <= row["line"] <= BLAME_MAX_LINES):
+            return False
+        try:
+            _file_version_oid(row["oid"])
+        except ValueError:
+            return False
+    return True
+
+
+class _BlameLimit(Exception):
+    """Optional attribution exceeded its work budget."""
+
+
+def _blame_middle(left, right, charge):
+    """Match the native line_diff.rs Myers tie-break, with compact bounded rows."""
+    if not left or not right:
+        return
+    charge(len(left) + len(right))
+    ids = {line: i for i, line in enumerate(left)}
+    a = [ids[line] for line in left]
+    b = [ids.get(line, -1) for line in right]
+    if all(v < 0 for v in b):
+        return
+
+    # After d edits, row[k] is the furthest x after k deletions. The shared
+    # prefix was consumed already. A coordinate never exceeds 3 * 4096.
+    trace = [array("H", [0])]
+    for d in range(1, len(a) + len(b) + 1):
+        previous = trace[-1]
+        row = array("H")
+        charge(d + 1)
+        for k in range(d + 1):
+            delete = k > 0 and (k == d or previous[k - 1] >= previous[k])
+            i = previous[k - delete] + delete
+            j = i + d - 2 * k
+            start = i
+            while i < len(a) and j < len(b) and a[i] == b[j]:
+                i += 1
+                j += 1
+            if i != start:
+                charge(i - start)
+            if i == len(a) and j == len(b):
+                # Walk the edit path backwards. Only equal runs have parents.
+                for step, prev in reversed(list(enumerate(trace, 1))):
+                    delete = k > 0 and (k == step or prev[k - 1] >= prev[k])
+                    old = prev[k - delete]
+                    while i > old + delete:
+                        i -= 1
+                        yield i, i + step - 2 * k
+                    k -= delete
+                    i = old
+                return
+            row.append(i)
+        trace.append(row)
+    raise _BlameLimit()
+
+
+def _blame_parents(before, after, charge):
+    """Map new line indices to the indices of retained lines in the parent."""
+    overlap = min(len(before), len(after))
+    prefix, suffix = 0, 0
+    while prefix < overlap:
+        charge(1)
+        if before[prefix] != after[prefix]:
+            break
+        prefix += 1
+    while suffix < overlap - prefix:
+        charge(1)
+        if before[-1 - suffix] != after[-1 - suffix]:
+            break
+        suffix += 1
+
+    parent = list(range(prefix)) + [None] * (len(after) - prefix - suffix)
+    parent.extend(range(len(before) - suffix, len(before)))
+    a = before[prefix:len(before) - suffix]
+    b = after[prefix:len(after) - suffix]
+    for i, j in _blame_middle(a, b, charge):
+        parent[prefix + j] = prefix + i
+    return parent
+
+
+def _file_line_blame(chain, read_preview, known_start, until):
+    """Carry matching LF lines through the provable first-parent text segment."""
+    from forge_repo_search import _lfs
+
+    # Leave room for the mandatory final deadline and ref checks.
+    deadline = until - BLAME_RECHECK_SECONDS
+    remaining = BLAME_MAX_COMPARISONS
+    bytes_used = 0
+    cache = {}
+
+    def charge(comparisons):
+        nonlocal remaining
+        remaining -= comparisons
+        if remaining < 0 or time.monotonic() >= deadline:
+            raise _BlameLimit()
+
+    def file_lines(blob):
+        nonlocal bytes_used
+        if blob not in cache:
+            charge(0)
+            kind, size, text = read_preview(blob)
+            charge(0)
+            bytes_used += size
+            if (kind != "text" or size > MAX_TEXT or bytes_used > BLAME_MAX_BYTES
+                    or re.search(r"\r(?!\n)", text)):
+                raise _BlameLimit()
+            if text.startswith("version https://git-lfs.github.com/spec/v1") and _lfs(text.encode("utf-8")):
+                raise _BlameLimit()
+            if text.count("\n") + bool(text and not text.endswith("\n")) > BLAME_MAX_LINES:
+                raise _BlameLimit()
+            parts = text.split("\n")
+            lines = [line + "\n" for line in parts[:-1]]
+            if parts[-1]:
+                lines.append(parts[-1])
+            cache[blob] = lines
+        return cache[blob]
+
+    try:
+        # Keep the requested row fixed, and trace its index back through
+        # parent snapshots. Stop as soon as every line has a known origin.
+        oid, blob = next(chain)
+        after = file_lines(blob)
+        assigned = [None] * len(after)
+        pending = [(row, row) for row in range(len(after))]
+        for parent_oid, parent_blob in chain:
+            if not pending:
+                break
+            if parent_blob is None:
+                known_start = True
+                break
+            if parent_blob != blob:
+                before = file_lines(parent_blob)
+                parents = _blame_parents(before, after, charge)
+                retained = []
+                for row, index in pending:
+                    if parents[index] is None:
+                        assigned[row] = dict(oid=oid, line=index + 1)
+                    else:
+                        retained.append((row, parents[index]))
+                pending = retained
+                after = before
+            oid, blob = parent_oid, parent_blob
+        if known_start:
+            for row, index in pending:
+                assigned[row] = dict(oid=oid, line=index + 1)
+        charge(0)
+        return assigned
+    except _BlameLimit:
+        return None
+
+
+def _file_versions(tip, parts, revision, until, *, commit, tree, preview, base=None, blame=False):
     """Project a literal file's history and requested snapshots from one pinned branch."""
     _file_version_oid(tip)
+    if type(blame) is not bool or (blame and (revision is None or base is not None)):
+        raise ValueError("Line history requires one file revision")
     if base is not None and revision is None:
         raise ValueError("File comparison requires a revision")
     requested = [(key, _file_version_oid(value))
@@ -396,18 +577,18 @@ def _file_versions(tip, parts, revision, until, *, commit, tree, preview, base=N
         parent = _file_version_oid(parents[0]) if parents else None
         return _file_version_oid(root), parent, _subject(message)
 
-    rows, seen = [], set()
+    rows, indices = [], {}
     current = tip
     while current is not None and len(rows) < MAX_COMMITS:
-        if current in seen:
+        if current in indices:
             raise ValueError("Unexpected file history cycle")
-        seen.add(current)
+        indices[current] = len(rows)
         root, parent, subject = metadata(current)
         rows.append((current, root, subject))
         current = parent
-    if current in seen:
+    if current in indices:
         raise ValueError("Unexpected file history cycle")
-    if any(oid not in seen for _, oid in requested):
+    if any(oid not in indices for _, oid in requested):
         raise FileNotFoundError("File revision is outside the available history")
 
     tree_reads = tree_entries = 0
@@ -473,8 +654,7 @@ def _file_versions(tip, parts, revision, until, *, commit, tree, preview, base=N
     # Resolve both tree entries before asking either object reader for content.
     selected = []
     for key, requested_oid in requested:
-        index = next(i for i, (oid, _, _) in enumerate(rows) if oid == requested_oid)
-        entry = versions[index]
+        entry = versions[indices[requested_oid]]
         if entry is None:
             raise FileNotFoundError("File does not exist in the requested revision")
         mode, blob = entry
@@ -482,7 +662,8 @@ def _file_versions(tip, parts, revision, until, *, commit, tree, preview, base=N
 
     answer = dict(tip=tip, changes=changes, limited=current is not None, at_tip=at_tip, version=None)
     previews = {}
-    for key, requested_oid, mode, blob in selected:
+
+    def read_preview(blob):
         clock()
         if blob not in previews:
             try:
@@ -493,13 +674,22 @@ def _file_versions(tip, parts, revision, until, *, commit, tree, preview, base=N
                     or (not isinstance(text, str) if kind == "text" else text is not None)):
                 raise ValueError("Invalid file history preview")
             previews[blob] = kind, size, text
-        kind, size, text = previews[blob]
+        return previews[blob]
+
+    for key, requested_oid, mode, blob in selected:
+        kind, size, text = read_preview(blob)
         answer[key] = dict(oid=requested_oid, mode=mode, kind=kind, size=size, text=text)
+    if blame:
+        start = indices[revision]
+        chain = ((oid, entry[1] if entry else None)
+                 for (oid, _, _), entry in zip(rows[start:], versions[start:]))
+        answer["blame"] = ([] if answer["version"]["text"] == ""
+                           else _file_line_blame(chain, read_preview, before_window is None, until))
     clock()
     return answer
 
 
-def file_versions(root, slug, branch, path, *, expected_tip, revision=None, base=None):
+def file_versions(root, slug, branch, path, *, expected_tip, revision=None, base=None, blame=False):
     """Read pinned file history under the caller's authorized repo guard."""
     from forge_repo_search import SearchStale
 
@@ -518,7 +708,7 @@ def file_versions(root, slug, branch, path, *, expected_tip, revision=None, base
     try:
         answer = _file_versions(
             tip, parts, revision, repo.deadline, commit=repo.get_commit, tree=repo.tree,
-            preview=lambda oid: _preview_blob(repo, oid), base=base,
+            preview=lambda oid: _preview_blob(repo, oid), base=base, blame=blame,
         )
     except FileNotFoundError:
         verify(repo._refs())

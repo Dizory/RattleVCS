@@ -397,10 +397,147 @@ def _versions_url(slug, tip, branch, path, *, large=False):
         {"branch": branch, "path": path, "expected_tip": tip})
 
 
-def _versions_link(slug, tip, branch, path, *, large=False):
+def _blame_available(text, large):
+    return (isinstance(text, str) and bool(text)
+            and len(text.encode()) <= (16 if large else 128) * 1024
+            and _line_count(text) <= MAX_LINE_LINKS and "\r" not in text.replace("\r\n", "")
+            and not _lfs_pointer_data(text))
+
+
+def _blame_link(base, oid, text, *, large):
+    if not _blame_available(text, large):
+        return ""
+    target = _e(base + "&rev=" + oid + "&blame=1")
+    return (f'<a class="blame-link" href="{target}" title="{_tr("history.blame")}">'
+            f'{_icon("code")}<span>{_tr("history.blame_action")}</span></a>')
+
+
+def _versions_link(slug, tip, branch, path, *, large=False, text=None):
     target = _versions_url(slug, tip, branch, path, large=large)
-    return (f'<a class="gh-history-link file-history-link" href="{_e(target)}">'
-            f'{_icon("commit")}<span>{_tr("history.file")}</span></a>')
+    history = (f'<a class="gh-history-link file-history-link" href="{_e(target)}">'
+               f'{_icon("commit")}<span>{_tr("history.file")}</span></a>')
+    blame = _blame_link(target, tip, text, large=large)
+    return f'<span class="file-actions">{blame}{history}</span>' if blame else history
+
+
+def _version_fields(target):
+    # A GET form replaces the action query. Preserve every field in the
+    # canonical history URL, including the Large Git profile and branch pin.
+    url = urlsplit(target)
+    fields = "".join(f'<input type="hidden" name="{_e(k)}" value="{_e(v)}">'
+                     for k, v in parse_qsl(url.query, keep_blank_values=True))
+    return _e(url.path), fields
+
+
+def _version_prefix(choices):
+    # Keep visible labels distinct. The corresponding links always use full IDs.
+    return next(n for n in range(7, 41) if len({key[:n] for key in choices}) == len(choices))
+
+
+def _blame_pages(source, start, end, size, total):
+    if start == 1 and end == total:
+        return ""
+
+    def step(n, label, glyph):
+        if 1 <= n <= total:
+            target = _e(source + "&blame=" + str(n))
+            return f'<a class="review-step" href="{target}" title="{label}" aria-label="{label}">{glyph}</a>'
+        return f'<span class="review-step" aria-hidden="true">{glyph}</span>'
+
+    previous = max(1, start - size) if start > 1 else 0
+    action, fields = _version_fields(source)
+    label = _tr("history.blame_jump")
+    return f'''<div class="blame-pages">
+      <nav aria-label="{_tr('history.blame')}">
+        {step(previous, _tr("history.blame_previous"), "‹")}
+        <span>{start}–{end} / {total}</span>
+        {step(end + 1, _tr("history.blame_next"), "›")}
+      </nav>
+      <form method="get" action="{action}" aria-label="{label}">{fields}
+        <input name="blame" type="number" min="1" max="{total}" required inputmode="numeric" placeholder="{label}" aria-label="{label}">
+        <button class="btn" type="submit" title="{label}" aria-label="{label}">{_icon("arrow")}</button>
+      </form></div>'''
+
+
+def _blame_code(data, base, source, *, large):
+    text = data["version"].get("text")
+    start, owners = data["blame_start"], data.get("blame")
+
+    def note(message):
+        return f'<p class="review-note">{message}</p>', False
+
+    if data["version"].get("kind") == "binary":
+        return note(_tr("code.binary"))
+    if text == "":
+        return note(_tr("code.file_empty"))
+    if _lfs_pointer_data(text):
+        return note(_tr("history.lfs"))
+    if not _blame_available(text, large) or not isinstance(owners, list) or len(owners) != _line_count(text):
+        return note(_tr("history.blame_unavailable"))
+    if start > len(owners):
+        first = _e(source + "&blame=1")
+        return note(f'{_tr("history.blame_range")} <a href="{first}">{_tr("history.blame_restart")}</a>')
+
+    # Preserve the source's logical line breaks. Only LF is a Git delimiter.
+    lines = text.replace("\r\n", "\n").removesuffix("\n").split("\n")
+    # Leave room for escaped source and repeated, percent-encoded paths.
+    size = max(1, min(100, 160 * 1024 // (len(source) + 1200)))
+    end = min(start + size - 1, len(lines))
+    subjects = {c["oid"]: c.get("subject") for c in data["changes"] if c.get("after")}
+    prefix = _version_prefix(subjects)
+    rows = []
+    previous = None
+    for n in range(start, end + 1):
+        item = owners[n - 1]
+        if item is None:
+            token = None
+            repeat = previous is None
+            info = f'<span class="blame-origin earlier">{_tr("history.blame_earlier")}</span>'
+        else:
+            if (not isinstance(item, dict) or not _commit_oid(item.get("oid"))
+                    or item["oid"] not in subjects or type(item.get("line")) is not int
+                    or not 1 <= item["line"] <= MAX_LINE_LINKS):
+                return note(_tr("history.blame_unavailable"))
+            oid, line = item["oid"], item["line"]
+            token = (oid, line)
+            repeat = previous == (oid, line - 1)
+            target = _e(base + "&rev=" + oid) + f"#L{line}"
+            title = _tr("history.at", oid=oid[:12]) + " · " + _tr("search.line", line=line)
+            subject = _e(subjects[oid][:112]) if subjects[oid] else _tr("code.no_commit_subject")
+            tab = ' tabindex="-1"' if repeat else ""
+            info = (f'<a class="blame-origin" href="{target}" title="{title}"{tab}>'
+                    f'<code>{oid[:prefix]}</code><bdi>{subject}</bdi></a>')
+        more = " blame-repeat" if n > start and repeat else ""
+        previous = token
+        line_label = _tr("search.line", line=n)
+        code = escape(lines[n - 1], quote=False)
+        rows.append(f'<div class="blame-row{more}" id="L{n}">{info}'
+                    f'<a class="blame-number" href="#L{n}" tabindex="-1" aria-label="{line_label}">{n}</a>'
+                    f'<code class="blame-text" translate="no">{code}</code></div>')
+    help_text = _tr("history.blame_help")
+    if None in owners:
+        help_text += " " + _tr("history.blame_boundary")
+    pages = _blame_pages(source, start, end, size, len(lines))
+    more = ""
+    if end < len(lines):
+        target = _e(source + "&blame=" + str(end + 1))
+        more = f'<a class="blame-next" href="{target}">{_tr("history.blame_next")}{_icon("arrow")}</a>'
+    return f'''{pages}<div class="blame-scroll" tabindex="0" role="region" aria-label="{_tr('code.file_content')}">
+      <div class="blame-list">{"".join(rows)}</div></div>{more}
+      <p class="version-limit">{_icon("info")}{help_text}</p>''', True
+
+
+def _blame_panel(data, base, *, large):
+    oid = data["version"]["oid"]
+    source = base + "&rev=" + oid
+    title = _tr("history.at", oid=oid[:12])
+    content, has_lines = _blame_code(data, base, source, large=large)
+    wrap = (f'<label><input id="blame-wrap" type="checkbox"> {_tr("history.wrap")}</label>'
+            if has_lines else "")
+    return f'''<section class="panel versions blame-panel" aria-labelledby="blame-title">
+      <header class="panel-header"><h2 id="blame-title">{_icon("code")}{_tr("history.blame")}</h2>
+      <a class="blame-source" href="{_e(source)}" aria-label="{title}" title="{title}">{_icon("file")}<code>{oid[:12]}</code></a>
+      {wrap}</header>{content}</section>'''
 
 
 def _compare_versions_url(base, old, new):
@@ -419,9 +556,7 @@ def _version_picker(data, base):
     else:
         return ""
 
-    # Leave room for the subject on phones. Only the displayed prefix
-    # is abbreviated, and two choices must never look like the same ID.
-    prefix = next(n for n in range(7, 41) if len({key[:n] for key in choices}) == len(choices))
+    prefix = _version_prefix(choices)
 
     def selector(name, label, selected):
         options = []
@@ -432,12 +567,8 @@ def _version_picker(data, base):
         return (f'<label><span>{_tr(label)}</span><select name="{name}">'
                 f'{"".join(options)}</select></label>')
 
-    # A GET form replaces the action query. Preserve every field in the
-    # canonical history URL, including the Large Git profile and branch pin.
-    url = urlsplit(base)
-    fields = "".join(f'<input type="hidden" name="{_e(k)}" value="{_e(v)}">'
-                     for k, v in parse_qsl(url.query, keep_blank_values=True))
-    return f'''<form class="version-picker" action="{_e(url.path)}" method="get" aria-label="{_tr('history.comparison')}">
+    action, fields = _version_fields(base)
+    return f'''<form class="version-picker" action="{action}" method="get" aria-label="{_tr('history.comparison')}">
       {fields}{selector("base", "history.before", old)}
       {_icon("arrow")}{selector("rev", "history.after", new)}
       <button class="btn" type="submit">{_tr("history.compare")}</button>
@@ -578,6 +709,7 @@ def _version_source(ctx, data, base, *, large):
     oid = version["oid"]
     rows = [c for c in data["changes"] if c.get("after")]
     index = next((i for i, change in enumerate(rows) if change["oid"] == oid), None)
+    blame = _blame_link(base, oid, version.get("text"), large=large) if version.get("kind") == "text" else ""
     pager = caption = ""
     if index is not None:
         subject = rows[index].get("subject")
@@ -585,8 +717,8 @@ def _version_source(ctx, data, base, *, large):
         if index + 1 < len(rows):
             href = _e(_compare_versions_url(base, rows[index + 1]["oid"], oid))
             previous = f'<a class="version-previous" href="{href}">{_tr("history.previous_diff")}</a>'
-        if subject or previous:
-            caption = f'<div class="version-caption"><bdi>{_e(subject or "")}</bdi>{previous}</div>'
+        if subject or previous or blame:
+            caption = f'<div class="version-caption"><bdi>{_e(subject or "")}</bdi>{blame}{previous}</div>'
         if len(rows) > 1:
             links = []
             for n, label, glyph in ((index + 1, "history.older", "‹"), (index - 1, "history.newer", "›")):
@@ -597,6 +729,8 @@ def _version_source(ctx, data, base, *, large):
                 else:
                     links.append(f'<span aria-hidden="true">{glyph}</span>')
             pager = f'<nav class="version-pager" aria-label="{_tr("history.versions")}">{"".join(links)}</nav>'
+    elif blame:
+        caption = f'<div class="version-caption">{blame}</div>'
     stats = ""
     kind, text = version.get("kind"), version.get("text")
     if kind == "text" and isinstance(text, str) and len(text.encode()) <= (16 if large else 128) * 1024:
@@ -618,17 +752,24 @@ def _versions_panel(ctx, data, branch, path, *, large=False):
     tip = data.get("tip")
     rows = data.get("changes")
     file, old = data.get("version"), data.get("base")
+    start = data.get("blame_start")
     if (not _commit_oid(tip) or not path or not isinstance(rows, list) or len(rows) > 20
             or any(not isinstance(c, dict) or not _commit_oid(c.get("oid")) for c in rows)
             or (old is not None and file is None)
+            or ("blame_start" in data and (type(start) is not int or not 1 <= start <= MAX_LINE_LINKS
+                                            or file is None or old is not None))
             or any(not isinstance(v, dict) or not _commit_oid(v.get("oid"))
                    for v in (old, file) if v is not None)):
         return _empty("file", i18n.translate("code.snapshot_unavailable"), i18n.translate("code.open_current"))
     base = _versions_url(slug, tip, branch, path, large=large)
     if file is not None:
         link, label = base, _tr("history.file")
-        content = (_version_comparison(data, base, large=large) if old is not None
-                   else _version_source(ctx, data, base, large=large))
+        if start is not None:
+            content = _blame_panel(data, base, large=large)
+        elif old is not None:
+            content = _version_comparison(data, base, large=large)
+        else:
+            content = _version_source(ctx, data, base, large=large)
     else:
         label = _tr("repo.code")
         if large:
@@ -1031,7 +1172,8 @@ def _repo(ctx):
     crumbs = _part_breadcrumbs(slug, branch, path) if path else ""
     if is_file:
         if path and branch and _commit_oid(tip):
-            history = _versions_link(slug, tip, branch, path)
+            history = _versions_link(slug, tip, branch, path,
+                                     text=None if binary or preview_limited else text)
         node_name = path.rsplit("/", 1)[-1] if path else ""
         summary = (_file_stats(text) if isinstance(text, str) and not (binary or preview_limited)
                    else _tr("wb.preview"))
@@ -1780,7 +1922,8 @@ def render(page, context):
         title = ctx.get("slug") or i18n.translate("nav.repository")
         return repo_document({**ctx, "_ui_localized": True}, "Репозиторий", title, _repo(ctx))
     if page == "file_history":
-        key = "history.comparison" if ctx["versions"].get("base") else "history.file"
+        key = ("history.blame" if "blame_start" in ctx["versions"] else
+               "history.comparison" if ctx["versions"].get("base") else "history.file")
         title = i18n.translate(key) + " · " + ctx["path"]
         panel = _versions_panel(ctx, ctx["versions"], ctx["branch"], ctx["path"])
         return repo_document({**ctx, "_ui_localized": True}, "Репозиторий", title,

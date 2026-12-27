@@ -19,6 +19,7 @@ from graph_links import commit_wire, tree_wire
 from rv import safe_name
 
 MAX_PREVIEW_BYTES = 16 * 1024
+MAX_BLAME_LINES = forge_git.BLAME_MAX_LINES
 MAX_ENTRIES = 256
 MAX_COMMITS = 20
 MAX_COMPONENT_BYTES = 255
@@ -256,7 +257,7 @@ def _branch_tip(state, branch, multiref, until):
     return snap.get(branch)
 
 
-def _versions(repo, tip, parts, revision, until, *, base=None):
+def _versions(repo, tip, parts, revision, until, *, base=None, blame=False):
     # Keep the optional host-native tools local to this read-only request.
     # Other callers of _commit and _tree include ref and tag publication.
     native = forge_git._browse_decoder(graph._native)
@@ -268,20 +269,26 @@ def _versions(repo, tip, parts, revision, until, *, base=None):
     try:
         return forge_git._file_versions(tip, parts, revision, until,
                                         commit=lambda oid: _commit(repo, oid, until, native=native),
-                                        tree=tree, preview=lambda oid: _file(repo, oid, until), base=base)
+                                        tree=tree, preview=lambda oid: _file(repo, oid, until), base=base,
+                                        **({"blame": True} if blame else {}))
     except FileNotFoundError:
         raise BrowseMissing("File version not found") from None
 
 
+def valid_blame(rows, version):
+    return forge_git.valid_blame(rows, version, max_bytes=MAX_PREVIEW_BYTES)
+
+
 def view(repo, *, expected_tip=None, section="tree", path=(), deadline, branch="main", multiref=False,
-         revision=None, base=None):
+         revision=None, base=None, blame=None):
     """Return a ref-selected tree, file, history or file versions view.
 
     Pass an exact lowercase tip to reject stale navigation or None to read the
     current view. File versions require a pinned tip and a file path; their
     optional revision must fall within that path's history window. A comparison
-    base requires a revision and shares the same window. Call while holding
-    the authorized per-repository guard.
+    base requires a revision and shares the same window. Line attribution
+    also requires a revision and accepts a display start line. Call while
+    holding the authorized per-repository guard.
     """
     if not isinstance(section, str) or section not in ("tree", "file", "history", "versions"):
         raise BrowseError("Invalid Large Git view")
@@ -294,6 +301,9 @@ def view(repo, *, expected_tip=None, section="tree", path=(), deadline, branch="
         raise BrowseError("File versions require an expected tip")
     if base is not None and revision is None:
         raise BrowseError("A comparison base requires a file revision")
+    if blame is not None and (section != "versions" or revision is None or base is not None
+                              or type(blame) is not int or not 1 <= blame <= MAX_BLAME_LINES):
+        raise BrowseError("Invalid file line history selection")
     if revision is not None:
         if section != "versions":
             raise BrowseError("Revision does not match the requested view")
@@ -323,7 +333,13 @@ def view(repo, *, expected_tip=None, section="tree", path=(), deadline, branch="
             elif section == "history":
                 answer["commits"], answer["commits_truncated"] = _history(state, tip, until)
             elif section == "versions":
-                answer.update(_versions(state, tip, parts, revision, until, base=base))
+                versions = _versions(state, tip, parts, revision, until, base=base, blame=blame is not None)
+                if (not isinstance(versions, dict) or ("blame" in versions) != (blame is not None)
+                        or "blame_start" in versions or not valid_blame(versions.get("blame"), versions.get("version"))):
+                    raise BrowseError("Invalid file line history result")
+                answer.update(versions)
+                if blame is not None:
+                    answer["blame_start"] = blame
             else:
                 mode, oid = _walk(state, tip, parts, until)
                 if section == "tree":

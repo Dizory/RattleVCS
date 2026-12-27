@@ -1,5 +1,6 @@
 """Bounded file history over verified readers and stock Git storage."""
 from pathlib import Path
+import re
 import tempfile
 import time
 import unittest
@@ -31,11 +32,11 @@ class MemoryHistory:
         parents = (oid(revision - 1), oid(999)) if revision > 1 else ()
         return self.roots[revision - 1], parents, f"Change {revision}\nRest".encode()
 
-    def read(self, revision=None, parts=PARTS, until=None, *, base=None):
+    def read(self, revision=None, parts=PARTS, until=None, *, base=None, blame=False):
         return git._file_versions(
             oid(len(self.roots)), parts, revision,
             time.monotonic() + 4 if until is None else until,
-            commit=self.commit, tree=self.tree, preview=self.preview, base=base,
+            commit=self.commit, tree=self.tree, preview=self.preview, base=base, blame=blame,
         )
 
 
@@ -186,6 +187,110 @@ class FileVersionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "tree unavailable"):
             history.read(parts=(b"file",))
 
+    def test_blame_window_and_lookahead_metadata(self):
+        path = (b"file",)
+        outside, original, edited, newer = map(oid, (300, 301, 302, 303))
+        roots = [oid(101), oid(102), oid(103), oid(104)] + [oid(105)] * 17 + [oid(106)]
+        trees = {
+            oid(101): [(REGULAR, b"file", outside)],
+            oid(102): [(REGULAR, b"file", outside)],
+            oid(103): [(REGULAR, b"file", original)],
+            oid(104): [(EXECUTABLE, b"file", original)],
+            oid(105): [(EXECUTABLE, b"file", edited)],
+            oid(106): [(REGULAR, b"file", newer)],
+        }
+
+        def load(blob):
+            text = {original: "same\nold\ntail\n", edited: "added\nsame\nchanged\ntail\n"}[blob]
+            return "text", len(text), text
+
+        for existed in (True, False):
+            with self.subTest(existed=existed):
+                history = MemoryHistory(roots, {**trees, oid(102): trees[oid(102)] if existed else []})
+                history.preview.side_effect = load
+                report = history.read(oid(5), path, blame=True)
+                self.assertTrue(report["limited"])
+                self.assertEqual(report["blame"], [
+                    dict(oid=oid(5), line=1),
+                    None if existed else dict(oid=oid(3), line=1),
+                    dict(oid=oid(5), line=3),
+                    None if existed else dict(oid=oid(3), line=3),
+                ])
+                self.assertEqual([args[0] for args, _ in history.preview.call_args_list], [edited, original])
+                with self.assertRaises(FileNotFoundError):
+                    history.read(oid(2), path, blame=True)
+                self.assertEqual(history.preview.call_count, 2)
+
+    def test_blame_handles_absence_and_refuses_unsupported_ancestors(self):
+        path = (b"file",)
+        before, after = oid(300), oid(301)
+        roots = [oid(101), oid(102)]
+        trees = {roots[0]: [(REGULAR, b"file", before)], roots[1]: [(REGULAR, b"file", after)]}
+        pointer = "version https://git-lfs.github.com/spec/v1\noid sha256:" + "a" * 64 + "\nsize 100\n"
+        for unsupported in (("text", 7, "old\rnew"), ("text", len(pointer), pointer),
+                            ("binary", 10, None), ("large", git.MAX_TEXT + 1, None)):
+            history = MemoryHistory(roots, trees)
+            history.preview.side_effect = lambda blob: unsupported if blob == before else ("text", 4, "new\n")
+            self.assertIsNone(history.read(oid(2), path, blame=True)["blame"])
+
+        recreated = MemoryHistory([roots[0], oid(103), roots[1]], {**trees, oid(103): []})
+        recreated.preview.return_value = ("text", 4, "new\n")
+        self.assertEqual(recreated.read(oid(3), path, blame=True)["blame"], [dict(oid=oid(3), line=1)])
+        recreated.preview.assert_called_once_with(after)
+        recreated.preview.return_value = ("text", 0, "")
+        self.assertEqual(recreated.read(oid(3), path, blame=True)["blame"], [])
+
+        failed = MemoryHistory(roots, trees)
+        failed.preview.side_effect = [("text", 4, "new\n"), FileNotFoundError("missing ancestor blob")]
+        with self.assertRaisesRegex(ValueError, "preview unavailable"):
+            failed.read(oid(2), path, blame=True)
+
+    def test_blame_finds_noncontiguous_repeats_and_stops_after_rewrite(self):
+        before, after = oid(300), oid(301)
+        history = MemoryHistory([oid(100), oid(101), oid(102)], {
+            oid(100): [(REGULAR, b"file", oid(299))],
+            oid(101): [(REGULAR, b"file", before)],
+            oid(102): [(REGULAR, b"file", after)],
+        })
+        # A longest common substring would lose one of the unchanged lines.
+        self.assertEqual(git._blame_parents(list("aaaab"), list("babaa"), lambda _: None),
+                         [None, 0, None, 1, 2])
+        texts = {before: "before\n", after: "after\n"}
+        history.preview.side_effect = lambda blob: ("text", len(texts[blob]), texts[blob])
+        self.assertEqual(history.read(oid(3), (b"file",), blame=True)["blame"],
+                         [dict(oid=oid(3), line=1)])
+        self.assertEqual(history.preview.call_count, 2)
+
+    def test_blame_selection_and_optional_budgets(self):
+        path = (b"file",)
+        roots = [oid(101), oid(102), oid(103)]
+        old, middle, new = map(oid, (300, 301, 302))
+        history = MemoryHistory(roots, {
+            root: [(REGULAR, b"file", blob)] for root, blob in zip(roots, (old, middle, new))
+        })
+        for revision, base, blame in ((None, None, True), (oid(3), oid(2), True), (oid(1), None, 1),
+                                     (oid(1), None, None), (oid(1), None, "true")):
+            with self.subTest(blame=blame, revision=revision, base=base), self.assertRaises(ValueError):
+                history.read(revision, path, base=base, blame=blame)
+        history.commit.assert_not_called()
+
+        texts = {old: "one\nold\n", middle: "one\nmiddle\n", new: "one\nnew\n"}
+        history.preview.side_effect = lambda blob: ("text", len(texts[blob]), texts[blob])
+        self.assertNotIn("blame", history.read(oid(3), path))
+        for name, value in (("BLAME_MAX_LINES", 1), ("BLAME_MAX_BYTES", 16), ("BLAME_MAX_COMPARISONS", 8)):
+            with self.subTest(budget=name), patch.object(git, name, value):
+                self.assertIsNone(history.read(oid(3), path, blame=True)["blame"])
+        with patch.object(git.time, "monotonic", return_value=0):
+            self.assertIsNone(history.read(oid(3), path, until=.2, blame=True)["blame"])
+
+        repeated = "same\n" * 1999
+        texts.update({old: repeated + "old\n" + repeated, middle: repeated + "edit\n" + repeated})
+        with patch.object(git, "BLAME_MAX_COMPARISONS", 5000):
+            lines = history.read(oid(2), path, blame=True)["blame"]
+        self.assertEqual(len(lines), 3999)
+        self.assertEqual(lines[1999], dict(oid=oid(2), line=2000))
+        self.assertEqual(lines[2000], dict(oid=oid(1), line=2001))
+
     def test_ordinary_wrapper_rechecks_the_pin_even_on_missing_path(self):
         root, tip = oid(101), oid(1)
         history = MemoryHistory([root], {root: [(REGULAR, b"file", oid(300))]})
@@ -204,6 +309,73 @@ class FileVersionTests(unittest.TestCase):
 
 @unittest.skipUnless(TEST_GIT, "stock Git needed for ordinary storage fixture")
 class StockFileVersionTests(unittest.TestCase):
+    def test_blame_matches_stock_git_loose_and_packed(self):
+        if not all((git.APP / name).is_file() for name in ("rv-core", "rv-pack", "rv-indexpack")):
+            self.skipTest("Rattle native helper executables unavailable")
+        with tempfile.TemporaryDirectory(prefix="rv-python-file-blame-") as temp:
+            root = Path(temp).resolve()
+            repo = git.create(root, "fixture")
+            work = root / "work"
+            work.mkdir()
+            stock(work, "init", "--object-format=sha1", "-q", "-b", "main")
+            source = work / PATH
+            source.parent.mkdir()
+            source.write_bytes(b"first\r\nremove\nthird\r\nlast")
+            first = stock_commit(work, "Root")
+            source.write_bytes(b"added\nfirst\r\nthird\r\nlast")
+            changed = stock_commit(work, "Insert and delete")
+            source.chmod(0o755)
+            mode = stock_commit(work, "Executable")
+            stock(work, "switch", "-qc", "feature/line")
+            source.write_bytes(b"added\nfirst\r\nthird\r\nlast\n")
+            side = stock_commit(work, "Add final LF")
+            stock(work, "switch", "-q", "main")
+            identity = ("-c", "user.name=Local Test", "-c", "user.email=local@example.invalid",
+                        "-c", "commit.gpgSign=false")
+            stock(work, *identity, "merge", "-q", "--no-ff", "-m", "Merge side", "feature/line")
+            merge = stock(work, "rev-parse", "HEAD").decode("ascii")
+            tip = merge
+            stock(work, "push", "-q", str(repo), "main")
+
+            def read(revision):
+                return git.file_versions(root, "fixture", "main", PATH,
+                                         expected_tip=tip, revision=revision, blame=True)
+
+            def oracle(revision):
+                rows = stock(repo, "--literal-pathspecs", "blame", "--first-parent",
+                             "--line-porcelain", revision, "--", PATH)
+                headers = re.findall(rb"^([0-9a-f]{40}) ([0-9]+) ([0-9]+)(?: [0-9]+)?$", rows, re.MULTILINE)
+                self.assertEqual([int(line) for _, _, line in headers], [1, 2, 3, 4])
+                return [dict(oid=commit.decode("ascii"), line=int(original)) for commit, original, _ in headers]
+
+            for packed in (False, True):
+                with self.subTest(packed=packed):
+                    if packed:
+                        stock(repo, "gc", "--prune=now")
+                        self.assertTrue(any((repo / "objects" / "pack").glob("*.pack")))
+                    else:
+                        self.assertTrue((repo / "objects" / tip[:2] / tip[2:]).is_file())
+                    for revision in (first, changed, mode, merge):
+                        self.assertEqual(read(revision)["blame"], oracle(revision))
+                    self.assertNotIn(side, [entry["oid"] for entry in read(merge)["blame"]])
+                    stock(repo, "fsck", "--strict", "--full")
+
+            for _ in range(17):
+                stock(work, *identity, "commit", "--allow-empty", "-qm", "Unrelated")
+            tip = stock(work, "rev-parse", "HEAD").decode("ascii")
+            stock(work, "push", "-q", str(repo), "main")
+            self.assertEqual(stock(repo, "rev-parse", "main~19").decode("ascii"), changed)
+            self.assertEqual(stock(repo, "rev-parse", "main~20").decode("ascii"), first)
+            report = read(merge)
+            self.assertTrue(report["limited"])
+            # The oldest visible commit's baseline is also unknown if its
+            # parent has the file. The reader never opens that parent's blob.
+            expected = [None if entry["oid"] in (first, changed) else entry for entry in oracle(merge)]
+            self.assertEqual(report["blame"], expected)
+            with self.assertRaises(FileNotFoundError):
+                read(first)
+            stock(repo, "fsck", "--strict", "--full")
+
     def test_loose_and_packed_file_history_match_stock_git(self):
         if not all((git.APP / name).is_file() for name in ("rv-core", "rv-pack", "rv-indexpack")):
             self.skipTest("Rattle native helper executables unavailable")

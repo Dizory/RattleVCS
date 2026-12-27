@@ -132,6 +132,63 @@ async function exercise(browser,mobile) {
         if(isLarge) assert.ok(await p.locator('#large-history-link').evaluate(a=>a.getBoundingClientRect().right<=innerWidth));
         await p.setViewportSize(dim);
     }
+    phase=name+' '+part+' pinned line history';
+    const currentURL=p.url();
+    const blame=p.locator('.blame-link');
+    assert.equal((await blame.innerText()).trim(),mobile?'По строкам':'Blame');
+    await weights('400',['.file-actions .blame-link','.file-actions .file-history-link']);
+    await shot('file-'+part);
+    const blameURL=new URL(await blame.evaluate(a=>a.href));
+    assert.equal(blameURL.searchParams.get('rev'),c.main);
+    assert.equal(blameURL.searchParams.get('blame'),'1');
+    assert.equal(blameURL.searchParams.has('base'),false);
+    assert.equal(blameURL.searchParams.get('path'),c.file);
+    assert.equal(blameURL.searchParams.get(isLarge?'tip':'expected_tip'),c.main);
+    if(isLarge) assert.equal(blameURL.searchParams.get('view'),'versions');
+    await blame.focus();
+    await p.keyboard.press('Enter');
+    await p.locator('#blame-title').waitFor();
+    assert.equal(p.url(),blameURL.href);
+    const lineRows=p.locator('.blame-row');
+    assert.deepEqual(await lineRows.locator('.blame-text').allTextContents(),['namespace Fixture;','// <i>initial</i>']);
+    assert.equal(await p.locator('.blame-text i,.blame-pages,#large-raw-link,#large-archive-link').count(),0);
+    await weights('400',['.blame-origin code','.blame-origin bdi','.blame-text','.blame-number']);
+    await weights('500',['#blame-title']);
+    await shot('blame-'+part);
+    if(mobile){
+        await p.setViewportSize({width:320,height:820});
+        assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth),320);
+        assert.ok(await p.locator('#L1 .blame-origin').evaluate(a=>a.getBoundingClientRect().right<=innerWidth));
+        await p.setViewportSize(dim);
+    }
+    await p.locator('#blame-wrap').check();
+    assert.equal(await p.locator('.blame-text').first().evaluate(e=>getComputedStyle(e).whiteSpace),'pre-wrap');
+    await p.locator('#L2 .blame-number').click();
+    assert.equal(await p.locator('#L2:target').count(),1);
+    for(const [index,commit] of [[1,c.first],[2,c.main]]){
+        const origin=p.locator('#L'+index+' .blame-origin');
+        const href=new URL(await origin.evaluate(a=>a.href));
+        assert.equal(href.hash,'#L'+index);
+        assert.equal(href.searchParams.get('rev'),commit);
+        assert.equal(href.searchParams.has('blame'),false);
+        for(const [key,value] of blameURL.searchParams) if (!['rev','blame'].includes(key))
+            assert.equal(href.searchParams.get(key),value);
+    }
+    await p.locator('#L1 .blame-origin').click();
+    await p.locator('.version-source').waitFor();
+    assert.equal(new URL(p.url()).searchParams.get('rev'),c.first);
+    assert.equal(await p.locator('#L1:target').count(),1);
+    await p.locator('.version-caption .blame-link').click();
+    await p.locator('#blame-title').waitFor();
+    assert.equal(new URL(p.url()).searchParams.get('rev'),c.first);
+    assert.equal(await p.locator('#L2 .blame-text').textContent(),'// <i>original</i>');
+    assert.equal(await p.locator('.blame-repeat').count(),1);
+    await p.locator('.blame-source').click();
+    await p.locator('.version-source').waitFor();
+    assert.equal(new URL(p.url()).searchParams.get('rev'),c.first);
+    await p.goto(currentURL);
+    await verify();
+    phase=name+' '+part+' pinned file history';
     await trigger.click();
     const versions=new URL(p.url());
     assert.equal(versions.searchParams.get(isLarge?'tip':'expected_tip'),c.main);
