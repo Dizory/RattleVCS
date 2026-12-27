@@ -110,6 +110,8 @@ def run(chromium, sync_playwright, expect):
                     context = within_origin(browser.new_context(**profile, ignore_https_errors=True), origin)
                     page = context.new_page()
                     button = fill_login(page, origin, password, "same-origin")
+                    expect(page.locator(".forge-signin h1")).to_have_css("font-weight", "400")
+                    expect(button).to_have_css("font-weight", "500")
                     click_form(page, origin, "/login", button, 303)
                     expect(page.get_by_role("heading", name="Репозитории", exact=True)).to_be_visible()
                     cookies = context.cookies()
@@ -117,14 +119,14 @@ def run(chromium, sync_playwright, expect):
                     assert cookies[0]["httpOnly"] and cookies[0]["sameSite"] == "Strict"
                     require_no_overflow(page, name)
                     slug = "browser-" + name
+                    page.locator(".create-repo > summary").click()
                     create = page.locator('form[action="/repos"]')
                     create.locator('input[name="slug"]').fill(slug)
                     click_form(page, origin, "/repos", create.locator('button[type="submit"]'), 303)
                     expect(page.get_by_role("heading", name=slug, exact=True)).to_be_visible()
                     require_no_overflow(page, name)
-                    if name == "mobile":
-                        page.locator(".mobile-menu summary").click()
-                    navigation = page.locator(".mobile" if name == "mobile" else ".sidebar")
+                    navigation = page.locator(".forge-account")
+                    navigation.locator(".account-trigger").click()
                     click_form(page, origin, "/logout", navigation.locator('form[action="/logout"] button'), 303)
                     expect(page.get_by_role("heading", name="Вход в Forge", exact=True)).to_be_visible()
                     assert not context.cookies(), "Logout did not clear the browser cookie"

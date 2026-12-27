@@ -70,6 +70,15 @@ async function exercise(browser,mobile) {
     assert.equal(await p.locator('script').count(),0);
  };
  const shot=async(part)=>{await verify(); await p.screenshot({path:path.join(c.shots,name+'-'+part+'.png'),fullPage:true});};
+ // Check the final cascade with Primer loaded. A weight of 510 already selects
+ // the bold face of the bundled sans on platforms without a system UI font.
+ const weights=async (expected,selectors)=>{
+    const wrong=await p.evaluate(({expected,selectors})=>selectors.filter(sel=>{
+       const nodes=[...document.querySelectorAll(sel)];
+       return !nodes.length || nodes.some(e=>getComputedStyle(e).fontWeight!==expected);
+    }),{expected,selectors});
+    assert.deepEqual(wrong,[], 'Expected weight '+expected+' on '+wrong.join(', '));
+ };
  const signin=async (who) => {
     await go('/login');
     await p.getByLabel(lang.user,{exact:true}).fill(who);
@@ -79,6 +88,8 @@ async function exercise(browser,mobile) {
  };
  phase=name+' login';
  await go('/login');
+ await weights('400',['.forge-signin h1','.signin-field label','.signin-field > span']);
+ await weights('500',['.signin-submit']);
  if(mobile) {
     await p.locator('.auth-card .language-picker select').selectOption('ru');
     await p.getByRole('button',{name:'Apply language'}).click();
@@ -128,6 +139,8 @@ async function exercise(browser,mobile) {
     assert.equal(versions.searchParams.get('branch'),'main');
     if(isLarge) assert.equal(versions.searchParams.get('view'),'versions');
     await p.locator('.version-list').waitFor();
+    await weights('400',['.version-heading h2','.version-change','.version-meta > span','.version-open']);
+    assert.equal(await p.locator('.version-heading h2').evaluate(e=>getComputedStyle(e).fontSynthesisWeight),'none');
     assert.ok(await p.evaluate(async()=>{
        const faces=[...document.fonts].filter(f=>f.family.includes("Forge Instrument"));
        await Promise.all(faces.map(f=>f.load()));
@@ -162,12 +175,16 @@ async function exercise(browser,mobile) {
  phase=name+' regular tree + text';
  await p.getByRole('link',{name:regular,exact:true}).click();
  await title(lang.files).waitFor();
+ await weights('400',['.wb-tab-strip a:not([aria-current])','.private-mark','.gh-files .file-name',
+                      '.revision-subject','.gh-history-link']);
+ await weights('500',['.brand','.wb-tab-strip a[aria-current]','.gh-repo-identity h1']);
  await commitDetails(c.main,'tree');
  assert.equal(await p.locator('nav.repo-subnav').getByRole('link',{name:lang.code,exact:true}).count(),1);
  await p.getByRole('link',{name:'src',exact:true}).click();
  await p.getByRole('link',{name:'Post.cs',exact:true}).click();
  await title('Post.cs').waitFor();
  assert.equal(await p.locator('.wb-file-head h2').textContent(),'Post.cs');
+ await weights('400',['.wb-file-head h2','.source-lines a']);
  assert.ok((await p.locator('.source').innerText()).includes('<i>initial</i>'));
  assert.equal(await p.locator('.source i').count(),0);
  await verify();

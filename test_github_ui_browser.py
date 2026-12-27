@@ -119,7 +119,7 @@ def login(page, origin, account, passwd, expect):
     fields.locator('input[name="username"]').fill(account)
     fields.locator('input[name="password"]').fill(passwd)
     post(page, origin, "/login", button(fields))
-    expect(page.locator('form.global-search input[name="q"]:visible')).to_be_visible()
+    expect(page.locator("#repos-title")).to_be_visible()
     assert any(item["name"] == "__Host-rvsession" and item["secure"] for item in page.context.cookies())
 
 
@@ -143,7 +143,11 @@ def setup_acl(page, origin, expect):
 
 
 def search(page, expect, query, present, absent):
-    search = page.locator('form.global-search input[name="q"]:visible')
+    search = page.locator("#global-q")
+    if not search.is_visible():
+        page.locator('.gh-menu-button').click()
+        search = page.locator("#drawer-repo-query")
+    expect(search).to_be_visible()
     search.fill(query)
     search.press("Enter")
     expect(page).to_have_url(re.compile(r"/\?q=" + re.escape(query) + r"$"))
@@ -174,11 +178,17 @@ def code_views(page, origin, name, shots, expect):
     expect(readme.get_by_role("heading", name="Forge CAM Demo", exact=True)).to_be_visible()
     expect(readme).to_contain_text(MAIN_README)
     assert not page.locator("fixture-readme").count(), "README rendered markup instead of literal file content"
-    expect(page.locator("main").get_by_text("Document indexed-axis example", exact=True)).to_be_visible()
-    expect(page.locator("main").get_by_text("Initial CAM fixture", exact=True)).to_be_visible()
+    latest = page.locator(".revision-strip .revision-subject")
+    history = page.locator(".timeline .commit-subject")
+    expect(latest).to_have_text("Document indexed-axis example")
+    expect(history).to_have_text(["Document indexed-axis example", "Initial CAM fixture"])
+    expect(latest).to_have_css("font-weight", "400")
+    expect(history.first).to_have_css("font-weight", "400")
     expect(page.locator('details.git-access')).to_be_visible()
     page.locator("details.git-access summary").click()
-    expect(page.locator("details.git-access code")).to_contain_text(f"/git/{SLUG}.git")
+    expect(page.locator("details.git-access .wb-clone-field input")).to_have_value(
+        re.compile(rf"/git/{re.escape(SLUG)}\.git$")
+    )
     page.locator("details.git-access summary").click()
     require_no_overflow(page, name)
     capture(page, shots, name + "-code")
@@ -186,7 +196,8 @@ def code_views(page, origin, name, shots, expect):
     page.locator(".branch-options").get_by_role("link", name=BRANCH, exact=True).click()
     expect(page).to_have_url(origin + f"/r/{SLUG}?branch={BRANCH}")
     expect(page.locator("#readme article")).to_contain_text(BRANCH_README)
-    expect(page.locator("main").get_by_text("Check retract height before indexing", exact=True)).to_be_visible()
+    expect(latest).to_have_text("Check retract height before indexing")
+    expect(history.first).to_have_text("Check retract height before indexing")
     page.locator('a.file-row').filter(has_text=re.compile(r"^src$")).click()
     page.locator('a.file-row').filter(has_text="PostRules.cs").click()
     expect(page.locator("pre.source code")).to_contain_text(FEATURE_RULE.strip())

@@ -82,6 +82,7 @@ const conf = JSON.parse(fs.readFileSync(process.env.RV_ARCHIVE_FIXTURE, 'utf8'))
             });
             try {
                 const page = await context.newPage();
+                page.setDefaultTimeout(10000);
                 page.on('pageerror', err => errors.push(err.message));
                 page.on('console', msg => {
                     if (['error', 'warning'].includes(msg.type()) && !msg.text().includes('favicon')) {
@@ -94,15 +95,32 @@ const conf = JSON.parse(fs.readFileSync(process.env.RV_ARCHIVE_FIXTURE, 'utf8'))
                 await page.getByRole('button', {name:'Войти'}).click();
                 await page.getByRole('heading', {name:'Репозитории', exact:true}).waitFor();
                 await page.getByRole('link', {name:conf.slug, exact:true}).click();
-                await page.locator('#branch').selectOption(conf.branch);
-                await page.getByRole('button', {name:'Открыть ветку'}).click();
+                if (name === 'mobile') {
+                    await page.locator('.gh-menu-button').click();
+                    const search = page.locator('#workspace-drawer .global-search');
+                    await search.waitFor();
+                    for (const control of ['input', 'button']) {
+                        const box = await search.locator(control).boundingBox();
+                        assert.ok(box.width >= 44 && box.height >= 44, control);
+                    }
+                    assert.equal(await search.locator('input').evaluate(e => getComputedStyle(e).fontSize), '16px');
+                    await page.keyboard.press('Escape');
+                    await search.waitFor({state:'hidden'});
+                }
+                await page.locator('#branch .branch-trigger').click();
+                const choice = page.locator('.branch-options').getByRole('link', {name:conf.branch, exact:true});
+                if (name === 'mobile') {
+                    const box = await choice.boundingBox();
+                    assert.ok(box.width >= 44 && box.height >= 44, 'branch link');
+                }
+                await choice.click();
                 const target = new URL(page.url());
                 assert.equal(target.searchParams.get('branch'), conf.branch);
                 assert.match(await page.title(), /archive-cam-fixture/);
-                const details = page.locator('details#source-archive');
-                await details.getByText('Архив исходников', {exact:true}).click();
-                await page.locator('#source-archive[open]').waitFor();
-                const link = page.getByRole('link', {name:'Скачать ZIP', exact:true});
+                await page.locator('.gh-code-menu > summary').click();
+                const details = page.locator('.gh-code-menu[open] #source-archive');
+                await details.waitFor();
+                const link = details.getByRole('link', {name:'Скачать ZIP', exact:true});
                 const href = new URL(await link.getAttribute('href'), conf.origin);
                 assert.equal(href.pathname, '/r/' + conf.slug + '/archive.zip');
                 assert.equal(href.searchParams.get('branch'), conf.branch);
@@ -111,16 +129,13 @@ const conf = JSON.parse(fs.readFileSync(process.env.RV_ARCHIVE_FIXTURE, 'utf8'))
                 await page.evaluate(() => document.fonts.ready);
                 const sizing = await page.evaluate(() => {
                     const selectors = {
-                        search: '.global-search .button',
-                        searchInput: '.global-search input',
-                        branch: '#branch',
-                        branchButton: '.branch-form button',
+                        branch: '#branch .branch-trigger',
                         tab: '.repo-subnav a',
-                        archive: '#source-archive > summary',
+                        archive: '.gh-code-menu > summary',
                         download: '#source-archive-link',
                         file: '.file-row',
-                        panel: '.repo-content .panel-header',
-                        menu: '.mobile-menu > summary',
+                        panel: '.panel-header:has(#commits-title)',
+                        menu: '.gh-menu-button',
                     };
                     const sizes = {};
                     for (const [key, selector] of Object.entries(selectors)) {
@@ -128,34 +143,36 @@ const conf = JSON.parse(fs.readFileSync(process.env.RV_ARCHIVE_FIXTURE, 'utf8'))
                         const dims = element.getBoundingClientRect();
                         sizes[key] = [dims.width, dims.height, parseFloat(getComputedStyle(element).fontSize)];
                     }
+                    const app = getComputedStyle(document.querySelector('.gh-app'));
                     return {
                         viewport: [innerWidth, innerHeight],
                         scrollWidth: document.documentElement.scrollWidth,
-                        bodyText: parseFloat(getComputedStyle(document.body).fontSize),
-                        font: getComputedStyle(document.body).fontFamily,
+                        bodyText: parseFloat(app.fontSize),
+                        font: app.fontFamily,
+                        background: app.backgroundColor,
+                        filenameWeight: getComputedStyle(document.querySelector('.file-name')).fontWeight,
+                        downloadWeight: getComputedStyle(document.querySelector('#source-archive-link')).fontWeight,
                         sizes,
                     };
                 });
                 assert.deepEqual(sizing.viewport, [w, h]);
                 assert.equal(sizing.scrollWidth, w);
+                console.log(name + ' CSS metrics: ' + JSON.stringify(sizing));
                 assert.match(sizing.font, /Forge Instrument Sans/);
+                assert.equal(sizing.filenameWeight, '400');
+                assert.equal(sizing.downloadWeight, '400');
+                assert.equal(sizing.bodyText, 14);
                 if (name === 'mobile') {
-                    assert.equal(sizing.bodyText, 15);
-                    for (const control of ['search', 'searchInput', 'branch', 'branchButton', 'tab',
-                                           'archive', 'download', 'file', 'menu']) {
+                    for (const control of ['branch', 'tab', 'archive', 'download', 'file', 'menu']) {
                         assert.ok(sizing.sizes[control][0] >= 44 && sizing.sizes[control][1] >= 44, control);
                     }
-                    assert.equal(sizing.sizes.searchInput[2], 16);
-                    assert.equal(sizing.sizes.branch[2], 16);
+                    assert.equal(sizing.sizes.branch[2], 14);
                 } else {
-                    assert.equal(sizing.bodyText, 14);
                     assert.ok(sizing.sizes.file[1] < 42);
                     assert.ok(sizing.sizes.archive[1] < 38);
                     assert.ok(sizing.sizes.panel[1] < 46);
                 }
-                console.log(name + ' CSS metrics: ' + JSON.stringify(sizing));
-                const color = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
-                assert.equal(color, theme === 'dark' ? 'rgb(21, 21, 21)' : 'rgb(246, 246, 246)');
+                assert.equal(sizing.background, theme === 'dark' ? 'rgb(13, 17, 23)' : 'rgb(255, 255, 255)');
                 await page.screenshot({path: path.join(conf.screenshots, name + '-' + theme + '-source-archive.png'),
                                        fullPage: name === 'mobile'});
                 const pending = page.waitForEvent('download');
