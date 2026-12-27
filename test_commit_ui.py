@@ -1,6 +1,7 @@
 """Commit timelines render native disclosures only for valid commit IDs."""
 from email.message import Message
-from html import escape
+from html import escape, unescape
+from urllib.parse import parse_qs, urlsplit
 import re
 import unittest
 
@@ -82,6 +83,68 @@ class CommitUITests(unittest.TestCase):
                 self.assert_commit_codes(timeline[0], [PARENT])
                 self.assertNotIn(f"git show {TIP}", html)
                 self.assertNotIn('id="pull-merge"', html)
+
+
+class VersionUITests(unittest.TestCase):
+    path = "Чертежи/узел + 50% & контур.txt"
+    oldest = "a" * 40
+    before = "b" * 40
+    mode = "100644"
+
+    def show(self, large=False, *, version=None, deleted=False, empty=False, search=True):
+        slug = "fixture"
+        branch = "feature/work"
+        base = dict(slug=slug, username="reviewer", role="reader", permission="viewer",
+                    repo_search_enabled=search, branch=branch)
+        changes = [
+            dict(oid=TIP, subject="Restore", before=None, after=self.mode),
+            dict(oid=PARENT, subject="Remove", before=self.mode, after=None),
+            dict(oid=self.before, subject="<i>&", before=self.mode, after="100755"),
+            dict(oid=self.oldest, subject="Start", before=None, after=self.mode),
+        ]
+        data = dict(tip=TIP, at_tip=not deleted, limited=True, version=version,
+                    changes=[] if empty else changes[int(deleted):])
+        if large:
+            return render("large_repo", dict(base, large_mode_enabled=True, large_branches_enabled=True,
+                          branch_heads={"main": PARENT, branch: TIP}, tip=TIP,
+                          browse=dict(data, section="versions", path=tuple(self.path.split("/")))))
+        return render("file_history", dict(base, path=self.path, versions=data))
+
+    def test_correct_pins_on_added_modified_and_deleted_rows(self):
+        for large in (False, True):
+            html = self.show(large)
+            self.assertIn("100644 → 100755", html)
+            self.assertIn("&lt;i&gt;&amp;", html)
+            self.assertNotIn("<i>", html)
+            links = re.findall(r'class="version-open" href="([^"]+)"', html)
+            self.assertEqual(len(links), 3)
+            for url, oid in zip(links, (TIP, self.before, self.oldest)):
+                target = urlsplit(unescape(url))
+                self.assertEqual(target.path, "/r/fixture/" + ("large" if large else "history"))
+                expected = {"branch": ["feature/work"], "path": [self.path], "rev": [oid]}
+                expected.update({"view": ["versions"], "tip": [TIP]} if large else {"expected_tip": [TIP]})
+                self.assertEqual(parse_qs(target.query), expected)
+            self.assertNotIn('class="version-current"', self.show(large, deleted=True))
+            self.assertIn('class="version-current"', self.show(large, empty=True))
+            self.assertNotIn('class="version-open"', self.show(large, empty=True))
+        # Without the optional search route a current-file link remains pinned.
+        self.assertIn(f'&amp;rev={TIP}"', self.show(empty=True, search=False))
+
+    def test_older_text_links_bypass_deletion_and_binary_never_displays_text(self):
+        for large in (False, True):
+            version = dict(oid=self.before, mode="100755", kind="text", text="one\n<script>")
+            html = self.show(large, version=version)
+            self.assertIn('id="L2"', html)
+            self.assertIn('&lt;script&gt;', html)
+            self.assertNotIn("<script>", html)
+            self.assertNotIn(f"rev={PARENT}", html)
+            self.assertIn(f"rev={TIP}", html)
+            self.assertIn(f"rev={self.oldest}", html)
+            for kind in ("binary", "large"):
+                page = self.show(large, version=dict(version, kind=kind, text="hidden content"))
+                self.assertNotIn("hidden content", page)
+                self.assertNotIn('class="source-lines"', page)
+                self.assertNotIn('id="large-raw-link"', page)
 
 
 if __name__ == "__main__":

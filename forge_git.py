@@ -27,6 +27,9 @@ MAIN = "main"
 MAX_PATH_BYTES = 4094
 MAX_PATH_COMPONENTS = 64
 MAX_COMMITS = 20
+MAX_FILE_HISTORY_TREES = 256
+MAX_FILE_HISTORY_ENTRIES = 16 * 1024
+MAX_FILE_HISTORY_MESSAGE_BYTES = 4 * 1024 * 1024
 MAX_SUBJECT_BYTES = 256
 MAX_TEXT = 128 * 1024
 MAX_LISTING_BYTES = 256 * 1024
@@ -299,23 +302,187 @@ def snapshot(root, slug, branch="", path="", *, expected_tip=None):
             data["entries"].append({"name": label, "kind": kind_label, "path": child})
         return data
 
-    data["kind"] = "blob"
+    kind, _, text = _preview_blob(repo, oid)
+    data.update(kind="blob", preview_limited=kind == "large", binary=kind == "binary", text=text)
+    return data
+
+
+def _preview_blob(repo, oid):
     tag, body = repo.get(oid)
     if tag != b"B":
         raise ValueError("Expected blob object")
-    if len(body) > MAX_TEXT:
-        data["preview_limited"] = True
-    else:
+    size = len(body)
+    if size > MAX_TEXT:
+        return "large", size, None
+    try:
+        text = body.decode("utf-8")
+    except UnicodeDecodeError:
+        return "binary", size, None
+    if re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", text):
+        return "binary", size, None
+    return "text", size, text
+
+
+def _file_version_oid(value):
+    if not isinstance(value, str):
+        raise ValueError("Invalid file history object ID")
+    return _oid(value.encode("ascii"))
+
+
+def _file_versions(tip, parts, revision, until, *, commit, tree, preview):
+    """Project one exact file path from a caller-verified, pinned branch."""
+    _file_version_oid(tip)
+    if revision is not None:
+        _file_version_oid(revision)
+    if not isinstance(parts, (tuple, list)) or not 1 <= len(parts) <= MAX_PATH_COMPONENTS:
+        raise ValueError("Invalid file history path")
+    for part in parts:
+        if not isinstance(part, bytes) or len(part) > 255:
+            raise ValueError("Invalid file history path")
+        rv.safe_name(part)
+    if sum(map(len, parts)) + len(parts) - 1 > MAX_PATH_BYTES:
+        raise ValueError("File history path is too long")
+
+    def clock():
+        if not time.monotonic() < until:
+            raise ValueError("File history deadline exceeded")
+
+    message_bytes = 0
+
+    def metadata(oid):
+        nonlocal message_bytes
+        clock()
         try:
-            preview = body.decode("utf-8")
-        except UnicodeDecodeError:
-            data["binary"] = True
-        else:
-            if re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", preview):
-                data["binary"] = True
-            else:
-                data["text"] = preview
-    return data
+            root, parents, message = commit(oid)
+        except OSError:
+            raise ValueError("File history commit unavailable") from None
+        clock()
+        message_bytes += len(message)
+        if message_bytes > MAX_FILE_HISTORY_MESSAGE_BYTES:
+            raise ValueError("File history message budget exceeded")
+        parent = _file_version_oid(parents[0]) if parents else None
+        return _file_version_oid(root), parent, _subject(message)
+
+    rows, seen = [], set()
+    current = tip
+    while current is not None and len(rows) < MAX_COMMITS:
+        if current in seen:
+            raise ValueError("Unexpected file history cycle")
+        seen.add(current)
+        root, parent, subject = metadata(current)
+        rows.append((current, root, subject))
+        current = parent
+    if current in seen:
+        raise ValueError("Unexpected file history cycle")
+    if revision is not None and revision not in seen:
+        raise FileNotFoundError("File revision is outside the available history")
+
+    tree_reads = tree_entries = 0
+    cached = {}
+
+    def file_at(root):
+        nonlocal tree_reads, tree_entries
+        visited, ancestors = [], set()
+        result = None
+        oid = root
+        for depth, part in enumerate(parts):
+            clock()
+            if oid in ancestors:
+                raise ValueError("Unexpected file history directory cycle")
+            key = depth, oid
+            if key in cached:
+                result = cached[key]
+                break
+            if tree_reads >= MAX_FILE_HISTORY_TREES:
+                raise ValueError("File history tree budget exceeded")
+            tree_reads += 1
+            visited.append(key)
+            ancestors.add(oid)
+            record = None
+            try:
+                for mode, name, target in tree(oid):
+                    clock()
+                    tree_entries += 1
+                    if tree_entries > MAX_FILE_HISTORY_ENTRIES:
+                        raise ValueError("File history tree entry budget exceeded")
+                    if name == part:
+                        if record is not None or mode not in (b"40000", b"100644", b"100755"):
+                            raise ValueError("Invalid file history tree entry")
+                        record = mode, _file_version_oid(target)
+            except OSError:
+                raise ValueError("File history tree unavailable") from None
+            if record is None:
+                break
+            mode, oid = record
+            if depth == len(parts) - 1:
+                if mode != b"40000":
+                    result = mode.decode("ascii"), oid
+                break
+            if mode != b"40000":
+                break
+        for key in visited:
+            cached[key] = result
+        return result
+
+    # Look one parent beyond the window to classify the oldest visible row.
+    # This parent never qualifies as a requested revision.
+    before_window = file_at(metadata(current)[0]) if current is not None else None
+    versions = [file_at(root) for _, root, _ in rows]
+    changes = [
+        dict(oid=oid, subject=subject, before=before[0] if before else None, after=after[0] if after else None)
+        for (oid, _, subject), before, after in zip(rows, versions[1:] + [before_window], versions)
+        if before != after
+    ]
+    at_tip = versions[0] is not None
+    if not at_tip and not changes:
+        raise FileNotFoundError("File does not occur in the available history")
+
+    version = None
+    if revision is not None:
+        index = next(i for i, (oid, _, _) in enumerate(rows) if oid == revision)
+        selected = versions[index]
+        if selected is None:
+            raise FileNotFoundError("File does not exist in the requested revision")
+        mode, oid = selected
+        clock()
+        try:
+            kind, size, text = preview(oid)
+        except OSError:
+            raise ValueError("File history preview unavailable") from None
+        if (kind not in ("text", "binary", "large") or type(size) is not int or size < 0
+                or (not isinstance(text, str) if kind == "text" else text is not None)):
+            raise ValueError("Invalid file history preview")
+        version = dict(oid=revision, mode=mode, kind=kind, size=size, text=text)
+    clock()
+    return dict(tip=tip, changes=changes, limited=current is not None, at_tip=at_tip, version=version)
+
+
+def file_versions(root, slug, branch, path, *, expected_tip, revision=None):
+    """Read pinned file history under the caller's authorized repo guard."""
+    from forge_repo_search import SearchStale
+
+    parts = _path_parts(path)
+    if not parts or not isinstance(branch, str) or (branch and not forge_refs.good_branch(branch)):
+        raise ValueError("Invalid file history selection")
+    tip = _file_version_oid(expected_tip)
+    branch = branch or MAIN
+    repo = _ReadRepository(repo_path(root, slug))
+
+    def verify(refs):
+        if refs.get(branch) != tip:
+            raise SearchStale("branch tip changed")
+
+    verify(repo.refs)
+    try:
+        answer = _file_versions(
+            tip, parts, revision, repo.deadline, commit=repo.get_commit, tree=repo.tree,
+            preview=lambda oid: _preview_blob(repo, oid),
+        )
+    except FileNotFoundError:
+        verify(repo._refs())
+        raise
+    verify(repo._refs())
+    return answer
 
 
 def from_branch(root, slug, new, source):

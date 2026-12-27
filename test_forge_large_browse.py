@@ -1,5 +1,5 @@
 """Offline stock Git and shipped native codecs for the Large Git browser."""
-from contextlib import contextmanager
+from contextlib import nullcontext
 import hashlib
 import os
 from pathlib import Path
@@ -31,6 +31,85 @@ def git(cwd, *args, data=None, out=sp.PIPE):
 
 def until():
     return time.monotonic() + 30
+
+
+class VersionsAdapterTests(unittest.TestCase):
+    tip = "a" * 40
+    revision = "b" * 40
+    path = ("каталог", "file")
+
+    def test_requires_a_pinned_tip_file_path_and_valid_optional_revision(self):
+        invalid = (
+            {"expected_tip": None}, {"expected_tip": "A" * 40}, {"path": ()},
+            {"path": (".git",)}, {"revision": "0" * 40}, {"revision": "B" * 40},
+            {"revision": "b" * 39}, {"revision": 9}, {"section": "file"},
+            {"section": "tree"}, {"section": "history", "path": ()},
+        )
+        with mock.patch.object(graph, "_repo", side_effect=AssertionError("invalid request read repo")):
+            for replaced in invalid:
+                args = dict(expected_tip=self.tip, section="versions", path=self.path,
+                            revision=self.revision, deadline=until())
+                args.update(replaced)
+                with self.subTest(replaced=replaced), self.assertRaises(browse.BrowseError):
+                    browse.view(object(), **args)
+
+    def test_delegates_verified_decoders_and_rechecks_the_tip(self):
+        repo, state = object(), object()
+        tree_oid, blob_oid = "c" * 40, "d" * 40
+        version = {"oid": self.revision, "mode": "100644", "kind": "text", "size": 7, "text": "fixture"}
+
+        def versions(tip, parts, revision, deadline, *, commit, tree, preview):
+            self.assertEqual((tip, parts, revision),
+                             (self.tip, ("каталог".encode(), b"file"), self.revision))
+            self.assertGreater(deadline, time.monotonic())
+            self.assertLessEqual(deadline - time.monotonic(), browse.READ_SECONDS)
+            self.assertEqual(commit(tip), (tree_oid, (self.revision,), b"fixture subject"))
+            self.assertEqual(list(tree(tree_oid)), [(b"100644", b"file", blob_oid)])
+            self.assertEqual(preview(blob_oid), ("text", 7, "fixture"))
+            return dict(tip=tip, changes=[], limited=False, at_tip=True, version=version)
+
+        with mock.patch.object(graph, "_repo", return_value=nullcontext(state)), \
+                mock.patch.object(graph, "_tip", side_effect=[self.tip, self.tip]) as get_tip, \
+                mock.patch.object(browse, "_commit", return_value=(tree_oid, (self.revision,), b"fixture subject")) as commit, \
+                mock.patch.object(browse, "_tree", return_value={b"file": (b"100644", blob_oid)}) as tree, \
+                mock.patch.object(browse, "_file", return_value=("text", 7, "fixture")) as preview, \
+                mock.patch.object(forge_git, "_file_versions", side_effect=versions, create=True):
+            result = browse.view(repo, expected_tip=self.tip, section="versions", path=self.path,
+                                 revision=self.revision, deadline=until())
+        self.assertEqual((result["section"], result["path"], result["version"]),
+                         ("versions", self.path, version))
+        self.assertEqual(get_tip.call_args_list, [mock.call(state), mock.call(state)])
+        deadline = commit.call_args.args[2]
+        commit.assert_called_once_with(state, self.tip, deadline)
+        tree.assert_called_once_with(state, tree_oid, deadline)
+        preview.assert_called_once_with(state, blob_oid, deadline)
+
+        args = dict(expected_tip=self.tip, section="versions", path=self.path, deadline=until())
+        with mock.patch.object(graph, "_repo", return_value=nullcontext(state)), \
+                mock.patch.object(graph, "_tip", return_value=self.revision), \
+                mock.patch.object(forge_git, "_file_versions", side_effect=AssertionError("stale tip read history")):
+            with self.assertRaises(browse.BrowseStale):
+                browse.view(repo, **args)
+        with mock.patch.object(graph, "_repo", return_value=nullcontext(state)), \
+                mock.patch.object(graph, "_tip", side_effect=[self.tip, self.revision]), \
+                mock.patch.object(forge_git, "_file_versions", return_value={}):
+            with self.assertRaises(browse.BrowseStale):
+                browse.view(repo, **args)
+
+    def test_distinguishes_missing_versions_from_storage_failures(self):
+        args = dict(expected_tip=self.tip, section="versions", path=self.path, deadline=until())
+
+        with mock.patch.object(graph, "_repo", return_value=nullcontext(object())), \
+                mock.patch.object(graph, "_tip", return_value=self.tip):
+            with mock.patch.object(forge_git, "_file_versions", side_effect=FileNotFoundError, create=True):
+                with self.assertRaises(browse.BrowseMissing):
+                    browse.view(object(), **args)
+            with mock.patch.object(forge_git, "_file_versions", side_effect=ValueError, create=True):
+                with self.assertRaises(browse.BrowseError):
+                    browse.view(object(), **args)
+            with mock.patch.object(browse, "_commit", side_effect=FileNotFoundError):
+                with self.assertRaises(browse.BrowseError):
+                    browse.view(object(), **args)
 
 
 @unittest.skipUnless(GIT, "stock Git needed to generate PACK browse fixtures")
@@ -159,6 +238,38 @@ class BrowseTests(unittest.TestCase):
         self.publish(second)
         self.assertIsNone(browse.view(self.repo, deadline=until())["readme"])
 
+    def test_file_versions_preview_follows_the_pinned_loose_commit_chain(self):
+        folder = self.work / "история"
+        folder.mkdir()
+        tracked = folder / "файл.txt"
+        tracked.write_text("первая версия\n", encoding="utf-8")
+        first = self.commit("Файл создан")
+        tracked.write_bytes(b"byte\x00fixture")
+        second = self.commit("Двоичное содержимое")
+        tracked.unlink()
+        tip = self.commit("Файл удалён")
+        self.publish(tip)
+
+        def version(revision=None):
+            return browse.view(self.repo, expected_tip=tip, section="versions", path=("история", "файл.txt"),
+                               revision=revision, deadline=until())
+
+        listed = version()
+        self.assertEqual((listed["tip"], listed["section"], listed["at_tip"], listed["limited"], listed["version"]),
+                         (tip, "versions", False, False, None))
+        self.assertEqual([(row["oid"], row["before"], row["after"]) for row in listed["changes"]],
+                         [(tip, "100644", None), (second, "100644", "100644"), (first, None, "100644")])
+        text = version(first)["version"]
+        self.assertEqual((text["oid"], text["mode"], text["kind"], text["text"]),
+                         (first, "100644", "text", "первая версия\n"))
+        binary = version(second)["version"]
+        self.assertEqual((binary["kind"], binary["size"], binary["text"]), ("binary", 12, None))
+        with self.assertRaises(browse.BrowseMissing):
+            version(tip)
+        with self.assertRaises(browse.BrowseMissing):
+            version("1" * 40)
+        git(self.repo, "fsck", "--strict")
+
     def test_stale_unborn_normal_mode_and_unsafe_input(self):
         empty = browse.view(self.repo, deadline=until())
         self.assertEqual((empty["tip"], empty["entries"], empty["path"]), (None, [], ()))
@@ -217,6 +328,11 @@ class BrowseTests(unittest.TestCase):
         self.assertEqual([row["oid"] for row in history["commits"]],
                          list(reversed(commits))[:browse.MAX_COMMITS])
         self.assertTrue(history["commits_truncated"])
+        args = dict(expected_tip=commits[-1], section="versions", path=("part-000.txt",), deadline=until())
+        versions = browse.view(self.repo, **args)
+        self.assertEqual((versions["limited"], versions["at_tip"], versions["changes"]), (True, True, []))
+        with self.assertRaises(browse.BrowseMissing):
+            browse.view(self.repo, revision=commits[0], **args)
         with open(os.fsencode(self.work) + b"/zz-invalid-\xff.txt", "wb") as file:
             file.write(b"A Git path allowed in the repo but unsupported by browser.")
         current = self.commit("Invalid UTF8 filename")

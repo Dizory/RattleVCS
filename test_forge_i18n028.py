@@ -42,7 +42,7 @@ class I18n(unittest.TestCase):
                 # Also covers explicit membership choices such as roles instead
                 # of silently overlooking them because they use a map.
                 if (isinstance(node, ast.Constant) and isinstance(node.value, str)
-                        and re.fullmatch(r"(?:chrome|nav|login|repos|repo|search|error|issue|discussion|wb)(?:\.[a-z_]+)+", node.value)):
+                        and re.fullmatch(r"(?:chrome|nav|login|repos|repo|search|history|error|issue|discussion|wb)(?:\.[a-z_]+)+", node.value)):
                     expected.add(node.value)
         from test_owner_i18n029 import owner_catalog_keys
         expected |= owner_catalog_keys()
@@ -99,6 +99,8 @@ class I18n(unittest.TestCase):
                         ("__Host-rvlocale=\"en\"",), ("abc=" + "a"*33000, "__Host-rvlocale=en")):
             self.assertEqual(i18n.from_headers(headers(*cookies), "ru"), "ru")
         self.assertEqual(i18n.safe_return("/r/fixture/search?query=sensitive"), "/r/fixture/search")
+        self.assertEqual(i18n.safe_return("/r/fixture/history?path=sensitive"), "/r/fixture")
+        self.assertEqual(i18n.safe_return("/r/history"), "/r/history")
         self.assertEqual(i18n.safe_return("/r/fixture/issues/45"), "/r/fixture/issues/45")
         for unsafe in ("/\\external.invalid", "//outside.invalid", "https://outside.invalid",
                        "/%2Foutside.invalid", "/r/foo/%2e%2e", "/r/foo.git", "/login\r\nLocation: x",

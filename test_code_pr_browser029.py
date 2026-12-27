@@ -109,6 +109,54 @@ async function exercise(browser,mobile) {
     await p.keyboard.press('Space');
     assert.equal(await details.getAttribute('open'),null);
  };
+ const fileHistory=async(isLarge)=>{
+    const part=isLarge?'large':'ordinary';
+    phase=name+' '+part+' pinned file history';
+    const trigger=p.locator('.file-history-link');
+    assert.equal((await trigger.innerText()).trim(),mobile?'История файла':'File history');
+    if(mobile){
+        await p.setViewportSize({width:320,height:820});
+        assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth),320);
+        assert.ok(await trigger.evaluate(a=>a.getBoundingClientRect().right<=innerWidth));
+        if(isLarge) assert.ok(await p.locator('#large-history-link').evaluate(a=>a.getBoundingClientRect().right<=innerWidth));
+        await p.setViewportSize(dim);
+    }
+    await trigger.click();
+    const versions=new URL(p.url());
+    assert.equal(versions.searchParams.get(isLarge?'tip':'expected_tip'),c.main);
+    assert.equal(versions.searchParams.get('path'),c.file);
+    assert.equal(versions.searchParams.get('branch'),'main');
+    if(isLarge) assert.equal(versions.searchParams.get('view'),'versions');
+    await p.locator('.version-list').waitFor();
+    assert.ok(await p.evaluate(async()=>{
+       const faces=[...document.fonts].filter(f=>f.family.includes("Forge Instrument"));
+       await Promise.all(faces.map(f=>f.load()));
+       return faces.length===3 && faces.every(f=>f.status==='loaded') &&
+              getComputedStyle(document.querySelector('.version-change')).fontFamily.includes("Forge Instrument Sans");
+    }));
+    assert.equal(await p.locator('.version-change').count(),2);
+    assert.equal(await p.locator('.version-change module').count(),0);
+    await shot('history-'+part);
+    await commitDetails(c.main,'history-'+part);
+    await p.locator('.version-open').last().click();
+    assert.equal(new URL(p.url()).searchParams.get('rev'),c.first);
+    assert.ok((await p.locator('.source').innerText()).includes('<i>original</i>'));
+    assert.equal(await p.locator('.source i, #large-raw-link, #large-archive-link').count(),0);
+    await shot('version-'+part);
+    await commitDetails(c.first,'version-'+part);
+    await p.locator('#L2 a').click();
+    assert.equal(new URL(p.url()).hash,'#L2');
+    assert.equal(await p.locator('#L2:target').count(),1);
+    await p.locator('.version-pager a').click();
+    assert.equal(new URL(p.url()).searchParams.get('rev'),c.main);
+    assert.ok((await p.locator('.source').innerText()).includes('<i>initial</i>'));
+    await p.locator('.version-back').click();
+    await p.locator('.version-current').click();
+    await p.locator('.file-history-link').waitFor();
+    assert.equal(new URL(p.url()).searchParams.get(isLarge?'tip':'expected_tip'),c.main);
+    await verify();
+    return versions;
+ };
  await signin('owner');
 
  phase=name+' regular tree + text';
@@ -123,6 +171,7 @@ async function exercise(browser,mobile) {
  assert.ok((await p.locator('.source').innerText()).includes('<i>initial</i>'));
  assert.equal(await p.locator('.source i').count(),0);
  await verify();
+ const ordinaryHistory=await fileHistory(false);
 
  phase=name+' ordinary branch form and unchanged layout';
  await go('/r/'+regular);
@@ -169,6 +218,9 @@ async function exercise(browser,mobile) {
  assert.equal(await p.locator('#pull-state').textContent(),lang.merged);
  assert.equal(await p.locator('#pull-merge').count(),0);
  assert.ok((await p.locator('.pull-merged-head').innerText()).includes(c.source));
+ assert.equal((await p.goto(ordinaryHistory.href)).status(),409);
+ assert.equal(await p.locator('.version-list, .version-source').count(),0);
+ assert.ok((await p.locator('main').innerText()).includes(mobile?'Откройте файл заново.':'Reopen the file.'));
 
  phase=name+' Large Git file/history and pinned archive';
  await go('/r/'+large);
@@ -186,6 +238,7 @@ async function exercise(browser,mobile) {
  assert.equal(raw.searchParams.get('path'),c.file);
  assert.equal(zip.searchParams.get('tip'),c.main);
  await shot('large-file');
+ const largeHistory=await fileHistory(true);
  await p.locator('#large-history-link').click();
  await title(lang.history).waitFor();
  assert.ok((await p.locator('#large-history').innerText()).includes('Synthetic initial commit'));
@@ -226,6 +279,8 @@ async function exercise(browser,mobile) {
  assert.equal(await p.locator('#pull-merge input[name=expected_target]').inputValue(),c.main);
  assert.equal(await post('/pulls/merge',p.getByRole('button',{name:lang.merge,exact:true}).click()),303);
  assert.equal(await p.locator('#pull-state').innerText(),lang.merged);
+ assert.equal((await p.goto(largeHistory.href+'&rev='+c.first)).status(),409);
+ assert.equal(await p.locator('.version-list, .version-source').count(),0);
  await p.goto(largePath.toString().replace(c.main,c.source));
  await p.locator('.forge-account > summary').click();
  const flags = p.locator('.forge-account .language-picker');
@@ -302,6 +357,8 @@ def run(chrome, shots):
         src.mkdir()
         git.cmd(src,"init","--object-format=sha1","-b","main","-q")
         (src / "src").mkdir()
+        (src / FILE).write_text("namespace Fixture;\n// <i>original</i>\n",encoding="utf-8")
+        first = git.commit(src,"Add Post.cs <module>").decode()
         (src / FILE).write_text("namespace Fixture;\n// <i>initial</i>\n",encoding="utf-8")
         (src / "README.md").write_text("# Local synthetic test\n",encoding="utf-8")
         main = git.commit(src,"Synthetic initial commit").decode()
@@ -325,7 +382,7 @@ def run(chrome, shots):
                 for slug in SLUGS:
                     git.push(src,endpoint,writer,slug=slug,branch=BRANCH,full=True)
                 config = dict(origin=server.origin,chrome=str(chrome),spki=_spki_pin(cert),file=FILE,
-                              shots=str(shots),passwords=passwords,source=source,main=main,branch=BRANCH,
+                              shots=str(shots),passwords=passwords,source=source,main=main,branch=BRANCH,first=first,
                               ownerUi="owner.repo.large_fallback" in forge_i18n.catalogs()[0]["en"])
                 outcome = subprocess.run(["node","-e",BROWSER],input=json.dumps(config),text=True,timeout=160)
                 if outcome.returncode:

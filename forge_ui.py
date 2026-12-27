@@ -355,26 +355,149 @@ def _branch_picker(slug, branch, branches):
     </details>'''
 
 
+def _commit_details(value):
+    oid = str(value or "")
+    revision = f'<code title="{_e(oid)}">{_e(oid[:12])}</code>'
+    if isinstance(value, str) and _commit_oid(oid):
+        revision = f'''<details class="commit-details">
+          <summary aria-label="{_tr('code.commit_details', oid=oid[:12])}">{revision}{_icon("down")}</summary>
+          <dl class="commit-details-data">
+            <div><dt>{_tr('code.full_commit_id')}</dt><dd><code translate="no">{oid}</code></dd></div>
+            <div><dt>{_tr('code.show_in_clone')}</dt><dd><code translate="no">git show {oid}</code></dd></div>
+          </dl>
+        </details>'''
+    return revision
+
+
 def _commits(items):
     if not items:
         return _empty("commit", i18n.translate('code.no_commits'), i18n.translate('code.history_after_push'))
     rows = []
     for item in items:
-        value = item.get("oid")
-        oid = str(value or "")
         subject = item.get("subject") or i18n.translate('code.no_commit_subject')
-        revision = f'<code title="{_e(oid)}">{_e(oid[:12])}</code>'
-        if isinstance(value, str) and _commit_oid(oid):
-            revision = f'''<details class="commit-details">
-              <summary aria-label="{_tr('code.commit_details', oid=oid[:12])}">{revision}{_icon("down")}</summary>
-              <dl class="commit-details-data">
-                <div><dt>{_tr('code.full_commit_id')}</dt><dd><code translate="no">{oid}</code></dd></div>
-                <div><dt>{_tr('code.show_in_clone')}</dt><dd><code translate="no">git show {oid}</code></dd></div>
-              </dl>
-            </details>'''
+        revision = _commit_details(item.get("oid"))
         rows.append(f'<li><span class="timeline-node">{_icon("commit")}</span>'
                     f'<div><span class="commit-subject">{_e(subject)}</span>{revision}</div></li>')
     return '<ol class="timeline">' + "".join(rows) + '</ol>'
+
+
+def _versions_url(slug, tip, branch, path, *, large=False):
+    if large:
+        from forge_large_ui import _browse_url
+        return _browse_url(slug, tip, "versions", path.split("/"), branch=branch)
+    return _repo_url(slug) + "/history?" + urlencode(
+        {"branch": branch, "path": path, "expected_tip": tip})
+
+
+def _versions_link(slug, tip, branch, path, *, large=False):
+    target = _versions_url(slug, tip, branch, path, large=large)
+    return (f'<a class="gh-history-link file-history-link" href="{_e(target)}">'
+            f'{_icon("commit")}<span>{_tr("history.file")}</span></a>')
+
+
+def _versions_timeline(data, base, current):
+    rows = []
+    for change in data["changes"]:
+        oid = change["oid"]
+        before, after = change.get("before"), change.get("after")
+        state = "added" if not before else "deleted" if not after else "modified"
+        caption = _tr(_CHANGE_STATES[state][0])
+        subject = _e(change.get("subject") or i18n.translate("code.no_commit_subject"))
+        target = _e(base + "&rev=" + oid)
+        action = mode = ""
+        if after:
+            title = _tr("history.at", oid=oid[:12])
+            action = (f'<a class="version-open" href="{target}" title="{title}" aria-label="{title}">'
+                      f'{_icon("file")}<span>{_tr("history.open")}</span></a>')
+            subject = f'<a class="version-change" href="{target}"><bdi>{subject}</bdi></a>'
+        else:
+            subject = f'<bdi class="version-change">{subject}</bdi>'
+        if before and after and before != after:
+            mode = f'<code>{_e(before)} → {_e(after)}</code>'
+        rows.append(f'''<li class="version-{state}">
+          <span class="version-mark" aria-hidden="true">{_icon("commit")}</span>
+          <div class="version-text">{subject}
+            <div class="version-meta"><span>{caption}</span>{_commit_details(oid)}{mode}</div>
+          </div>{action}</li>''')
+    latest = ""
+    if data.get("at_tip") is True:
+        title = _tr("history.current")
+        latest = (f'<a class="version-current" href="{_e(current)}" title="{title}">'
+                  f'{_icon("file")}<span>{title}</span></a>')
+    listing = ('<ol class="version-list">' + "".join(rows) + '</ol>' if rows else
+               f'<p class="panel-note">{_tr("history.empty")}</p>')
+    note = _tr("history.limit" if data.get("limited") else "code.first_parent")
+    return f'''<section class="panel versions" aria-labelledby="versions-title">
+      <header class="panel-header"><h2 id="versions-title">{_icon("commit")}{_tr("history.file")}</h2>
+      <span class="count">{len(rows)}</span>{latest}</header>
+      {listing}<p class="version-limit">{_icon("info")}{note}</p></section>'''
+
+
+def _version_source(ctx, data, base, *, large):
+    version = data["version"]
+    oid = version["oid"]
+    rows = [c for c in data["changes"] if c.get("after")]
+    index = next((i for i, change in enumerate(rows) if change["oid"] == oid), None)
+    pager = caption = ""
+    if index is not None:
+        subject = rows[index].get("subject")
+        if subject:
+            caption = f'<div class="version-caption"><bdi>{_e(subject)}</bdi></div>'
+        if len(rows) > 1:
+            links = []
+            for n, label, glyph in ((index + 1, "history.older", "‹"), (index - 1, "history.newer", "›")):
+                if 0 <= n < len(rows):
+                    url = _e(base + "&rev=" + rows[n]["oid"])
+                    title = _tr(label)
+                    links.append(f'<a href="{url}" title="{title}" aria-label="{title}">{glyph}</a>')
+                else:
+                    links.append(f'<span aria-hidden="true">{glyph}</span>')
+            pager = f'<nav class="version-pager" aria-label="{_tr("history.versions")}">{"".join(links)}</nav>'
+    stats = ""
+    kind, text = version.get("kind"), version.get("text")
+    if kind == "text" and isinstance(text, str) and len(text.encode()) <= (16 if large else 128) * 1024:
+        content = _source_preview(ctx, text)
+        stats = f'<span class="wb-file-kind">{_file_stats(text)}</span>'
+    elif kind == "binary":
+        content = _empty("file", i18n.translate("code.binary"), i18n.translate("code.file_format_unavailable"))
+    else:
+        content = _empty("file", i18n.translate("code.file_oversized"), i18n.translate("code.open_file_locally"))
+    mode = '<code>100755</code>' if version.get("mode") == "100755" else ""
+    return f'''<section class="panel source-tree version-source" aria-labelledby="snapshot-title">
+      <header class="panel-header"><h2 id="snapshot-title">{_tr("history.version")}</h2>
+      {_commit_details(oid)}{mode}{stats}{pager}</header>
+      {caption}{content}</section>'''
+
+
+def _versions_panel(ctx, data, branch, path, *, large=False):
+    slug = ctx["slug"]
+    tip = data.get("tip")
+    rows = data.get("changes")
+    file = data.get("version")
+    if (not _commit_oid(tip) or not path or not isinstance(rows, list) or len(rows) > 20
+            or any(not isinstance(c, dict) or not _commit_oid(c.get("oid")) for c in rows)
+            or (file is not None and (not isinstance(file, dict) or not _commit_oid(file.get("oid"))))):
+        return _empty("file", i18n.translate("code.snapshot_unavailable"), i18n.translate("code.open_current"))
+    base = _versions_url(slug, tip, branch, path, large=large)
+    if file is not None:
+        link, label = base, _tr("history.file")
+        content = _version_source(ctx, data, base, large=large)
+    else:
+        label = _tr("repo.code")
+        if large:
+            from forge_large_ui import _browse_url
+            link = _browse_url(slug, tip, "tree", branch=branch)
+            current = _browse_url(slug, tip, "file", path.split("/"), branch=branch)
+        else:
+            link = _repo_url(slug, branch=branch)
+            if ctx.get("repo_search_enabled"):
+                current = _repo_url(slug, branch=branch, path=path) + "&expected_tip=" + tip
+            else:
+                current = base + "&rev=" + tip
+        content = _versions_timeline(data, base, current)
+    return f'''<div class="version-heading">
+      <a class="version-back" href="{_e(link)}">{_icon("branch")}{label} <code>{_e(branch or "main")}</code></a>
+      <h2><bdi translate="no">{_e(path)}</bdi></h2></div>{content}'''
 
 
 def _tree(slug, branch, entries):
@@ -760,6 +883,8 @@ def _repo(ctx):
                if branches and snap.get("commits") else "")
     crumbs = _part_breadcrumbs(slug, branch, path) if path else ""
     if is_file:
+        if path and branch and _commit_oid(tip):
+            history = _versions_link(slug, tip, branch, path)
         node_name = path.rsplit("/", 1)[-1] if path else ""
         summary = (_file_stats(text) if isinstance(text, str) and not (binary or preview_limited)
                    else _tr("wb.preview"))
@@ -1507,6 +1632,11 @@ def render(page, context):
         ctx["_in_repo"] = True
         title = ctx.get("slug") or i18n.translate("nav.repository")
         return repo_document({**ctx, "_ui_localized": True}, "Репозиторий", title, _repo(ctx))
+    if page == "file_history":
+        title = i18n.translate("history.file") + " · " + ctx["path"]
+        panel = _versions_panel(ctx, ctx["versions"], ctx["branch"], ctx["path"])
+        return repo_document({**ctx, "_ui_localized": True}, "Репозиторий", title,
+                             repo_header(ctx, "code", ctx["slug"]) + panel)
     if page == "large_repo":
         from forge_large_ui import render_repo
         return render_repo(ctx)

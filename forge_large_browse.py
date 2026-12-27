@@ -1,4 +1,4 @@
-"""Read-only views of the sole committed main ref of a Large Git repository.
+"""Read-only views of a selected committed ref of a Large Git repository.
 
 The caller supplies an already authorized repository and holds its usual
 repository guard. Only the current ref and native-decoded tree links select
@@ -254,20 +254,44 @@ def _branch_tip(state, branch, multiref, until):
     return snap.get(branch)
 
 
-def view(repo, *, expected_tip=None, section="tree", path=(), deadline, branch="main", multiref=False):
-    """Return one live main tree/file/history view with no Git subprocess.
+def _versions(repo, tip, parts, revision, until):
+    def tree(oid):
+        members = _tree(repo, oid, until)
+        return ((mode, name, child) for name, (mode, child) in members.items())
+
+    try:
+        return forge_git._file_versions(tip, parts, revision, until,
+                                        commit=lambda oid: _commit(repo, oid, until),
+                                        tree=tree, preview=lambda oid: _file(repo, oid, until))
+    except FileNotFoundError:
+        raise BrowseMissing("File version not found") from None
+
+
+def view(repo, *, expected_tip=None, section="tree", path=(), deadline, branch="main", multiref=False,
+         revision=None):
+    """Return a ref-selected tree, file, history or file versions view.
 
     Pass an exact lowercase tip to reject stale navigation or None to read the
-    current view. An unborn root/history is empty; it has no directory children
-    or file views. Call while holding the authorized per-repository guard.
+    current view. File versions require a pinned tip and a file path; their
+    optional revision must fall within that path's history window. Call while
+    holding the authorized per-repository guard.
     """
-    if not isinstance(section, str) or section not in ("tree", "file", "history"):
+    if not isinstance(section, str) or section not in ("tree", "file", "history", "versions"):
         raise BrowseError("Invalid Large Git view")
     if not refs.good_branch(branch) or (not multiref and branch!="main"):
         raise BrowseError("Invalid Large Git branch")
     parts = _check_path(path)
-    if (section == "file" and not parts) or (section == "history" and parts):
+    if (section in ("file", "versions") and not parts) or (section == "history" and parts):
         raise BrowseError("Path does not match the requested view")
+    if section == "versions" and expected_tip is None:
+        raise BrowseError("File versions require an expected tip")
+    if revision is not None:
+        if section != "versions":
+            raise BrowseError("Revision does not match the requested view")
+        try:
+            graph._oid(revision)
+        except ValueError:
+            raise BrowseError("Invalid file revision") from None
     if expected_tip is not None:
         try:
             graph._oid(expected_tip)
@@ -287,6 +311,8 @@ def view(repo, *, expected_tip=None, section="tree", path=(), deadline, branch="
                     raise BrowseMissing("Repository has no committed files")
             elif section == "history":
                 answer["commits"], answer["commits_truncated"] = _history(state, tip, until)
+            elif section == "versions":
+                answer.update(_versions(state, tip, parts, revision, until))
             else:
                 mode, oid = _walk(state, tip, parts, until)
                 if section == "tree":

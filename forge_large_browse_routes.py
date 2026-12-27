@@ -1,8 +1,8 @@
 """Private, read-only browser routes for an explicitly marked Large Git repo.
 
 The router passes a strict, once-decoded query dictionary. URLs select a view
-and a tree path within the current main commit; they do not address Git blobs or
-filesystem paths directly. The renderer is responsible for escaping all values.
+and a tree path from a pinned branch tip. A file version can select a revision
+within that path's visible history window. The renderer escapes all values.
 """
 
 import re
@@ -21,7 +21,7 @@ import forge_large_mode as mode
 OID = re.compile(r"[0-9a-f]{40}", re.ASCII)
 ZERO = "0" * 40
 READ_PERMISSIONS = frozenset(("owner", "contributor", "viewer"))
-SECTIONS = frozenset(("tree", "file", "history"))
+SECTIONS = frozenset(("tree", "file", "history", "versions"))
 class TagsPaused(mode.LargeModeError):
     """Tagged profile paused; keep entire repository intact."""
 
@@ -40,11 +40,21 @@ def _selection(query, *, branch_enabled=False):
         if not branch_enabled or not refs.good_branch(branch):
             raise ValueError("Invalid Large Git branch")
         query={k:v for k,v in query.items() if k!="branch"}
-    if not isinstance(query, dict) or set(query) not in ({"view", "tip"}, {"view", "tip", "path"}):
+    keys = set(query)
+    if not {"view", "tip"} <= keys:
         raise ValueError("Invalid Large Git view")
     section, pin, raw_path = query["view"], query["tip"], query.get("path", "")
     if (not isinstance(section, str) or section not in SECTIONS
             or not isinstance(pin, str) or not OID.fullmatch(pin) or pin == ZERO):
+        raise ValueError("Invalid Large Git view")
+    if section == "versions":
+        if keys not in ({"view", "tip", "path"}, {"view", "tip", "path", "rev"}):
+            raise ValueError("Invalid Large Git view")
+        if "rev" in query:
+            revision = query["rev"]
+            if not isinstance(revision, str) or not OID.fullmatch(revision) or revision == ZERO:
+                raise ValueError("Invalid file revision")
+    elif keys not in ({"view", "tip"}, {"view", "tip", "path"}):
         raise ValueError("Invalid Large Git view")
     # Same 4094-byte total, 64-segment and 255-byte component limits used by the
     # standard Forge browser; rejects empty/dot and reserved .git components,
@@ -52,7 +62,7 @@ def _selection(query, *, branch_enabled=False):
     path = tuple(item.decode("utf-8", "strict") for item in git._path_parts(raw_path))
     if any(unicodedata.category(char) in UNSUPPORTED_NAME_CATEGORIES for item in path for char in item):
         raise ValueError("Invalid Large Git path encoding")
-    if (section == "history" and "path" in query) or (section == "file" and not path):
+    if (section == "history" and "path" in query) or (section in ("file", "versions") and not path):
         raise ValueError("Path does not match Large Git view")
     return section, pin, path
 
@@ -98,7 +108,7 @@ def _error(handler, session, status, message):
     return handler.page("error", session, status=status, message=message)
 
 
-def _serve(handler, slug, section, expected_tip, path, name, token, branch="main"):
+def _serve(handler, slug, section, expected_tip, path, name, token, branch="main", *, revision=None):
     import forge_large_browse as browse
 
     svc = handler.server
@@ -132,12 +142,22 @@ def _serve(handler, slug, section, expected_tip, path, name, token, branch="main
                 else:
                     work_slot = True
                     try:
+                        options = {"branch": branch, "multiref": True} if enabled else {}
+                        if revision is not None:
+                            options["revision"] = revision
                         content = browse.view(repo, expected_tip=pinned, section=section, path=path,
                                               deadline=time.monotonic() + browse.READ_SECONDS,
-                                              **({"branch":branch,"multiref":True} if enabled else {}))
+                                              **options)
                         if (not isinstance(content, dict) or content.get("tip") != pinned
                                 or content.get("section") != section or content.get("path") != path):
                             outcome = "invalid"
+                        elif section == "versions":
+                            version = content.get("version")
+                            if revision is None:
+                                if version is not None:
+                                    outcome = "invalid"
+                            elif not isinstance(version, dict) or version.get("oid") != revision:
+                                outcome = "invalid"
                     except browse.BrowseStale:
                         outcome = "stale"
                     except FileNotFoundError:
@@ -206,7 +226,8 @@ def get(handler, slug, query_dict, session, token):
     name = _name(slug, session)
     _live(handler.server, slug, name, token)
     section, pinned, path = _selection(query_dict,branch_enabled=bool(getattr(handler.server,"branch_enabled",False)))
-    return _serve(handler, slug, section, pinned, path, name, token,query_dict.get("branch","main"))
+    return _serve(handler, slug, section, pinned, path, name, token, query_dict.get("branch", "main"),
+                  revision=query_dict.get("rev"))
 
 
 def landing(handler, slug, session, token, *, branch="main"):

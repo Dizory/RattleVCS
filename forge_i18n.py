@@ -16,7 +16,7 @@ _KEY = re.compile(r"[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+")
 _FIELD = re.compile(r"[a-z][a-z0-9_]*")
 _REPO = re.compile(
     r"/r/[a-z0-9](?:(?:[a-z0-9]|-){0,61}[a-z0-9])?"
-    r"(?:/(?:search|large|large-tags|settings|settings/(?:agents|wake)|webhooks|"
+    r"(?:/(?:search|history|large|large-tags|settings|settings/(?:agents|wake)|webhooks|"
     r"(?:pulls|issues|discussions)(?:/[1-9][0-9]{0,15})?|discussions/audit))?"
 )
 _STATE = ContextVar("forge_locale", default=("ru", False, "/"))
@@ -97,8 +97,8 @@ def safe_return(target):
     if path in ("/", "/login", "/tokens", "/settings") or _REPO.fullmatch(path):
         # File/tree/history routes require a pinned query. Switching language
         # drops queries intentionally, so land on the repository's Code page
-        # instead of serving a bare /large route or silently inventing a tip.
-        if path.count("/") == 3 and path.endswith("/large"):
+        # instead of serving a bare route or silently inventing a tip.
+        if path.count("/") == 3 and path.endswith(("/large", "/history")):
             return path.rsplit("/", 1)[0]
         return path
     return "/"

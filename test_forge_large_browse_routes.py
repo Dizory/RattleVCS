@@ -120,6 +120,68 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(self.handler.responses, [])
         self.assert_slot_free()
 
+    def test_versions_preserves_branch_pin_and_passes_optional_revision(self):
+        branch = "topic"
+        query = arguments(urlencode({"view": "versions", "tip": PIN, "path": "узел/план + 2.txt",
+                                     "branch": branch, "rev": OTHER}), 5)
+        path = ("узел", "план + 2.txt")
+        response = self.payload(path, "versions", changes=[], limited=False, at_tip=True, version={"oid": OTHER})
+        heads = {"main": OTHER, branch: PIN}
+        with patch.object(self.server, "branch_enabled", True), \
+                patch.object(routes.multi, "heads", return_value=heads) as read_heads, \
+                patch.object(browse, "view", return_value=response) as build:
+            name, current, code, values = self.get(**query)
+        self.assertEqual((name, current, code), ("large_repo", self.sessions["reader"], 200))
+        self.assertEqual((values["branch"], values["branch_heads"], values["browse"]), (branch, heads, response))
+        self.assertEqual(read_heads.call_count, 2)
+        self.assertEqual(build.call_args.args, (self.repo,))
+        args = build.call_args.kwargs
+        self.assertEqual((args["expected_tip"], args["section"], args["path"], args["revision"],
+                          args["branch"], args["multiref"]),
+                         (PIN, "versions", path, OTHER, branch, True))
+        self.assertLessEqual(args["deadline"] - time.monotonic(), browse.READ_SECONDS)
+        response = {**response, "version": None}
+        with patch.object(graph, "tip", return_value=PIN), patch.object(browse, "view", return_value=response) as build:
+            self.assertEqual(self.get(view="versions", tip=PIN, path="узел/план + 2.txt")[2], 200)
+        self.assertNotIn("revision", build.call_args.kwargs)
+        self.assert_slot_free()
+
+    def test_wrong_version_is_never_rendered(self):
+        response = self.payload(("file",), "versions", version={"oid": PIN, "text": "old preview"})
+        with patch.object(graph, "tip", return_value=PIN), patch.object(browse, "view", return_value=response):
+            for selection in ({}, {"rev": OTHER}):
+                page = self.get(view="versions", tip=PIN, path="file", **selection)
+                self.assertEqual(page[2], 503)
+                self.assertNotIn("old preview", str(page[3]))
+        self.assert_slot_free()
+
+    def test_versions_drops_preview_on_changed_branch_or_marker_and_revoked_access(self):
+        query = {"view": "versions", "tip": PIN, "path": "file", "rev": OTHER}
+        response = self.payload(("file",), "versions", version={"oid": OTHER, "text": "private preview"})
+        with patch.object(self.server, "branch_enabled", True), \
+                patch.object(routes.multi, "heads", side_effect=[{"topic": PIN}, {"topic": OTHER}]), \
+                patch.object(browse, "view", return_value=response):
+            page = self.get(branch="topic", **query)
+        self.assertEqual(page[2], 409)
+        self.assertNotIn("private preview", str(page[3]))
+        self.handler.responses.clear()
+
+        with patch.object(mode, "mode", side_effect=[True, False]), \
+                patch.object(graph, "tip", return_value=PIN), patch.object(browse, "view", return_value=response):
+            with self.assertRaises(FileNotFoundError):
+                self.get(**query)
+        self.assertEqual(self.handler.responses, [])
+
+        def revoke(*args, **kw):
+            self.store.grant(SLUG, "reader", "none")
+            return response
+
+        with patch.object(graph, "tip", return_value=PIN), patch.object(browse, "view", side_effect=revoke):
+            with self.assertRaises(FileNotFoundError):
+                self.get(**query)
+        self.assertEqual(self.handler.responses, [])
+        self.assert_slot_free()
+
     def test_path_component_limits_and_illegal_query_never_reach_backend(self):
         failures = (
             {"view": "tree", "tip": "0"*40},
@@ -138,6 +200,18 @@ class RouteTests(unittest.TestCase):
             {"view": "tree", "tip": PIN, "path": "а" * 128},
             {"view": "tree", "tip": PIN, "path": "/".join(["a"] * 65)},
             {"view": "tree", "tip": PIN, "path": "/".join(["a" * 255] * 16)},
+            {"view": "versions", "path": "file"},
+            {"view": "versions", "tip": PIN},
+            {"view": "versions", "tip": PIN, "path": ""},
+            {"view": "versions", "tip": PIN, "path": "bad/.git", "rev": OTHER},
+            {"view": "versions", "tip": PIN, "path": "file", "rev": "0" * 40},
+            {"view": "versions", "tip": PIN, "path": "file", "rev": OTHER.upper()},
+            {"view": "versions", "tip": PIN, "path": "file", "rev": ""},
+            {"view": "versions", "tip": PIN, "path": "file", "rev": None},
+            {"view": "versions", "tip": PIN, "path": "file", "rev": OTHER, "branch": "main"},
+            {"view": "tree", "tip": PIN, "rev": OTHER},
+            {"view": "file", "tip": PIN, "path": "file", "rev": OTHER},
+            {"view": "history", "tip": PIN, "rev": OTHER},
         )
         with patch.object(graph, "tip", side_effect=AssertionError("invalid query read graph")), \
                 patch.object(browse, "view", side_effect=AssertionError("invalid query built view")):
@@ -147,6 +221,8 @@ class RouteTests(unittest.TestCase):
                         self.get(**query)
         with self.assertRaises(ValueError):
             arguments(f"view=tree&tip={PIN}&%74ip={OTHER}", 3)
+        with self.assertRaises(ValueError):
+            arguments(f"view=versions&tip={PIN}&path=file&rev={OTHER}&%72ev={PIN}", 5)
         self.assertEqual(self.handler.responses, [])
         self.assert_slot_free()
 
@@ -245,6 +321,13 @@ class RouteTests(unittest.TestCase):
                          ("large", browse.MAX_PREVIEW_BYTES + 1, None))
         self.assertEqual(self.get(view="history", tip=tip)[3]["browse"]["commits"],
                          [{"oid": tip, "subject": "Synthetic first commit"}])
+        versions = self.get(view="versions", tip=tip, path="папка/тест.txt", rev=tip)[3]["browse"]
+        self.assertEqual(versions["changes"], [{"oid": tip, "subject": "Synthetic first commit",
+                                                "before": None, "after": "100644"}])
+        self.assertEqual((versions["version"]["kind"], versions["version"]["text"]),
+                         ("text", "exact fixture body\n"))
+        with self.assertRaises(FileNotFoundError):
+            self.get(view="versions", tip=tip, path="папка/тест.txt", rev=OTHER)
         self.assertEqual(self.get(view="tree", tip=OTHER)[2], 409)
         self.assert_slot_free()
 

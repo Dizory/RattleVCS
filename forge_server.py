@@ -31,6 +31,7 @@ COOKIE = "__Host-rvsession"
 FONTS=frozenset("/assets/forge-instrument-"+x+".woff2" for x in ("sans-regular","sans-bold","mono"))
 GIT_ROUTE = re.compile(r"/git/([a-z0-9][a-z0-9-]{0,62})\.git(/.*)")
 REPO_ROUTE = re.compile(r"/r/([a-z0-9][a-z0-9-]{0,62})")
+FILE_HISTORY_ROUTE = re.compile(r"/r/([a-z0-9][a-z0-9-]{0,62})/history")
 ARCHIVE_ROUTE = re.compile(r"/r/([a-z0-9][a-z0-9-]{0,62})/archive[.]zip")
 LARGE_BROWSE_ROUTE = re.compile(r"/r/([a-z0-9][a-z0-9-]{0,62})/large")
 LARGE_DOWNLOAD_ROUTE=re.compile(r"/r/([a-z0-9][a-z0-9-]{0,62})/large/(raw|archive[.]zip)")
@@ -266,6 +267,82 @@ class Handler(BaseHTTPRequestHandler):
         n=int(ll[0]); val=self.rfile.read(n)
         if len(val)!=n:raise ValueError()
         return arguments(val.decode(),6)
+    def _file_history(self, slug, raw_query, session, token):
+        import forge_large_mode as large_mode
+        from forge_repo_search import SearchStale
+
+        if not auth.good_slug(slug):
+            raise FileNotFoundError()
+        if len(raw_query) > 12736 or not raw_query.isascii() or re.search(r"%(?![0-9a-fA-F]{2})", raw_query):
+            raise ValueError()
+        query = arguments(raw_query, 4)
+        required = {"branch", "path", "expected_tip"}
+        if set(query) not in (required, required | {"rev"}):
+            raise ValueError()
+        branch, path, tip = query["branch"], query["path"], query["expected_tip"]
+        revision = query.get("rev")
+        if not git.forge_refs.good_branch(branch) or not git._path_parts(path):
+            raise ValueError()
+        for pin in (tip,) if revision is None else (tip, revision):
+            if not re.fullmatch(r"[0-9a-f]{40}", pin) or pin == "0" * 40:
+                raise ValueError()
+
+        svc = self.server
+        name = session[0]
+        digest = auth._token_digest(token)
+        if digest is None:
+            raise PermissionError()
+
+        def live_access():
+            # Read the session and its grant from the same committed snapshot.
+            with svc.store._connection(snapshot=True) as db:
+                live = auth._session_row(db, digest, int(time.time()))
+                permission = auth._access(db, name, slug) if live and live[0] == name else "none"
+            if not live or live[0] != name:
+                raise PermissionError()
+            if not auth._allowed(permission, False):
+                raise FileNotFoundError()
+            return live, permission
+
+        def ordinary_repo():
+            repo = git.repo_path(svc.root, slug)
+            if large_mode.mode(repo):
+                raise FileNotFoundError()
+            return repo
+
+        answer = failure = None
+        with svc.transaction(slug, name, session_token=token):
+            live_access()
+            ordinary_repo()
+            try:
+                answer = git.file_versions(svc.root, slug, branch, path,
+                                           expected_tip=tip, revision=revision)
+            except (FileNotFoundError, ValueError) as exc:
+                failure = exc
+
+        # Recheck even failure responses so a revoked reader gets no hints
+        # about the path. Do not retain repository locks while rendering.
+        with svc.transaction(slug, name, session_token=token):
+            live_access()
+            current = git._ReadRepository(ordinary_repo()).refs.get(branch)
+            live_session, permission = live_access()
+
+        if current != tip or isinstance(failure, SearchStale):
+            return self.page("error", live_session, status=409,
+                             message="Ветка изменилась. Откройте файл заново.")
+        if failure is not None:
+            raise failure
+        if not isinstance(answer, dict) or answer.get("tip") != tip:
+            raise ValueError()
+        version = answer.get("version")
+        if revision is None:
+            if version is not None:
+                raise ValueError()
+        elif not isinstance(version, dict) or version.get("oid") != revision:
+            raise ValueError()
+        return self.page("file_history", live_session, slug=slug, branch=branch, path=path,
+                         versions=answer, permission=permission)
+
     def _archive(self,slug,query,session,token):
         import forge_source_archive as archives
         svc=self.server
@@ -399,12 +476,15 @@ class Handler(BaseHTTPRequestHandler):
                 return downloads.serve(self,"raw" if dl[2]=="raw" else "zip",dl[1],arguments(query,3),session,token)
             ar=ARCHIVE_ROUTE.fullmatch(path)
             if ar:return self._archive(ar[1],query,session,token)
+            history_match = FILE_HISTORY_ROUTE.fullmatch(path)
+            if history_match and self.command == "GET":
+                return self._file_history(history_match[1], query, session, token)
             lb=LARGE_BROWSE_ROUTE.fullmatch(path)
             if lb:
                 import forge_large_browse_routes as browse_routes
                 # Reject malformed percent encoding before interpreting UTF-8 components.
                 if len(query)>12736 or not query.isascii() or re.search(r"%(?![0-9a-fA-F]{2})",query):raise ValueError()
-                return browse_routes.get(self,lb[1],arguments(query,4),session,token)
+                return browse_routes.get(self,lb[1],arguments(query,5),session,token)
             tg=LARGE_TAGS_ROUTE.fullmatch(path)
             if tg and not query:return tag_routes.get(self,tg[1],session,token)
             if discussion_routes.available(svc):

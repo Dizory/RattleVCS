@@ -9,7 +9,8 @@ from forge_auth import good_slug
 from forge_refs import good_branch
 from forge_ui import (_clone_endpoint, _commits, _csrf, _e, _empty, _error, _icon,
                       _readme_text, _tr, _repo_can_admin, _repo_section_url,
-                      _code_search_link, _numbered_source, repo_document, repo_header)
+                      _code_search_link, _numbered_source, _versions_panel, _versions_link,
+                      repo_document, repo_header)
 
 
 _ALLOWED = ("owner", "contributor", "viewer")
@@ -270,6 +271,11 @@ def _browse_breadcrumbs(slug, tip, path, branch):
 def _browse_head(slug, tip, section, branch):
     if section == "history":
         href, caption, icon, key = _browse_url(slug, tip, "tree", branch=branch), _tr('code.back_to_files'), "folder", "large-code-link"
+    elif section == "file":
+        href = _e(_browse_url(slug, tip, "history", branch=branch))
+        label = _tr("wb.branch_history")
+        return (f'<a class="button button-neutral" id="large-history-link" href="{href}" title="{label}">'
+                f'{_icon("branch")}<span>{label}</span></a>')
     else:
         href, caption, icon, key = (_browse_url(slug, tip, "history", branch=branch),
                                    _tr('code.commit_history'), "commit", "large-history-link")
@@ -419,14 +425,18 @@ def _explorer(ctx, browse):
     heads = ctx.get("_branch_heads", {})
     if (branch is None or (branch and (heads.get(branch) != tip or (isinstance(browse, dict) and browse.get("branch", branch) != branch)))
             or not _valid_oid(tip) or ("tip" in ctx and ctx["tip"] != tip) or path is None
-            or section not in ("tree", "file", "history")
-            or (section == "history" and path) or (section == "file" and not path)):
+            or section not in ("tree", "file", "history", "versions")
+            or (section == "history" and path) or (section in ("file", "versions") and not path)):
         href = _e(_repo_section_url(slug, "code"))
         return f'''<section class="panel" aria-labelledby="large-invalid-title">
           <header class="panel-header"><h2 id="large-invalid-title">{_tr('code.snapshot_unavailable')}</h2></header>
           <div class="git-import-body"><a class="button button-neutral" href="{href}">{_tr('code.open_current')}</a></div>
         </section>'''
+    if section == "versions":
+        return _versions_panel(ctx, browse, branch, "/".join(path), large=True)
     header_action = _browse_head(slug, tip, section, branch)
+    if section == "file":
+        header_action = _versions_link(slug, tip, branch, "/".join(path), large=True) + header_action
     pin = _browse_pin(tip, branch)
     downloads = _download_actions(ctx, tip, section, path, branch, browse)
     if section == "history":
