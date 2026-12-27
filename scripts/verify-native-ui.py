@@ -24,7 +24,7 @@ VIEWS = (
     "file-compare", "file-compare-binary", "file-compare-same", "file-compare-reverse",
 )
 WIDTHS = (320, 390, 768, 1024, 1440)
-CSP = ("default-src 'none'; style-src 'self'; font-src 'self'; "
+CSP = ("default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self'; "
        "frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 
 
@@ -37,7 +37,7 @@ def render_pages(target):
                if m.get("executable") and m["target"]["name"] == "parity"]
     pages = {(lang, view): subprocess.check_output([binary, lang, view])
              for lang in ("ru", "en") for view in VIEWS}
-    return pages, subprocess.check_output([binary, "--css"])
+    return pages, subprocess.check_output([binary, "--css"]), subprocess.check_output([binary, "--favicon"])
 
 
 # In the bundled two-face sans, even 510 selects Bold. Check the cascade
@@ -404,6 +404,15 @@ def check_wrap(page, width):
 
 def check_view(page, lang, view):
     assert page.locator("html").get_attribute("lang") == lang
+    icon = page.locator('head link[rel="icon"][type="image/svg+xml"]')
+    assert icon.get_attribute("href") == "/assets/forge-mark.svg"
+    if view == "login":
+        assert icon.evaluate("""async link => {
+            const image = new Image();
+            image.src = link.href;
+            await image.decode();
+            return image.naturalWidth === 36 && image.naturalHeight === 36;
+        }""")
     assert page.locator("main#content h1").count() == 1
     assert page.locator("script, iframe, object, embed").count() == 0
     assert page.locator("[id]").evaluate_all("es => new Set(es.map(e => e.id)).size === es.length")
@@ -529,8 +538,9 @@ def main():
     if not __debug__:
         raise SystemExit("Run without -O to enable assertions")
     with TemporaryDirectory(prefix="rv-ui-") as target:
-        pages, css = render_pages(target)
-    assets = {ORIGIN + "/assets/forge.css": ("text/css", css)}
+        pages, css, mark = render_pages(target)
+    assets = {ORIGIN + "/assets/forge.css": ("text/css", css),
+              ORIGIN + "/assets/forge-mark.svg": ("image/svg+xml", mark)}
     for font in (ROOT / "browser/assets").glob("*.woff2"):
         assets[ORIGIN + "/assets/" + font.name] = ("font/woff2", font.read_bytes())
     errors = []
@@ -608,6 +618,7 @@ def main():
         sums = [f"{hashlib.sha256(body).hexdigest()}  {lang}-{view}.html\n"
                 for (lang, view), body in pages.items()]
         sums.append(f"{hashlib.sha256(css).hexdigest()}  forge.css\n")
+        sums.append(f"{hashlib.sha256(mark).hexdigest()}  favicon.ico\n")
         print("Rendered SHA256SUMS digest:", hashlib.sha256("".join(sums).encode()).hexdigest())
         print(f"Chromium {browser.version}: {len(pages)} localized views, "
               f"{len(WIDTHS)} widths, 10 search, comparison and source journeys, all assets loaded. No live server tested.")

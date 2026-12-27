@@ -14,9 +14,10 @@ const FILE: &str = concat!(
 
 fn main() {
     let args:Vec<_>=std::env::args().skip(1).collect();
-    if args.as_slice() == ["--css"] {
+    if args.as_slice() == ["--css"] || args.as_slice() == ["--favicon"] {
         use std::io::Write;
-        std::io::stdout().write_all(CSS).unwrap();
+        let body = if args[0] == "--css" { CSS } else { favicon() };
+        std::io::stdout().write_all(body).unwrap();
         return;
     }
     let l=Locale::from_code(&args[0]).unwrap();

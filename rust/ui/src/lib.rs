@@ -31,6 +31,18 @@ pub const HTML_HEADERS: &[(&str, &str)] = &[
     ("Content-Security-Policy", "default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"),
 ];
 pub const CSS_PATH: &str = "/assets/forge.css";
+pub const FAVICON_PATH: &str = "/assets/forge-mark.svg";
+
+/// Reuse the header mark without relying on CSS variables in the browser tab.
+pub fn favicon() -> &'static [u8] {
+    static ICON: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ICON.get_or_init(|| {
+        MARK.replace("<svg ", "<svg xmlns=\"http://www.w3.org/2000/svg\" ")
+            .replace("fill=\"currentColor\"", "fill=\"#252525\" stroke=\"#848d97\"")
+            .replace("var(--mark-ink)", "#fff")
+            .replace("var(--mark-dot)", "#bdbdbd")
+    }).as_bytes()
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Locale { #[default] Ru, En }

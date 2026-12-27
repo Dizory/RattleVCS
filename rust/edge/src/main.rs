@@ -65,9 +65,9 @@ fn read_request<R:BufRead>(r:&mut R,host:&str)->io::Result<Request>{
  let s=std::str::from_utf8(&first).map_err(|_|fail())?;let mut bits=s.split(' ');let method=bits.next().ok_or_else(fail)?;let path=bits.next().ok_or_else(fail)?;
  if !matches!(method,"GET"|"HEAD"|"POST"|"PUT"|"DELETE")||bits.next()!=Some("HTTP/1.1")||bits.next().is_some(){return Err(fail())}
  let lane=lane(path).ok_or_else(fail)?;
- // HEAD is needed for the browser's immutable public CSS and fonts. Do not
+ // HEAD is needed for the browser's public icon, CSS and fonts. Do not
  // make other routes/queries (or any Git/LFS/MCP action) valid via HEAD.
- if method=="HEAD" && !matches!(path,"/assets/forge.css"|"/assets/forge-instrument-sans-regular.woff2"|"/assets/forge-instrument-sans-bold.woff2"|"/assets/forge-instrument-mono.woff2"){return Err(fail())}
+ if method=="HEAD" && !matches!(path,"/favicon.ico"|"/assets/forge-mark.svg"|"/assets/forge.css"|"/assets/forge-instrument-sans-regular.woff2"|"/assets/forge-instrument-sans-bold.woff2"|"/assets/forge-instrument-mono.woff2"){return Err(fail())}
  let mut fields:BTreeMap<String,Vec<String>>=BTreeMap::new();let mut ended=false;
  for _ in 0..49{
   let row=line(r,budget)?;budget=budget.checked_sub(row.len()+2).ok_or_else(fail)?;
@@ -182,8 +182,8 @@ fn main(){
  assert!(parse("GET /__rv_repository_maintenance_ready HTTP/1.1\r\nHost: git.example.invalid\r\nX-Forwarded-Proto: https\r\n\r\n").is_err());}
  #[test]fn only_public_assets_support_bodyless_head(){
  let req=|path:&str,h:&str|parse(&format!("HEAD {path} HTTP/1.1\r\nHost: git.example.invalid\r\nX-Forwarded-Proto: https\r\n{h}\r\n"));
- for p in ["/assets/forge.css","/assets/forge-instrument-sans-regular.woff2","/assets/forge-instrument-sans-bold.woff2","/assets/forge-instrument-mono.woff2"] {let q=req(p,"").unwrap();assert_eq!(q.lane,Lane::Browser);assert_eq!(q.method,"HEAD");}
- for p in ["/","/repos/alpha/mcp","/git/alpha.git/info/refs","/assets/forge.css?other","/r/alpha"]{assert!(req(p,"").is_err());}
+ for p in ["/favicon.ico","/assets/forge-mark.svg","/assets/forge.css","/assets/forge-instrument-sans-regular.woff2","/assets/forge-instrument-sans-bold.woff2","/assets/forge-instrument-mono.woff2"] {let q=req(p,"").unwrap();assert_eq!(q.lane,Lane::Browser);assert_eq!(q.method,"HEAD");}
+ for p in ["/","/repos/alpha/mcp","/git/alpha.git/info/refs","/favicon.ico?x","/assets/forge-mark.svg?x","/assets/forge.css?other","/r/alpha"]{assert!(req(p,"").is_err());}
  for h in ["Content-Length: 1\r\n","Transfer-Encoding: chunked\r\n"]{assert!(req("/assets/forge.css",h).is_err());}
  }
  #[test]fn chunks(){let q=parse("POST /git/test.git/git-receive-pack HTTP/1.1\r\nHost: git.example.invalid\r\nX-Forwarded-Proto: https\r\nTransfer-Encoding: chunked\r\n\r\n").unwrap();

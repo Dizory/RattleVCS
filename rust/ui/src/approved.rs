@@ -29,7 +29,7 @@ pub(crate) const NOTICE_0: &[&str] = &[
 pub(crate) const DOCUMENT_0: &[&str] = &[
     "<!doctype html>\n<html lang=\"",
     "\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta name=\"color-scheme\" content=\"light dark\">\n<title>",
-    " | RattleVCS Forge</title>\n<link rel=\"stylesheet\" href=\"/assets/forge.css\">\n</head>\n<body>\n<a class=\"skip\" href=\"#content\">",
+    " | RattleVCS Forge</title>\n<link rel=\"icon\" type=\"image/svg+xml\" href=\"/assets/forge-mark.svg\">\n<link rel=\"stylesheet\" href=\"/assets/forge.css\">\n</head>\n<body>\n<a class=\"skip\" href=\"#content\">",
     "</a>\n",
     "\n</body>\n</html>",
 ];

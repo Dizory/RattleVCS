@@ -75,11 +75,26 @@ pub struct Asset{pub kind:&'static str,pub bytes:&'static [u8],pub head:bool}
 pub fn asset(path:&str)->Option<(&'static str,&'static [u8])>{
  Some(match path{
  rv_ui::CSS_PATH=>("text/css; charset=utf-8",rv_ui::CSS),
+ rv_ui::FAVICON_PATH|"/favicon.ico"=>("image/svg+xml",rv_ui::favicon()),
  "/assets/forge-instrument-sans-regular.woff2"=>("font/woff2",include_bytes!("../assets/forge-instrument-sans-regular.woff2")),
  "/assets/forge-instrument-sans-bold.woff2"=>("font/woff2",include_bytes!("../assets/forge-instrument-sans-bold.woff2")),
  "/assets/forge-instrument-mono.woff2"=>("font/woff2",include_bytes!("../assets/forge-instrument-mono.woff2")),
  _=>return None,
  })
+}
+#[test]
+fn standalone_forge_mark() {
+    let (kind, body) = asset(rv_ui::FAVICON_PATH).unwrap();
+    assert_eq!(asset("/favicon.ico"), Some((kind, body)));
+    assert_eq!(kind, "image/svg+xml");
+    let svg = std::str::from_utf8(body).unwrap();
+    assert!(svg.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\" "));
+    assert!(svg.ends_with("</svg>") && !svg.contains("var(") && !svg.contains("currentColor"));
+    assert!(asset("/favicon.ico?extra=1").is_none());
+    for method in ["GET", "HEAD"] {
+        assert!(super::owned_fd::lane("/favicon.ico", method).is_some());
+        assert!(super::owned_fd::lane(rv_ui::FAVICON_PATH, method).is_some());
+    }
 }
 pub fn send_asset(stream:&mut TcpStream,a:Asset){
  let (Some(deadline),Ok(()))=(Instant::now().checked_add(Duration::from_secs(2)),stream.set_write_timeout(Some(Duration::from_secs(2))))else{return};
