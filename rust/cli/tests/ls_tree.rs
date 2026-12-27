@@ -122,6 +122,10 @@ fn lists_trees_and_blobs_in_git_order_with_literal_path_filters() {
     let tree = repo.oid("HEAD^{tree}");
     for args in [
         &["ls-tree", "HEAD"][..],
+        &["ls-tree", "HEAD", "."],
+        &["ls-tree", "-r", "HEAD", "./"],
+        &["ls-tree", "HEAD", "--", "./a/"],
+        &["ls-tree", "HEAD", "--", "./a/b"],
         &["ls-tree", "refs/heads/main"],
         &["ls-tree", "HEAD~1"],
         &["ls-tree", &ancestor],

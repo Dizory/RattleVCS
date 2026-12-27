@@ -28,12 +28,6 @@ pub type TreeRow=(u32,Vec<u8>,Oid);
 type Config=BTreeMap<(String,String),String>;
 
 fn os(s:&str)->&OsStr{OsStr::new(s)}
-fn index_paths(paths: &[OsString]) -> io::Result<BTreeSet<&[u8]>> {
-    if paths.is_empty() || paths.len() > 100_000 {
-        return Err(invalid("Provide a bounded list of file paths"));
-    }
-    paths.iter().map(|p| safe_path(p)).collect()
-}
 fn some<T>(v:Option<T>,msg:&'static str)->io::Result<T>{v.ok_or_else(||invalid(msg))}
 pub fn hex(oid:&Oid)->String{
     use std::fmt::Write;let mut s=String::with_capacity(40);

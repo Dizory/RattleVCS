@@ -18,6 +18,18 @@ pub(super) const MAX_PATHS: usize = 100_000;
 /// The empty path denotes the worktree root.
 pub(super) type Selection<'a> = BTreeSet<(&'a [u8], bool)>;
 
+/// Validate a repository-relative argument, preserving a directory marker.
+/// Only an explicit dot may become an empty prefix (the whole repository).
+pub(super) fn directory_operand(arg: &OsStr) -> io::Result<&[u8]> {
+    let raw = arg.as_bytes();
+    if matches!(raw, b"." | b"./") {
+        return Ok(b"");
+    }
+    let raw = raw.strip_prefix(b"./").unwrap_or(raw);
+    safe_path(OsStr::from_bytes(raw.strip_suffix(b"/").unwrap_or(raw)))?;
+    Ok(raw)
+}
+
 pub(super) fn directory_paths(paths: &[OsString]) -> io::Result<Selection<'_>> {
     if paths.len() > MAX_PATHS {
         return Err(invalid("Provide a bounded list of paths"));
@@ -25,14 +37,8 @@ pub(super) fn directory_paths(paths: &[OsString]) -> io::Result<Selection<'_>> {
     paths
         .iter()
         .map(|arg| {
-            let raw = arg.as_bytes();
-            if matches!(raw, b"." | b"./") {
-                return Ok((b"".as_slice(), false));
-            }
-            let raw = raw.strip_prefix(b"./").unwrap_or(raw);
-            let dir_hint = raw.ends_with(b"/");
-            let path = raw.strip_suffix(b"/").unwrap_or(raw);
-            Ok((safe_path(OsStr::from_bytes(path))?, dir_hint))
+            let raw = directory_operand(arg)?;
+            Ok((raw.strip_suffix(b"/").unwrap_or(raw), raw.ends_with(b"/")))
         })
         .collect()
 }

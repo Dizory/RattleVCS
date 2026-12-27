@@ -79,9 +79,7 @@ impl<'a> Options<'a> {
                     return Err(invalid("Too many ls-tree paths"));
                 }
                 // A trailing slash selects the contents of the named tree.
-                let path = bytes.strip_suffix(b"/").unwrap_or(bytes);
-                safe_path(OsStr::from_bytes(path))?;
-                paths.insert(bytes);
+                paths.insert(super::index_work::directory_operand(arg)?);
             }
         }
         let revision = revision.ok_or_else(|| invalid("Expected an ls-tree revision"))?;
@@ -260,7 +258,7 @@ impl Repo {
     pub fn ls_tree(&self, args: &[OsString]) -> io::Result<Vec<u8>> {
         let options = Options::parse(args)?;
         let quote_high = !options.flags.nul && core_bool(&self.config, "quotepath", true)?;
-        let all = options.paths.is_empty();
+        let all = options.paths.is_empty() || options.paths.contains(b"".as_slice());
         let mut listing = Listing {
             repo: self,
             options,

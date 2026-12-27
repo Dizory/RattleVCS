@@ -202,6 +202,13 @@ fn literal_path_history_matches_stock_git_in_loose_and_packed_repositories() {
                 &["directory to file", "file to directory"],
             ),
             (&["mode"], &["executable bit", "root"]),
+            (&["./mode"], &["executable bit", "root"]),
+            (&["./docs/"], &["rename part", "merge side", "root"]),
+            (&["shape/"], &["directory to file", "file to directory"]),
+            (
+                &["shape/", "shape"],
+                &["directory to file", "file to directory", "root"],
+            ),
             (&["literal*.txt"], &["root"]),
             (&["missing"], &[]),
             (
@@ -219,6 +226,10 @@ fn literal_path_history_matches_stock_git_in_loose_and_packed_repositories() {
             assert_eq!(subjects(&repo.compare_log(bare, &[], &paths)), wanted);
         }
         assert_eq!(subjects(&repo.compare_log(bare, &[], &[raw])), ["root"]);
+        assert_eq!(
+            repo.compare_log(bare, &[], &[OsStr::new(".")]),
+            repo.compare_log(bare, &[], &[OsStr::new("./")])
+        );
         assert_eq!(
             subjects(&repo.compare_log(
                 bare,
@@ -252,9 +263,9 @@ fn path_log_validates_literal_paths_and_handles_empty_directories() {
     for path in [
         "",
         "/docs",
-        "./docs",
+        ".//docs",
         "docs//file",
-        "docs/",
+        "docs//",
         "docs/../file",
         "docs/.GiT/config",
         "docs\\file",

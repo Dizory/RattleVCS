@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::{invalid, tree_rows, Oid, Repo};
-use crate::repo::index_paths;
+use crate::repo::index_work::directory_paths;
 use std::{collections::BTreeMap, ffi::OsString, io};
 
 const MAX_PATH_COMPONENTS: usize = 100_000;
@@ -15,6 +15,7 @@ type Entries = BTreeMap<Vec<u8>, Entry>;
 #[derive(Default)]
 pub(super) struct PathSelection<'a> {
     all: bool,
+    directory_only: bool,
     children: BTreeMap<&'a [u8], PathSelection<'a>>,
 }
 
@@ -22,7 +23,11 @@ impl<'a> PathSelection<'a> {
     pub(super) fn new(paths: &'a [OsString]) -> io::Result<Self> {
         let mut root = Self::default();
         let mut remaining = MAX_PATH_COMPONENTS;
-        for path in index_paths(paths)? {
+        for (path, directory_only) in directory_paths(paths)? {
+            if path.is_empty() {
+                root.all = true;
+                break;
+            }
             let mut selected = &mut root;
             for part in path.split(|&byte| byte == b'/') {
                 if selected.all {
@@ -33,8 +38,11 @@ impl<'a> PathSelection<'a> {
                     .ok_or_else(|| invalid("History path selection exceeds limit"))?;
                 selected = selected.children.entry(part).or_default();
             }
-            selected.all = true;
-            selected.children.clear();
+            if !selected.all {
+                selected.all = true;
+                selected.directory_only = directory_only;
+                selected.children.clear();
+            }
         }
         Ok(root)
     }
@@ -61,7 +69,12 @@ impl<'repo> TreeComparison<'repo> {
         after: Oid,
         selection: &PathSelection<'_>,
     ) -> io::Result<bool> {
-        self.trees_changed(before, Some(after), Some(selection), 0)
+        self.trees_changed(
+            before,
+            Some(after),
+            (!selection.all).then_some(selection),
+            0,
+        )
     }
 
     fn trees_changed(
@@ -107,8 +120,10 @@ impl<'repo> TreeComparison<'repo> {
         if before == after {
             return Ok(false);
         }
+        let directory_only = selection.is_some_and(|node| node.directory_only);
         let selection = selection.filter(|node| !node.all);
         if selection.is_none()
+            && !directory_only
             && [before, after]
                 .into_iter()
                 .flatten()
