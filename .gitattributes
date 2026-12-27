@@ -3,6 +3,7 @@
 /scripts/native-fixtures.py text eol=lf
 /scripts/verify_release.py text eol=lf
 /docs/arm64-030.json text eol=lf
+/docs/arm64-030-pilot-*.txt text eol=lf
 
 # These scripts, sources and receipts are checked byte-for-byte on Linux.
 /ci/r6-runtime/** text=auto eol=lf

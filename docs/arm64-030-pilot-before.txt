@@ -1,0 +1,13 @@
+loose-test 0 400 12.128 seconds
+loose-test 2 400 12.113 seconds
+loose-test 1 404 5.152 seconds
+loose-test 2 409 0.127 seconds
+packed-test 0 400 12.123 seconds
+packed-test 2 400 12.121 seconds
+packed-test 1 404 4.984 seconds
+packed-test 2 409 0.118 seconds
+large-test 0 200 5.111 seconds
+large-test 2 200 4.749 seconds
+large-test 1 404 1.588 seconds
+large-test 2 409 0.124 seconds
+profile completed

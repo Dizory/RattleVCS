@@ -1,0 +1,14 @@
+core 18 pack 86 byte comparisons OK
+loose-test 0 200 1.121 seconds
+loose-test 2 200 1.042 seconds
+loose-test 1 404 0.391 seconds
+loose-test 2 409 0.113 seconds
+packed-test 0 200 0.84 seconds
+packed-test 2 200 0.858 seconds
+packed-test 1 404 0.346 seconds
+packed-test 2 409 0.13 seconds
+large-test 0 200 0.82 seconds
+large-test 2 200 0.58 seconds
+large-test 1 404 0.263 seconds
+large-test 2 409 0.125 seconds
+ok: 12 pilot HTTP checks in a disposable store

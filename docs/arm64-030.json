@@ -386,6 +386,8 @@
   "file_history_followup": {
     "date_utc": "2026-12-27",
     "source": "4de4a29f990d162e331056d86342c005fb3abdf9",
+    "test_fixture_revision": "99e2374a59f6c3396e3daeee916978d14d47cb08",
+    "parallel_commit_test_repetitions": 18,
     "synthetic_data_only": true,
     "native_tests": {
       "amd64_passed": 275,
@@ -498,6 +500,10 @@
         "pack_comparisons": 86,
         "reader_core_sha256": "d3285ad4db1b888d6fb5cd4ed4a1ebbcdaa987db79dffea107069fc3222f06c8",
         "reader_pack_sha256": "1e3900e06ada1a9b0b737a3650949b5a969e47459ac2c169d403edff412425a0",
+      "prior_receipt": "arm64-030-pilot-before.txt",
+      "prior_receipt_sha256": "07c1cc97a4ff6644f1ffa81a325eda1b3fd63f850c9f7fa636f22c6de932c8ca",
+      "receipt": "arm64-030-pilot-final.txt",
+      "receipt_sha256": "bd1f7c747c56ff0d6b60f35cdb1044bbea4b62bf209bd0453ee0fd56e267fbb7",
         "fixture_sha256": "ebf24a077b96e5a3c740422234ea8e343f66fc2096bdae49beafd2f2e3417bae",
         "http_checks": 12,
         "first_parent_commits": 21,
@@ -509,7 +515,8 @@
         "times_single_request_seconds": {
           "loose": {
             "prior_list_http": 400,
-            "prior_list": 12.145,
+            "first_probe": 12.145,
+            "prior_list": 12.128,
             "list": 1.121,
             "revision_2": 1.042
           },
