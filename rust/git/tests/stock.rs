@@ -4,6 +4,8 @@
 mod commit;
 #[path = "stock/file_history.rs"]
 mod file_history;
+#[path = "../../test_scratch.rs"]
+mod dirs;
 use rv_git::{json::{self,Field,Params},prepare_pr,prepare_read,PrMode,ReadError,ReadOp};
 use std::{
     fs::{self,File,Permissions},

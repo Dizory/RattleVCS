@@ -49,12 +49,15 @@ impl Evidence{
 /// Refuse the new bit on the old ABI, API, or multi-repo catalogue, even
 /// when the selected HTTP principal can otherwise administer credentials.
 pub fn masks(mcp:u16,api:u16,merge_version:bool)->bool{mcp|api!=0&&api&!OLD_MASK==0&&if merge_version{mcp&MERGE!=0&&mcp&!NEW_MASK==0}else{mcp&!OLD_MASK==0}}
+#[cfg(test)]
+#[path = "../../test_scratch.rs"]
+mod dirs;
 #[cfg(test)]mod tests{
  use super::*;use std::os::unix::fs::PermissionsExt;
  #[test]fn masks_are_versioned_mcp_only(){for(m,a,v,ok)in [(503,503,false,true),(1015,503,true,true),(1015,503,false,false),(503,512,true,false),(512,0,true,true),(512,0,false,false),(1023,0,true,false),(0,1,false,true),(0,0,false,false)]{assert_eq!(masks(m,a,v),ok);}}
  #[test]fn pins_both_operator_marks_and_withdrawals(){
-  let root=std::env::temp_dir().join(format!("rv-merge-grant-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-  std::fs::create_dir(&root).unwrap();std::fs::set_permissions(&root,std::fs::Permissions::from_mode(0o700)).unwrap();let control=root.join("control");let pr=root.join("pr");for p in [&control,&pr]{std::fs::create_dir(p).unwrap();std::fs::set_permissions(p,std::fs::Permissions::from_mode(0o700)).unwrap();}
+  let root=dirs::scratch("merge-grant");
+  let control=root.join("control");let pr=root.join("pr");for p in [&control,&pr]{std::fs::create_dir(p).unwrap();std::fs::set_permissions(p,std::fs::Permissions::from_mode(0o700)).unwrap();}
   let nonce="a".repeat(64);let pack="b".repeat(64);let reg=format!("sample:{nonce}");let marker=format!("RATTLE-RUST-BROWSER-PR-MERGE-ISSUE-V1\nsample\n{reg}\n");let pr_bytes=format!("RV-RUST-REGISTERED-PR-V1\nsample\n{reg}\n{pack}\n1\n1\n");
   let write=|p:&Path,b:&str|{std::fs::write(p,b).unwrap();std::fs::set_permissions(p,std::fs::Permissions::from_mode(0o600)).unwrap();};
   let check=||Evidence::open(&control,&pr,"sample",reg.as_bytes(),&pack,true);

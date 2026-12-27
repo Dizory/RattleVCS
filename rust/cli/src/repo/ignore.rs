@@ -362,29 +362,25 @@ fn parse_class(rule: &[u8], at: &mut usize) -> Option<[u64; 4]> {
 }
 
 #[cfg(test)]
+#[path = "../../../test_scratch.rs"]
+mod dirs;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::{
         ffi::OsStr,
         fs,
-        os::unix::{ffi::OsStrExt, fs::DirBuilderExt},
+        os::unix::ffi::OsStrExt,
         path::PathBuf,
         process::{Command, Output},
-        time::{SystemTime, UNIX_EPOCH},
     };
 
     struct Scratch(PathBuf);
 
     impl Scratch {
         fn new() -> Self {
-            let nonce = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            let path =
-                std::env::temp_dir().join(format!("rv-ignore-{}-{nonce}", std::process::id()));
-            fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
-            let repo = Self(path);
+            let repo = Self(dirs::scratch("ignore"));
             let out = repo.git(&[
                 OsStr::new("init"),
                 OsStr::new("-q"),

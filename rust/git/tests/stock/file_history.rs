@@ -6,7 +6,6 @@ use rv_git::{
     PreparedFileHistory,
 };
 use std::os::unix::fs::DirBuilderExt;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 const TRACKED: &str = "док x/фреза *.txt";
 const REGULAR: u32 = 0o100644;
@@ -20,17 +19,7 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let base = std::env::temp_dir();
-        let root = loop {
-            let index = NEXT.fetch_add(1, Ordering::Relaxed);
-            let path = base.join(format!("rv-file-history-{}-{index}", std::process::id()));
-            match fs::DirBuilder::new().mode(0o700).create(&path) {
-                Ok(()) => break path,
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(error) => panic!("Cannot create fixture: {error}"),
-            }
-        };
+        let root = dirs::scratch("file-history");
         let work = root.join("source");
         let bare = root.join("repo.git");
         fs::create_dir(&work).unwrap();

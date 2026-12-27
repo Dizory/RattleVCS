@@ -6,16 +6,7 @@ use rv_git::{prepare_commit, CommitReport, FilePatch, PreparedCommit};
 struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "rv-commit-review.{}.{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        Self(dirs::scratch("commit-review"))
     }
 }
 impl Drop for Scratch {

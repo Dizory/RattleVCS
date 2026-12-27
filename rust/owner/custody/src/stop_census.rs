@@ -67,9 +67,12 @@ pub(crate) fn subtree(d:&Digest,root:&File,mid:u64,label:&str,identity:bool,b:&m
  visit(d,root,mid,label,root.metadata()?.gid(),identity,b,0,until)
 }
 #[cfg(test)]
+#[path = "../../../test_scratch.rs"]
+mod dirs;
+#[cfg(test)]
 mod tests{
- use super::*; use std::{path::{Path,PathBuf},os::unix::fs::{PermissionsExt,symlink},time::{Duration,SystemTime,UNIX_EPOCH}};
- struct Temp(PathBuf);impl Temp{fn new()->Self{let p=std::env::temp_dir().join(format!("rv-stop-census-{}-{}",std::process::id(),SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));std::fs::create_dir(&p).unwrap();std::fs::set_permissions(&p,std::fs::Permissions::from_mode(0o700)).unwrap();Self(p)}}
+ use super::*; use std::{path::{Path,PathBuf},os::unix::fs::{PermissionsExt,symlink},time::Duration};
+ struct Temp(PathBuf);impl Temp{fn new()->Self{Self(dirs::scratch("stop-census"))}}
  impl Drop for Temp{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
  fn file(p:&Path,bytes:&[u8]){std::fs::write(p,bytes).unwrap();std::fs::set_permissions(p,std::fs::Permissions::from_mode(0o600)).unwrap();}
  fn hash(p:&Path,identity:bool)->io::Result<[u8;32]>{let f=files::bare_dir(p)?;let d=Digest::new(b"CENSUS\0")?;subtree(&d,&f,files::mount(&f)?,"root",identity,&mut Budget::default(),Instant::now()+Duration::from_secs(5))?;d.done()}
