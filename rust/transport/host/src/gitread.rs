@@ -1,5 +1,5 @@
 use crate::{guest::Guest, linux, refs::{self,Snapshot}, packed::{self,Catalogue,Storage}};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io;
 use std::path::PathBuf;
@@ -7,7 +7,6 @@ use std::time::Instant;
 
 pub(crate) use rv_kernel::ordinary_limits::{LOOSE_BYTES as COMPRESSED,METADATA_BYTES as OBJECT};
 use rv_kernel::ordinary_limits::canonical_limit;
-const TREE_ROWS: usize = 64;
 
 #[derive(Debug)]
 pub enum Failure { Stale, Unavailable }
@@ -31,8 +30,6 @@ pub fn hex(bytes: &[u8]) -> String {
     for &b in bytes { result.push(HEX[(b >> 4) as usize] as char); result.push(HEX[(b & 15) as usize] as char); }
     result
 }
-
-pub(crate) struct TreeRow { pub(crate) mode: &'static str, pub(crate) oid: [u8; 20] }
 
 pub struct Source { root:File, path:PathBuf, dev:u64, marker:Vec<u8> }
 impl Source {
@@ -124,7 +121,7 @@ impl Source {
                 }
                 Kind::Tree=>{
                     for row in parse_tree(guest.call(b"LT",&body,OBJECT,stop)?)? {
-                        plan.push((row.oid,if row.mode=="40000" {Kind::Tree}else{Kind::Blob}));
+                        plan.push((row.oid,if row.is_tree {Kind::Tree}else{Kind::Blob}));
                     }
                 }
                 Kind::Blob=>{}
@@ -183,29 +180,6 @@ pub(crate) fn commit_links(body:&[u8],guest:&Guest,stop:Instant)->io::Result<([u
     Ok((tree,parents))
 }
 
-pub(crate) fn parse_tree(raw: Vec<u8>) -> io::Result<Vec<TreeRow>> {
-    let prefix = raw.get(..4).ok_or_else(bad)?;
-    let count = u32::from_be_bytes(prefix.try_into().map_err(|_| bad())?) as usize;
-    if count>TREE_ROWS { return Err(bad()); }
-    let mut rows = Vec::with_capacity(count);
-    let mut names = BTreeSet::new();
-    let mut index=4;
-    for _ in 0..count {
-        if raw.len().saturating_sub(index)<23 { return Err(bad()); }
-        let mode = match raw[index] { 0=>"40000",1=>"100644",2=>"100755",_=>return Err(bad()) };
-        let length = raw[index+1] as usize;
-        index+=2;
-        let row=raw.get(index..index+length+20).ok_or_else(bad)?;
-        let name=&row[..length];
-        // Intentionally small portable fixture subset. Any other valid Git filename is explicitly refused.
-        if name.is_empty() || name==b"." || name==b".." ||
-            !name.iter().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(b))
-        { return Err(bad()); }
-        let id: [u8;20] = row[length..].try_into().map_err(|_| bad())?;
-        if id == [0;20] || !names.insert(name.to_vec()) { return Err(bad()); }
-        rows.push(TreeRow{mode,oid:id});
-        index+=length+20;
-    }
-    if index!=raw.len() { return Err(bad()); }
-    Ok(rows)
+pub(crate) fn parse_tree(raw: Vec<u8>) -> io::Result<Vec<rv_kernel::ordinary_tree::Link>> {
+    rv_kernel::ordinary_tree::decode(&raw).ok_or_else(bad)
 }

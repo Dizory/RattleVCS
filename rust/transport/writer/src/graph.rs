@@ -10,7 +10,6 @@ use std::time::Instant;
 
 const COUNT:usize=128;
 use rv_kernel::ordinary_limits::{canonical_limit,LOOSE_BYTES as COMPRESSED,METADATA_BYTES as OBJECT};
-const TREE_ROWS:usize=64;
 const GRAPH:usize=1024*1024;
 const STORED_COUNT:usize=512;
 const STORED_BYTES:u64=8*1024*1024;
@@ -154,25 +153,9 @@ pub fn check(objects:&File,mid:u64,roots:impl Iterator<Item=Id>,old:Id,new:Id,gu
    },
    Kind::Tree=>{
     let rows=guest.call(b"LT",&raw[offset..],OBJECT,until)?;
-    if rows.len()<4{return Err(bad());}
-    let count=u32::from_be_bytes(rows[..4].try_into().map_err(|_|bad())?) as usize;
-    if count>TREE_ROWS{return Err(bad());}
-    let mut seen_names=BTreeSet::new();
-    let mut at=4;
-    for _ in 0..count {
-     let head=rows.get(at..at+2).ok_or_else(bad)?;let n=head[1] as usize;
-     let mode=match head[0]{0=>Kind::Tree,1|2=>Kind::Blob,_=>return Err(bad())};
-     if n==0{return Err(bad());}
-     let name=rows.get(at+2..at+2+n).ok_or_else(bad)?;
-     if name==b"."||name==b".."||!name.iter().all(|b|b.is_ascii_alphanumeric()||b"._-".contains(b))||
-        !seen_names.insert(name){return Err(bad());}
-     at+=n+2;
-     let child:Id=rows.get(at..at+20).ok_or_else(bad)?.try_into().map_err(|_|bad())?;
-     if child==[0;20]{return Err(bad());}
-     stack.push((child,mode));
-     at+=20;
+    for link in rv_kernel::ordinary_tree::decode(&rows).ok_or_else(bad)? {
+     stack.push((link.oid,if link.is_tree{Kind::Tree}else{Kind::Blob}));
     }
-    if at!=rows.len(){return Err(bad());}
    },
    Kind::Blob=>{},
   }

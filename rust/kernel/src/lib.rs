@@ -5,6 +5,7 @@ mod length;
 #[path="../../ordinary_limits.rs"]
 pub mod ordinary_limits;
 pub mod graph_links;
+pub mod ordinary_tree;
 mod decision;
 mod plan;
 pub mod refs;

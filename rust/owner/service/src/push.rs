@@ -142,7 +142,7 @@ fn walk(roots:impl Iterator<Item=Id>,core:&Guest,stop:Instant,
             }
             Kind::Tree=>{
                 for row in parse_tree(core.call(b"LT",&body,OBJECT,stop)?)? {
-                    let mode=if row.mode=="40000"{Kind::Tree}else{Kind::Blob};
+                    let mode=if row.is_tree{Kind::Tree}else{Kind::Blob};
                     todo.push((row.oid,mode));
                 }
             }
