@@ -2,8 +2,8 @@
 //! File history against stock Git in private disposable repositories.
 use super::*;
 use rv_git::{
-    prepare_commit_for_path, prepare_file_history, FileContent, FileHistory, FilePatch,
-    PreparedFileHistory,
+    prepare_commit_for_path, prepare_file_comparison, prepare_file_history, FileContent,
+    FileHistory, FilePatch, PreparedFileHistory,
 };
 use std::os::unix::fs::DirBuilderExt;
 
@@ -92,6 +92,32 @@ impl Fixture {
             .unwrap()
     }
 
+    fn prepare_comparison(
+        &self,
+        tip: &str,
+        path: &str,
+        base: &str,
+        revision: &str,
+    ) -> Result<PreparedFileHistory, ReadError> {
+        prepare_file_comparison(
+            self.open(),
+            MARKER,
+            "main",
+            tip,
+            path,
+            base,
+            revision,
+            until(),
+        )
+    }
+
+    fn comparison(&self, tip: &str, path: &str, base: &str, revision: &str) -> FileHistory {
+        self.prepare_comparison(tip, path, base, revision)
+            .unwrap()
+            .finish(self.open(), MARKER, until(), || true)
+            .unwrap()
+    }
+
     fn loose_object(&self, id: &str) -> PathBuf {
         self.bare.join("objects").join(&id[..2]).join(&id[2..])
     }
@@ -151,7 +177,7 @@ fn file_history_matches_stock_git_in_loose_and_packed_repositories() {
         let actual = repo.history(&tip, TRACKED, None);
         assert!(!actual.at_tip);
         assert!(repo.history(&tip, "renamed.txt", None).at_tip);
-        assert!(!actual.limited && actual.snapshot.is_none());
+        assert!(!actual.limited && actual.snapshot.is_none() && actual.base.is_none());
         let oracle = git(
             &repo.bare,
             &[
@@ -221,6 +247,19 @@ fn file_history_matches_stock_git_in_loose_and_packed_repositories() {
                 FileContent::Text(git(&repo.bare, &["show", &format!("{oid}:{TRACKED}")])),
             );
         }
+        let comparison = repo.comparison(&tip, TRACKED, &lfs, &binary);
+        assert_eq!(comparison.base.unwrap().content, FileContent::Lfs);
+        assert_eq!(comparison.snapshot.unwrap().content, FileContent::Binary);
+        for (base, revision) in [(&mode, &removed), (&removed, &mode), (&mode, &tip)] {
+            assert!(matches!(
+                repo.prepare_comparison(&tip, TRACKED, base, revision),
+                Err(ReadError::Invalid)
+            ));
+        }
+        assert!(matches!(
+            repo.prepare_comparison(&tip, "missing.txt", &root, &mode),
+            Err(ReadError::Invalid)
+        ));
         assert!(repo.history(&tip, "missing.txt", None).entries.is_empty());
         repo.fsck();
     }
@@ -292,6 +331,10 @@ fn file_history_enforces_the_window_branch_pin_and_final_authorization() {
         actual.snapshot.unwrap().content,
         FileContent::Text("oldest visible version\n".into())
     );
+    let comparison = repo.comparison(&tip, TRACKED, &oldest, &tip);
+    assert!(comparison.limited);
+    assert_eq!(comparison.base.unwrap().oid, oldest);
+    assert_eq!(comparison.snapshot.unwrap().oid, tip);
     let side = repo.history(&tip, "second-parent.txt", None);
     assert_eq!(side.entries.len(), 1);
     assert_eq!(side.entries[0].subject, "Merge side branch");
@@ -318,6 +361,12 @@ fn file_history_enforces_the_window_branch_pin_and_final_authorization() {
             repo.prepare(&tip, TRACKED, Some(invalid)),
             Err(ReadError::Invalid)
         ));
+        for (base, revision) in [(invalid, tip.as_str()), (tip.as_str(), invalid)] {
+            assert!(matches!(
+                repo.prepare_comparison(&tip, TRACKED, base, revision),
+                Err(ReadError::Invalid)
+            ));
+        }
     }
     for invalid in [
         "",
@@ -343,7 +392,10 @@ fn file_history_enforces_the_window_branch_pin_and_final_authorization() {
         Err(ReadError::Stale)
     ));
 
-    let prepare = || repo.prepare(&tip, TRACKED, Some(&oldest)).unwrap();
+    let prepare = || {
+        repo.prepare_comparison(&tip, TRACKED, &oldest, &tip)
+            .unwrap()
+    };
     assert_eq!(
         prepare().finish(repo.open(), MARKER, until(), || false),
         Err(ReadError::Denied)
@@ -370,6 +422,113 @@ fn file_history_enforces_the_window_branch_pin_and_final_authorization() {
         pending.finish(repo.open(), MARKER, until(), || true),
         Err(ReadError::Stale)
     );
+    repo.fsck();
+}
+
+#[test]
+fn file_comparison_matches_stock_git_in_both_directions_before_and_after_packing() {
+    let repo = Fixture::new();
+    repo.write(TRACKED, "first version with an exact CRLF\r\n");
+    let first = repo.commit("Initial file version");
+    fs::set_permissions(repo.work.join(TRACKED), Permissions::from_mode(0o755)).unwrap();
+    let mode = repo.commit("Mode-only change");
+    repo.write(TRACKED, "second version without a final newline");
+    let tip = repo.commit("Content change");
+    repo.publish(&["main"]);
+    let loose_tip = repo.loose_object(&tip);
+    assert!(loose_tip.is_file());
+
+    for packed in [false, true] {
+        if packed {
+            let prepared = repo
+                .prepare_comparison(&tip, TRACKED, &first, &tip)
+                .unwrap();
+            git(&repo.bare, &["gc", "--prune=now"]);
+            assert!(!loose_tip.exists() && repo.bare.join("packed-refs").is_file());
+            assert_eq!(
+                prepared.finish(repo.open(), MARKER, until(), || true),
+                Err(ReadError::Stale)
+            );
+        }
+        let history = repo.history(&tip, TRACKED, Some(&first));
+        assert!(history.base.is_none());
+        for (base, revision) in [
+            ((&first, REGULAR), (&tip, EXECUTABLE)),
+            ((&tip, EXECUTABLE), (&first, REGULAR)),
+            ((&first, REGULAR), (&mode, EXECUTABLE)),
+            ((&mode, EXECUTABLE), (&mode, EXECUTABLE)),
+        ] {
+            let actual = repo.comparison(&tip, TRACKED, base.0, revision.0);
+            assert_eq!(actual.entries, history.entries);
+            for (snapshot, (oid, expected_mode)) in [
+                (actual.base.unwrap(), base),
+                (actual.snapshot.unwrap(), revision),
+            ] {
+                assert_eq!((&snapshot.oid, snapshot.mode), (oid, expected_mode));
+                assert_eq!(
+                    snapshot.content,
+                    FileContent::Text(git(&repo.bare, &["show", &format!("{oid}:{TRACKED}")])),
+                );
+            }
+        }
+        repo.fsck();
+    }
+}
+
+#[test]
+fn file_comparison_shares_its_read_budget_and_loads_a_shared_blob_once() {
+    let repo = Fixture::new();
+    // These commit messages leave enough of the shared 8 MiB read budget for
+    // either blob, but a second blob read would exceed it.
+    let message = repo.root.join("message");
+    let mut body = b"Bounded comparison fixture\n\n".to_vec();
+    body.extend(std::iter::repeat_n(b'x', 880 * 1024));
+    body.push(b'\n');
+    fs::write(&message, body).unwrap();
+    let commit = || {
+        git(&repo.work, &["add", "-A"]);
+        git(
+            &repo.work,
+            &["commit", "--allow-empty", "-qF", message.to_str().unwrap()],
+        );
+        repo.revision("HEAD")
+    };
+
+    repo.write(TRACKED, vec![b'a'; 700 * 1024]);
+    let first = commit();
+    for _ in 0..5 {
+        commit();
+    }
+    fs::set_permissions(repo.work.join(TRACKED), Permissions::from_mode(0o755)).unwrap();
+    let mode = commit();
+    repo.write(TRACKED, vec![b'b'; 700 * 1024]);
+    let tip = commit();
+    repo.publish(&["main"]);
+
+    for revision in [&first, &tip] {
+        assert_eq!(
+            repo.history(&tip, TRACKED, Some(revision))
+                .snapshot
+                .unwrap()
+                .content,
+            FileContent::Limited
+        );
+    }
+    let comparison = repo.comparison(&tip, TRACKED, &first, &mode);
+    let base = comparison.base.unwrap();
+    let revision = comparison.snapshot.unwrap();
+    assert_eq!(
+        (base.oid, base.mode, base.content),
+        (first.clone(), REGULAR, FileContent::Limited)
+    );
+    assert_eq!(
+        (revision.oid, revision.mode, revision.content),
+        (mode, EXECUTABLE, FileContent::Limited)
+    );
+    assert!(matches!(
+        repo.prepare_comparison(&tip, TRACKED, &first, &tip),
+        Err(ReadError::TooLarge)
+    ));
     repo.fsck();
 }
 

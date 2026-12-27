@@ -2,7 +2,7 @@
 //! A browser read keeps the publication gate from the first session check
 //! through rendering. The cold profile already holds an exclusive copy lease.
 use super::{copy_lease, repo_facts as facts, volume};
-use rv_git::{json::Params, prepare_read, PreparedRead, ReadError, ReadOp, SearchReport};
+use rv_git::{PreparedRead, ReadError, ReadOp, SearchReport, json::Params, prepare_read};
 use rv_ui as ui;
 use std::fs::File;
 use std::time::{Duration, Instant};
@@ -129,18 +129,33 @@ impl<'a> Repository<'a> {
         branch: &str,
         tip: &str,
         path: &str,
+        base: Option<&str>,
         revision: Option<&str>,
     ) -> Result<rv_git::FileHistory, ReadError> {
-        rv_git::prepare_file_history(
-            self.root()?,
-            &self.registration,
-            branch,
-            tip,
-            path,
-            revision,
-            self.until,
-        )?
-        .finish(self.root()?, &self.registration, self.until, || {
+        let root = self.root()?;
+        let read = match (base, revision) {
+            (Some(old), Some(new)) => rv_git::prepare_file_comparison(
+                root,
+                &self.registration,
+                branch,
+                tip,
+                path,
+                old,
+                new,
+                self.until,
+            ),
+            (None, _) => rv_git::prepare_file_history(
+                root,
+                &self.registration,
+                branch,
+                tip,
+                path,
+                revision,
+                self.until,
+            ),
+            (Some(_), None) => return Err(ReadError::Invalid),
+        }?;
+        read.finish(self.root()?, &self.registration, self.until, || {
             self.authorized() == Some(true)
         })
     }

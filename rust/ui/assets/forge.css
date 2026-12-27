@@ -1506,3 +1506,61 @@ textarea:hover { border-color: var(--muted); }
   .versions .version-current { justify-content: center; min-height: 2.5rem; min-width: 2.5rem; }
   .versions .version-current span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; }
 }
+
+/* Two pinned snapshots of one path. Native selects keep the form usable without scripts. */
+.version-picker {
+  display: grid; align-items: center;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto;
+  gap: .75rem; padding: .8rem 1rem; border-bottom: 1px solid var(--wb-rule);
+}
+.version-picker > .icon { color: var(--wb-muted); }
+.version-picker label {
+  display: flex; align-items: center; gap: .65rem; margin: 0; min-width: 0;
+  color: var(--wb-muted); font: inherit;
+}
+.version-picker select {
+  flex: 1 1 0; width: 0; min-width: 0; min-height: 2.25rem;
+  font: inherit; color: var(--wb-text); text-overflow: ellipsis;
+  border: 1px solid var(--wb-control); background: var(--wb-surface);
+}
+.gh-app .version-picker .btn { padding-inline: 1rem; }
+.version-comparison .review-tools { padding: .45rem 1rem; border-bottom: 1px solid var(--wb-rule); }
+.version-comparison .review-tools label { margin-inline-start: auto; }
+.version-comparison .review-tools a {
+  display: inline-flex; align-items: center; min-height: 2rem;
+  gap: .5rem; color: var(--wb-muted); min-width: 0;
+}
+.version-comparison .review-tools a code { color: var(--gh-link); }
+.version-comparison .review-tools a:hover code { text-decoration: underline; }
+.version-comparison .review-tools .version-swap {
+  flex-direction: column; justify-content: center; min-width: 2rem; gap: 0;
+  border: 1px solid var(--wb-rule); border-radius: .375rem;
+}
+.version-swap .icon { width: 1.15rem; height: 1.15rem; }
+.version-swap .icon:first-child { margin-bottom: -.56rem; }
+.version-swap:hover { background: var(--wb-hover); }
+.version-comparison .review-nums a { display: block; color: inherit; text-decoration: underline; text-underline-offset: .15em; }
+.version-comparison .review-nums a:hover { color: var(--gh-link); }
+.version-comparison .review-nums a:focus-visible, .version-comparison .review-scroll:focus-visible { outline-offset: -2px; }
+.version-comparison .review-nums { flex-shrink: 0; }
+.version-comparison:has(#review-wrap:checked) .review-code { width: 100%; }
+.version-comparison:has(#review-wrap:checked) .review-row code { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
+.version-caption .version-previous { margin-inline-start: auto; }
+@media (max-width: 760px) {
+  .version-picker { padding: .7rem .75rem; gap: .5rem; grid-template-columns: minmax(0, 1fr); }
+  .version-picker > .icon { display: none; }
+  .version-picker label span { width: 3rem; }
+  .version-picker select { min-height: 2.75rem; font-size: 1rem; }
+  .gh-app .version-picker .btn { min-height: 2.75rem; }
+  .version-comparison .review-tools { gap: .25rem .6rem; padding: .45rem .75rem; }
+  .version-comparison .review-tools :is(a, label) { min-height: 2.75rem; }
+  .version-comparison .review-tools .version-swap { min-width: 2.75rem; }
+}
+@media (max-width: 520px) {
+  .version-comparison .review-tools { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); row-gap: 0; }
+  .version-comparison .review-tools a { flex-direction: column; align-items: start; gap: .1rem; justify-content: center; }
+  .version-comparison .review-tools .version-swap { align-items: center; }
+  .version-comparison .review-tools .version-after { align-items: end; }
+  .version-comparison .review-tools > code { grid-column: 1 / -1; margin-block-start: .45rem; }
+  .version-comparison .review-tools label { grid-column: 1 / -1; margin-inline-start: 0; }
+}

@@ -301,10 +301,53 @@ pub fn prepare_file_history(
     revision: Option<&str>,
     until: Instant,
 ) -> Result<PreparedFileHistory, ReadError> {
+    prepare_file_selection(
+        root,
+        registration,
+        branch,
+        expected_tip,
+        path,
+        storage::file_history::Selection::History(revision),
+        until,
+    )
+}
+
+/// Prepare both versions of one exact file from the pinned first-parent
+/// window. Both commits must contain the file.
+pub fn prepare_file_comparison(
+    root: File,
+    registration: &[u8],
+    branch: &str,
+    expected_tip: &str,
+    path: &str,
+    base: &str,
+    revision: &str,
+    until: Instant,
+) -> Result<PreparedFileHistory, ReadError> {
+    prepare_file_selection(
+        root,
+        registration,
+        branch,
+        expected_tip,
+        path,
+        storage::file_history::Selection::Comparison { base, revision },
+        until,
+    )
+}
+
+fn prepare_file_selection(
+    root: File,
+    registration: &[u8],
+    branch: &str,
+    expected_tip: &str,
+    path: &str,
+    selection: storage::file_history::Selection<'_>,
+    until: Instant,
+) -> Result<PreparedFileHistory, ReadError> {
     if !crate::valid_branch(branch.as_bytes())
         || !crate::hex_id(expected_tip.as_bytes())
         || !storage::file_history::valid_path(path)
-        || revision.is_some_and(|oid| !crate::hex_id(oid.as_bytes()))
+        || !selection.valid()
     {
         return Err(ReadError::Invalid);
     }
@@ -314,7 +357,7 @@ pub fn prepare_file_history(
         &pack,
         expected_tip,
         path,
-        revision,
+        selection,
         snapshot.until,
     )?;
     Ok(PreparedFileHistory {

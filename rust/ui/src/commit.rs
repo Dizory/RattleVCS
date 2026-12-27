@@ -121,7 +121,7 @@ fn file_list(l: Locale, s: &Review<'_>, base: &str) -> String {
     out
 }
 
-struct Preview {
+pub(super) struct Preview {
     html: String,
     counts: Option<(usize, usize)>,
     first_added: Option<usize>,
@@ -129,7 +129,46 @@ struct Preview {
 }
 
 impl Preview {
-    fn message(locale: Locale, key: &str) -> Self {
+    pub(super) fn counts(&self, out: &mut String) {
+        if let Some((adds, deletes)) = self.counts {
+            let _ = write!(
+                out,
+                r#"<span class="review-counts"><b class="review-A">+{adds}</b> <b class="review-D">−{deletes}</b></span>"#
+            );
+        }
+    }
+
+    pub(super) fn wrap(&self, l: Locale, out: &mut String) {
+        if self.counts.is_some() {
+            let _ = write!(
+                out,
+                r#"<label><input id="review-wrap" type="checkbox"> {}</label>"#,
+                l.tr("commit.wrap")
+            );
+        }
+    }
+
+    pub(super) fn body(&self, l: Locale, label: &str, out: &mut String) {
+        if self.counts.is_some() {
+            let _ = write!(
+                out,
+                r#"<div class="review-scroll" role="region" aria-label="{}" tabindex="0"><div class="review-code">{}</div></div>"#,
+                l.tr(label),
+                self.html
+            );
+        } else {
+            out.push_str(&self.html);
+        }
+        if self.limited {
+            let _ = write!(
+                out,
+                r#"<p class="review-note">{}</p>"#,
+                l.tr("commit.limited")
+            );
+        }
+    }
+
+    pub(super) fn message(locale: Locale, key: &str) -> Self {
         Self {
             html: format!(r#"<p class="review-note">{}</p>"#, locale.tr(key)),
             counts: None,
@@ -138,7 +177,32 @@ impl Preview {
         }
     }
 
-    fn text(l: Locale, before: &str, after: &str) -> Self {
+    pub(super) fn text(l: Locale, before: &str, after: &str, links: Option<(&str, &str)>) -> Self {
+        // Source pages count lone CR as a line break, unified diffs only count LF.
+        let targets = links.map(|(left, right)| {
+            let exact = |text: &str| !text.replace("\r\n", "").contains('\r');
+            (exact(before).then_some(left), exact(after).then_some(right))
+        });
+        let number = |url: Option<&str>, n: usize, side: &str, first: &mut bool| {
+            let Some(url) = url.filter(|_| n <= source::MAX_LINE_LINKS) else {
+                return n.to_string();
+            };
+            let line = l.named("search.line", "{line}", &n.to_string());
+            let tab = if std::mem::take(first) {
+                ""
+            } else {
+                r#" tabindex="-1""#
+            };
+            format!(
+                r#"<a href="{url}#L{n}"{tab} aria-label="{} · {line}">{n}</a>"#,
+                l.tr(side)
+            )
+        };
+        let hidden = if targets.is_none() {
+            r#" aria-hidden="true""#
+        } else {
+            ""
+        };
         if before.is_empty() && after.is_empty() {
             return Self::message(l, "commit.empty_file");
         }
@@ -161,6 +225,8 @@ impl Preview {
         'hunks: for hunk in line_diff::hunks(&lines) {
             let (mut old, mut new) = (hunk.old, hunk.new);
             let mut first = true;
+            // A keyboard stop for each side per hunk, even for long changes.
+            let (mut first_add, mut first_delete) = (true, true);
             for &(op, bytes) in hunk.lines {
                 used += 1;
                 if used > 1800 {
@@ -170,11 +236,29 @@ impl Preview {
                 let (class, left, right) = match op {
                     b'+' => {
                         new += 1;
-                        ("plus", String::new(), new.to_string())
+                        (
+                            "plus",
+                            String::new(),
+                            number(
+                                targets.and_then(|t| t.1),
+                                new,
+                                "history.after",
+                                &mut first_add,
+                            ),
+                        )
                     }
                     b'-' => {
                         old += 1;
-                        ("minus", old.to_string(), String::new())
+                        (
+                            "minus",
+                            number(
+                                targets.and_then(|t| t.0),
+                                old,
+                                "history.before",
+                                &mut first_delete,
+                            ),
+                            String::new(),
+                        )
                     }
                     _ => {
                         old += 1;
@@ -188,7 +272,7 @@ impl Preview {
                 let text = std::str::from_utf8(raw).expect("line of UTF-8 input");
                 let text = source::code_text(text).replace('\r', "␍");
                 let mut row = format!(
-                    r#"<div class="review-row {class}"><span class="review-nums" aria-hidden="true"><i>{left}</i><i>{right}</i></span><code>{}{text}</code></div>"#,
+                    r#"<div class="review-row {class}"><span class="review-nums"{hidden}><i>{left}</i><i>{right}</i></span><code>{}{text}</code></div>"#,
                     op as char
                 );
                 if !bytes.ends_with(b"\n") {
@@ -216,13 +300,16 @@ impl Preview {
                 out.html.push_str(&row);
             }
         }
+        if links.is_some() && out.limited {
+            return Self::message(l, "commit.limited");
+        }
         out
     }
 }
 
 fn patch(l: Locale, s: &Review<'_>, file: &Change<'_>, content: Patch<'_>, base: &str) -> String {
     let view = match content {
-        Patch::Text { before, after } => Preview::text(l, before, after),
+        Patch::Text { before, after } => Preview::text(l, before, after, None),
         Patch::Binary => Preview::message(l, "commit.binary"),
         Patch::Lfs => Preview::message(l, "commit.lfs"),
         Patch::Limited => Preview::message(l, "commit.limited"),
@@ -233,12 +320,7 @@ fn patch(l: Locale, s: &Review<'_>, file: &Change<'_>, content: Patch<'_>, base:
         <header class="panel-header"><h2 id="patch-title"><bdi translate="no">{}</bdi></h2>"#,
         escape(file.path)
     );
-    if let Some((adds, deletes)) = view.counts {
-        let _ = write!(
-            out,
-            r#"<span class="review-counts"><b class="review-A">+{adds}</b> <b class="review-D">−{deletes}</b></span>"#
-        );
-    }
+    view.counts(&mut out);
     out.push_str("</header><div class=\"review-tools\">");
     if s.files.len() > 1 {
         out.push_str(r#"<span class="review-pager">"#);
@@ -272,13 +354,7 @@ fn patch(l: Locale, s: &Review<'_>, file: &Change<'_>, content: Patch<'_>, base:
             let _ = write!(out, r#"<code>{a:o} → {b:o}</code>"#);
         }
     }
-    if view.counts.is_some() {
-        let _ = write!(
-            out,
-            r#"<label><input id="review-wrap" type="checkbox"> {}</label>"#,
-            l.tr("commit.wrap")
-        );
-    }
+    view.wrap(l, &mut out);
     if let Some(href) = file_history::url(s.repo.slug, s.branch, s.tip, file.path, None) {
         let _ = write!(
             out,
@@ -311,23 +387,7 @@ fn patch(l: Locale, s: &Review<'_>, file: &Change<'_>, content: Patch<'_>, base:
         }
     }
     out.push_str("</div>");
-    if view.counts.is_some() {
-        let _ = write!(
-            out,
-            r#"<div class="review-scroll" role="region" aria-label="{}" tabindex="0"><div class="review-code">{}</div></div>"#,
-            l.tr("commit.patch"),
-            view.html
-        );
-    } else {
-        out.push_str(&view.html);
-    }
-    if view.limited {
-        let _ = write!(
-            out,
-            r#"<p class="review-note">{}</p>"#,
-            l.tr("commit.limited")
-        );
-    }
+    view.body(l, "commit.patch", &mut out);
     out.push_str("</section>");
     out
 }

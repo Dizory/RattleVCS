@@ -20,6 +20,8 @@ pub struct FileHistory {
     pub limited: bool,
     /// The explicitly requested version, if the file exists in that commit.
     pub snapshot: Option<FileSnapshot>,
+    /// The base version when comparing two revisions of the same path.
+    pub base: Option<FileSnapshot>,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -37,12 +39,34 @@ pub struct FileSnapshot {
     pub content: FileContent,
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FileContent {
     Text(String),
     Binary,
     Lfs,
     Limited,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Selection<'a> {
+    History(Option<&'a str>),
+    Comparison { base: &'a str, revision: &'a str },
+}
+
+impl<'a> Selection<'a> {
+    fn revisions(self) -> [Option<&'a str>; 2] {
+        match self {
+            Self::History(revision) => [None, revision],
+            Self::Comparison { base, revision } => [Some(base), Some(revision)],
+        }
+    }
+
+    pub(crate) fn valid(self) -> bool {
+        self.revisions()
+            .into_iter()
+            .flatten()
+            .all(|id| crate::hex_id(id.as_bytes()))
+    }
 }
 
 pub(crate) fn valid_path(path: &str) -> bool {
@@ -58,6 +82,16 @@ pub(crate) fn valid_path(path: &str) -> bool {
 struct Version {
     id: String,
     mode: u32,
+}
+
+impl Version {
+    fn snapshot(self, oid: String, content: FileContent) -> FileSnapshot {
+        FileSnapshot {
+            oid,
+            mode: self.mode,
+            content,
+        }
+    }
 }
 
 struct Reader<'a> {
@@ -146,7 +180,7 @@ pub(crate) fn read(
     pack: &Catalogue,
     tip: &str,
     path: &str,
-    requested: Option<&str>,
+    selection: Selection<'_>,
     until: Instant,
 ) -> Result<FileHistory> {
     let mut reader = Reader {
@@ -169,9 +203,14 @@ pub(crate) fn read(
         next = commit.parent.clone();
         chain.push((oid, commit));
     }
-    let selected = requested
-        .map(|name| chain.iter().position(|(oid, _)| oid == name).ok_or(Invalid))
-        .transpose()?;
+    let find = |revision: Option<&str>| {
+        revision
+            .map(|name| chain.iter().position(|(oid, _)| oid == name).ok_or(Invalid))
+            .transpose()
+    };
+    let [base, revision] = selection.revisions();
+    let base_index = find(base)?;
+    let revision_index = find(revision)?;
 
     let limited = next.is_some();
     // The first parent beyond the window is needed to classify its oldest row.
@@ -186,11 +225,15 @@ pub(crate) fn read(
         None
     };
     let mut entries = Vec::new();
-    let mut selected_version = None;
+    let mut base_version = None;
+    let mut revision_version = None;
     for (index, (oid, commit)) in chain.into_iter().enumerate().rev() {
         let after = reader.version(commit.tree)?;
-        if selected == Some(index) {
-            selected_version = after.clone().map(|version| (oid.clone(), version));
+        if base_index == Some(index) {
+            base_version = after.clone().map(|version| (oid.clone(), version));
+        }
+        if revision_index == Some(index) {
+            revision_version = after.clone().map(|version| (oid.clone(), version));
         }
         if before != after {
             entries.push(FileChange {
@@ -204,13 +247,31 @@ pub(crate) fn read(
     }
     entries.reverse();
 
-    let snapshot = match selected_version {
-        Some((oid, version)) => Some(FileSnapshot {
-            oid,
-            mode: version.mode,
-            content: reader.content(&version.id)?,
-        }),
-        None => None,
+    let (base, snapshot) = match selection {
+        Selection::History(_) => {
+            let snapshot = revision_version
+                .map(|(oid, version)| {
+                    reader
+                        .content(&version.id)
+                        .map(|content| version.snapshot(oid, content))
+                })
+                .transpose()?;
+            (None, snapshot)
+        }
+        Selection::Comparison { .. } => {
+            let (base_oid, base_version) = base_version.ok_or(Invalid)?;
+            let (oid, version) = revision_version.ok_or(Invalid)?;
+            let base_content = reader.content(&base_version.id)?;
+            let content = if base_version.id == version.id {
+                base_content.clone()
+            } else {
+                reader.content(&version.id)?
+            };
+            (
+                Some(base_version.snapshot(base_oid, base_content)),
+                Some(version.snapshot(oid, content)),
+            )
+        }
     };
     if Instant::now() >= until {
         return Err(Unavailable);
@@ -220,5 +281,6 @@ pub(crate) fn read(
         at_tip: before.is_some(),
         limited,
         snapshot,
+        base,
     })
 }

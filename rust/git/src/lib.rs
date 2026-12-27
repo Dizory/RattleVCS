@@ -23,7 +23,10 @@ pub fn hex_id(v:&[u8])->bool{
 
 mod direct;
 pub use direct::{prepare_read,PreparedRead,ReadError,ReadOp};
-pub use direct::{prepare_commit, prepare_commit_for_path, prepare_file_history, PreparedCommit, PreparedFileHistory};
+pub use direct::{
+    prepare_commit, prepare_commit_for_path, prepare_file_comparison, prepare_file_history,
+    PreparedCommit, PreparedFileHistory,
+};
 pub use storage::commit::{CommitReport,ChangedFile,FilePatch};
 pub use storage::file_history::{FileChange, FileContent, FileHistory, FileSnapshot};
 pub use storage::search::{SearchHit,SearchLocation,SearchReport};

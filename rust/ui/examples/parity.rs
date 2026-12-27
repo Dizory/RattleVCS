@@ -73,9 +73,10 @@ fn main() {
                 tip:Some(if stale{dst}else{src}),path:"src",query:if by_path{"часть"}else{"<a>"},
                 by_path,stale,results:(!stale).then_some(results)}).unwrap()
         }
-        "file-history"|"file-version"|"file-version-binary"|"file-history-empty"=>{
+        "file-history"|"file-version"|"file-version-binary"|"file-history-empty"|
+        "file-compare"|"file-compare-binary"|"file-compare-same"|"file-compare-reverse"=>{
             use file_history::{Change,Content,History,Snapshot};
-            let binary=args[1]=="file-version-binary";
+            let binary=matches!(args[1].as_str(),"file-version-binary"|"file-compare-binary");
             let empty=args[1]=="file-history-empty";
             let text=|ru,en|if l==Locale::Ru{ru}else{en};
             let regular=Some(0o100644);
@@ -89,16 +90,39 @@ fn main() {
                 Change{commit:code::Commit{oid:removed,subject:text("Удалить старую реализацию","Remove the old implementation")},before:regular,after:None},
                 Change{commit:code::Commit{oid:created,subject:text("Добавить описание детали","Add a part description")},before:None,after:regular},
             ];
-            let images=[Change{commit:code::Commit{oid:dst,subject:text("Добавить эскиз","Add a sketch")},before:None,after:regular}];
+            let images=[
+                Change{commit:code::Commit{oid:src,subject:text("Уточнить эскиз","Refine the sketch")},before:regular,after:regular},
+                Change{commit:code::Commit{oid:dst,subject:text("Добавить эскиз","Add a sketch")},before:None,after:regular},
+            ];
+            let updated = concat!(
+                "fn main() {\n",
+                "    let name = \"<a>\";\n",
+                "    let dimensions = (24, 16);\n",
+                "\n",
+                "    // Кириллица и & в тексте\n",
+                "    println!(\"{name}: {} × {} mm\", dimensions.0, dimensions.1);\n",
+                "    // A long line checks horizontal scrolling without moving the gutter on a narrow device.\n",
+                "}\n",
+            );
+            let text_file=|oid,content|Some(Snapshot{oid,mode:0o100644,content:Content::Text(content)});
+            let image=|oid|Some(Snapshot{oid,mode:0o100644,content:Content::Binary});
+            let base=match args[1].as_str(){
+                "file-compare"|"file-compare-same"=>text_file(dst,FILE),
+                "file-compare-reverse"=>text_file(src,updated),
+                "file-compare-binary"=>image(dst),
+                _=>None,
+            };
             let snapshot=match args[1].as_str(){
-                "file-version"=>Some(Snapshot{oid:dst,mode:0o100644,content:Content::Text(FILE)}),
+                "file-version"|"file-compare-reverse"|"file-compare-same"=>text_file(dst,FILE),
+                "file-compare"=>text_file(src,updated),
+                "file-compare-binary"=>image(src),
                 "file-version-binary"=>Some(Snapshot{oid:dst,mode:0o100644,content:Content::Binary}),
                 _=>None,
             };
             file_history::render(c,History{repo,branch:"feature/work",tip:src,
                 path:if binary{"static/preview.png"}else{"src/часть.rs"},
-                changes:if empty{&[]}else if binary{&images}else{&versions},
-                at_tip:true,limited:!binary,snapshot}).unwrap()
+                changes:if empty{&[]}else if args[1]=="file-version-binary"{&images[1..]}else if binary{&images}else{&versions},
+                at_tip:true,limited:!binary,base,snapshot}).unwrap()
         }
         "commit-diff"|"commit-binary"|"commit-root"|"commit-empty"=>{
             let paths=[

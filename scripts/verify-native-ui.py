@@ -21,6 +21,7 @@ VIEWS = (
     "search-results", "search-stale", "search-path", "code-dense",
     "commit-diff", "commit-binary", "commit-root", "commit-empty",
     "file-history", "file-version", "file-version-binary", "file-history-empty",
+    "file-compare", "file-compare-binary", "file-compare-same", "file-compare-reverse",
 )
 WIDTHS = (320, 390, 768, 1024, 1440)
 CSP = ("default-src 'none'; style-src 'self'; font-src 'self'; "
@@ -52,6 +53,10 @@ UI_WEIGHTS = {
         "500": [".brand", ".wb-tab-strip a[aria-current]", ".gh-repo-identity h1"],
     },
     "code-file": {"400": [".wb-file-head h2", ".source-lines a"]},
+    "file-compare": {
+        "400": [".version-picker select", ".review-row code", ".version-before", ".version-after"],
+        "500": ["#comparison-title"],
+    },
     "file-history": {
         "400": [".version-heading h1", ".version-change", ".version-meta > span", ".version-open"],
         "500": ["#versions-title"],
@@ -214,13 +219,76 @@ def check_search_layout(page, width):
         assert metrics["full"], metrics
 
 
-def check_history_link(link, revision=None, fragment="", path="src/часть.rs"):
+def check_history_link(link, revision=None, fragment="", path="src/часть.rs", base=None):
     target = urlsplit(link.get_attribute("href"))
     assert target.path == "/r/field-work/history" and target.fragment == fragment
     expected = {"branch": ["feature/work"], "expected_tip": ["1" * 40], "path": [path]}
     if revision:
         expected["rev"] = [revision * 40]
+    if base:
+        expected["base"] = [base * 40]
     assert parse_qs(target.query) == expected
+
+
+def check_picker(page, old="2", new="1", path="src/часть.rs"):
+    form = page.locator("form.version-picker")
+    assert form.get_attribute("action") == "/r/field-work/history" and form.get_attribute("method") == "get"
+    assert form.evaluate("f => [...new FormData(f).entries()]") == [
+        ["branch", "feature/work"], ["path", path], ["expected_tip", "1" * 40],
+        ["base", old * 40], ["rev", new * 40],
+    ]
+    for name in ("base", "rev"):
+        options = form.locator(f"select[name={name}] option")
+        assert options.evaluate_all("os => os.map(o => o.value)") == [
+            v * 40 for v in ("12" if path.endswith(".png") else "1235")
+        ]
+
+
+def check_comparison(page, lang, view):
+    binary = view == "file-compare-binary"
+    same = view == "file-compare-same"
+    reverse = view == "file-compare-reverse"
+    old, new = ("1", "2") if reverse else ("2", "2" if same else "1")
+    path = "static/preview.png" if binary else "src/часть.rs"
+    assert page.locator(".version-heading h1").text_content() == path
+    check_picker(page, old, new, path)
+    check_history_link(page.locator(".review-back"), path=path)
+    check_history_link(page.locator(".version-before"), old, path=path)
+    check_history_link(page.locator(".version-after"), new, path=path)
+    check_history_link(page.locator(".version-swap"), old, path=path, base=new)
+    assert page.locator(".version-swap").get_attribute("aria-label") == (
+        "Поменять версии местами" if lang == "ru" else "Swap versions")
+    if binary or same:
+        assert not page.locator(".review-row, .review-counts, #review-wrap").count()
+        message = page.locator(".review-note").text_content()
+        if binary:
+            assert ("Двоичный" if lang == "ru" else "Binary") in message
+        else:
+            assert ("одинаковый" if lang == "ru" else "identical") in message
+        return
+    assert page.locator(".review-hunk").count() == 1
+    assert not page.locator(".review-code code a, .review-row.context a").count()
+    for side, oid in (("plus", new), ("minus", old)):
+        lines = [2, 5] if oid == "2" else [2, 3, 6]
+        rows = page.locator(".review-row." + side)
+        assert rows.count() == len(lines)
+        assert '"<a>"' in rows.first.locator("code").text_content()
+        for i, n in enumerate(lines):
+            anchor = rows.nth(i).locator(".review-nums a")
+            check_history_link(anchor, oid, f"L{n}")
+            assert anchor.get_attribute("tabindex") == (None if i == 0 else "-1")
+            assert anchor.text_content() == str(n)
+            assert str(n) in anchor.get_attribute("aria-label")
+    assert page.locator(".review-counts").text_content().split() == (
+        ["+2", "−3"] if reverse else ["+3", "−2"])
+
+
+def check_comparison_layout(page, width):
+    controls = page.locator(".version-picker select, .version-picker button, .version-swap")
+    assert controls.count() == 4
+    if width <= 390:
+        assert controls.evaluate_all("nodes => nodes.every(e => e.getBoundingClientRect().height >= 43)")
+    check_wrap(page, width)
 
 
 def check_history(page, lang, view):
@@ -235,8 +303,9 @@ def check_history(page, lang, view):
         assert "20" in page.locator(".version-limit").text_content()
         if view == "file-history-empty":
             assert page.locator(".review-note").text_content().strip()
-            assert not page.locator(".version-change, .version-open").count()
+            assert not page.locator(".version-change, .version-open, .version-picker").count()
             return
+        check_picker(page)
         assert page.locator(".version-list li").count() == 5
         assert page.locator(".version-open").count() == 4
         for i, status in enumerate("MMADA", 1):
@@ -264,7 +333,8 @@ def check_history(page, lang, view):
     check_history_link(steps.nth(1), "1")
     assert page.locator(".numbered .source-lines a").count() == 7
     assert '<a>' in page.locator(".numbered code").text_content()
-    assert page.locator(".version-caption a").get_attribute("href").endswith("#patch")
+    assert page.locator(".version-caption a:not(.version-previous)").get_attribute("href").endswith("#patch")
+    check_history_link(page.locator(".version-previous"), "2", base="3")
     page.locator("#L2 a").click()
     assert page.url.endswith("#L2") and page.locator("#L2:target").count() == 1
 
@@ -312,6 +382,10 @@ def check_commit_layout(page, width):
         assert patch["y"] >= files["y"] + files["height"] - 1
     else:
         assert patch["x"] >= files["x"] + files["width"] - 1
+    check_wrap(page, width)
+
+
+def check_wrap(page, width):
     scroll = page.locator(".review-scroll")
     toggle = page.locator("#review-wrap")
     toggle.focus()
@@ -362,6 +436,8 @@ def check_view(page, lang, view):
         assert not page.locator('a[href*="bad.invalid"], img[src*="bad.invalid"]').count()
     elif view == "code-file":
         check_history_link(page.locator(".file-history-link"))
+    elif view.startswith("file-compare"):
+        check_comparison(page, lang, view)
     elif view.startswith("file-"):
         check_history(page, lang, view)
     elif view == "code-dense":
@@ -397,11 +473,14 @@ def check_journey(page, pages, lang, width):
     file = f"{root}?{branch}&{path}&{pin}"
     history = f"{root}/history?{branch}&{path}&{pin}"
     older = history + "&rev=" + "2" * 40
+    compare = history + "&base=" + "2" * 40 + "&rev=" + "1" * 40
+    reverse = history + "&base=" + "1" * 40 + "&rev=" + "2" * 40
     old_patch = f"{root}/commit/{'2' * 40}?{branch}&{pin}&{path}"
     patch = f"{root}/commit/{'1' * 40}?{branch}&{pin}&{path}"
     routes = {
         hit: "code-file", file: "code-file", history: "file-history", older: "file-version",
         old_patch: "commit-root", patch: "commit-diff",
+        compare: "file-compare", reverse: "file-compare-reverse",
     }
 
     def navigate(route):
@@ -419,14 +498,19 @@ def check_journey(page, pages, lang, width):
         for selector, url in [
                 ("#repo-search-results a", hit + "#L2"),
                 (".file-history-link", history),
+                (".version-picker button", compare),
+                (".version-swap", reverse),
+                (".review-row.plus .review-nums a", older + "#L2"),
+                (".review-back", history),
                 (".version-list li:nth-child(2) .version-open", older),
-                (".version-caption a", old_patch + "#patch"),
+                (".version-caption a:not(.version-previous)", old_patch + "#patch"),
                 (".review-open", older + "#L1"),
                 (".review-back", history),
                 (".version-list li:first-child .version-change", patch + "#patch"),
                 (".review-open", file + "#L2")]:
-            link = page.locator(selector)
-            assert link.evaluate("a => a.href") == url, (selector, link.get_attribute("href"))
+            link = page.locator(selector).first
+            if selector != ".version-picker button":
+                assert link.evaluate("a => a.href") == url, (selector, link.get_attribute("href"))
             if width < 400:
                 link.click()
             else:
@@ -499,6 +583,8 @@ def main():
                         check_search_layout(page, width)
                     elif view == "commit-diff":
                         check_commit_layout(page, width)
+                    elif view == "file-compare":
+                        check_comparison_layout(page, width)
                     elif view == "file-history":
                         button = page.locator(".version-open").first
                         assert button.is_visible()
@@ -524,7 +610,7 @@ def main():
         sums.append(f"{hashlib.sha256(css).hexdigest()}  forge.css\n")
         print("Rendered SHA256SUMS digest:", hashlib.sha256("".join(sums).encode()).hexdigest())
         print(f"Chromium {browser.version}: {len(pages)} localized views, "
-              f"{len(WIDTHS)} widths, 10 search-to-source journeys, all assets loaded. No live server tested.")
+              f"{len(WIDTHS)} widths, 10 search, comparison and source journeys, all assets loaded. No live server tested.")
         browser.close()
 
 

@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT
 //! A literal path on a pinned branch. Past versions always carry both IDs.
 use crate::{
+    Active, Chrome, Denial, Locale, RepoChrome, RepoTab, Slug,
     code::{self, Commit, Oid},
-    commit, document, escape, form_pct, icon, shell, source, Active, Chrome, Denial, Locale,
-    RepoChrome, RepoTab, Slug,
+    commit, document, escape, form_pct, icon, shell, source,
 };
 use std::fmt::Write as _;
+
+mod comparison;
 
 pub struct Change<'a> {
     pub commit: Commit<'a>,
@@ -34,6 +36,7 @@ pub struct History<'a> {
     pub changes: &'a [Change<'a>],
     pub at_tip: bool,
     pub limited: bool,
+    pub base: Option<Snapshot<'a>>,
     pub snapshot: Option<Snapshot<'a>>,
 }
 
@@ -118,6 +121,7 @@ fn timeline(l: Locale, s: &History<'_>) -> String {
         }
     }
     body.push_str("</header>");
+    body.push_str(&comparison::picker(l, s));
     if s.changes.is_empty() {
         write!(
             body,
@@ -236,14 +240,27 @@ fn snapshot(l: Locale, s: &History<'_>, file: &Snapshot<'_>) -> String {
     body.push_str("</header>");
     if let Some(i) = at {
         let subject = s.changes[i].commit.subject;
-        if !subject.is_empty() {
+        let previous = s.changes[i + 1..]
+            .iter()
+            .find(|c| c.after.is_some())
+            .and_then(|older| comparison::link(s, older.commit.oid, file.oid));
+        if !subject.is_empty() || previous.is_some() {
             write!(
                 body,
-                r#"<div class="version-caption"><bdi>{}</bdi><a href="{target}">{}</a></div>"#,
+                r#"<div class="version-caption"><bdi>{}</bdi><a href="{target}">{}</a>"#,
                 escape(subject),
                 l.tr("commit.patch")
             )
             .unwrap();
+            if let Some(href) = previous {
+                write!(
+                    body,
+                    r#"<a class="version-previous" href="{href}">{}</a>"#,
+                    l.tr("history.previous_diff")
+                )
+                .unwrap();
+            }
+            body.push_str("</div>");
         }
     }
     match preview {
@@ -266,7 +283,9 @@ pub fn render(c: Chrome<'_>, s: History<'_>) -> Result<String, Denial> {
         return Err(Denial::UnknownRepository);
     }
     let l = c.locale;
-    let title = l.text(if s.snapshot.is_some() {
+    let title = l.text(if s.base.is_some() {
+        "history.comparison"
+    } else if s.snapshot.is_some() {
         "history.version"
     } else {
         "history.file"
@@ -276,10 +295,13 @@ pub fn render(c: Chrome<'_>, s: History<'_>) -> Result<String, Denial> {
         s.back(l),
         escape(s.path)
     );
-    if let Some(file) = &s.snapshot {
-        body.push_str(&snapshot(l, &s, file));
-    } else {
-        body.push_str(&timeline(l, &s));
+    match (&s.base, &s.snapshot) {
+        (Some(old), Some(new)) => {
+            body.push_str(&comparison::render(l, &s, old, new).ok_or(Denial::UnknownRepository)?)
+        }
+        (None, Some(file)) => body.push_str(&snapshot(l, &s, file)),
+        (None, None) => body.push_str(&timeline(l, &s)),
+        (Some(_), None) => return Err(Denial::UnknownRepository),
     }
     let repo = RepoChrome {
         active: RepoTab::Code,

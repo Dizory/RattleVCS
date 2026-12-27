@@ -15,6 +15,7 @@ struct Request<'a> {
     tip: &'a str,
     file: Option<usize>,
     path: Option<String>,
+    base: Option<&'a str>,
     revision: Option<&'a str>,
 }
 
@@ -23,7 +24,7 @@ fn parse<'a>(oid: Option<&'a str>, query: &'a str) -> Option<Request<'a>> {
         return None;
     }
     let (mut branch, mut tip, mut file) = (None, None, None);
-    let (mut path, mut revision) = (None, None);
+    let (mut path, mut base, mut revision) = (None, None, None);
     for pair in query.split('&') {
         let (key, value) = pair.split_once('=')?;
         match key {
@@ -44,6 +45,9 @@ fn parse<'a>(oid: Option<&'a str>, query: &'a str) -> Option<Request<'a>> {
                 }
                 path = Some(name);
             }
+            "base" if oid.is_none() && base.is_none() && rv_git::hex_id(value.as_bytes()) => {
+                base = Some(value);
+            }
             "rev" if oid.is_none() && revision.is_none() && rv_git::hex_id(value.as_bytes()) => {
                 revision = Some(value);
             }
@@ -60,7 +64,7 @@ fn parse<'a>(oid: Option<&'a str>, query: &'a str) -> Option<Request<'a>> {
             _ => return None,
         }
     }
-    if oid.is_none() && path.is_none() {
+    if (oid.is_none() && path.is_none()) || (base.is_some() && revision.is_none()) {
         return None;
     }
     Some(Request {
@@ -69,6 +73,7 @@ fn parse<'a>(oid: Option<&'a str>, query: &'a str) -> Option<Request<'a>> {
         tip: tip?,
         file,
         path,
+        base,
         revision,
     })
 }
@@ -131,6 +136,26 @@ fn render(
     .ok()
 }
 
+fn snapshot<'a>(
+    data: Option<&'a rv_git::FileSnapshot>,
+    revision: Option<&str>,
+) -> Option<Option<history::Snapshot<'a>>> {
+    Some(match (data, revision) {
+        (None, None) => None,
+        (Some(v), Some(rev)) if v.oid == rev => Some(history::Snapshot {
+            oid: Oid::from_git(&v.oid)?,
+            mode: v.mode,
+            content: match &v.content {
+                FileContent::Text(t) => history::Content::Text(t),
+                FileContent::Binary => history::Content::Binary,
+                FileContent::Lfs => history::Content::Lfs,
+                FileContent::Limited => history::Content::Limited,
+            },
+        }),
+        _ => return None,
+    })
+}
+
 fn render_history(
     actor: &repo_facts::Actor,
     slug: &str,
@@ -159,20 +184,6 @@ fn render_history(
             })
         })
         .collect::<Option<_>>()?;
-    let snapshot = match (&data.snapshot, r.revision) {
-        (None, None) => None,
-        (Some(v), Some(rev)) if v.oid == rev => Some(history::Snapshot {
-            oid: Oid::from_git(&v.oid)?,
-            mode: v.mode,
-            content: match &v.content {
-                FileContent::Text(t) => history::Content::Text(t),
-                FileContent::Binary => history::Content::Binary,
-                FileContent::Lfs => history::Content::Lfs,
-                FileContent::Limited => history::Content::Limited,
-            },
-        }),
-        _ => return None,
-    };
     history::render(
         chrome,
         history::History {
@@ -183,7 +194,8 @@ fn render_history(
             changes: &changes,
             at_tip: data.at_tip,
             limited: data.limited,
-            snapshot,
+            base: snapshot(data.base.as_ref(), r.base)?,
+            snapshot: snapshot(data.snapshot.as_ref(), r.revision)?,
         },
     )
     .ok()
@@ -202,8 +214,10 @@ fn read_page(
         }
         None => {
             let path = req.path.as_deref().ok_or(ReadError::Invalid)?;
-            let report = repo.file_history(&req.branch, req.tip, path, req.revision)?;
-            if req.revision.is_some() && report.snapshot.is_none() {
+            let report = repo.file_history(&req.branch, req.tip, path, req.base, req.revision)?;
+            if (req.revision.is_some() && report.snapshot.is_none())
+                || (req.base.is_some() && report.base.is_none())
+            {
                 return Err(ReadError::Invalid);
             }
             Ok(render_history(&repo.actor, slug, locale, req, &report))
@@ -335,7 +349,17 @@ mod tests {
         let query = url.split_once('?').unwrap().1;
         let req = parse(None, query).unwrap();
         assert_eq!(req.path.as_deref(), Some("src/file 1"));
-        assert!(req.revision.is_none());
+        assert!(req.revision.is_none() && req.base.is_none());
+        let other = "e".repeat(40);
+        let pair = format!("{query}&base={other}&rev={oid}");
+        let compared = parse(None, &pair).unwrap();
+        assert_eq!(compared.base, Some(other.as_str()));
+        assert_eq!(compared.revision, Some(oid.as_str()));
+        assert!(parse(Some(&oid), &pair).is_none());
+        assert!(parse(None, &format!("{query}&base={other}")).is_none());
+        assert!(parse(None, &format!("{pair}&base={other}")).is_none());
+        assert!(parse(None, &format!("{query}&rev={oid}&base=main")).is_none());
+        assert!(parse(None, &format!("{query}&base={oid}&rev={oid}")).is_some());
         assert_eq!(
             parse(None, &format!("{query}&rev={oid}")).unwrap().revision,
             Some(oid.as_str())
@@ -364,11 +388,13 @@ mod tests {
             "a%00b",
             "a%0Ab",
         ] {
-            assert!(parse(
-                None,
-                &format!("branch=main&expected_tip={oid}&path={invalid}")
-            )
-            .is_none());
+            assert!(
+                parse(
+                    None,
+                    &format!("branch=main&expected_tip={oid}&path={invalid}")
+                )
+                .is_none()
+            );
         }
     }
 
@@ -419,9 +445,33 @@ mod tests {
             .unwrap()
             .finish(open(), &reg, until, || true)
             .unwrap();
-        assert!(render(&actor, "sample", ui::Locale::Ru, &req, &data)
-            .unwrap()
-            .contains("review-history"));
+        assert!(
+            render(&actor, "sample", ui::Locale::Ru, &req, &data)
+                .unwrap()
+                .contains("review-history")
+        );
+        let pinned = format!("{target}&base={tip}&rev={tip}");
+        let pair = parse(None, &pinned).unwrap();
+        let same =
+            rv_git::prepare_file_comparison(open(), &reg, "main", tip, path, tip, tip, until)
+                .unwrap()
+                .finish(open(), &reg, until, || true)
+                .unwrap();
+        let page = render_history(&actor, "sample", ui::Locale::Ru, &pair, &same).unwrap();
+        assert!(page.contains("version-comparison") && !page.contains("review-row"));
+        assert!(render_history(&actor, "hidden", ui::Locale::Ru, &pair, &same).is_none());
+        let mismatched =
+            pinned.replace(&format!("base={tip}"), &format!("base={}", "f".repeat(40)));
+        assert!(
+            render_history(
+                &actor,
+                "sample",
+                ui::Locale::Ru,
+                &parse(None, &mismatched).unwrap(),
+                &same
+            )
+            .is_none()
+        );
         for rev in [None, Some(tip.as_str())] {
             let q = if rev.is_some() {
                 format!("{target}&rev={tip}")
