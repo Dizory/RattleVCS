@@ -134,6 +134,8 @@ Commands:
                                   Check exact paths against local ignore rules
   ls-files [-s|--stage] [-z] [--] [PATH...]
                                   List cached files or their index entries
+  ls-tree [-r] [-d] [-t] [-z] [-l|--long] [--name-only|--name-status] REV [--] [PATH...]
+                                  List a commit or tree by exact paths
   restore --staged PATH...        Unstage files without changing the working tree
   diff [OPTIONS] [REV [REV]] [--] [PATH...]
                                   Compare the worktree, index or two commits
@@ -157,6 +159,11 @@ Commands:
 
 Log accepts --max-count=N as an alias for -n N. Counts range from 0 to 10000.
 REV accepts HEAD, a local branch, or a full lowercase commit ID, with optional ~N (first parents).
+
+ls-tree also accepts a full tree ID, REV^{{tree}}, or REV:DIR.
+Select exact paths or use DIR/ to list a directory's contents.
+Use -r to recurse, -d for trees only, -t to include trees while descending,
+-z for raw paths, and -l for blob sizes.
 
 Diff options
   --staged, --cached              Compare the index with one revision (default HEAD)
@@ -250,6 +257,7 @@ Use -- before exact paths.");
         },
         "add"=>r.add(args)?,
         "ls-files"=>r.ls_files(args,io::stdout().lock())?,
+        "ls-tree" => io::stdout().lock().write_all(&r.ls_tree(args)?)?,
         "restore" => {
             let args = args.strip_prefix(&[OsString::from("--staged")])
                 .ok_or_else(||invalid("Usage: rv restore --staged [--] PATH..."))?;

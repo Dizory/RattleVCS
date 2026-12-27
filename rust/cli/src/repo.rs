@@ -573,5 +573,6 @@ pub use history::history_count;
 mod ignore;
 mod index_work;
 mod local_refs;
+mod ls_tree;
 mod work_ignore;
 mod work_status;
