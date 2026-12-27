@@ -13,6 +13,11 @@ This is the main development repository for **all of RattleVCS**, not a translat
 * Search the contents or paths at a specific branch tip. Search returns a reason when it reaches a resource limit instead of reporting a partial search as exhaustive.
 * Connect an MCP client with an explicit repository-scoped credential. Agents can perform the operations granted to them, not everything a site owner can do. Optional webhooks and off-host jobs are separate settings; connecting an AI client does not authorize sending repository contents to a model.
 
+In the 0.29 pilot, open **Code → a file → File history**. Choose a change
+to view the file at that revision. Both profiles cover the last 20
+first-parent commits at that exact path. If the branch moves, reopen the
+file from **Code**. See [optional ARM64 readers](docs/build.md#optional-arm64-browser-readers).
+
 ### First steps from source
 
 Use a disposable Linux checkout and Python 3.11+ with SQLite for the source smoke suite. No provider key, real repository or deployment is needed:

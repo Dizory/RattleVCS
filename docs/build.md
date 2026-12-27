@@ -61,3 +61,40 @@ explicitly skipped. Application-level safety checks for stopped locks,
 schema/marker integrity, copies and rollback retain their fixture requirements.
 
 For schema-6 tests with a verified public .26 fixture, see [0.27 upgrade notes](v027.md).
+
+## Optional ARM64 browser readers
+
+For the 0.29 pilot, a small Rust entry point links the existing Rattle
+source modules for verified loose objects, graph links and packed refs.
+The pack reader builds directly from `pack_cli.rs`. This solves a specific
+host problem on ARM64. Repeated QEMU startups could exhaust the 12-second
+budget for a file with 20 changes. The adapters apply to ordinary file
+browsing and history, and to Large Git file history. Push, ref publication
+and Smart HTTP keep using the five original programs.
+
+From a clean source tree on Linux with Rust 1.85.1, the target standard
+library and an existing pilot image, build a second image like this.
+
+```sh
+rustup target add aarch64-unknown-linux-musl
+sh scripts/build-browse-readers.sh browse-readers
+(cd browse-readers && sha256sum -c SHA256SUMS)
+docker build --platform linux/arm64 --network=none -f Dockerfile.browse \
+  --build-arg PILOT_IMAGE=rattlevcs:pilot -t rattlevcs:pilot-readers .
+```
+
+Use a matching base image from this checkout. The build script requires a
+new output directory. It only uses the local compiler. The regular image
+works without the optional directory. When the directory is present, both
+programs must be installed as executable files in the application image.
+Removing the overlay restores the original readers without a data migration.
+
+To compare both implementations on an x86-64 Linux host, use a separate
+checkout with the five Rattle programs and run the following commands.
+
+```sh
+sh scripts/build-browse-readers.sh browse-readers x86_64-unknown-linux-gnu
+python3 -B -m unittest -v test_browse_readers test_forge_file_versions test_forge_large_browse
+```
+
+See the [ARM64 measurements and limits in Russian](browse-readers.ru.md).
