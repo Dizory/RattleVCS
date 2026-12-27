@@ -20,6 +20,7 @@ VIEWS = (
     "issue-detail", "discussion-list", "discussion-detail", "discussion-hidden",
     "search-results", "search-stale", "search-path", "code-dense",
     "commit-diff", "commit-binary", "commit-root", "commit-empty",
+    "file-history", "file-version", "file-version-binary", "file-history-empty",
 )
 WIDTHS = (320, 390, 768, 1024, 1440)
 CSP = ("default-src 'none'; style-src 'self'; font-src 'self'; "
@@ -176,6 +177,61 @@ def check_search_layout(page, width):
         assert metrics["full"], metrics
 
 
+def check_history_link(link, revision=None, fragment="", path="src/часть.rs"):
+    target = urlsplit(link.get_attribute("href"))
+    assert target.path == "/r/field-work/history" and target.fragment == fragment
+    expected = {"branch": ["feature/work"], "expected_tip": ["1" * 40], "path": [path]}
+    if revision:
+        expected["rev"] = [revision * 40]
+    assert parse_qs(target.query) == expected
+
+
+def check_history(page, lang, view):
+    binary = view == "file-version-binary"
+    path = "static/preview.png" if binary else "src/часть.rs"
+    assert page.locator(".version-heading h1").text_content() == path
+    if view.startswith("file-history"):
+        current = urlsplit(page.locator(".version-current").get_attribute("href"))
+        assert current.path == "/r/field-work"
+        assert parse_qs(current.query) == {"branch": ["feature/work"], "path": [path],
+                                           "expected_tip": ["1" * 40]}
+        assert "20" in page.locator(".version-limit").text_content()
+        if view == "file-history-empty":
+            assert page.locator(".review-note").text_content().strip()
+            assert not page.locator(".version-change, .version-open").count()
+            return
+        assert page.locator(".version-list li").count() == 5
+        assert page.locator(".version-open").count() == 4
+        for i, status in enumerate("MMADA", 1):
+            row = page.locator(".version-list li").nth(i - 1)
+            assert row.locator(".version-meta .review-" + status).count() == 1
+            diff = urlsplit(row.locator(".version-change").get_attribute("href"))
+            assert diff.path == "/r/field-work/commit/" + str(i) * 40
+            assert parse_qs(diff.query) == {"branch": ["feature/work"], "path": [path],
+                                            "expected_tip": ["1" * 40]}
+            assert diff.fragment == "patch"
+            if status == "D":
+                assert not row.locator(".version-open").count()
+            else:
+                check_history_link(row.locator(".version-open"), str(i))
+        return
+    check_history_link(page.locator(".review-back"), path=path)
+    assert page.locator("#snapshot-title code").get_attribute("title") == "2" * 40
+    if binary:
+        assert not page.locator(".version-pager, .numbered").count()
+        assert ("Бинарный" if lang == "ru" else "Binary") in page.locator(".review-note").text_content()
+        return
+    steps = page.locator(".version-pager a")
+    assert steps.count() == 2
+    check_history_link(steps.nth(0), "3")
+    check_history_link(steps.nth(1), "1")
+    assert page.locator(".numbered .source-lines a").count() == 7
+    assert '<a>' in page.locator(".numbered code").text_content()
+    assert page.locator(".version-caption a").get_attribute("href").endswith("#patch")
+    page.locator("#L2 a").click()
+    assert page.url.endswith("#L2") and page.locator("#L2:target").count() == 1
+
+
 def check_commit(page, lang, view):
     assert page.locator(".review-id").count() == 1
     assert page.locator(".review-id").text_content() == ("2" if view == "commit-root" else "1") * 40
@@ -184,8 +240,11 @@ def check_commit(page, lang, view):
         assert not page.locator(".review-files, #patch").count()
         return
     assert page.locator('.review-files a[aria-current="page"]').count() == 1
+    check_history_link(page.locator(".review-history"),
+                       path="static/preview.png" if view == "commit-binary" else "src/часть.rs")
     if view == "commit-root":
-        assert not page.locator(".review-meta a, .review-open, .review-step").count()
+        assert not page.locator(".review-meta a, .review-step").count()
+        check_history_link(page.locator(".review-open"), "2", "L1")
         assert page.locator(".review-row.plus").count() == 7
         return
     parent = urlsplit(page.locator(".review-meta a").get_attribute("href"))
@@ -264,6 +323,10 @@ def check_view(page, lang, view):
         assert "<unsafe> & details" in content and not page.locator("unsafe").count()
     elif view == "code-markdown":
         assert not page.locator('a[href*="bad.invalid"], img[src*="bad.invalid"]').count()
+    elif view == "code-file":
+        check_history_link(page.locator(".file-history-link"))
+    elif view.startswith("file-"):
+        check_history(page, lang, view)
     elif view == "code-dense":
         pre = page.locator("pre.source.numbered")
         assert pre.locator(".source-lines a").count() == 4096
@@ -343,6 +406,14 @@ def main():
                         check_search_layout(page, width)
                     elif view == "commit-diff":
                         check_commit_layout(page, width)
+                    elif view == "file-history":
+                        button = page.locator(".version-open").first
+                        assert button.is_visible()
+                        button.focus()
+                        assert button.evaluate("a => a === document.activeElement")
+                        if width < 400:
+                            assert button.bounding_box()["width"] >= 40
+                            assert button.get_attribute("aria-label")
                     assert not errors, errors
             except Exception as exc:
                 exc.add_note(f"Native UI fixture {lang}/{view}, viewport {page.viewport_size}")

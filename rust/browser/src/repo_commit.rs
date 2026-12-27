@@ -1,25 +1,29 @@
 // SPDX-License-Identifier: MIT
-//! Authenticated read-only commit details. The branch and tip are mandatory.
+//! Authenticated commit details and file versions on a pinned branch.
 use super::*;
-use rv_git::{CommitReport, FilePatch, ReadError};
+use rv_git::{CommitReport, FileContent, FileHistory, FilePatch, ReadError};
 use rv_ui::{
     self as ui,
     code::{Commit, Oid},
     commit::{self, Change, Patch, Review},
+    file_history as history,
 };
 
 struct Request<'a> {
-    oid: &'a str,
+    oid: Option<&'a str>,
     branch: String,
     tip: &'a str,
     file: Option<usize>,
+    path: Option<String>,
+    revision: Option<&'a str>,
 }
 
-fn parse<'a>(oid: &'a str, query: &'a str) -> Option<Request<'a>> {
-    if !rv_git::hex_id(oid.as_bytes()) {
+fn parse<'a>(oid: Option<&'a str>, query: &'a str) -> Option<Request<'a>> {
+    if oid.is_some_and(|id| !rv_git::hex_id(id.as_bytes())) {
         return None;
     }
     let (mut branch, mut tip, mut file) = (None, None, None);
+    let (mut path, mut revision) = (None, None);
     for pair in query.split('&') {
         let (key, value) = pair.split_once('=')?;
         match key {
@@ -33,8 +37,20 @@ fn parse<'a>(oid: &'a str, query: &'a str) -> Option<Request<'a>> {
             "expected_tip" if tip.is_none() && rv_git::hex_id(value.as_bytes()) => {
                 tip = Some(value)
             }
+            "path" if path.is_none() && file.is_none() => {
+                let name = browser_issue::unquote(value.as_bytes(), 4094)?;
+                if name.is_empty() || !repo_facts::valid_path(&name) {
+                    return None;
+                }
+                path = Some(name);
+            }
+            "rev" if oid.is_none() && revision.is_none() && rv_git::hex_id(value.as_bytes()) => {
+                revision = Some(value);
+            }
             "file"
-                if file.is_none()
+                if oid.is_some()
+                    && file.is_none()
+                    && path.is_none()
                     && value.len() <= 3
                     && !value.starts_with('0')
                     && value.bytes().all(|c| c.is_ascii_digit()) =>
@@ -44,11 +60,16 @@ fn parse<'a>(oid: &'a str, query: &'a str) -> Option<Request<'a>> {
             _ => return None,
         }
     }
+    if oid.is_none() && path.is_none() {
+        return None;
+    }
     Some(Request {
         oid,
         branch: branch?,
         tip: tip?,
         file,
+        path,
+        revision,
     })
 }
 
@@ -93,24 +114,107 @@ fn render(
             branch: &r.branch,
             tip: Oid::from_git(r.tip)?,
             commit: Commit {
-                oid: Oid::from_git(r.oid)?,
+                oid: Oid::from_git(r.oid?)?,
                 subject: &data.subject,
             },
             parent,
             parent_visible: data.parent_visible,
             merge: data.merge,
             files: &files,
-            selected: r.file.unwrap_or(0),
+            selected: match r.path.as_deref() {
+                Some(path) => data.files.iter().position(|f| f.path == path)?,
+                None => r.file.unwrap_or(0),
+            },
             patch,
         },
     )
     .ok()
 }
 
+fn render_history(
+    actor: &repo_facts::Actor,
+    slug: &str,
+    locale: ui::Locale,
+    r: &Request<'_>,
+    data: &FileHistory,
+) -> Option<String> {
+    let visible: Vec<_> = actor
+        .visible
+        .iter()
+        .map(|s| ui::Slug::from_catalog(s))
+        .collect::<Option<_>>()?;
+    let (chrome, repo) =
+        git_session::chrome(actor, &visible, slug, &r.branch, locale, ui::RepoTab::Code)?;
+    let changes: Vec<_> = data
+        .entries
+        .iter()
+        .map(|e| {
+            Some(history::Change {
+                commit: Commit {
+                    oid: Oid::from_git(&e.oid)?,
+                    subject: &e.subject,
+                },
+                before: e.before,
+                after: e.after,
+            })
+        })
+        .collect::<Option<_>>()?;
+    let snapshot = match (&data.snapshot, r.revision) {
+        (None, None) => None,
+        (Some(v), Some(rev)) if v.oid == rev => Some(history::Snapshot {
+            oid: Oid::from_git(&v.oid)?,
+            mode: v.mode,
+            content: match &v.content {
+                FileContent::Text(t) => history::Content::Text(t),
+                FileContent::Binary => history::Content::Binary,
+                FileContent::Lfs => history::Content::Lfs,
+                FileContent::Limited => history::Content::Limited,
+            },
+        }),
+        _ => return None,
+    };
+    history::render(
+        chrome,
+        history::History {
+            repo,
+            branch: &r.branch,
+            tip: Oid::from_git(r.tip)?,
+            path: r.path.as_deref()?,
+            changes: &changes,
+            at_tip: data.at_tip,
+            limited: data.limited,
+            snapshot,
+        },
+    )
+    .ok()
+}
+
+fn read_page(
+    repo: &git_session::Repository<'_>,
+    slug: &str,
+    locale: ui::Locale,
+    req: &Request<'_>,
+) -> Result<Option<String>, ReadError> {
+    match req.oid {
+        Some(id) => {
+            let report = repo.commit(&req.branch, req.tip, id, req.file, req.path.as_deref())?;
+            Ok(render(&repo.actor, slug, locale, req, &report))
+        }
+        None => {
+            let path = req.path.as_deref().ok_or(ReadError::Invalid)?;
+            let report = repo.file_history(&req.branch, req.tip, path, req.revision)?;
+            if req.revision.is_some() && report.snapshot.is_none() {
+                return Err(ReadError::Invalid);
+            }
+            Ok(render_history(&repo.actor, slug, locale, req, &report))
+        }
+    }
+}
+
 pub(super) fn page(
     f: &volume::Fence,
     slug: &str,
-    oid: &str,
+    oid: Option<&str>,
     query: &str,
     cookies: &[&str],
 ) -> Reply {
@@ -129,11 +233,9 @@ pub(super) fn page(
     };
     let l = browser_discussion::locale(cookies);
     let locale = if l.ru { ui::Locale::Ru } else { ui::Locale::En };
-    let result = match repo.commit(&req.branch, req.tip, req.oid, req.file) {
-        Ok(data) => match render(&repo.actor, slug, locale, &req, &data) {
-            Some(page) if page.len() <= repo_pages::MAX_CODE_PAGE => (200, page),
-            _ => return unavailable(),
-        },
+    let result = match read_page(&repo, slug, locale, &req) {
+        Ok(Some(page)) if page.len() <= repo_pages::MAX_CODE_PAGE => (200, page),
+        Ok(_) => return unavailable(),
         Err(ReadError::Stale) => answer(
             409,
             l.t(
@@ -176,13 +278,13 @@ mod tests {
         for method in ["PUT", "POST", "HEAD"] {
             assert!(owned_fd::lane(&url, method).is_none());
         }
-        let r = parse(&oid, &query).unwrap();
+        let r = parse(Some(&oid), &query).unwrap();
         assert_eq!(
             (r.branch.as_str(), r.tip, r.file),
             ("feature/work", oid.as_str(), None)
         );
         assert_eq!(
-            parse(&oid, &format!("file=2&{query}")).unwrap().file,
+            parse(Some(&oid), &format!("file=2&{query}")).unwrap().file,
             Some(1)
         );
         for suffix in [
@@ -191,19 +293,83 @@ mod tests {
             "&file=+1",
             "&file=1&file=2",
             "&file=",
-            "&path=a",
+            "&path=",
+            "&path=src&path=lib",
+            "&path=src&file=1",
+            "&file=1&path=src",
+            "&rev=abc",
+            "&path=src%2F..",
             "&branch=main",
             "&expected_tip=0",
             "&&",
         ] {
-            assert!(parse(&oid, &format!("{query}{suffix}")).is_none());
+            assert!(parse(Some(&oid), &format!("{query}{suffix}")).is_none());
         }
         for bad in ["main", "../other", "", "1234"] {
-            assert!(parse(bad, &query).is_none());
+            assert!(parse(Some(bad), &query).is_none());
             assert!(owned_fd::lane(&format!("/r/sample/commit/{bad}?{query}"), "GET").is_none());
         }
-        assert!(parse(&oid, "branch=main").is_none());
-        assert!(parse(&oid, &format!("expected_tip={oid}")).is_none());
+        assert!(parse(Some(&oid), "branch=main").is_none());
+        assert!(parse(Some(&oid), &format!("expected_tip={oid}")).is_none());
+    }
+
+    #[test]
+    fn history_needs_a_literal_path_and_a_branch_tip() {
+        let oid = "1".repeat(40);
+        let url = format!("/r/sample/history?branch=main&path=src%2Ffile+1&expected_tip={oid}");
+        assert_eq!(
+            owned_fd::lane(&url, "GET"),
+            Some((owned_fd::Lane::Nested, Some("sample")))
+        );
+        assert!(!owned_fd::peer_read(&url, "GET", "sample"));
+        for method in ["PUT", "POST", "HEAD"] {
+            assert!(owned_fd::lane(&url, method).is_none());
+        }
+        for path in [
+            "/r/sample/history",
+            "/r/sample/history/?path=a",
+            "/r/sample/history/extra?path=b",
+        ] {
+            assert!(owned_fd::lane(path, "GET").is_none());
+        }
+        let query = url.split_once('?').unwrap().1;
+        let req = parse(None, query).unwrap();
+        assert_eq!(req.path.as_deref(), Some("src/file 1"));
+        assert!(req.revision.is_none());
+        assert_eq!(
+            parse(None, &format!("{query}&rev={oid}")).unwrap().revision,
+            Some(oid.as_str())
+        );
+        assert!(parse(Some(&oid), &format!("{query}&rev={oid}")).is_none());
+        assert!(parse(None, &format!("branch=main&expected_tip={oid}")).is_none());
+        assert!(parse(None, "branch=main&path=src").is_none());
+        assert!(parse(None, &format!("path=src&expected_tip={oid}")).is_none());
+        for suffix in [
+            "&file=1",
+            "&path=src",
+            "&rev=main",
+            "&x=1",
+            "&branch=topic",
+            "&expected_tip=0",
+        ] {
+            assert!(parse(None, &format!("{query}{suffix}")).is_none());
+        }
+        assert!(parse(None, &format!("{query}&rev={oid}&rev={oid}")).is_none());
+        for invalid in [
+            "",
+            "..",
+            "%2Fsrc",
+            "a%2F%2Ffile",
+            "%2E%2Ffile",
+            "a%00b",
+            "a%0Ab",
+        ] {
+            assert!(parse(
+                None,
+                &format!("branch=main&expected_tip={oid}&path={invalid}")
+            )
+            .is_none());
+        }
     }
 
     #[test]
@@ -222,7 +388,7 @@ mod tests {
         let branches = repo_facts::decode_branches(&branches).unwrap();
         let tip = &branches.iter().find(|(b, _)| b == "main").unwrap().1;
         let query = format!("branch=main&expected_tip={tip}");
-        let req = parse(tip, &query).unwrap();
+        let req = parse(Some(tip), &query).unwrap();
         let data = rv_git::prepare_commit(open(), &reg, "main", tip, tip, None, until)
             .unwrap()
             .finish(open(), &reg, until, || true)
@@ -246,5 +412,43 @@ mod tests {
         );
         assert!(!page.contains("<script>") && !page.contains("qa@example.invalid"));
         assert!(render(&actor, "hidden", ui::Locale::Ru, &req, &data).is_none());
+        let path = "src/деталь.rs";
+        let target = format!("{query}&path=src%2F%D0%B4%D0%B5%D1%82%D0%B0%D0%BB%D1%8C.rs");
+        let req = parse(Some(tip), &target).unwrap();
+        let data = rv_git::prepare_commit_for_path(open(), &reg, "main", tip, tip, path, until)
+            .unwrap()
+            .finish(open(), &reg, until, || true)
+            .unwrap();
+        assert!(render(&actor, "sample", ui::Locale::Ru, &req, &data)
+            .unwrap()
+            .contains("review-history"));
+        for rev in [None, Some(tip.as_str())] {
+            let q = if rev.is_some() {
+                format!("{target}&rev={tip}")
+            } else {
+                target.clone()
+            };
+            let req = parse(None, &q).unwrap();
+            let data = rv_git::prepare_file_history(open(), &reg, "main", tip, path, rev, until)
+                .unwrap()
+                .finish(open(), &reg, until, || true)
+                .unwrap();
+            let body = render_history(&actor, "sample", ui::Locale::Ru, &req, &data).unwrap();
+            assert!(render_history(&actor, "hidden", ui::Locale::Ru, &req, &data).is_none());
+            assert!(
+                body.contains(path)
+                    && !body.contains("<script>")
+                    && !body.contains("qa@example.invalid")
+            );
+            if rev.is_some() {
+                assert!(body.contains("проверка &lt;script&gt;") && body.contains("id=\"L1\""));
+            } else {
+                assert!(
+                    body.contains("История файла")
+                        && body.contains("test commit")
+                        && body.contains(&format!("&amp;rev={tip}"))
+                );
+            }
+        }
     }
 }

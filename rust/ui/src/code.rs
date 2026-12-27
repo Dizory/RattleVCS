@@ -267,7 +267,10 @@ pub fn render(c:Chrome<'_>,s:Code<'_>)->Result<String,Denial>{
                 Node::Text(text) if text.len()<=128*1024=>source::stats(l,text),
                 _=>l.tr("wb.preview"),
             };
-            fill(REPO_9,&[&n,&summary,&history])
+            let file_history=s.tip.filter(|_|s.actions.commit_details)
+                .and_then(|tip|file_history::url(slug,s.branch,tip,s.path,None))
+                .map(|href|format!(r#"<a class="gh-history-link file-history-link" href="{}">{}<span>{}</span></a>"#,escape(&href),icon("commit"),l.tr("history.file")));
+            fill(REPO_9,&[&n,&summary,file_history.as_deref().unwrap_or(&history)])
         }else if let Some(tip)=s.tip.or_else(||s.commits.first().map(|c|c.oid)){
             let subject=s.commits.first().filter(|c|c.oid==tip&&!c.subject.is_empty()).map_or_else(||l.tr("code.current_commit"),|c|escape(c.subject));
             fill(REPO_10,&[&icon("commit"),&title,&subject,tip.0,tip.short(8),&history])

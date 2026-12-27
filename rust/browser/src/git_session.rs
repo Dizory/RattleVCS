@@ -101,14 +101,43 @@ impl<'a> Repository<'a> {
         tip: &str,
         oid: &str,
         file: Option<usize>,
+        path: Option<&str>,
     ) -> Result<rv_git::CommitReport, ReadError> {
-        rv_git::prepare_commit(
+        let root = self.root()?;
+        let prepared = match (path, file) {
+            (Some(p), None) => rv_git::prepare_commit_for_path(
+                root,
+                &self.registration,
+                branch,
+                tip,
+                oid,
+                p,
+                self.until,
+            ),
+            (None, _) => {
+                rv_git::prepare_commit(root, &self.registration, branch, tip, oid, file, self.until)
+            }
+            _ => Err(ReadError::Invalid),
+        }?;
+        prepared.finish(self.root()?, &self.registration, self.until, || {
+            self.authorized() == Some(true)
+        })
+    }
+
+    pub fn file_history(
+        &self,
+        branch: &str,
+        tip: &str,
+        path: &str,
+        revision: Option<&str>,
+    ) -> Result<rv_git::FileHistory, ReadError> {
+        rv_git::prepare_file_history(
             self.root()?,
             &self.registration,
             branch,
             tip,
-            oid,
-            file,
+            path,
+            revision,
             self.until,
         )?
         .finish(self.root()?, &self.registration, self.until, || {

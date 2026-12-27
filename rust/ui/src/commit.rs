@@ -279,9 +279,25 @@ fn patch(l: Locale, s: &Review<'_>, file: &Change<'_>, content: Patch<'_>, base:
             l.tr("commit.wrap")
         );
     }
-    if s.commit.oid == s.tip && file.after.is_some() {
-        let mut path = code::repo_url(s.repo.slug, s.branch, file.path);
-        let _ = write!(path, "&expected_tip={}", s.tip.as_str());
+    if let Some(href) = file_history::url(s.repo.slug, s.branch, s.tip, file.path, None) {
+        let _ = write!(
+            out,
+            r#"<a class="review-history" href="{}">{} {}</a>"#,
+            escape(&href),
+            icon("commit"),
+            l.tr("history.file")
+        );
+    }
+    let target = if s.commit.oid == s.tip {
+        Some(format!(
+            "{}&expected_tip={}",
+            code::repo_url(s.repo.slug, s.branch, file.path),
+            s.tip.as_str()
+        ))
+    } else {
+        file_history::url(s.repo.slug, s.branch, s.tip, file.path, Some(s.commit.oid))
+    };
+    if let Some(mut path) = target.filter(|_| file.after.is_some()) {
         if let Some(line) = view.first_added.filter(|&n| n <= 4096) {
             let _ = write!(path, "#L{line}");
         }

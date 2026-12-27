@@ -1377,15 +1377,17 @@ textarea:hover { border-color: var(--muted); }
 .review-back code { padding: .08rem .4rem; border-radius: .25rem; background: var(--gh-selection); color: var(--gh-selection-ink); }
 .review-meta { gap: .35rem 1.25rem; color: var(--wb-muted); font-size: .84rem; }
 .review-id { color: var(--wb-text); font-size: clamp(.65rem, 3.48vw, .84rem); user-select: all; -webkit-user-select: all; }
-.review-layout {
+.review-layout, .versions {
   --review-add: #116329; --review-del: #b4232a; --review-mod: #825000;
   --review-plus: #dafbe1; --review-minus: #ffebe9;
   --review-left: #aceebb; --review-right: #ffcecb;
+}
+.review-layout {
   display: grid; grid-template-columns: minmax(15rem, 26%) minmax(0, 1fr);
   gap: 1rem; align-items: start;
 }
 @media (prefers-color-scheme: dark) {
-  .review-layout {
+  .review-layout, .versions {
     --review-add: #7ee787; --review-del: #ff938f; --review-mod: #edbe62;
     --review-plus: #122f22; --review-minus: #391e27;
     --review-left: #15422c; --review-right: #54232c;
@@ -1449,4 +1451,53 @@ textarea:hover { border-color: var(--muted); }
   .review-patch .review-tools { justify-content: space-between; }
   .review-open { margin-inline-start: 0; }
   .review-pager { gap: .3rem; }
+}
+
+/* File history and pinned revisions */
+.version-heading h1 { font-family: var(--mono); white-space: pre-wrap; }
+.versions, .version-source { min-width: 0; overflow: clip; }
+.versions .panel-header, .version-source .panel-header { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; }
+.versions .panel-header h2, .version-source .panel-header h2 { display: inline-flex; gap: .5rem; flex-wrap: wrap; align-items: center; margin: 0; }
+.versions .panel-header .count { margin-inline-start: 0; }
+.version-current, .version-open, .review-history { display: inline-flex; align-items: center; gap: .4rem; min-height: 2rem; }
+.version-current, .review-history { font-size: .85rem; margin-inline-start: auto; }
+.review-patch .review-history, .versions .version-current, .version-source a { color: var(--gh-link); }
+.review-history + .review-open { padding-inline-start: .7rem; border-inline-start: 1px solid var(--wb-rule); margin-inline-start: .35rem; }
+.gh-app .version-source .wb-file-kind { margin-inline-start: .25rem; }
+.version-list { margin: 0; padding: 0; list-style: none; }
+.version-list li { display: grid; align-items: center; grid-template-columns: 1.5rem minmax(0, 1fr) max-content; gap: .8rem; position: relative; padding: .8rem 1rem; }
+.version-list li + li, .version-limit { border-top: 1px solid var(--wb-rule); }
+.version-list li:hover { background: var(--wb-hover); }
+.version-list li:not(:last-child)::after {
+  content: ""; pointer-events: none; position: absolute; top: calc(50% + .75rem); left: calc(1.75rem - .5px);
+  height: calc(100% - 1.5rem); width: 1px; background: var(--wb-rule);
+}
+.version-mark { display: grid; place-items: center; }
+.version-mark .icon { width: 1.15rem; height: 1.15rem; }
+.version-change { color: var(--wb-text); display: inline-block; font-weight: 630; line-height: 1.45; overflow-wrap: anywhere; max-width: 100%; }
+.version-change:hover, .version-source a:hover, .versions a:hover, .review-history:hover { color: var(--gh-link); text-decoration: underline; }
+.version-meta { display: flex; align-items: center; flex-wrap: wrap; gap: .15rem .72rem; color: var(--wb-muted); font-size: .81rem; margin-top: .13rem; }
+.version-meta code { font-size: .8rem; }
+.version-meta > span { font-weight: 570; }
+.versions .version-open { justify-content: center; color: var(--wb-text); background: var(--wb-raised); border: 1px solid var(--wb-rule); font-size: .85rem; font-weight: 560; padding: .3rem .7rem; border-radius: .4rem; }
+.versions .version-open:hover { border-color: var(--gh-link); text-decoration: none; }
+.version-limit { display: flex; gap: .52rem; align-items: center; margin: 0; padding: .85rem 1rem; font-size: .85rem; color: var(--wb-muted); }
+.version-pager { display: inline-flex; gap: .38rem; margin-inline-start: auto; }
+.version-caption { padding: .55rem 1rem; display: flex; gap: .4rem 1rem; flex-wrap: wrap; align-items: center; border-bottom: 1px solid var(--wb-rule); font-size: .9rem; }
+.version-caption bdi { color: var(--wb-text); font-weight: 570; overflow-wrap: anywhere; }
+.version-caption a { margin-inline-start: auto; }
+@media (max-width: 620px) {
+  .version-list li { padding: .72rem .75rem; grid-template-columns: 1.25rem minmax(0, 1fr) max-content; gap: .55rem; }
+  .version-list li:not(:last-child)::after { left: calc(1.375rem - .5px); }
+  .version-meta { font-size: .77rem; gap: .2rem .48rem; }
+  .versions .version-open { min-height: 2.65rem; min-width: 2.65rem; padding: .4rem; }
+  .version-open span { display: none; }
+  .version-pager .review-step { width: 2.4rem; height: 2.4rem; }
+  .review-patch .review-history { margin-inline-start: 0; }
+  .gh-app .version-source .wb-file-kind { order: 2; flex: 1 1 100%; margin-inline-start: 0; font-size: .8rem; }
+  .review-patch .review-history + .review-open { margin-inline-start: auto; border: 0; padding: 0; }
+}
+@media (max-width: 380px) {
+  .versions .version-current { justify-content: center; min-height: 2.5rem; min-width: 2.5rem; }
+  .versions .version-current span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; }
 }

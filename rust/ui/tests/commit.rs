@@ -56,7 +56,7 @@ fn page(patch: Patch<'_>, at_tip: bool, visible: bool) -> Result<String, Denial>
 }
 
 #[test]
-fn diff_escapes_paths_labels_data_and_pins_only_the_current_file() {
+fn diff_escapes_paths_and_links_each_file_to_its_own_revision() {
     let patch = Patch::Text {
         before: "unchanged\nbefore\n",
         after: "unchanged\n</code><script>\r\n&",
@@ -79,7 +79,10 @@ fn diff_escapes_paths_labels_data_and_pins_only_the_current_file() {
     assert!(html.contains(&format!(
         "?branch=feature%2Fbuild&amp;path=src%2F%3Clabel%3E+%26+file.rs&amp;expected_tip={A}#L2"
     )));
-    assert!(!page(patch, false, true).unwrap().contains("review-open"));
+    let old = page(patch, false, true).unwrap();
+    assert!(old.contains("review-history") && old.contains("review-open"));
+    assert!(old.contains(&format!("/r/parts/history?branch=feature%2Fbuild&amp;path=src%2F%3Clabel%3E+%26+file.rs&amp;expected_tip={B}&amp;rev={A}#L2")));
+    assert!(!old.contains(&format!("expected_tip={B}#L2")));
 }
 
 #[test]

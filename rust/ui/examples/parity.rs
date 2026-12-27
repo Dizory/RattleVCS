@@ -73,6 +73,33 @@ fn main() {
                 tip:Some(if stale{dst}else{src}),path:"src",query:if by_path{"часть"}else{"<a>"},
                 by_path,stale,results:(!stale).then_some(results)}).unwrap()
         }
+        "file-history"|"file-version"|"file-version-binary"|"file-history-empty"=>{
+            use file_history::{Change,Content,History,Snapshot};
+            let binary=args[1]=="file-version-binary";
+            let empty=args[1]=="file-history-empty";
+            let text=|ru,en|if l==Locale::Ru{ru}else{en};
+            let regular=Some(0o100644);
+            let old=code::Oid::from_git("3333333333333333333333333333333333333333").unwrap();
+            let removed=code::Oid::from_git("4444444444444444444444444444444444444444").unwrap();
+            let created=code::Oid::from_git("5555555555555555555555555555555555555555").unwrap();
+            let versions=[
+                Change{commit:code::Commit{oid:src,subject:text("Обновить вывод деталей в консоли","Update part details in the console")},before:regular,after:regular},
+                Change{commit:code::Commit{oid:dst,subject:text("Добавить обозначение детали в отчёт","Include the part number in the report")},before:regular,after:regular},
+                Change{commit:code::Commit{oid:old,subject:text("Вернуть модуль расчёта размеров","Restore the dimensions module")},before:None,after:regular},
+                Change{commit:code::Commit{oid:removed,subject:text("Удалить старую реализацию","Remove the old implementation")},before:regular,after:None},
+                Change{commit:code::Commit{oid:created,subject:text("Добавить описание детали","Add a part description")},before:None,after:regular},
+            ];
+            let images=[Change{commit:code::Commit{oid:dst,subject:text("Добавить эскиз","Add a sketch")},before:None,after:regular}];
+            let snapshot=match args[1].as_str(){
+                "file-version"=>Some(Snapshot{oid:dst,mode:0o100644,content:Content::Text(FILE)}),
+                "file-version-binary"=>Some(Snapshot{oid:dst,mode:0o100644,content:Content::Binary}),
+                _=>None,
+            };
+            file_history::render(c,History{repo,branch:"feature/work",tip:src,
+                path:if binary{"static/preview.png"}else{"src/часть.rs"},
+                changes:if empty{&[]}else if binary{&images}else{&versions},
+                at_tip:true,limited:!binary,snapshot}).unwrap()
+        }
         "commit-diff"|"commit-binary"|"commit-root"|"commit-empty"=>{
             let paths=[
                 commit::Change{path:"src/часть.rs",before:Some(0o100644),after:Some(0o100644)},

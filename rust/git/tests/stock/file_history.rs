@@ -160,6 +160,8 @@ fn file_history_matches_stock_git_in_loose_and_packed_repositories() {
         }
 
         let actual = repo.history(&tip, TRACKED, None);
+        assert!(!actual.at_tip);
+        assert!(repo.history(&tip, "renamed.txt", None).at_tip);
         assert!(!actual.limited && actual.snapshot.is_none());
         let oracle = git(
             &repo.bare,
@@ -289,6 +291,7 @@ fn file_history_enforces_the_window_branch_pin_and_final_authorization() {
     repo.publish(&["main", "feature/foreign"]);
 
     let actual = repo.history(&tip, TRACKED, Some(&oldest));
+    assert!(actual.at_tip);
     assert!(actual.limited);
     assert_eq!(actual.entries.len(), 1);
     assert_eq!(actual.entries[0].oid, oldest);

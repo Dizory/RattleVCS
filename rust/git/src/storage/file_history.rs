@@ -14,6 +14,8 @@ type Result<T> = std::result::Result<T, ReadError>;
 #[derive(Debug, Eq, PartialEq)]
 pub struct FileHistory {
     pub entries: Vec<FileChange>,
+    /// Also true for files with no changes in this window.
+    pub at_tip: bool,
     /// The branch has ancestors outside the returned 20-commit window.
     pub limited: bool,
     /// The explicitly requested version, if the file exists in that commit.
@@ -215,6 +217,7 @@ pub(crate) fn read(
     }
     Ok(FileHistory {
         entries,
+        at_tip: before.is_some(),
         limited,
         snapshot,
     })

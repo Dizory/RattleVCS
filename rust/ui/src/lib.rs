@@ -7,6 +7,7 @@ mod approved;
 mod approved_code;
 pub mod code;
 pub mod commit;
+pub mod file_history;
 pub mod search;
 mod source;
 mod readme;
