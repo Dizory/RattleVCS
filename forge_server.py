@@ -275,16 +275,16 @@ class Handler(BaseHTTPRequestHandler):
             raise FileNotFoundError()
         if len(raw_query) > 12736 or not raw_query.isascii() or re.search(r"%(?![0-9a-fA-F]{2})", raw_query):
             raise ValueError()
-        query = arguments(raw_query, 4)
+        query = arguments(raw_query, 5)
         required = {"branch", "path", "expected_tip"}
-        if set(query) not in (required, required | {"rev"}):
+        if set(query) not in (required, required | {"rev"}, required | {"base", "rev"}):
             raise ValueError()
         branch, path, tip = query["branch"], query["path"], query["expected_tip"]
-        revision = query.get("rev")
+        base, revision = query.get("base"), query.get("rev")
         if not git.forge_refs.good_branch(branch) or not git._path_parts(path):
             raise ValueError()
-        for pin in (tip,) if revision is None else (tip, revision):
-            if not re.fullmatch(r"[0-9a-f]{40}", pin) or pin == "0" * 40:
+        for pin in (tip, base, revision):
+            if pin is not None and (not re.fullmatch(r"[0-9a-f]{40}", pin) or pin == "0" * 40):
                 raise ValueError()
 
         svc = self.server
@@ -316,7 +316,7 @@ class Handler(BaseHTTPRequestHandler):
             ordinary_repo()
             try:
                 answer = git.file_versions(svc.root, slug, branch, path,
-                                           expected_tip=tip, revision=revision)
+                                           expected_tip=tip, revision=revision, base=base)
             except (FileNotFoundError, ValueError) as exc:
                 failure = exc
 
@@ -334,12 +334,13 @@ class Handler(BaseHTTPRequestHandler):
             raise failure
         if not isinstance(answer, dict) or answer.get("tip") != tip:
             raise ValueError()
-        version = answer.get("version")
-        if revision is None:
-            if version is not None:
+        for field, selected in (("base", base), ("version", revision)):
+            version = answer.get(field)
+            if selected is None:
+                if version is not None:
+                    raise ValueError()
+            elif not isinstance(version, dict) or version.get("oid") != selected:
                 raise ValueError()
-        elif not isinstance(version, dict) or version.get("oid") != revision:
-            raise ValueError()
         return self.page("file_history", live_session, slug=slug, branch=branch, path=path,
                          versions=answer, permission=permission)
 
@@ -484,7 +485,7 @@ class Handler(BaseHTTPRequestHandler):
                 import forge_large_browse_routes as browse_routes
                 # Reject malformed percent encoding before interpreting UTF-8 components.
                 if len(query)>12736 or not query.isascii() or re.search(r"%(?![0-9a-fA-F]{2})",query):raise ValueError()
-                return browse_routes.get(self,lb[1],arguments(query,5),session,token)
+                return browse_routes.get(self,lb[1],arguments(query,6),session,token)
             tg=LARGE_TAGS_ROUTE.fullmatch(path)
             if tg and not query:return tag_routes.get(self,tg[1],session,token)
             if discussion_routes.available(svc):

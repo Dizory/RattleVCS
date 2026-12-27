@@ -3,7 +3,7 @@
 import re
 from datetime import datetime, timezone
 from html import escape
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 
 import forge_i18n as i18n
 from forge_ui_i18n_notes import message_copy, section_copy
@@ -395,6 +395,138 @@ def _versions_link(slug, tip, branch, path, *, large=False):
             f'{_icon("commit")}<span>{_tr("history.file")}</span></a>')
 
 
+def _compare_versions_url(base, old, new):
+    return base + "&base=" + old + "&rev=" + new
+
+
+def _version_picker(data, base):
+    choices = {row["oid"]: row.get("subject") for row in data["changes"] if row.get("after")}
+    if data.get("base"):
+        old, new = data["base"]["oid"], data["version"]["oid"]
+        # A pinned request may also specify a commit that did not touch this file.
+        choices.setdefault(old, None)
+        choices.setdefault(new, None)
+    elif len(choices) >= 2:
+        new, old = list(choices)[:2]
+    else:
+        return ""
+
+    # Leave room for the subject on phones. Only the displayed prefix
+    # is abbreviated, and two choices must never look like the same ID.
+    prefix = next(n for n in range(7, 41) if len({key[:n] for key in choices}) == len(choices))
+
+    def selector(name, label, selected):
+        options = []
+        for oid, subject in choices.items():
+            caption = oid[:prefix] + (" · " + subject if subject else "")
+            mark = " selected" if oid == selected else ""
+            options.append(f'<option value="{oid}"{mark}>{_e(caption)}</option>')
+        return (f'<label><span>{_tr(label)}</span><select name="{name}">'
+                f'{"".join(options)}</select></label>')
+
+    # A GET form replaces the action query. Preserve every field in the
+    # canonical history URL, including the Large Git profile and branch pin.
+    url = urlsplit(base)
+    fields = "".join(f'<input type="hidden" name="{_e(k)}" value="{_e(v)}">'
+                     for k, v in parse_qsl(url.query, keep_blank_values=True))
+    return f'''<form class="version-picker" action="{_e(url.path)}" method="get" aria-label="{_tr('history.comparison')}">
+      {fields}{selector("base", "history.before", old)}
+      {_icon("arrow")}{selector("rev", "history.after", new)}
+      <button class="btn" type="submit">{_tr("history.compare")}</button>
+    </form>'''
+
+
+def _version_diff(old, new, left, right, *, large):
+    """Render a complete bounded preview, or explain why none can be shown."""
+    from forge_compare import version_hunks
+
+    def note(key):
+        return "", f'<p class="review-note">{_tr(key)}</p>'
+
+    before, after = old.get("text"), new.get("text")
+    if "binary" in (old.get("kind"), new.get("kind")):
+        return note("history.binary")
+    limit = (16 if large else 128) * 1024
+    if any(v.get("kind") != "text" or not isinstance(v.get("text"), str)
+           or len(v["text"].encode()) > limit for v in (old, new)):
+        return note("history.diff_limit")
+    if _lfs_pointer_data(before) or _lfs_pointer_data(after):
+        return note("history.lfs")
+    if before == after:
+        return note("history.mode" if old["mode"] != new["mode"] else "history.same")
+    hunks = version_hunks(before, after)
+    if hunks is None:
+        return note("history.diff_limit")
+
+    def number(target, line, side, focusable):
+        # The source view counts standalone CR as a line break. A Git patch
+        # only splits at LF, so avoid an inaccurate fragment in that case.
+        if not target or line > MAX_LINE_LINKS:
+            return str(line)
+        title = _tr(side) + " · " + _tr("search.line", line=line)
+        tab = "" if focusable else ' tabindex="-1"'
+        return f'<a href="{target}#L{line}"{tab} aria-label="{title}">{line}</a>'
+
+    left = "" if "\r" in before.replace("\r\n", "") else left
+    right = "" if "\r" in after.replace("\r\n", "") else right
+    chunks, used, added, removed = [], 0, 0, 0
+    for header, lines in hunks:
+        block = [f'<div class="review-hunk">{header}</div>']
+        # One keyboard stop per side in each hunk, even for long changes.
+        first_add = first_delete = True
+        for op, first, last, text in lines:
+            a, b = first or "", last or ""
+            if op == "+":
+                added += 1
+                b = number(right, last, "history.after", first_add)
+                first_add = False
+                style = "plus"
+            elif op == "-":
+                removed += 1
+                a = number(left, first, "history.before", first_delete)
+                first_delete = False
+                style = "minus"
+            else:
+                style = "context"
+            code = escape(text.removesuffix("\n"), quote=False).replace("\r", "␍")
+            row = (f'<div class="review-row {style}"><span class="review-nums"><i>{a}</i><i>{b}</i></span>'
+                   f'<code>{op}{code}</code></div>')
+            if not text.endswith("\n"):
+                row += f'<div class="review-eof">\\ {_tr("history.no_newline")}</div>'
+            used += len(row.encode())
+            if used > 480 * 1024:
+                return note("history.diff_limit")
+            block.append(row)
+        chunks.extend(block)
+    counts = (f'<span class="review-counts"><b class="review-A">+{added}</b> '
+              f'<b class="review-D">−{removed}</b></span>')
+    return counts, (f'<div class="review-scroll" role="region" aria-label="{_tr("history.comparison")}" '
+                    f'tabindex="0"><div class="review-code">{"".join(chunks)}</div></div>')
+
+
+def _version_comparison(data, base, *, large):
+    old, new = data["base"], data["version"]
+    left, right = (_e(base + "&rev=" + v["oid"]) for v in (old, new))
+    swap = _e(_compare_versions_url(base, new["oid"], old["oid"]))
+    label = _tr("history.swap")
+    counts, preview = _version_diff(old, new, left, right, large=large)
+    mode = ""
+    if old["mode"] != new["mode"]:
+        mode = f'<code>{_e(old["mode"])} → {_e(new["mode"])}</code>'
+    wrap = (f'<label><input id="review-wrap" type="checkbox"> {_tr("history.wrap")}</label>'
+            if counts else "")
+    return f'''<section class="panel versions version-comparison" aria-labelledby="comparison-title">
+      <header class="panel-header"><h2 id="comparison-title">{_icon("commit")} {_tr("history.comparison")}</h2>{counts}</header>
+      {_version_picker(data, base)}
+      <div class="review-tools">
+        <a class="version-before" href="{left}">{_tr("history.before")} <code>{old["oid"][:12]}</code></a>
+        <a class="version-swap" href="{swap}" title="{label}" aria-label="{label}">{_icon("arrow")}{_icon("back")}</a>
+        <a class="version-after" href="{right}">{_tr("history.after")} <code>{new["oid"][:12]}</code></a>
+        {mode}{wrap}
+      </div>
+      {preview}</section>'''
+
+
 def _versions_timeline(data, base, current):
     rows = []
     for change in data["changes"]:
@@ -430,7 +562,7 @@ def _versions_timeline(data, base, current):
     return f'''<section class="panel versions" aria-labelledby="versions-title">
       <header class="panel-header"><h2 id="versions-title">{_icon("commit")}{_tr("history.file")}</h2>
       <span class="count">{len(rows)}</span>{latest}</header>
-      {listing}<p class="version-limit">{_icon("info")}{note}</p></section>'''
+      {_version_picker(data, base)}{listing}<p class="version-limit">{_icon("info")}{note}</p></section>'''
 
 
 def _version_source(ctx, data, base, *, large):
@@ -441,8 +573,12 @@ def _version_source(ctx, data, base, *, large):
     pager = caption = ""
     if index is not None:
         subject = rows[index].get("subject")
-        if subject:
-            caption = f'<div class="version-caption"><bdi>{_e(subject)}</bdi></div>'
+        previous = ""
+        if index + 1 < len(rows):
+            href = _e(_compare_versions_url(base, rows[index + 1]["oid"], oid))
+            previous = f'<a class="version-previous" href="{href}">{_tr("history.previous_diff")}</a>'
+        if subject or previous:
+            caption = f'<div class="version-caption"><bdi>{_e(subject or "")}</bdi>{previous}</div>'
         if len(rows) > 1:
             links = []
             for n, label, glyph in ((index + 1, "history.older", "‹"), (index - 1, "history.newer", "›")):
@@ -473,15 +609,18 @@ def _versions_panel(ctx, data, branch, path, *, large=False):
     slug = ctx["slug"]
     tip = data.get("tip")
     rows = data.get("changes")
-    file = data.get("version")
+    file, old = data.get("version"), data.get("base")
     if (not _commit_oid(tip) or not path or not isinstance(rows, list) or len(rows) > 20
             or any(not isinstance(c, dict) or not _commit_oid(c.get("oid")) for c in rows)
-            or (file is not None and (not isinstance(file, dict) or not _commit_oid(file.get("oid"))))):
+            or (old is not None and file is None)
+            or any(not isinstance(v, dict) or not _commit_oid(v.get("oid"))
+                   for v in (old, file) if v is not None)):
         return _empty("file", i18n.translate("code.snapshot_unavailable"), i18n.translate("code.open_current"))
     base = _versions_url(slug, tip, branch, path, large=large)
     if file is not None:
         link, label = base, _tr("history.file")
-        content = _version_source(ctx, data, base, large=large)
+        content = (_version_comparison(data, base, large=large) if old is not None
+                   else _version_source(ctx, data, base, large=large))
     else:
         label = _tr("repo.code")
         if large:
@@ -1633,7 +1772,8 @@ def render(page, context):
         title = ctx.get("slug") or i18n.translate("nav.repository")
         return repo_document({**ctx, "_ui_localized": True}, "Репозиторий", title, _repo(ctx))
     if page == "file_history":
-        title = i18n.translate("history.file") + " · " + ctx["path"]
+        key = "history.comparison" if ctx["versions"].get("base") else "history.file"
+        title = i18n.translate(key) + " · " + ctx["path"]
         panel = _versions_panel(ctx, ctx["versions"], ctx["branch"], ctx["path"])
         return repo_document({**ctx, "_ui_localized": True}, "Репозиторий", title,
                              repo_header(ctx, "code", ctx["slug"]) + panel)

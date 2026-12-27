@@ -360,11 +360,13 @@ def _file_version_oid(value):
     return _oid(value.encode("ascii"))
 
 
-def _file_versions(tip, parts, revision, until, *, commit, tree, preview):
-    """Project one exact file path from a caller-verified, pinned branch."""
+def _file_versions(tip, parts, revision, until, *, commit, tree, preview, base=None):
+    """Project a literal file's history and requested snapshots from one pinned branch."""
     _file_version_oid(tip)
-    if revision is not None:
-        _file_version_oid(revision)
+    if base is not None and revision is None:
+        raise ValueError("File comparison requires a revision")
+    requested = [(key, _file_version_oid(value))
+                 for key, value in (("base", base), ("version", revision)) if value is not None]
     if not isinstance(parts, (tuple, list)) or not 1 <= len(parts) <= MAX_PATH_COMPONENTS:
         raise ValueError("Invalid file history path")
     for part in parts:
@@ -405,7 +407,7 @@ def _file_versions(tip, parts, revision, until, *, commit, tree, preview):
         current = parent
     if current in seen:
         raise ValueError("Unexpected file history cycle")
-    if revision is not None and revision not in seen:
+    if any(oid not in seen for _, oid in requested):
         raise FileNotFoundError("File revision is outside the available history")
 
     tree_reads = tree_entries = 0
@@ -468,27 +470,36 @@ def _file_versions(tip, parts, revision, until, *, commit, tree, preview):
     if not at_tip and not changes:
         raise FileNotFoundError("File does not occur in the available history")
 
-    version = None
-    if revision is not None:
-        index = next(i for i, (oid, _, _) in enumerate(rows) if oid == revision)
-        selected = versions[index]
-        if selected is None:
+    # Resolve both tree entries before asking either object reader for content.
+    selected = []
+    for key, requested_oid in requested:
+        index = next(i for i, (oid, _, _) in enumerate(rows) if oid == requested_oid)
+        entry = versions[index]
+        if entry is None:
             raise FileNotFoundError("File does not exist in the requested revision")
-        mode, oid = selected
+        mode, blob = entry
+        selected.append((key, requested_oid, mode, blob))
+
+    answer = dict(tip=tip, changes=changes, limited=current is not None, at_tip=at_tip, version=None)
+    previews = {}
+    for key, requested_oid, mode, blob in selected:
         clock()
-        try:
-            kind, size, text = preview(oid)
-        except OSError:
-            raise ValueError("File history preview unavailable") from None
-        if (kind not in ("text", "binary", "large") or type(size) is not int or size < 0
-                or (not isinstance(text, str) if kind == "text" else text is not None)):
-            raise ValueError("Invalid file history preview")
-        version = dict(oid=revision, mode=mode, kind=kind, size=size, text=text)
+        if blob not in previews:
+            try:
+                kind, size, text = preview(blob)
+            except OSError:
+                raise ValueError("File history preview unavailable") from None
+            if (kind not in ("text", "binary", "large") or type(size) is not int or size < 0
+                    or (not isinstance(text, str) if kind == "text" else text is not None)):
+                raise ValueError("Invalid file history preview")
+            previews[blob] = kind, size, text
+        kind, size, text = previews[blob]
+        answer[key] = dict(oid=requested_oid, mode=mode, kind=kind, size=size, text=text)
     clock()
-    return dict(tip=tip, changes=changes, limited=current is not None, at_tip=at_tip, version=version)
+    return answer
 
 
-def file_versions(root, slug, branch, path, *, expected_tip, revision=None):
+def file_versions(root, slug, branch, path, *, expected_tip, revision=None, base=None):
     """Read pinned file history under the caller's authorized repo guard."""
     from forge_repo_search import SearchStale
 
@@ -507,7 +518,7 @@ def file_versions(root, slug, branch, path, *, expected_tip, revision=None):
     try:
         answer = _file_versions(
             tip, parts, revision, repo.deadline, commit=repo.get_commit, tree=repo.tree,
-            preview=lambda oid: _preview_blob(repo, oid),
+            preview=lambda oid: _preview_blob(repo, oid), base=base,
         )
     except FileNotFoundError:
         verify(repo._refs())

@@ -151,6 +151,63 @@ async function exercise(browser,mobile) {
     assert.equal(await p.locator('.version-change module').count(),0);
     await shot('history-'+part);
     await commitDetails(c.main,'history-'+part);
+    phase=name+' '+part+' pinned two-version comparison';
+    const picker=p.locator('.version-picker');
+    const before=picker.locator('[name=base]'), after=picker.locator('[name=rev]');
+    assert.equal(await before.inputValue(),c.first);
+    assert.equal(await after.inputValue(),c.main);
+    await picker.getByRole('button',{name:mobile?'Сравнить':'Compare',exact:true}).click();
+    const pair=new URL(p.url());
+    assert.equal(pair.searchParams.get('base'),c.first);
+    assert.equal(pair.searchParams.get('rev'),c.main);
+    for(const [key,value] of versions.searchParams) assert.equal(pair.searchParams.get(key),value);
+    const diff=p.locator('.version-comparison');
+    await diff.waitFor();
+    assert.equal(await diff.locator('.review-counts').innerText(),'+1 −1');
+    assert.equal(await diff.locator('.review-row.minus code').textContent(),'-// <i>original</i>');
+    assert.equal(await diff.locator('.review-row.plus code').textContent(),'+// <i>initial</i>');
+    assert.equal(await diff.locator('code i').count(),0);
+    assert.equal(await diff.locator('.review-nums a:not([tabindex])').count(),2);
+    await diff.locator('.review-scroll').focus();
+    await p.keyboard.press('Tab');
+    assert.equal(await diff.locator('.review-row.minus a:focus').count(),1);
+    await p.keyboard.press('Tab');
+    assert.equal(await diff.locator('.review-row.plus a:focus').count(),1);
+    await diff.locator('.review-row.plus a').blur();
+    await weights('400',['.version-picker select','.review-row code','.review-nums a']);
+    await shot('compare-'+part);
+    if(mobile){
+       await p.setViewportSize({width:320,height:820});
+       assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth),320);
+       for(const control of await picker.locator('select,button').all()){
+          const box=await control.boundingBox();
+          assert.ok(box.height>=44 && box.x>=0 && box.x+box.width<=320);
+       }
+       await p.setViewportSize(dim);
+    }
+    await diff.locator('#review-wrap').check();
+    assert.equal(await diff.locator('.review-row code').first().evaluate(e=>getComputedStyle(e).whiteSpace),'pre-wrap');
+    for (const [kind,id,line] of [['minus',c.first,'original'],['plus',c.main,'initial']]){
+       await diff.locator('.review-row.'+kind+' a').click();
+       const pin=new URL(p.url());
+       assert.equal(pin.hash,'#L2');
+       assert.equal(pin.searchParams.get('rev'),id);
+       assert.equal(pin.searchParams.has('base'),false);
+       assert.ok((await p.locator('.source').innerText()).includes('<i>'+line+'</i>'));
+       await p.goto(pair.href);
+    }
+    await diff.locator('.version-swap').click();
+    assert.equal(await before.inputValue(),c.main);
+    assert.equal(await after.inputValue(),c.first);
+    assert.equal(await diff.locator('.review-row.minus code').textContent(),'-// <i>initial</i>');
+    await after.selectOption(c.main);
+    await picker.getByRole('button').click();
+    assert.equal(await diff.locator('.review-row').count(),0);
+    assert.equal(await diff.locator('.review-note').innerText(),
+                 mobile?'В этих версиях файл одинаковый.':'The file is identical in both versions.');
+    await p.locator('.version-back').click();
+    await p.locator('.version-list').waitFor();
+    assert.equal(new URL(p.url()).href,versions.href);
     await p.locator('.version-open').last().click();
     assert.equal(new URL(p.url()).searchParams.get('rev'),c.first);
     assert.ok((await p.locator('.source').innerText()).includes('<i>original</i>'));
@@ -163,6 +220,10 @@ async function exercise(browser,mobile) {
     await p.locator('.version-pager a').click();
     assert.equal(new URL(p.url()).searchParams.get('rev'),c.main);
     assert.ok((await p.locator('.source').innerText()).includes('<i>initial</i>'));
+    await p.locator('.version-previous').click();
+    assert.equal(new URL(p.url()).searchParams.get('base'),c.first);
+    assert.equal(new URL(p.url()).searchParams.get('rev'),c.main);
+    await diff.waitFor();
     await p.locator('.version-back').click();
     await p.locator('.version-current').click();
     await p.locator('.file-history-link').waitFor();
@@ -236,6 +297,8 @@ async function exercise(browser,mobile) {
  assert.equal(await p.locator('#pull-merge').count(),0);
  assert.ok((await p.locator('.pull-merged-head').innerText()).includes(c.source));
  assert.equal((await p.goto(ordinaryHistory.href)).status(),409);
+ assert.equal((await p.goto(ordinaryHistory.href+'&base='+c.first+'&rev='+c.main)).status(),409);
+ assert.equal(await p.locator('.version-comparison').count(),0);
  assert.equal(await p.locator('.version-list, .version-source').count(),0);
  assert.ok((await p.locator('main').innerText()).includes(mobile?'Откройте файл заново.':'Reopen the file.'));
 
@@ -297,6 +360,8 @@ async function exercise(browser,mobile) {
  assert.equal(await post('/pulls/merge',p.getByRole('button',{name:lang.merge,exact:true}).click()),303);
  assert.equal(await p.locator('#pull-state').innerText(),lang.merged);
  assert.equal((await p.goto(largeHistory.href+'&rev='+c.first)).status(),409);
+ assert.equal((await p.goto(largeHistory.href+'&base='+c.first+'&rev='+c.main)).status(),409);
+ assert.equal(await p.locator('.version-comparison').count(),0);
  assert.equal(await p.locator('.version-list, .version-source').count(),0);
  await p.goto(largePath.toString().replace(c.main,c.source));
  await p.locator('.forge-account > summary').click();

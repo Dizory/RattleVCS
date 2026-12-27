@@ -4,7 +4,7 @@ Call under the existing per-repository guard. Only validated branch names are
 accepted; user-supplied commit IDs are comparison witnesses, never read roots.
 """
 from contextlib import nullcontext
-from difflib import unified_diff
+from difflib import SequenceMatcher, unified_diff
 from heapq import heapify, heappop, heappush
 import os
 import re
@@ -205,6 +205,51 @@ def _lines(text):
     """Split only at LF, keeping CR as content and recording missing final LF."""
     parts = text.split("\n")
     return [part + "\n" for part in parts[:-1]] + ([parts[-1]] if parts[-1] else [])
+
+
+def version_hunks(before, after):
+    """Compare two authorized previews in memory. None means no complete preview."""
+    def span(start, count):
+        if not count:
+            return f"{start},0"
+        return str(start + 1) if count == 1 else f"{start + 1},{count}"
+
+    if any(len(s.encode("utf-8")) > 128 * 1024 or s.count("\n") > 4096 for s in (before, after)):
+        return None
+    old, new = _lines(before), _lines(after)
+    if max(len(old), len(new)) > 4096:
+        return None
+    # Keep three context lines around a shared prefix and suffix. This also
+    # bounds work for a small edit in a file full of repeated lines.
+    start, end = 0, min(len(old), len(new))
+    while start < end and old[start] == new[start]:
+        start += 1
+    tail = 0
+    while tail < end - start and old[-1 - tail] == new[-1 - tail]:
+        tail += 1
+    start, tail = max(0, start - 3), max(0, tail - 3)
+    old = old[start:len(old) - tail]
+    new = new[start:len(new) - tail]
+    if len(old) * len(new) > 2_000_000:
+        return None
+    result, remaining = [], 1800
+    matcher = SequenceMatcher(None, old, new, autojunk=False)
+    for group in matcher.get_grouped_opcodes(3):
+        a, b = group[0][1], group[0][3]
+        left = span(start + a, group[-1][2] - a)
+        right = span(start + b, group[-1][4] - b)
+        rows = []
+        for op, i, stop, j, last in group:
+            if op == "equal":
+                rows.extend((" ", start + k + 1, start + j + k - i + 1, old[k]) for k in range(i, stop))
+            else:
+                rows.extend(("-", start + k + 1, None, old[k]) for k in range(i, stop))
+                rows.extend(("+", None, start + k + 1, new[k]) for k in range(j, last))
+        remaining -= len(rows)
+        if remaining < 0:
+            return None
+        result.append((f"@@ -{left} +{right} @@", rows))
+    return result
 
 
 def _patch(repo, path, prev, next_, limit):

@@ -1461,3 +1461,99 @@ a.version-change:hover, .version-source a:hover, .versions a:hover { color: var(
   .versions .version-current { justify-content: center; min-height: 2.5rem; min-width: 2.5rem; }
   .versions .version-current span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; }
 }
+
+/* Unified comparison of pinned file versions. */
+.version-comparison {
+  --review-add: #116329; --review-del: #b4232a; --review-mod: #825000;
+  --review-plus: #dafbe1; --review-minus: #ffebe9;
+  --review-left: #aceebb; --review-right: #ffcecb;
+}
+@media (prefers-color-scheme: dark) {
+  .version-comparison {
+    --review-add: #7ee787; --review-del: #ff938f; --review-mod: #edbe62;
+    --review-plus: #122f22; --review-minus: #391e27;
+    --review-left: #15422c; --review-right: #54232c;
+  }
+}
+.review-A { color: var(--review-add); }
+.review-D { color: var(--review-del); }
+.review-counts { margin-inline-start: auto; font: .8rem/1.5 var(--mono); white-space: nowrap; }
+.review-counts b { font-weight: inherit; }
+.review-tools { display: flex; align-items: center; flex-wrap: wrap; gap: .3rem .6rem; padding: .3rem .72rem; color: var(--wb-muted); font-size: .83rem; }
+.review-tools label { display: inline-flex; gap: .4rem; align-items: center; cursor: pointer; min-height: 2rem; margin: 0; font: inherit; }
+.review-scroll { overflow: auto; font: .83rem/1.65 var(--mono); direction: ltr; tab-size: 4; }
+.review-code { min-width: 100%; width: max-content; }
+.review-row { display: flex; background: var(--wb-surface); }
+.review-row code { padding: 0 .72rem; white-space: pre; font: inherit; color: var(--wb-text); }
+.review-nums { display: flex; position: sticky; left: 0; background: var(--wb-raised); border-right: 1px solid var(--wb-rule); color: var(--wb-muted); user-select: none; -webkit-user-select: none; }
+.review-nums i { text-align: right; width: 4.5em; padding-inline-end: .6em; font-style: normal; }
+.review-row.plus { background: var(--review-plus); }
+.review-row.minus { background: var(--review-minus); }
+.review-row.plus .review-nums { background: var(--review-left); color: var(--review-add); }
+.review-row.minus .review-nums { background: var(--review-right); color: var(--review-del); }
+.review-hunk { color: var(--gh-selection-ink); background: var(--gh-selection); padding: .23rem .85rem; }
+.review-eof { color: var(--wb-muted); font-style: italic; padding: .18rem .85rem; }
+.review-note { color: var(--wb-muted); padding: 1.05rem; margin: 0; }
+@media (max-width: 760px) {
+  .review-scroll { font-size: .78rem; }
+  .review-nums i { width: 3.75em; padding-inline-end: .35em; }
+  .review-row code { padding-inline: .5rem; }
+}
+
+/* Two pinned snapshots of one path. Native selects keep the form usable without scripts. */
+.version-picker {
+  display: grid; align-items: center;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto;
+  gap: .75rem; padding: .8rem 1rem; border-bottom: 1px solid var(--wb-rule);
+}
+.version-picker > .icon { color: var(--wb-muted); }
+.version-picker label {
+  display: flex; align-items: center; gap: .65rem; margin: 0; min-width: 0;
+  color: var(--wb-muted); font: inherit;
+}
+.version-picker select {
+  flex: 1 1 0; width: 0; min-width: 0; min-height: 2.25rem;
+  font: inherit; color: var(--wb-text); text-overflow: ellipsis;
+  border: 1px solid var(--wb-control); background: var(--wb-surface);
+}
+.gh-app .version-picker .btn { padding-inline: 1rem; }
+.version-comparison .review-tools { padding: .45rem 1rem; border-bottom: 1px solid var(--wb-rule); }
+.version-comparison .review-tools label { margin-inline-start: auto; }
+.version-comparison .review-tools a {
+  display: inline-flex; align-items: center; min-height: 2rem;
+  gap: .5rem; color: var(--wb-muted); min-width: 0;
+}
+.version-comparison .review-tools a code { color: var(--gh-link); }
+.version-comparison .review-tools a:hover code { text-decoration: underline; }
+.version-comparison .review-tools .version-swap {
+  flex-direction: column; justify-content: center; min-width: 2rem; gap: 0;
+  border: 1px solid var(--wb-rule); border-radius: .375rem;
+}
+.version-swap .icon { width: 1.15rem; height: 1.15rem; }
+.version-swap .icon:first-child { margin-bottom: -.56rem; }
+.version-swap:hover { background: var(--wb-hover); }
+.version-comparison .review-nums a { display: block; color: inherit; text-decoration: underline; text-underline-offset: .15em; }
+.version-comparison .review-nums a:hover { color: var(--gh-link); }
+.version-comparison .review-nums a:focus-visible, .version-comparison .review-scroll:focus-visible { outline-offset: -2px; }
+.version-comparison .review-nums { flex-shrink: 0; }
+.version-comparison:has(#review-wrap:checked) .review-code { width: 100%; }
+.version-comparison:has(#review-wrap:checked) .review-row code { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
+.version-caption .version-previous { margin-inline-start: auto; }
+@media (max-width: 760px) {
+  .version-picker { padding: .7rem .75rem; gap: .5rem; grid-template-columns: minmax(0, 1fr); }
+  .version-picker > .icon { display: none; }
+  .version-picker label span { width: 3rem; }
+  .version-picker select { min-height: 2.75rem; font-size: 1rem; }
+  .gh-app .version-picker .btn { min-height: 2.75rem; }
+  .version-comparison .review-tools { gap: .25rem .6rem; padding: .45rem .75rem; }
+  .version-comparison .review-tools :is(a, label) { min-height: 2.75rem; }
+  .version-comparison .review-tools .version-swap { min-width: 2.75rem; }
+}
+@media (max-width: 520px) {
+  .version-comparison .review-tools { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); row-gap: 0; }
+  .version-comparison .review-tools a { flex-direction: column; align-items: start; gap: .1rem; justify-content: center; }
+  .version-comparison .review-tools .version-swap { align-items: center; }
+  .version-comparison .review-tools .version-after { align-items: end; }
+  .version-comparison .review-tools > code { grid-column: 1 / -1; margin-block-start: .45rem; }
+  .version-comparison .review-tools label { grid-column: 1 / -1; margin-inline-start: 0; }
+}

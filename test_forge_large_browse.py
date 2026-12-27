@@ -44,6 +44,9 @@ class VersionsAdapterTests(unittest.TestCase):
             {"path": (".git",)}, {"revision": "0" * 40}, {"revision": "B" * 40},
             {"revision": "b" * 39}, {"revision": 9}, {"section": "file"},
             {"section": "tree"}, {"section": "history", "path": ()},
+            {"revision": None, "base": self.tip}, {"base": "0" * 40},
+            {"base": "A" * 40}, {"base": "a" * 39}, {"base": 9},
+            {"section": "file", "base": self.tip},
         )
         with mock.patch.object(graph, "_repo", side_effect=AssertionError("invalid request read repo")):
             for replaced in invalid:
@@ -57,16 +60,17 @@ class VersionsAdapterTests(unittest.TestCase):
         repo, state = object(), object()
         tree_oid, blob_oid = "c" * 40, "d" * 40
         version = {"oid": self.revision, "mode": "100644", "kind": "text", "size": 7, "text": "fixture"}
+        comparison_base = {**version, "oid": self.tip}
 
-        def versions(tip, parts, revision, deadline, *, commit, tree, preview):
-            self.assertEqual((tip, parts, revision),
-                             (self.tip, ("каталог".encode(), b"file"), self.revision))
+        def versions(tip, parts, revision, deadline, *, commit, tree, preview, base):
+            self.assertEqual((tip, parts, revision, base),
+                             (self.tip, ("каталог".encode(), b"file"), self.revision, self.tip))
             self.assertGreater(deadline, time.monotonic())
             self.assertLessEqual(deadline - time.monotonic(), browse.READ_SECONDS)
             self.assertEqual(commit(tip), (tree_oid, (self.revision,), b"fixture subject"))
             self.assertEqual(list(tree(tree_oid)), [(b"100644", b"file", blob_oid)])
             self.assertEqual(preview(blob_oid), ("text", 7, "fixture"))
-            return dict(tip=tip, changes=[], limited=False, at_tip=True, version=version)
+            return dict(tip=tip, changes=[], limited=False, at_tip=True, version=version, base=comparison_base)
 
         with mock.patch.object(graph, "_repo", return_value=nullcontext(state)), \
                 mock.patch.object(graph, "_tip", side_effect=[self.tip, self.tip]) as get_tip, \
@@ -75,9 +79,9 @@ class VersionsAdapterTests(unittest.TestCase):
                 mock.patch.object(browse, "_file", return_value=("text", 7, "fixture")) as preview, \
                 mock.patch.object(forge_git, "_file_versions", side_effect=versions, create=True):
             result = browse.view(repo, expected_tip=self.tip, section="versions", path=self.path,
-                                 revision=self.revision, deadline=until())
-        self.assertEqual((result["section"], result["path"], result["version"]),
-                         ("versions", self.path, version))
+                                 revision=self.revision, base=self.tip, deadline=until())
+        self.assertEqual((result["section"], result["path"], result["version"], result["base"]),
+                         ("versions", self.path, version, comparison_base))
         self.assertEqual(get_tip.call_args_list, [mock.call(state), mock.call(state)])
         deadline = commit.call_args.args[2]
         native = commit.call_args.kwargs["native"]
@@ -250,17 +254,32 @@ class BrowseTests(unittest.TestCase):
         tip = commits[-1]
         self.publish(tip)
 
-        def versions(rev=None):
+        def versions(rev=None, *, base=None):
             return browse.view(self.repo, expected_tip=tip, section="versions", path=path,
-                               revision=rev, deadline=until(), multiref=True)
+                               revision=rev, base=base, deadline=until(), multiref=True)
 
         result = versions()
         self.assertTrue(result["limited"])
         self.assertEqual([x["oid"] for x in result["changes"]], commits[:0:-1])
         self.assertEqual(result["changes"][-1]["before"], "100644")
-        self.assertEqual(versions(commits[1])["version"]["text"], "Шаг 2\n")
+        oldest, later = commits[1], commits[-3]
+        preview = versions(oldest)
+        self.assertEqual(preview["version"]["text"], "Шаг 2\n")
+        self.assertNotIn("base", preview)
+        for rev, base in ((later, oldest), (oldest, later), (oldest, oldest)):
+            with self.subTest(rev=rev, base=base):
+                compared = versions(rev, base=base)
+                for key, oid in (("version", rev), ("base", base)):
+                    with tempfile.TemporaryFile() as output:
+                        git(self.repo, "show", oid + ":" + "/".join(path), out=output)
+                        output.seek(0)
+                        data = output.read()
+                    self.assertEqual(compared[key], dict(oid=oid, mode="100644", kind="text",
+                                                        size=len(data), text=data.decode("utf-8")))
         with self.assertRaises(browse.BrowseMissing):
             versions(commits[0])
+        with self.assertRaises(browse.BrowseMissing):
+            versions(later, base=commits[0])
 
     def test_file_versions_preview_follows_the_pinned_loose_commit_chain(self):
         folder = self.work / "история"
@@ -274,9 +293,9 @@ class BrowseTests(unittest.TestCase):
         tip = self.commit("Файл удалён")
         self.publish(tip)
 
-        def version(revision=None):
+        def version(revision=None, *, base=None):
             return browse.view(self.repo, expected_tip=tip, section="versions", path=("история", "файл.txt"),
-                               revision=revision, deadline=until())
+                               revision=revision, base=base, deadline=until())
 
         listed = version()
         self.assertEqual((listed["tip"], listed["section"], listed["at_tip"], listed["limited"], listed["version"]),
@@ -288,8 +307,11 @@ class BrowseTests(unittest.TestCase):
                          (first, "100644", "text", "первая версия\n"))
         binary = version(second)["version"]
         self.assertEqual((binary["kind"], binary["size"], binary["text"]), ("binary", 12, None))
+        self.assertEqual(version(first, base=second)["base"], binary)
         with self.assertRaises(browse.BrowseMissing):
             version(tip)
+        with self.assertRaises(browse.BrowseMissing):
+            version(first, base=tip)
         with self.assertRaises(browse.BrowseMissing):
             version("1" * 40)
         git(self.repo, "fsck", "--strict")

@@ -256,7 +256,7 @@ def _branch_tip(state, branch, multiref, until):
     return snap.get(branch)
 
 
-def _versions(repo, tip, parts, revision, until):
+def _versions(repo, tip, parts, revision, until, *, base=None):
     # Keep the optional host-native tools local to this read-only request.
     # Other callers of _commit and _tree include ref and tag publication.
     native = forge_git._browse_decoder(graph._native)
@@ -268,19 +268,20 @@ def _versions(repo, tip, parts, revision, until):
     try:
         return forge_git._file_versions(tip, parts, revision, until,
                                         commit=lambda oid: _commit(repo, oid, until, native=native),
-                                        tree=tree, preview=lambda oid: _file(repo, oid, until))
+                                        tree=tree, preview=lambda oid: _file(repo, oid, until), base=base)
     except FileNotFoundError:
         raise BrowseMissing("File version not found") from None
 
 
 def view(repo, *, expected_tip=None, section="tree", path=(), deadline, branch="main", multiref=False,
-         revision=None):
+         revision=None, base=None):
     """Return a ref-selected tree, file, history or file versions view.
 
     Pass an exact lowercase tip to reject stale navigation or None to read the
     current view. File versions require a pinned tip and a file path; their
-    optional revision must fall within that path's history window. Call while
-    holding the authorized per-repository guard.
+    optional revision must fall within that path's history window. A comparison
+    base requires a revision and shares the same window. Call while holding
+    the authorized per-repository guard.
     """
     if not isinstance(section, str) or section not in ("tree", "file", "history", "versions"):
         raise BrowseError("Invalid Large Git view")
@@ -291,11 +292,15 @@ def view(repo, *, expected_tip=None, section="tree", path=(), deadline, branch="
         raise BrowseError("Path does not match the requested view")
     if section == "versions" and expected_tip is None:
         raise BrowseError("File versions require an expected tip")
+    if base is not None and revision is None:
+        raise BrowseError("A comparison base requires a file revision")
     if revision is not None:
         if section != "versions":
             raise BrowseError("Revision does not match the requested view")
         try:
             graph._oid(revision)
+            if base is not None:
+                graph._oid(base)
         except ValueError:
             raise BrowseError("Invalid file revision") from None
     if expected_tip is not None:
@@ -318,7 +323,7 @@ def view(repo, *, expected_tip=None, section="tree", path=(), deadline, branch="
             elif section == "history":
                 answer["commits"], answer["commits_truncated"] = _history(state, tip, until)
             elif section == "versions":
-                answer.update(_versions(state, tip, parts, revision, until))
+                answer.update(_versions(state, tip, parts, revision, until, base=base))
             else:
                 mode, oid = _walk(state, tip, parts, until)
                 if section == "tree":

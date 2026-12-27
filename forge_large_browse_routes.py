@@ -48,10 +48,11 @@ def _selection(query, *, branch_enabled=False):
             or not isinstance(pin, str) or not OID.fullmatch(pin) or pin == ZERO):
         raise ValueError("Invalid Large Git view")
     if section == "versions":
-        if keys not in ({"view", "tip", "path"}, {"view", "tip", "path", "rev"}):
+        if keys not in ({"view", "tip", "path"}, {"view", "tip", "path", "rev"},
+                        {"view", "tip", "path", "rev", "base"}):
             raise ValueError("Invalid Large Git view")
-        if "rev" in query:
-            revision = query["rev"]
+        for key in keys & {"rev", "base"}:
+            revision = query[key]
             if not isinstance(revision, str) or not OID.fullmatch(revision) or revision == ZERO:
                 raise ValueError("Invalid file revision")
     elif keys not in ({"view", "tip"}, {"view", "tip", "path"}):
@@ -108,7 +109,13 @@ def _error(handler, session, status, message):
     return handler.page("error", session, status=status, message=message)
 
 
-def _serve(handler, slug, section, expected_tip, path, name, token, branch="main", *, revision=None):
+def _matches_version(value, oid):
+    if oid is None:
+        return value is None
+    return isinstance(value, dict) and value.get("oid") == oid
+
+
+def _serve(handler, slug, section, expected_tip, path, name, token, branch="main", *, revision=None, base=None):
     import forge_large_browse as browse
 
     svc = handler.server
@@ -145,6 +152,8 @@ def _serve(handler, slug, section, expected_tip, path, name, token, branch="main
                         options = {"branch": branch, "multiref": True} if enabled else {}
                         if revision is not None:
                             options["revision"] = revision
+                        if base is not None:
+                            options["base"] = base
                         content = browse.view(repo, expected_tip=pinned, section=section, path=path,
                                               deadline=time.monotonic() + browse.READ_SECONDS,
                                               **options)
@@ -152,11 +161,9 @@ def _serve(handler, slug, section, expected_tip, path, name, token, branch="main
                                 or content.get("section") != section or content.get("path") != path):
                             outcome = "invalid"
                         elif section == "versions":
-                            version = content.get("version")
-                            if revision is None:
-                                if version is not None:
-                                    outcome = "invalid"
-                            elif not isinstance(version, dict) or version.get("oid") != revision:
+                            if (not _matches_version(content.get("version"), revision)
+                                    or (base is None and "base" in content)
+                                    or not _matches_version(content.get("base"), base)):
                                 outcome = "invalid"
                     except browse.BrowseStale:
                         outcome = "stale"
@@ -227,7 +234,7 @@ def get(handler, slug, query_dict, session, token):
     _live(handler.server, slug, name, token)
     section, pinned, path = _selection(query_dict,branch_enabled=bool(getattr(handler.server,"branch_enabled",False)))
     return _serve(handler, slug, section, pinned, path, name, token, query_dict.get("branch", "main"),
-                  revision=query_dict.get("rev"))
+                  revision=query_dict.get("rev"), base=query_dict.get("base"))
 
 
 def landing(handler, slug, session, token, *, branch="main"):

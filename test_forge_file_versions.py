@@ -31,11 +31,11 @@ class MemoryHistory:
         parents = (oid(revision - 1), oid(999)) if revision > 1 else ()
         return self.roots[revision - 1], parents, f"Change {revision}\nRest".encode()
 
-    def read(self, revision=None, parts=PARTS, until=None):
+    def read(self, revision=None, parts=PARTS, until=None, *, base=None):
         return git._file_versions(
             oid(len(self.roots)), parts, revision,
             time.monotonic() + 4 if until is None else until,
-            commit=self.commit, tree=self.tree, preview=self.preview,
+            commit=self.commit, tree=self.tree, preview=self.preview, base=base,
         )
 
 
@@ -104,6 +104,59 @@ class FileVersionTests(unittest.TestCase):
         ])
         self.assertEqual(report["version"]["oid"], oid(3))
         history.preview.assert_called_once_with(oid(302))
+
+    def test_comparison_preserves_direction_and_reuses_one_blob_preview(self):
+        blob, changed = oid(300), oid(301)
+        path = (b"file",)
+        history = MemoryHistory([oid(101), oid(102), oid(103)], {
+            oid(101): [(REGULAR, b"file", blob)],
+            oid(102): [(EXECUTABLE, b"file", blob)],
+            oid(103): [(EXECUTABLE, b"file", changed)],
+        })
+        for base, revision, modes in ((1, 2, ("100644", "100755")),
+                                      (2, 1, ("100755", "100644")),
+                                      (2, 2, ("100755", "100755"))):
+            with self.subTest(base=base, revision=revision):
+                history.commit.reset_mock()
+                history.tree.reset_mock()
+                history.preview.reset_mock()
+                report = history.read(oid(revision), path, base=oid(base))
+                self.assertEqual((report["base"]["oid"], report["version"]["oid"]),
+                                 (oid(base), oid(revision)))
+                self.assertEqual((report["base"]["mode"], report["version"]["mode"]), modes)
+                self.assertEqual(report["base"]["text"], report["version"]["text"])
+                self.assertEqual(history.commit.call_count, 3)
+                self.assertEqual(history.tree.call_count, 3)
+                history.preview.assert_called_once_with(blob)
+        single = history.read(oid(2), path)
+        self.assertNotIn("base", single)
+        self.assertEqual(single["version"], report["version"])
+
+    def test_comparison_checks_both_sides_before_preview_and_shares_deadline(self):
+        old, new = oid(300), oid(301)
+        path = (b"file",)
+        history = MemoryHistory([oid(101), oid(102), oid(103)], {
+            oid(101): [(REGULAR, b"file", old)],
+            oid(102): [],
+            oid(103): [(REGULAR, b"file", new)],
+        })
+        with self.assertRaises(ValueError):
+            history.read(parts=path, base=oid(1))
+        history.commit.assert_not_called()
+        for base, revision in ((1, 2), (2, 1), (999, 1), (1, 999)):
+            with self.subTest(base=base, revision=revision), self.assertRaises(FileNotFoundError):
+                history.read(oid(revision), path, base=oid(base))
+        history.preview.assert_not_called()
+
+        with patch.object(git.time, "monotonic", return_value=0) as clock:
+            def consume_deadline(blob):
+                clock.return_value = 10
+                return "text", 5, "hello"
+
+            history.preview.side_effect = consume_deadline
+            with self.assertRaisesRegex(ValueError, "deadline"):
+                history.read(oid(3), path, until=10, base=oid(1))
+        history.preview.assert_called_once_with(old)
 
     def test_invalid_path_budget_deadline_and_missing_objects_fail_closed(self):
         root, blob = oid(101), oid(300)
@@ -174,8 +227,9 @@ class StockFileVersionTests(unittest.TestCase):
             tip = stock_commit(work, "Restore")
             stock(work, "push", "-q", str(repo), "main")
 
-            def read(revision=None):
-                return git.file_versions(root, "fixture", "main", PATH, expected_tip=tip, revision=revision)
+            def read(revision=None, *, base=None):
+                return git.file_versions(root, "fixture", "main", PATH,
+                                         expected_tip=tip, revision=revision, base=base)
 
             for stage in ("loose", "packed"):
                 with self.subTest(stage=stage):
@@ -194,9 +248,33 @@ class StockFileVersionTests(unittest.TestCase):
                     self.assertEqual(read(mode)["version"]["mode"], "100755")
                     self.assertEqual(read(binary)["version"]["kind"], "binary")
                     self.assertEqual(read(tip)["version"]["kind"], "large")
-                    with self.assertRaises(FileNotFoundError):
-                        read(deleted)
+                    forward = read(binary, base=first)
+                    reverse = read(first, base=binary)
+                    self.assertEqual(forward["base"], reverse["version"])
+                    self.assertEqual(forward["version"], reverse["base"])
+                    self.assertEqual(forward["base"]["text"],
+                                     stock(repo, "show", f"{first}:{PATH}").decode() + "\n")
+                    self.assertEqual(forward["version"]["kind"], "binary")
+                    for base, revision in ((None, deleted), (first, deleted), (deleted, first)):
+                        with self.assertRaises(FileNotFoundError):
+                            read(revision, base=base)
                     stock(repo, "fsck", "--strict", "--full")
+
+            for _ in range(17):
+                stock(work, "-c", "user.name=Local Test", "-c", "user.email=local@example.invalid",
+                      "-c", "commit.gpgSign=false", "commit", "--allow-empty", "-qm", "Unrelated")
+            tip = stock(work, "rev-parse", "HEAD").decode("ascii")
+            stock(work, "push", "-q", str(repo), "main")
+            self.assertEqual(stock(repo, "rev-parse", "main~19").decode("ascii"), binary)
+            self.assertEqual(stock(repo, "rev-parse", "main~20").decode("ascii"), mode)
+            edge = read(tip, base=binary)
+            self.assertTrue(edge["limited"])
+            self.assertEqual(edge["base"]["kind"], "binary")
+            self.assertEqual(edge["version"]["kind"], "large")
+            for base, revision in ((mode, tip), (tip, mode)):
+                with self.assertRaises(FileNotFoundError):
+                    read(revision, base=base)
+            stock(repo, "fsck", "--strict", "--full")
 
 
 if __name__ == "__main__":

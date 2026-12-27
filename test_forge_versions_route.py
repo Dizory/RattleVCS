@@ -126,15 +126,38 @@ class FileHistoryRouteTests(unittest.TestCase):
         self.assertEqual(values["versions"]["version"]["oid"], self.before)
         self.assertEqual(values["versions"]["version"]["text"], "first body\n")
 
+    def test_comparison_pins_both_sides_in_user_selected_order(self):
+        for base, rev in ((self.before, self.tip), (self.tip, self.before), (self.tip, self.tip)):
+            view, _, status, values = self.request(self.args(base=base, rev=rev))
+            self.assertEqual((view, status), ("file_history", 200))
+            result = values["versions"]
+            self.assertEqual((result["base"]["oid"], result["version"]["oid"]), (base, rev))
+        for base, rev in ((self.outside, self.tip), (self.before, self.outside)):
+            view, _, status, values = self.request(self.args(base=base, rev=rev))
+            self.assertEqual((view, status), ("error", 404))
+            self.assertNotIn("versions", values)
+
+    def test_comparison_never_renders_mismatched_results(self):
+        answer = {"tip": self.tip, "version": {"oid": self.tip}}
+        pair = self.args(base=self.before, rev=self.tip)
+        for fields, invalid in ((pair, answer), (pair, {**answer, "base": {"oid": self.outside}}),
+                                (self.args(rev=self.tip), {**answer, "base": {"oid": self.before}})):
+            with patch.object(git, "file_versions", return_value=invalid):
+                view, _, status, values = self.request(fields)
+            self.assertEqual((view, status), ("error", 400))
+            self.assertNotIn("versions", values)
+
     def test_rejects_malformed_query_fields_pins_and_paths_before_repository_io(self):
         bad = []
         for field in ("path", "branch", "expected_tip"):
             args = self.args()
             del args[field]
             bad.append(urlencode(args))
-        for field in ("expected_tip", "rev"):
+        bad.append(urlencode(self.args(base=self.before)))
+        bad.append(urlencode(self.args(base=self.before, rev=self.tip)) + "&%62ase=" + self.before)
+        for field in ("expected_tip", "rev", "base"):
             for value in ("", "a" * 39, "0" * 40, "A" * 40, "1" * 41, "HEAD"):
-                bad.append(urlencode({**self.args(), field: value}))
+                bad.append(urlencode({**self.args(rev=self.tip), field: value}))
         for path in ("", "/file", "x//file", ".git/config", "x/../y", "x\\file",
                      "file\x00.txt", "я" * 128, "/".join(["a"] * 65), "a" * 4095):
             bad.append(urlencode({**self.args(), "path": path}))
@@ -234,8 +257,8 @@ class FileHistoryRouteTests(unittest.TestCase):
         self.assertEqual((view, status), ("error", 403))
         self.assertNotIn("versions", values)
 
-    def test_large_browse_dispatch_accepts_five_fields(self):
-        fields = dict(view="versions", branch=BRANCH, tip=self.tip, path=FILE, rev=self.before)
+    def test_large_browse_dispatch_accepts_six_fields_for_comparison(self):
+        fields = dict(view="versions", branch=BRANCH, tip=self.tip, path=FILE, base=self.before, rev=self.tip)
         with patch.object(browse_routes, "get", side_effect=lambda *args: self.page("large-fixture")) as view:
             self.assertEqual(self.request(fields, slug=LARGE, route="large")[0], "large-fixture")
         self.assertEqual(view.call_args.args[1:], (LARGE, fields, self.store_session, self.token))
