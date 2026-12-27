@@ -110,6 +110,21 @@ def run(chromium, sync_playwright, expect):
                     context = within_origin(browser.new_context(**profile, ignore_https_errors=True), origin)
                     page = context.new_page()
                     button = fill_login(page, origin, password, "same-origin")
+                    icon = page.locator('head link[rel="icon"][type="image/svg+xml"]')
+                    assert icon.get_attribute("href") == "/assets/forge-mark.svg"
+                    assert icon.evaluate("""async link => {
+                        const img = new Image();
+                        img.src = link.href;
+                        await img.decode();
+                        return img.naturalWidth === 36 && img.naturalHeight === 36;
+                    }""")
+                    fallback = context.request.get(origin + "/favicon.ico")
+                    assert fallback.status == 200 and fallback.headers["content-type"] == "image/svg+xml"
+                    assert fallback.body() == context.request.get(origin + "/assets/forge-mark.svg").body()
+                    head = context.request.head(origin + "/assets/forge-mark.svg")
+                    assert head.status == 200 and head.headers["content-type"] == "image/svg+xml"
+                    assert int(head.headers["content-length"]) > 0 and not head.body()
+                    assert not context.cookies()
                     expect(page.locator(".forge-signin h1")).to_have_css("font-weight", "400")
                     expect(button).to_have_css("font-weight", "500")
                     click_form(page, origin, "/login", button, 303)

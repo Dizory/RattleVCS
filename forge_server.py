@@ -404,6 +404,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200,(APP/"ui-fonts"/self.path.rsplit("/",1)[1]).read_bytes(),"font/woff2")
         if self.path=="/assets/forge.css" and self.command in ("GET","HEAD"):
             return self.reply(200,svc.css,"text/css; charset=utf-8")
+        if self.path in ("/favicon.ico","/assets/forge-mark.svg") and self.command in ("GET","HEAD"):
+            return self.reply(200,ui.FAVICON,"image/svg+xml")
         if svc.lfs is not None:
             import forge_lfs_routes as lfs_routes
             lm=lfs_routes.ROUTE.fullmatch(self.path)

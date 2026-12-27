@@ -72,6 +72,13 @@ _MARK = ('<svg class="brand-mark" width="36" height="36" viewBox="0 0 36 36" ari
          ' fill="none" stroke="var(--mark-ink)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>'
          '<circle cx="25" cy="11" r="2" fill="var(--mark-dot)"/></svg>')
 
+# The browser tab does not inherit the workbench palette. Use the same
+# geometry with a thin edge that stays visible on dark browser chrome.
+FAVICON = (_MARK.replace("<svg ", '<svg xmlns="http://www.w3.org/2000/svg" ')
+           .replace('fill="currentColor"', 'fill="#252525" stroke="#848d97"')
+           .replace("var(--mark-ink)", "#fff")
+           .replace("var(--mark-dot)", "#bdbdbd").encode("ascii"))
+
 
 def _e(value):
     return escape(str(value), quote=True)
@@ -148,6 +155,7 @@ def _document(title, body):
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>{_e(title)} | RattleVCS Forge</title>
+<link rel="icon" type="image/svg+xml" href="/assets/forge-mark.svg">
 <link rel="stylesheet" href="/assets/forge.css">
 </head>
 <body>
