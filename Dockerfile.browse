@@ -1,0 +1,5 @@
+# Use an existing 0.29 pilot image for the selected target architecture.
+ARG PILOT_IMAGE=rattlevcs:pilot
+FROM ${PILOT_IMAGE}
+COPY forge_git.py forge_large_browse.py /opt/rv/
+COPY browse-readers/rv-core browse-readers/rv-pack browse-readers/SHA256SUMS /opt/rv/browse-readers/

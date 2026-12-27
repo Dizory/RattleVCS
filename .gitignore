@@ -28,8 +28,11 @@ fixture-state/
 *.zip
 /NATIVE-BUILD.sha256
 /rv-core
+/browse-readers/
 /rv-pack
 /rv-indexpack
 /rv-blobstream
 /rv-deltastream
-/rv-core.sha256\n/rv-blobstream.sha256\n/rv-deltastream.sha256\n
+/rv-core.sha256
+/rv-blobstream.sha256
+/rv-deltastream.sha256

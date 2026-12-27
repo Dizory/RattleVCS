@@ -1,0 +1,9 @@
+**
+!Dockerfile.browse
+!forge_git.py
+!forge_large_browse.py
+!browse-readers/
+browse-readers/*
+!browse-readers/rv-core
+!browse-readers/rv-pack
+!browse-readers/SHA256SUMS

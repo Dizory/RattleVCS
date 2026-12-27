@@ -80,8 +80,10 @@ class VersionsAdapterTests(unittest.TestCase):
                          ("versions", self.path, version))
         self.assertEqual(get_tip.call_args_list, [mock.call(state), mock.call(state)])
         deadline = commit.call_args.args[2]
-        commit.assert_called_once_with(state, self.tip, deadline)
-        tree.assert_called_once_with(state, tree_oid, deadline)
+        native = commit.call_args.kwargs["native"]
+        self.assertTrue(callable(native))
+        commit.assert_called_once_with(state, self.tip, deadline, native=native)
+        tree.assert_called_once_with(state, tree_oid, deadline, native=native)
         preview.assert_called_once_with(state, blob_oid, deadline)
 
         args = dict(expected_tip=self.tip, section="versions", path=self.path, deadline=until())
@@ -237,6 +239,28 @@ class BrowseTests(unittest.TestCase):
         second = self.commit("Root binary README")
         self.publish(second)
         self.assertIsNone(browse.view(self.repo, deadline=until())["readme"])
+
+    def test_file_history_uses_one_parent_for_context_but_never_exposes_it(self):
+        path = ("src", "Деталь 1.txt")
+        (self.work / path[0]).mkdir()
+        commits = []
+        for n in range(1, 22):
+            self.work.joinpath(*path).write_text(f"Шаг {n}\n", encoding="utf-8")
+            commits.append(self.commit(f"Версия {n:02d}"))
+        tip = commits[-1]
+        self.publish(tip)
+
+        def versions(rev=None):
+            return browse.view(self.repo, expected_tip=tip, section="versions", path=path,
+                               revision=rev, deadline=until(), multiref=True)
+
+        result = versions()
+        self.assertTrue(result["limited"])
+        self.assertEqual([x["oid"] for x in result["changes"]], commits[:0:-1])
+        self.assertEqual(result["changes"][-1]["before"], "100644")
+        self.assertEqual(versions(commits[1])["version"]["text"], "Шаг 2\n")
+        with self.assertRaises(browse.BrowseMissing):
+            versions(commits[0])
 
     def test_file_versions_preview_follows_the_pinned_loose_commit_chain(self):
         folder = self.work / "история"

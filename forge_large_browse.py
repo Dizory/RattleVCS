@@ -145,17 +145,19 @@ def _object(repo, oid, expected, until, *, small_only=False):
     return kind, size, bytes(body) if body is not None else None
 
 
-def _commit(repo, oid, until):
+def _commit(repo, oid, until, *, native=None):
     _, _, body = _object(repo, oid, b"commit", until)
-    tree, parents, message = commit_wire(body, lambda op: graph._native(op, 345, until))
+    decode = native or graph._native
+    tree, parents, message = commit_wire(body, lambda op: decode(op, 345, until))
     return tree.hex(), tuple(oid.hex() for oid in parents), message
 
 
-def _tree(repo, oid, until):
+def _tree(repo, oid, until, *, native=None):
     _, _, body = _object(repo, oid, b"tree", until)
     result = {}
     previous = None
-    rows = tree_wire(body, lambda op: graph._native(op, objects.MAX_METADATA + 4, until),
+    decode = native or graph._native
+    rows = tree_wire(body, lambda op: decode(op, objects.MAX_METADATA + 4, until),
                      limit=repo.limits.graph_links)
     for mode, name, value in rows:
         _check_time(until)
@@ -255,13 +257,17 @@ def _branch_tip(state, branch, multiref, until):
 
 
 def _versions(repo, tip, parts, revision, until):
+    # Keep the optional host-native tools local to this read-only request.
+    # Other callers of _commit and _tree include ref and tag publication.
+    native = forge_git._browse_decoder(graph._native)
+
     def tree(oid):
-        members = _tree(repo, oid, until)
+        members = _tree(repo, oid, until, native=native)
         return ((mode, name, child) for name, (mode, child) in members.items())
 
     try:
         return forge_git._file_versions(tip, parts, revision, until,
-                                        commit=lambda oid: _commit(repo, oid, until),
+                                        commit=lambda oid: _commit(repo, oid, until, native=native),
                                         tree=tree, preview=lambda oid: _file(repo, oid, until))
     except FileNotFoundError:
         raise BrowseMissing("File version not found") from None

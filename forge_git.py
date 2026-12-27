@@ -5,6 +5,7 @@ check out a working tree or run system Git. Network writes keep the v0.7
 single-ref, fast-forward-only receive policy and native object validation.
 """
 from contextlib import nullcontext
+from functools import partial
 from pathlib import Path
 import os
 import re
@@ -117,9 +118,39 @@ def create(root, slug):
         raise
 
 
-def _receiver(path):
-    return receive_pack.ReceivePack(path, APP / "rv-indexpack", APP / "rv-pack",
-                                    APP / "rv-core", branch=MAIN)
+def _browse_tools():
+    """Resolve the optional pair from the application image, never from a repo."""
+    directory = APP / "browse-readers"
+    try:
+        info = directory.lstat()
+    except FileNotFoundError:
+        return APP
+    owners = (0, os.geteuid())
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid not in owners or info.st_mode & 0o022:
+        raise ValueError("Invalid browser helper directory")
+    for name in ("rv-core", "rv-pack"):
+        path = directory / name
+        try:
+            info = path.lstat()
+        except OSError:
+            raise ValueError("Incomplete browser helper installation") from None
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid not in owners or info.st_mode & 0o022
+                or not os.access(path, os.X_OK)):
+            raise ValueError("Invalid browser helper")
+    return directory
+
+
+def _browse_decoder(fallback):
+    tools = _browse_tools()
+    if tools == APP:
+        return fallback
+    return partial(receive_pack.ReceivePack._native, None, tools / "rv-core", ())
+
+
+def _receiver(path, *, browse=False):
+    tools = _browse_tools() if browse else APP
+    return receive_pack.ReceivePack(path, APP / "rv-indexpack", tools / "rv-pack",
+                                    tools / "rv-core", branch=MAIN)
 
 
 def _path_parts(path):
@@ -150,9 +181,9 @@ def _oid(value):
 class _ReadRepository:
     """Bounded read view shared by the browser and the legacy UploadPack."""
 
-    def __init__(self, path, *, deadline=None):
+    def __init__(self, path, *, deadline=None, browse=False):
         self.git = path
-        self.reader = _receiver(path)
+        self.reader = _receiver(path, browse=browse)
         self.deadline = time.monotonic() + READ_SECONDS
         if deadline is not None:self.deadline=min(self.deadline,deadline)
         self._packs = None
@@ -244,7 +275,7 @@ def snapshot(root, slug, branch="", path="", *, expected_tip=None):
     parts = _path_parts(path)
     if not isinstance(branch, str) or (branch and not forge_refs.good_branch(branch)):
         raise ValueError("Invalid branch")
-    repo = _ReadRepository(repo_path(root, slug))
+    repo = _ReadRepository(repo_path(root, slug), browse=True)
     branch = branch or MAIN
     tip = repo.refs.get(branch)
     if expected_tip is not None and tip != expected_tip:
@@ -466,7 +497,7 @@ def file_versions(root, slug, branch, path, *, expected_tip, revision=None):
         raise ValueError("Invalid file history selection")
     tip = _file_version_oid(expected_tip)
     branch = branch or MAIN
-    repo = _ReadRepository(repo_path(root, slug))
+    repo = _ReadRepository(repo_path(root, slug), browse=True)
 
     def verify(refs):
         if refs.get(branch) != tip:
