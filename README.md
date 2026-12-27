@@ -17,6 +17,13 @@ Content hits link to the matching line in the file preview (through line
 can rerun the search against the new commit. The search term stays out of
 the URL. Binary data and LFS payloads are excluded from text search.
 
+Open a commit in the primary repository's branch history to compare it with
+its first parent. Choose a file to see the changed lines, turn on line
+wrapping or follow the first added line to the source at the branch tip.
+The viewer covers the 20 most recent commits along the first-parent chain.
+Moving the branch invalidates old comparison links. Reopen the history
+to get current links.
+
 The ordinary native profile accepts files up to 128 KiB per Git blob.
 Commit and tree objects keep the 64 KiB limit including the Git header.
 The graph is still limited to 128 objects and 1 MiB. Use Git LFS for larger files.
@@ -30,6 +37,7 @@ and index. The last two commands stage tracked changes and show the result.
 ```sh
 rv switch -c feature/review
 rv log --oneline -n 5
+rv ls-tree --name-only HEAD
 rv show --name-status HEAD
 rv status --porcelain=v1
 rv diff --numstat HEAD
@@ -56,31 +64,53 @@ The runner uses the historical Python modules to generate disposable schema 6
 data for the browser tests. No running server, existing database or deployment
 is involved.
 
+The native checks include [496 comparisons with stock Git](scripts/verify-native-cli.py).
+To check an existing Linux binary separately, run
+`python3 -IB scripts/verify-native-cli.py /path/to/rv` as a non-root user.
+It stages files in independent indexes, compares directory history and
+diffs, repacks objects halfway through and finishes with `git fsck --strict`.
+
 With the Python `playwright` package and its Chromium installed, run
 `python3 -IB scripts/verify-native-ui.py` for an offline browser check.
-It renders 24 fixtures in two languages at five viewport widths. Chromium
+It renders 28 fixtures in two languages at five viewport widths. Chromium
 receives the native HTML, CSS and bundled fonts through request interception.
 The checks cover keyboard navigation, the branch menu, clone URL, scoped
-tokens, hidden discussions, merge visibility, search links and a 128 KiB
-source preview with 4096 lines. No form is submitted and
+tokens, hidden discussions, merge visibility, search links, a 128 KiB
+source preview with 4096 lines and commit views for text, binary files,
+initial commits and empty changes. No form is submitted and
 server authentication is outside this test.
 
-#### Staging and reviewing exact files
+#### Staging and reviewing a directory
 
-On this branch `rv add path/to/file` also stages deletion of a tracked file.
-List files explicitly. A missing path absent from the index leaves the entire
-batch unstaged and the index unchanged.
+From the repository root, replace `src` with the directory you want to review.
 
-Use `rv restore --staged path/to/file` to remove a change from the next
-commit. This restores the index entry from HEAD and leaves the working
-tree untouched. Newly added files become untracked, even before the first
-commit. Specify exact files, using `--` before names that start with a dash.
-Only the staged form is supported. It cannot discard working files.
-When replacing a file with a directory or vice versa, name both paths,
-for example `rv add config config/default.toml`. No directory is added recursively.
+```sh
+rv log --oneline -n 5 HEAD -- src
+rv ls-tree -r --long HEAD -- src
+rv show HEAD -- src
+rv add -- src
+rv ls-files --stage -- src
+rv diff --staged -- src
+rv restore --staged -- src
+```
+
+`rv add -- src` includes new files, changes and deletions under `src`.
+`rv add -u -- src` updates tracked paths only. `rv add -A` or `rv add .`
+stages changes across the repository. Check `rv status --short` before
+staging everything. Ignored untracked paths are skipped during traversal.
+Use `rv add -A -- config` when changing a file to a directory or vice versa.
+A missing path that matches no index entries leaves the index unchanged.
+
+`rv restore --staged -- src` restores this part of the index from HEAD and
+preserves the working files. Newly added files become untracked, including
+before the first commit. Only the staged form is supported.
+
+`rv log -- README.md` selects commits that changed the named path, including
+deletions. It follows first parents and treats a rename as deletion and
+addition. `rv ls-tree HEAD:src` lists paths relative to that subtree.
 
 Review tracked worktree changes with `rv diff` and the next commit with
-`rv diff --staged` (alias `--cached`). Both accept exact paths after `--`.
+`rv diff --staged` (alias `--cached`). Both accept files and directories after `--`.
 Text patches use three lines of context and full object IDs. Files containing
 NUL bytes are reported as binary without emitting their payload. Diffs are
 limited to 100,000 lines per text input and 16 MiB of output. Over the search
