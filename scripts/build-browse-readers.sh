@@ -29,7 +29,8 @@ compile() {
     set -- --edition=2021 --target "$target" -Copt-level=3 -Cpanic=abort \
         -Cstrip=symbols -Ccodegen-units=1 -Adead_code
     if [ "$set_linker" = yes ]; then set -- "$@" -Clinker=rust-lld; fi
-    rustc "$@" "$root/core-source-v07/$module.rs" -o "$stage/$binary"
+    # Keep compiler diagnostics in the binary independent of the checkout path.
+    (cd "$root/core-source-v07" && rustc "$@" "$module.rs" -o "$stage/$binary")
     chmod 0555 "$stage/$binary"
 }
 compile browse_core rv-core
