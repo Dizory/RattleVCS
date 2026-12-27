@@ -39,6 +39,43 @@ def render_pages(target):
     return pages, subprocess.check_output([binary, "--css"])
 
 
+# In the bundled two-face sans, even 510 selects Bold. Check the cascade
+# at each breakpoint, including inherited weights and font shorthands.
+UI_WEIGHTS = {
+    "login": {
+        "400": [".signin-field label", ".signin-field > span", ".forge-signin h1"],
+        "500": [".signin-submit"],
+    },
+    "code-tree": {
+        "400": [".wb-tab-strip a:not([aria-current])", ".private-mark", ".gh-files .file-name",
+                ".revision-subject", ".gh-history-link", ".timeline .commit-subject"],
+        "500": [".brand", ".wb-tab-strip a[aria-current]", ".gh-repo-identity h1"],
+    },
+    "code-file": {"400": [".wb-file-head h2", ".source-lines a"]},
+    "file-history": {
+        "400": [".version-heading h1", ".version-change", ".version-meta > span", ".version-open"],
+        "500": ["#versions-title"],
+    },
+}
+
+
+def check_typography(page, view):
+    if view == "code-markdown":
+        assert page.locator(".readme-markdown strong").first.evaluate(
+            "e => Number(getComputedStyle(e).fontWeight) >= 600"
+        )
+    for weight, selectors in UI_WEIGHTS.get(view, {}).items():
+        mismatches = page.evaluate("""({selectors, weight}) => selectors.filter(sel => {
+            const nodes = [...document.querySelectorAll(sel)];
+            return !nodes.length || nodes.some(e => getComputedStyle(e).fontWeight !== weight);
+        })""", {"selectors": selectors, "weight": weight})
+        assert not mismatches, (weight, mismatches)
+    if view == "file-history":
+        assert page.locator(".version-heading h1").evaluate(
+            "e => getComputedStyle(e).fontSynthesisWeight === 'none'"
+        )
+
+
 def check_code_menu(page, width):
     # Hover highlights must leave the tab's target and active line intact.
     tab = page.locator('.wb-tab-strip a[href$="/issues"]')
@@ -453,6 +490,7 @@ def main():
                     page.set_viewport_size({"width": width, "height": 812})
                     page.emulate_media(color_scheme="dark" if width in (390, 1024) else "light")
                     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), width
+                    check_typography(page, view)
                     if view == "code-tree":
                         check_code_menu(page, width)
                     elif view == "code-file":
