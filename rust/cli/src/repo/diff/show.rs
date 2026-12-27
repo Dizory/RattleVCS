@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
-use super::{hex, index_paths, invalid, DiffOutput, Flat, Format, Repo};
+use super::{hex, invalid, DiffOutput, Flat, Format, PathFilter, Repo};
 use std::{
+    collections::BTreeSet,
     ffi::{OsStr, OsString},
     io::{self, Write},
     os::unix::ffi::OsStrExt,
@@ -72,9 +73,7 @@ impl Repo {
         }
 
         let options = Show::parse(args)?;
-        let selected = (!options.paths.is_empty())
-            .then(|| index_paths(options.paths))
-            .transpose()?;
+        let selected = PathFilter::parse(options.paths)?;
         let (id, (tree, parents, message)) = self.revision(options.revision)?;
         let (_, body) = self.get(&id)?;
         // The revision resolver has validated the commit header. The raw object
@@ -113,13 +112,9 @@ impl Repo {
                 None => Flat::new(),
             };
             let after = self.flat(&tree)?;
-            let names = selected.unwrap_or_else(|| {
-                before
-                    .keys()
-                    .chain(after.keys())
-                    .map(Vec::as_slice)
-                    .collect()
-            });
+            let mut names = BTreeSet::new();
+            selected.extend_names(&before, &mut names);
+            selected.extend_names(&after, &mut names);
             let mut emitted = false;
             for path in names {
                 let old = before.get(path).copied();

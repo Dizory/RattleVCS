@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
-//! Read-only patches and summaries for exact paths. Git is only a test oracle.
-use super::{core_bool, hex, index_paths, invalid, Flat, Index, Oid, Repo, CAP};
+//! Read-only patches and summaries for literal paths. Git is only a test oracle.
+use super::{core_bool, hex, invalid, tree_rows, Flat, Index, Oid, Repo, CAP};
 use std::{
     collections::BTreeSet,
-    ffi::OsString,
+    ffi::{OsStr, OsString},
+    fs,
     io::{self, Write},
     os::unix::ffi::OsStrExt,
 };
@@ -13,7 +14,9 @@ type Version = (u32, Oid);
 mod line_diff;
 use line_diff::{edits, Line, COMPARISON_BUDGET};
 
+mod path_filter;
 mod show;
+use path_filter::{PathFilter, Selector};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Format {
@@ -123,6 +126,7 @@ impl Repo {
     pub fn diff(&self, args: &[OsString]) -> io::Result<(Vec<u8>, bool)> {
         let options = Options::parse(args)?;
         let selection = self.diff_selection(&options, args)?;
+        let paths = PathFilter::parse(selection.paths)?;
         let compare_commits = selection.after.is_some();
         if self.bare && !compare_commits {
             return Err(invalid("Bare repository diff requires two revisions"));
@@ -135,10 +139,12 @@ impl Repo {
         };
         if options.separator.is_none() && !self.bare {
             for revision in [selection.before, selection.after].into_iter().flatten() {
-                let path = revision.as_bytes();
-                // A staged deletion may only have a file in the current HEAD.
-                if self.diff_path_exists(path, &entries)?
-                    || (options.staged && self.head_has_file(path)?)
+                let path = Selector::parse(OsStr::new(revision))?;
+                // A staged deletion may only have the path in the current HEAD.
+                if self.diff_path_exists(&path, &entries)?
+                    || (options.staged
+                        && (self.head_has_file(path.path())?
+                            || self.diff_head_has_tree(path.path())?))
                 {
                     return Err(invalid(
                         "Ambiguous diff revision and path. Use REV -- or -- PATH",
@@ -155,26 +161,19 @@ impl Repo {
             Some(revision) => self.revision_files(revision)?,
             None => Flat::new(),
         };
-        let names: BTreeSet<&[u8]> = if selection.paths.is_empty() {
-            entries
-                .keys()
-                .chain(before.keys())
-                .chain(after.keys())
-                .map(Vec::as_slice)
-                .collect()
-        } else {
-            let names = index_paths(selection.paths)?;
-            if options.separator.is_none() {
-                for &path in &names {
-                    if !before.contains_key(path) && !self.diff_path_exists(path, &entries)? {
-                        return Err(invalid(
-                            "Unknown diff revision or path. Use -- before exact paths",
-                        ));
-                    }
+        if options.separator.is_none() {
+            for path in &paths.selectors {
+                if !path.exists_in(&before) && !self.diff_path_exists(path, &entries)? {
+                    return Err(invalid(
+                        "Unknown diff revision or path. Use -- before paths",
+                    ));
                 }
             }
-            names
-        };
+        }
+        let mut names = BTreeSet::new();
+        paths.extend_names(&entries, &mut names);
+        paths.extend_names(&before, &mut names);
+        paths.extend_names(&after, &mut names);
         let mut changed = false;
         for path in names {
             let index = entries.get(path).map(|e| (e.fields[6], e.oid));
@@ -263,15 +262,43 @@ impl Repo {
         })
     }
 
-    fn diff_path_exists(&self, path: &[u8], entries: &Index) -> io::Result<bool> {
-        if entries.contains_key(path) {
+    fn diff_path_exists(&self, path: &Selector, entries: &Index) -> io::Result<bool> {
+        if path.path().is_empty() || path.exists_in(entries) {
             return Ok(true);
         }
-        match self.parent(path, true) {
+        match self.parent(path.path(), true) {
+            Ok((dir, name)) if path.directory_only => {
+                match fs::symlink_metadata(dir.path(&name)?) {
+                    Ok(metadata) => Ok(metadata.is_dir()),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+                    Err(e) => Err(e),
+                }
+            }
             Ok((dir, name)) => dir.exists(&name),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
             Err(e) => Err(e),
         }
+    }
+
+    fn diff_head_has_tree(&self, path: &[u8]) -> io::Result<bool> {
+        let Some(tip) = self.head()?.tip else {
+            return Ok(false);
+        };
+        let (mut tree, _, _) = self.commit_object(&tip)?;
+        for component in path.split(|&byte| byte == b'/') {
+            let (kind, body) = self.get(&tree)?;
+            if kind != b'T' {
+                return Err(invalid("Tree points to non-tree object"));
+            }
+            let Some((_, _, child)) = tree_rows(&body)?
+                .into_iter()
+                .find(|(mode, name, _)| *mode == 0o40000 && name == component)
+            else {
+                return Ok(false);
+            };
+            tree = child;
+        }
+        Ok(true)
     }
 
     fn diff_blob(&self, entry: Option<Version>) -> io::Result<Vec<u8>> {
