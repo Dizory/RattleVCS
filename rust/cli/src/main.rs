@@ -137,6 +137,11 @@ Commands:
   add (-u|--update) [--] [PATH...] Stage tracked modifications and deletions
   check-ignore [-q|--quiet] [-z] [--no-index] [--] PATH...
                                   Check exact paths against local ignore rules
+  grep [--cached] [-F] [-n] [-l|-c|-q] [-z] [-I] [-e] PATTERN [REV] [-- PATH...]
+                                  Search case-sensitive fixed text
+                                  Searches tracked worktree files by default
+                                  Skips files with a NUL in their first 8000 bytes (-I)
+                                  Exits 0 for matches, 1 for none, or 2 for errors
   ls-files [-s|--stage] [-z] [--] [PATH...]
                                   List cached files or their index entries
   ls-tree [-r] [-d] [-t] [-z] [-l|--long] [--name-only|--name-status] REV [--] [PATH...]
@@ -231,6 +236,16 @@ Use -- before exact paths.");
             }
         };
         return Ok(code);
+    }
+    if cmd == "grep" {
+        return Ok(match repo.and_then(|r| r.grep(args, io::stdout().lock())) {
+            Ok(true) => ExitCode::SUCCESS,
+            Ok(false) => ExitCode::FAILURE,
+            Err(e) => {
+                eprintln!("rv: {e}");
+                ExitCode::from(2)
+            }
+        });
     }
     let r=repo?;
     match cmd {

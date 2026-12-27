@@ -589,6 +589,7 @@ pub fn tree_rows(body:&[u8])->io::Result<Vec<TreeRow>>{
 mod add;
 mod checkout;
 mod diff;
+mod grep;
 mod history;
 pub use history::history_count;
 mod ignore;

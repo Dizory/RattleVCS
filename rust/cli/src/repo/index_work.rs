@@ -114,6 +114,16 @@ pub(super) fn write_path(
         out.write_all(path)?;
         return out.write_all(b"\0");
     }
+    write_path_name(out, path, quote_high, quote_spaces)?;
+    out.write_all(b"\n")
+}
+
+pub(super) fn write_path_name(
+    out: &mut impl Write,
+    path: &[u8],
+    quote_high: bool,
+    quote_spaces: bool,
+) -> io::Result<()> {
     let octal = |byte| byte < b' ' || byte == 0x7f || (byte >= 0x80 && quote_high);
     if path
         .iter()
@@ -139,5 +149,5 @@ pub(super) fn write_path(
     } else {
         out.write_all(path)?;
     }
-    out.write_all(b"\n")
+    Ok(())
 }
