@@ -10,9 +10,7 @@ use std::{
 };
 
 type Version = (u32, Oid);
-#[path = "../../../line_diff.rs"]
-mod line_diff;
-use line_diff::{edits, Line, COMPARISON_BUDGET};
+use super::line_diff::{self, edits, Line, COMPARISON_BUDGET};
 
 mod path_filter;
 mod show;

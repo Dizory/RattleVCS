@@ -158,6 +158,9 @@ Commands:
   show [OPTIONS] [REV] [--] [PATH...]
                                   Show a commit and its changes (default HEAD)
   show REV:PATH                   Print a file from a revision
+  blame [-L START,END] [--line-porcelain] [REV] -- PATH
+                                  Attribute committed lines along first-parent history
+  blame PATH                      Attribute lines from HEAD
   rev-parse --verify REV          Print a verified commit ID
   branch [NAME|--show-current]    List or create a branch, or show the current one
   switch [--detach] TARGET        Switch a clean working tree
@@ -291,6 +294,7 @@ Use -- before exact paths.");
         },
         "log" => log(&r, args)?,
         "show" => io::stdout().lock().write_all(&r.show(args)?)?,
+        "blame" => io::stdout().lock().write_all(&r.blame(args)?)?,
         "rev-parse" if args.len() == 2 && args[0] == "--verify" => {
             println!("{}", hex(&r.verify_revision(as_str(&args[1])?)?));
         }

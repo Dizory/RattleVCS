@@ -451,13 +451,17 @@ impl Repo {
     }
 
     pub fn commit_object(&self,id:&Oid)->io::Result<Commit>{
+        self.commit_with_body(id).map(|(commit, _)| commit)
+    }
+
+    fn commit_with_body(&self,id:&Oid)->io::Result<(Commit,Vec<u8>)>{
         let (kind,body)=self.get(id)?;
         if kind!=b'C'{return Err(invalid("Ref does not point to a commit"))}
         let mut packet=Vec::with_capacity(body.len()+1);packet.push(b'C');packet.extend(&body);
         let out=some(graph_links::packet(&packet),"Commit parser refused")?;
         let message=u32::from_be_bytes(out[1..5].try_into().expect("message offset")) as usize;
         let parents=out[26..].chunks_exact(20).map(|p|p.try_into().expect("parent OID")).collect();
-        Ok((out[6..26].try_into().expect("tree OID"),parents,body[message..].to_vec()))
+        Ok(((out[6..26].try_into().expect("tree OID"),parents,body[message..].to_vec()),body))
     }
 
     fn identity(&self,role:&str,now:u64)->io::Result<String>{
@@ -587,6 +591,7 @@ pub fn tree_rows(body:&[u8])->io::Result<Vec<TreeRow>>{
 }
 
 mod add;
+mod blame;
 mod checkout;
 mod diff;
 mod grep;
@@ -594,6 +599,8 @@ mod history;
 pub use history::history_count;
 mod ignore;
 mod index_work;
+#[path = "../../line_diff.rs"]
+mod line_diff;
 mod local_refs;
 mod ls_tree;
 mod work_ignore;
