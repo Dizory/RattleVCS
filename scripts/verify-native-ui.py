@@ -21,6 +21,7 @@ VIEWS = (
     "search-results", "search-stale", "search-path", "code-dense",
     "commit-diff", "commit-binary", "commit-root", "commit-empty",
     "file-history", "file-version", "file-version-binary", "file-history-empty",
+    "file-blame", "file-blame-long", "file-blame-limit",
     "file-compare", "file-compare-binary", "file-compare-same", "file-compare-reverse",
 )
 WIDTHS = (320, 390, 768, 1024, 1440)
@@ -52,7 +53,11 @@ UI_WEIGHTS = {
                 ".revision-subject", ".gh-history-link", ".timeline .commit-subject"],
         "500": [".brand", ".wb-tab-strip a[aria-current]", ".gh-repo-identity h1"],
     },
-    "code-file": {"400": [".wb-file-head h2", ".source-lines a"]},
+    "code-file": {"400": [".wb-file-head h2", ".source-lines a", ".blame-link"]},
+    "file-blame": {
+        "400": [".blame-origin code", ".blame-origin bdi", ".blame-text", ".blame-number"],
+        "500": ["#blame-title"],
+    },
     "file-compare": {
         "400": [".version-picker select", ".review-row code", ".version-before", ".version-after"],
         "500": ["#comparison-title"],
@@ -219,7 +224,7 @@ def check_search_layout(page, width):
         assert metrics["full"], metrics
 
 
-def check_history_link(link, revision=None, fragment="", path="src/часть.rs", base=None):
+def check_history_link(link, revision=None, fragment="", path="src/часть.rs", base=None, blame=None):
     target = urlsplit(link.get_attribute("href"))
     assert target.path == "/r/field-work/history" and target.fragment == fragment
     expected = {"branch": ["feature/work"], "expected_tip": ["1" * 40], "path": [path]}
@@ -227,6 +232,8 @@ def check_history_link(link, revision=None, fragment="", path="src/часть.rs
         expected["rev"] = [revision * 40]
     if base:
         expected["base"] = [base * 40]
+    if blame:
+        expected["blame"] = [str(blame)]
     assert parse_qs(target.query) == expected
 
 
@@ -242,6 +249,60 @@ def check_picker(page, old="2", new="1", path="src/часть.rs"):
         assert options.evaluate_all("os => os.map(o => o.value)") == [
             v * 40 for v in ("12" if path.endswith(".png") else "1235")
         ]
+
+
+def check_blame(page, lang, view):
+    check_history_link(page.locator(".review-back"))
+    check_history_link(page.locator(".blame-source"), "1")
+    assert page.locator("#blame-title").inner_text().strip() == ("История строк" if lang == "ru" else "Line history")
+    if view == "file-blame-limit":
+        assert "git blame" in page.locator(".review-note").text_content()
+        assert not page.locator(".blame-row, #blame-wrap, .blame-pages").count()
+        return
+    if view == "file-blame-long":
+        check_history_link(page.locator(".blame-pages a"), "1", blame=1)
+        assert page.locator(".blame-row").count() == 19
+        assert page.locator(".earlier").count() == 5
+        assert not page.locator("#L101 a.blame-origin").count()
+        assert "20" in page.locator(".version-limit").text_content()
+        form = page.locator(".blame-pages form")
+        assert form.get_attribute("action") == "/r/field-work/history"
+        assert form.evaluate("f => [...new FormData(f).entries()]") == [
+            ["branch", "feature/work"], ["path", "src/часть.rs"], ["expected_tip", "1" * 40],
+            ["rev", "1" * 40], ["blame", ""],
+        ]
+        field = form.locator("input[name=blame]")
+        assert field.get_attribute("max") == "119" and field.get_attribute("min") == "1"
+        return
+    assert page.locator(".blame-row").count() == 7
+    assert not page.locator(".blame-pages, .blame-text a, .earlier").count()
+    assert page.locator("#L2 .blame-text").text_content() == '    let x = "<a>";'
+    assert page.locator("#L3 .blame-text").text_content() == ""
+    check_history_link(page.locator("#L2 .blame-origin"), "2", "L2")
+    check_history_link(page.locator("#L7 .blame-origin"), "3", "L4")
+    assert page.locator("#L3.blame-repeat .blame-origin").get_attribute("tabindex") == "-1"
+    assert page.locator("#L2 .blame-number").get_attribute("href") == "#L2"
+
+
+def check_blame_layout(page, width):
+    page.locator("#blame-wrap").uncheck()
+    scroll = page.locator(".blame-scroll")
+    if width <= 390:
+        assert not page.locator("#L3 .blame-origin").is_visible()
+        assert page.locator("#L2 .blame-origin").bounding_box()["height"] >= 39
+        assert scroll.evaluate("e => e.scrollWidth > e.clientWidth")
+        assert scroll.evaluate("""e => {
+            const rect = () => e.querySelector("#L2 .blame-number").getBoundingClientRect();
+            const before = rect().x;
+            e.scrollLeft = e.scrollWidth;
+            return e.scrollLeft > 50 && Math.abs(rect().x - before) < 1;
+        }""")
+    if width >= 1024:
+        assert page.locator("#L2 .blame-origin").bounding_box()["width"] >= 240
+    page.locator("#blame-wrap").check()
+    assert scroll.evaluate("e => e.scrollWidth <= e.clientWidth + 1")
+    assert page.locator(".blame-text").first.evaluate("e => getComputedStyle(e).whiteSpace === 'pre-wrap'")
+    page.locator("#blame-wrap").uncheck()
 
 
 def check_comparison(page, lang, view):
@@ -333,7 +394,8 @@ def check_history(page, lang, view):
     check_history_link(steps.nth(1), "1")
     assert page.locator(".numbered .source-lines a").count() == 7
     assert '<a>' in page.locator(".numbered code").text_content()
-    assert page.locator(".version-caption a:not(.version-previous)").get_attribute("href").endswith("#patch")
+    assert page.locator(".version-caption a:not(.version-previous, .blame-link)").get_attribute("href").endswith("#patch")
+    check_history_link(page.locator(".version-caption .blame-link"), "2", blame=1)
     check_history_link(page.locator(".version-previous"), "2", base="3")
     page.locator("#L2 a").click()
     assert page.url.endswith("#L2") and page.locator("#L2:target").count() == 1
@@ -445,6 +507,9 @@ def check_view(page, lang, view):
         assert not page.locator('a[href*="bad.invalid"], img[src*="bad.invalid"]').count()
     elif view == "code-file":
         check_history_link(page.locator(".file-history-link"))
+        check_history_link(page.locator(".blame-link"), "1", blame=1)
+    elif view.startswith("file-blame"):
+        check_blame(page, lang, view)
     elif view.startswith("file-compare"):
         check_comparison(page, lang, view)
     elif view.startswith("file-"):
@@ -482,6 +547,7 @@ def check_journey(page, pages, lang, width):
     file = f"{root}?{branch}&{path}&{pin}"
     history = f"{root}/history?{branch}&{path}&{pin}"
     older = history + "&rev=" + "2" * 40
+    annotated = history + "&rev=" + "1" * 40 + "&blame=1"
     compare = history + "&base=" + "2" * 40 + "&rev=" + "1" * 40
     reverse = history + "&base=" + "1" * 40 + "&rev=" + "2" * 40
     old_patch = f"{root}/commit/{'2' * 40}?{branch}&{pin}&{path}"
@@ -489,7 +555,7 @@ def check_journey(page, pages, lang, width):
     routes = {
         hit: "code-file", file: "code-file", history: "file-history", older: "file-version",
         old_patch: "commit-root", patch: "commit-diff",
-        compare: "file-compare", reverse: "file-compare-reverse",
+        compare: "file-compare", reverse: "file-compare-reverse", annotated: "file-blame",
     }
 
     def navigate(route):
@@ -512,11 +578,13 @@ def check_journey(page, pages, lang, width):
                 (".review-row.plus .review-nums a", older + "#L2"),
                 (".review-back", history),
                 (".version-list li:nth-child(2) .version-open", older),
-                (".version-caption a:not(.version-previous)", old_patch + "#patch"),
+                (".version-caption a:not(.version-previous, .blame-link)", old_patch + "#patch"),
                 (".review-open", older + "#L1"),
                 (".review-back", history),
                 (".version-list li:first-child .version-change", patch + "#patch"),
-                (".review-open", file + "#L2")]:
+                (".review-open", file + "#L2"),
+                (".blame-link", annotated),
+                ("#L2 .blame-origin", older + "#L2")]:
             link = page.locator(selector).first
             if selector != ".version-picker button":
                 assert link.evaluate("a => a.href") == url, (selector, link.get_attribute("href"))
@@ -593,6 +661,8 @@ def main():
                         check_search_layout(page, width)
                     elif view == "commit-diff":
                         check_commit_layout(page, width)
+                    elif view == "file-blame":
+                        check_blame_layout(page, width)
                     elif view == "file-compare":
                         check_comparison_layout(page, width)
                     elif view == "file-history":

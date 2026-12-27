@@ -335,6 +335,28 @@ pub fn prepare_file_comparison(
     )
 }
 
+/// Prepare the line origins of one file version in the pinned first-parent
+/// window. Finish under the same repository lock and live authorization.
+pub fn prepare_file_blame(
+    root: File,
+    registration: &[u8],
+    branch: &str,
+    expected_tip: &str,
+    path: &str,
+    revision: &str,
+    until: Instant,
+) -> Result<PreparedFileHistory, ReadError> {
+    prepare_file_selection(
+        root,
+        registration,
+        branch,
+        expected_tip,
+        path,
+        storage::file_history::Selection::Blame(revision),
+        until,
+    )
+}
+
 fn prepare_file_selection(
     root: File,
     registration: &[u8],

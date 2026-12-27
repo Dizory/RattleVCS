@@ -38,13 +38,7 @@ pub(super) fn picker(l: Locale, s: &History<'_>) -> String {
     if target(s, old, new).is_none_or(|p| p.replace('~', "%7E").len() > 4096) {
         return String::new();
     }
-    // Abbreviate only the label, and only while all visible IDs stay distinct.
-    let prefix = (7..40)
-        .find(|&n| {
-            let mut seen = std::collections::BTreeSet::new();
-            choices.iter().all(|(id, _)| seen.insert(id.short(n)))
-        })
-        .unwrap_or(40);
+    let prefix = super::short_prefix(choices.iter().map(|(id, _)| *id));
     let selector = |name: &str, key: &str, id: Oid<'_>| {
         let mut html = format!(r#"<label><span>{}</span><select name="{name}">"#, l.tr(key));
         for &(oid, subject) in &choices {

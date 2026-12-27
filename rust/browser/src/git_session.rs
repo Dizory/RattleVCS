@@ -131,10 +131,20 @@ impl<'a> Repository<'a> {
         path: &str,
         base: Option<&str>,
         revision: Option<&str>,
+        blame: bool,
     ) -> Result<rv_git::FileHistory, ReadError> {
         let root = self.root()?;
-        let read = match (base, revision) {
-            (Some(old), Some(new)) => rv_git::prepare_file_comparison(
+        let read = match (base, revision, blame) {
+            (None, Some(selected), true) => rv_git::prepare_file_blame(
+                root,
+                &self.registration,
+                branch,
+                tip,
+                path,
+                selected,
+                self.until,
+            ),
+            (Some(old), Some(new), false) => rv_git::prepare_file_comparison(
                 root,
                 &self.registration,
                 branch,
@@ -144,7 +154,7 @@ impl<'a> Repository<'a> {
                 new,
                 self.until,
             ),
-            (None, _) => rv_git::prepare_file_history(
+            (None, _, false) => rv_git::prepare_file_history(
                 root,
                 &self.registration,
                 branch,
@@ -153,7 +163,7 @@ impl<'a> Repository<'a> {
                 revision,
                 self.until,
             ),
-            (Some(_), None) => return Err(ReadError::Invalid),
+            _ => return Err(ReadError::Invalid),
         }?;
         read.finish(self.root()?, &self.registration, self.until, || {
             self.authorized() == Some(true)

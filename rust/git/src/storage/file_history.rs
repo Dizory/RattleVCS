@@ -9,6 +9,8 @@ use std::{
     time::Instant,
 };
 
+mod blame;
+
 type Result<T> = std::result::Result<T, ReadError>;
 
 #[derive(Debug, Eq, PartialEq)]
@@ -22,6 +24,16 @@ pub struct FileHistory {
     pub snapshot: Option<FileSnapshot>,
     /// The base version when comparing two revisions of the same path.
     pub base: Option<FileSnapshot>,
+    /// Per-line origins for a supported blame request, in snapshot order.
+    /// A missing origin lies outside the available history.
+    pub blame: Option<Vec<Option<LineOrigin>>>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LineOrigin {
+    pub oid: String,
+    /// One-based line number in the origin commit.
+    pub line: usize,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -50,6 +62,7 @@ pub enum FileContent {
 #[derive(Clone, Copy)]
 pub(crate) enum Selection<'a> {
     History(Option<&'a str>),
+    Blame(&'a str),
     Comparison { base: &'a str, revision: &'a str },
 }
 
@@ -57,6 +70,7 @@ impl<'a> Selection<'a> {
     fn revisions(self) -> [Option<&'a str>; 2] {
         match self {
             Self::History(revision) => [None, revision],
+            Self::Blame(revision) => [None, Some(revision)],
             Self::Comparison { base, revision } => [Some(base), Some(revision)],
         }
     }
@@ -224,11 +238,21 @@ pub(crate) fn read(
     } else {
         None
     };
+    let boundary_has_file = before.is_some();
+    let want_blame = matches!(selection, Selection::Blame(_));
+    let mut blame_revisions = Vec::new();
     let mut entries = Vec::new();
     let mut base_version = None;
     let mut revision_version = None;
     for (index, (oid, commit)) in chain.into_iter().enumerate().rev() {
         let after = reader.version(commit.tree)?;
+        if want_blame && revision_index.is_some_and(|start| index >= start) {
+            blame_revisions.push(blame::Revision {
+                oid: oid.clone(),
+                blob: after.as_ref().map(|version| version.id.clone()),
+            });
+        }
+
         if base_index == Some(index) {
             base_version = after.clone().map(|version| (oid.clone(), version));
         }
@@ -248,7 +272,7 @@ pub(crate) fn read(
     entries.reverse();
 
     let (base, snapshot) = match selection {
-        Selection::History(_) => {
+        Selection::History(_) | Selection::Blame(_) => {
             let snapshot = revision_version
                 .map(|(oid, version)| {
                     reader
@@ -273,6 +297,18 @@ pub(crate) fn read(
             )
         }
     };
+    let blame = if want_blame {
+        snapshot.as_ref().and_then(|snapshot| {
+            blame::project(
+                &mut reader,
+                &blame_revisions,
+                boundary_has_file,
+                &snapshot.content,
+            )
+        })
+    } else {
+        None
+    };
     if Instant::now() >= until {
         return Err(Unavailable);
     }
@@ -282,5 +318,6 @@ pub(crate) fn read(
         limited,
         snapshot,
         base,
+        blame,
     })
 }

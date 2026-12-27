@@ -75,8 +75,9 @@ fn main() {
                 by_path,stale,results:(!stale).then_some(results)}).unwrap()
         }
         "file-history"|"file-version"|"file-version-binary"|"file-history-empty"|
+        "file-blame"|"file-blame-long"|"file-blame-limit"|
         "file-compare"|"file-compare-binary"|"file-compare-same"|"file-compare-reverse"=>{
-            use file_history::{Change,Content,History,Snapshot};
+            use file_history::{Blame,Change,Content,History,Origin,Snapshot};
             let binary=matches!(args[1].as_str(),"file-version-binary"|"file-compare-binary");
             let empty=args[1]=="file-history-empty";
             let text=|ru,en|if l==Locale::Ru{ru}else{en};
@@ -113,7 +114,22 @@ fn main() {
                 "file-compare-binary"=>image(dst),
                 _=>None,
             };
+            let long=FILE.repeat(17);
+            let origin=|oid,line|Some(Origin{oid,line});
+            let blame=match args[1].as_str(){
+                "file-blame"=>Some(Blame{start:1,lines:Some(vec![
+                    origin(old,1),origin(dst,2),origin(dst,3),origin(dst,4),
+                    origin(src,5),origin(src,6),origin(old,4),
+                ])}),
+                "file-blame-long"=>Some(Blame{start:101,lines:Some(
+                    (1..=long.lines().count()).map(|n|if n<106{None}else{origin(dst,n)}).collect()
+                )}),
+                "file-blame-limit"=>Some(Blame{start:1,lines:None}),
+                _=>None,
+            };
             let snapshot=match args[1].as_str(){
+                "file-blame"|"file-blame-limit"=>text_file(src,FILE),
+                "file-blame-long"=>text_file(src,&long),
                 "file-version"|"file-compare-reverse"|"file-compare-same"=>text_file(dst,FILE),
                 "file-compare"=>text_file(src,updated),
                 "file-compare-binary"=>image(src),
@@ -123,7 +139,7 @@ fn main() {
             file_history::render(c,History{repo,branch:"feature/work",tip:src,
                 path:if binary{"static/preview.png"}else{"src/часть.rs"},
                 changes:if empty{&[]}else if args[1]=="file-version-binary"{&images[1..]}else if binary{&images}else{&versions},
-                at_tip:true,limited:!binary,base,snapshot}).unwrap()
+                at_tip:true,limited:!binary,base,snapshot,blame}).unwrap()
         }
         "commit-diff"|"commit-binary"|"commit-root"|"commit-empty"=>{
             let paths=[

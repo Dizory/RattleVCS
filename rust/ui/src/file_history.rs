@@ -7,7 +7,11 @@ use crate::{
 };
 use std::fmt::Write as _;
 
+mod blame;
 mod comparison;
+
+pub(super) use blame::action as blame_action;
+pub use blame::{Blame, MAX_BLAME_LINES, Origin};
 
 pub struct Change<'a> {
     pub commit: Commit<'a>,
@@ -38,6 +42,7 @@ pub struct History<'a> {
     pub limited: bool,
     pub base: Option<Snapshot<'a>>,
     pub snapshot: Option<Snapshot<'a>>,
+    pub blame: Option<Blame<'a>>,
 }
 
 // Keep generated navigation within the browser's request-target limit.
@@ -62,6 +67,16 @@ pub(super) fn url(
         write!(href, "&rev={}", oid.as_str()).unwrap();
     }
     (href.len() <= 4096).then_some(href)
+}
+
+// Keep visible labels distinct. The corresponding links always use full IDs.
+fn short_prefix<'a>(ids: impl Iterator<Item = Oid<'a>> + Clone) -> usize {
+    (7..40)
+        .find(|&n| {
+            let mut seen = std::collections::BTreeSet::new();
+            ids.clone().all(|id| seen.insert(id.short(n)))
+        })
+        .unwrap_or(40)
 }
 
 impl History<'_> {
@@ -238,16 +253,22 @@ fn snapshot(l: Locale, s: &History<'_>, file: &Snapshot<'_>) -> String {
         }
     }
     body.push_str("</header>");
+    let action = preview
+        .and_then(|text| {
+            let base = url(s.repo.slug, s.branch, s.tip, s.path, None)?;
+            blame::action(l, &base, file.oid, text)
+        })
+        .unwrap_or_default();
     if let Some(i) = at {
         let subject = s.changes[i].commit.subject;
         let previous = s.changes[i + 1..]
             .iter()
             .find(|c| c.after.is_some())
             .and_then(|older| comparison::link(s, older.commit.oid, file.oid));
-        if !subject.is_empty() || previous.is_some() {
+        if !subject.is_empty() || previous.is_some() || !action.is_empty() {
             write!(
                 body,
-                r#"<div class="version-caption"><bdi>{}</bdi><a href="{target}">{}</a>"#,
+                r#"<div class="version-caption"><bdi>{}</bdi>{action}<a href="{target}">{}</a>"#,
                 escape(subject),
                 l.tr("commit.patch")
             )
@@ -262,6 +283,8 @@ fn snapshot(l: Locale, s: &History<'_>, file: &Snapshot<'_>) -> String {
             }
             body.push_str("</div>");
         }
+    } else if !action.is_empty() {
+        write!(body, r#"<div class="version-caption">{action}</div>"#).unwrap();
     }
     match preview {
         Some(text) => body.push_str(&source::numbered(l, text)),
@@ -283,7 +306,9 @@ pub fn render(c: Chrome<'_>, s: History<'_>) -> Result<String, Denial> {
         return Err(Denial::UnknownRepository);
     }
     let l = c.locale;
-    let title = l.text(if s.base.is_some() {
+    let title = l.text(if s.blame.is_some() {
+        "history.blame"
+    } else if s.base.is_some() {
         "history.comparison"
     } else if s.snapshot.is_some() {
         "history.version"
@@ -295,13 +320,16 @@ pub fn render(c: Chrome<'_>, s: History<'_>) -> Result<String, Denial> {
         s.back(l),
         escape(s.path)
     );
-    match (&s.base, &s.snapshot) {
-        (Some(old), Some(new)) => {
+    match (&s.base, &s.snapshot, &s.blame) {
+        (None, Some(file), Some(view)) => {
+            body.push_str(&blame::render(l, &s, file, view).ok_or(Denial::UnknownRepository)?)
+        }
+        (Some(old), Some(new), None) => {
             body.push_str(&comparison::render(l, &s, old, new).ok_or(Denial::UnknownRepository)?)
         }
-        (None, Some(file)) => body.push_str(&snapshot(l, &s, file)),
-        (None, None) => body.push_str(&timeline(l, &s)),
-        (Some(_), None) => return Err(Denial::UnknownRepository),
+        (None, Some(file), None) => body.push_str(&snapshot(l, &s, file)),
+        (None, None, None) => body.push_str(&timeline(l, &s)),
+        _ => return Err(Denial::UnknownRepository),
     }
     let repo = RepoChrome {
         active: RepoTab::Code,

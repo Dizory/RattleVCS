@@ -17,6 +17,7 @@ struct Request<'a> {
     path: Option<String>,
     base: Option<&'a str>,
     revision: Option<&'a str>,
+    blame: Option<usize>,
 }
 
 fn parse<'a>(oid: Option<&'a str>, query: &'a str) -> Option<Request<'a>> {
@@ -25,6 +26,7 @@ fn parse<'a>(oid: Option<&'a str>, query: &'a str) -> Option<Request<'a>> {
     }
     let (mut branch, mut tip, mut file) = (None, None, None);
     let (mut path, mut base, mut revision) = (None, None, None);
+    let mut blame = None;
     for pair in query.split('&') {
         let (key, value) = pair.split_once('=')?;
         match key {
@@ -51,6 +53,19 @@ fn parse<'a>(oid: Option<&'a str>, query: &'a str) -> Option<Request<'a>> {
             "rev" if oid.is_none() && revision.is_none() && rv_git::hex_id(value.as_bytes()) => {
                 revision = Some(value);
             }
+            "blame"
+                if oid.is_none()
+                    && blame.is_none()
+                    && value.len() <= 4
+                    && !value.starts_with('0')
+                    && value.bytes().all(|c| c.is_ascii_digit()) =>
+            {
+                let start = value.parse::<usize>().ok()?;
+                if !(1..=history::MAX_BLAME_LINES).contains(&start) {
+                    return None;
+                }
+                blame = Some(start);
+            }
             "file"
                 if oid.is_some()
                     && file.is_none()
@@ -64,7 +79,10 @@ fn parse<'a>(oid: Option<&'a str>, query: &'a str) -> Option<Request<'a>> {
             _ => return None,
         }
     }
-    if (oid.is_none() && path.is_none()) || (base.is_some() && revision.is_none()) {
+    if (oid.is_none() && path.is_none())
+        || ((base.is_some() || blame.is_some()) && revision.is_none())
+        || (base.is_some() && blame.is_some())
+    {
         return None;
     }
     Some(Request {
@@ -75,6 +93,7 @@ fn parse<'a>(oid: Option<&'a str>, query: &'a str) -> Option<Request<'a>> {
         path,
         base,
         revision,
+        blame,
     })
 }
 
@@ -184,6 +203,28 @@ fn render_history(
             })
         })
         .collect::<Option<_>>()?;
+    let blame = match (r.blame, data.blame.as_deref()) {
+        (None, None) => None,
+        (None, Some(_)) => return None,
+        (Some(start), rows) => {
+            let lines = if let Some(rows) = rows {
+                let mut lines = Vec::with_capacity(rows.len());
+                for row in rows {
+                    lines.push(match row {
+                        Some(origin) => Some(history::Origin {
+                            oid: Oid::from_git(&origin.oid)?,
+                            line: origin.line,
+                        }),
+                        None => None,
+                    });
+                }
+                Some(lines)
+            } else {
+                None
+            };
+            Some(history::Blame { start, lines })
+        }
+    };
     history::render(
         chrome,
         history::History {
@@ -196,6 +237,7 @@ fn render_history(
             limited: data.limited,
             base: snapshot(data.base.as_ref(), r.base)?,
             snapshot: snapshot(data.snapshot.as_ref(), r.revision)?,
+            blame,
         },
     )
     .ok()
@@ -214,7 +256,14 @@ fn read_page(
         }
         None => {
             let path = req.path.as_deref().ok_or(ReadError::Invalid)?;
-            let report = repo.file_history(&req.branch, req.tip, path, req.base, req.revision)?;
+            let report = repo.file_history(
+                &req.branch,
+                req.tip,
+                path,
+                req.base,
+                req.revision,
+                req.blame.is_some(),
+            )?;
             if (req.revision.is_some() && report.snapshot.is_none())
                 || (req.base.is_some() && report.base.is_none())
             {
@@ -349,7 +398,16 @@ mod tests {
         let query = url.split_once('?').unwrap().1;
         let req = parse(None, query).unwrap();
         assert_eq!(req.path.as_deref(), Some("src/file 1"));
-        assert!(req.revision.is_none() && req.base.is_none());
+        assert!(req.revision.is_none() && req.base.is_none() && req.blame.is_none());
+        let blame = format!("{query}&rev={oid}&blame=4096");
+        assert_eq!(parse(None, &blame).unwrap().blame, Some(4096));
+        assert!(parse(Some(&oid), &blame).is_none());
+        assert!(parse(None, &format!("{query}&blame=1")).is_none());
+        assert!(parse(None, &format!("{blame}&base={oid}")).is_none());
+        assert!(parse(None, &format!("{blame}&blame=1")).is_none());
+        for value in ["", "+1", "1.0", "01", "0", "4097", "١", "%31", "99999"] {
+            assert!(parse(None, &format!("{query}&rev={oid}&blame={value}")).is_none());
+        }
         let other = "e".repeat(40);
         let pair = format!("{query}&base={other}&rev={oid}");
         let compared = parse(None, &pair).unwrap();
@@ -450,6 +508,19 @@ mod tests {
                 .unwrap()
                 .contains("review-history")
         );
+        let annotated_query = format!("{target}&rev={tip}&blame=1");
+        let annotated = parse(None, &annotated_query).unwrap();
+        let data = rv_git::prepare_file_blame(open(), &reg, "main", tip, path, tip, until)
+            .unwrap()
+            .finish(open(), &reg, until, || true)
+            .unwrap();
+        let page = render_history(&actor, "sample", ui::Locale::Ru, &annotated, &data).unwrap();
+        assert!(page.contains("blame-origin") && page.contains(&format!("rev={tip}#L1")));
+        assert!(page.contains("проверка &lt;script&gt;") && !page.contains("qa@example.invalid"));
+        assert!(render_history(&actor, "hidden", ui::Locale::Ru, &annotated, &data).is_none());
+        let plain_query = format!("{target}&rev={tip}");
+        let plain = parse(None, &plain_query).unwrap();
+        assert!(render_history(&actor, "sample", ui::Locale::Ru, &plain, &data).is_none());
         let pinned = format!("{target}&base={tip}&rev={tip}");
         let pair = parse(None, &pinned).unwrap();
         let same =

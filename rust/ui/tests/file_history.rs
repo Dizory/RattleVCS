@@ -27,6 +27,17 @@ fn selection(
     visible: bool,
     at_tip: bool,
 ) -> Result<String, Denial> {
+    annotated(base, content, path, visible, at_tip, None)
+}
+
+fn annotated(
+    base: Option<(u32, Content<'_>)>,
+    content: Option<Content<'_>>,
+    path: &str,
+    visible: bool,
+    at_tip: bool,
+    blame: Option<Blame<'_>>,
+) -> Result<String, Denial> {
     let repo = Slug::from_catalog("parts").unwrap();
     let slugs = [repo];
     let actor = Account {
@@ -80,6 +91,7 @@ fn selection(
                 mode,
                 content,
             }),
+            blame,
             snapshot: content.map(|content| Snapshot {
                 oid: oid(C),
                 mode: 0o100755,
@@ -232,5 +244,147 @@ fn comparisons_report_limits_without_partial_content() {
     assert_eq!(
         selection(Some((0o100644, same())), None, PATH, true, true),
         Err(Denial::UnknownRepository)
+    );
+}
+
+#[test]
+fn blame_preserves_exact_source_positions_and_escapes_text() {
+    let source = "<script>\r\n\r\n&&&\n\tline\u{2028}four\nlast";
+    let c = Oid::from_git(C).unwrap();
+    let d = Oid::from_git(D).unwrap();
+    let line = |oid, line| Some(Origin { oid, line });
+    let view = || {
+        Some(Blame {
+            start: 1,
+            lines: Some(vec![line(c, 1), line(c, 2), line(d, 40), line(d, 44), None]),
+        })
+    };
+    let page = annotated(None, Some(Content::Text(source)), PATH, true, true, view()).unwrap();
+    assert!(page.contains("blame-panel") && page.contains("id=\"blame-wrap\""));
+    assert!(page.contains(&format!("expected_tip={A}&amp;rev={D}#L40")));
+    assert!(page.contains("make executable &amp; test") && !page.contains("<script>"));
+    assert!(page.contains("&lt;script&gt;") && page.contains("&amp;&amp;&amp;"));
+    assert!(page.contains("\tline\u{2028}four") && !page.contains('\r'));
+    assert_eq!(page.matches("class=\"blame-row").count(), 5);
+    assert_eq!(page.matches("blame-repeat").count(), 1);
+    assert_eq!(page.matches("blame-origin earlier").count(), 1);
+    assert!(!page.contains("class=\"blame-pages\""));
+    assert!(annotated(None, Some(Content::Text(source)), PATH, false, true, view()).is_err());
+    assert!(annotated(None, None, PATH, true, true, view()).is_err());
+    assert!(
+        annotated(
+            Some((0o100644, Content::Binary)),
+            Some(Content::Text(source)),
+            PATH,
+            true,
+            true,
+            view()
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn blame_pages_keep_the_pin_and_limit_the_rendered_size() {
+    let source = "a\n".repeat(4096);
+    let at = |start| {
+        annotated(
+            None,
+            Some(Content::Text(&source)),
+            PATH,
+            true,
+            true,
+            Some(Blame {
+                start,
+                lines: Some(vec![None; 4096]),
+            }),
+        )
+    };
+    let second = at(101).unwrap();
+    assert_eq!(second.matches("class=\"blame-row").count(), 100);
+    assert!(second.contains("id=\"L101\"") && !second.contains("id=\"L100\""));
+    assert!(second.contains(&format!("expected_tip={A}&amp;rev={C}&amp;blame=201")));
+    assert!(second.contains(&format!("name=\"rev\" value=\"{C}\"")));
+    assert!(second.contains("name=\"path\" value=\"dir+/Ф &lt;&amp;&gt;.txt\""));
+    assert!(second.contains("name=\"blame\" type=\"number\" min=\"1\" max=\"4096\""));
+    assert_eq!(at(4096).unwrap().matches("class=\"blame-row").count(), 1);
+    assert!(at(0).is_err() && at(4097).is_err());
+    let giant = "&".repeat(128 * 1024 - 198) + &"\na".repeat(99);
+    let long_path = "d/".repeat(930) + "f";
+    let full = annotated(
+        None,
+        Some(Content::Text(&giant)),
+        &long_path,
+        true,
+        true,
+        Some(Blame {
+            start: 1,
+            lines: Some(vec![
+                Some(Origin {
+                    oid: Oid::from_git(D).unwrap(),
+                    line: 1
+                });
+                100
+            ]),
+        }),
+    )
+    .unwrap();
+    assert!(full.len() < 1024 * 1024 && full.contains("blame-origin"));
+}
+
+#[test]
+fn blame_handles_incomplete_data_without_inventing_a_commit() {
+    let row = |id, line| {
+        Some(vec![Some(Origin {
+            oid: Oid::from_git(id).unwrap(),
+            line,
+        })])
+    };
+    for lines in [None, Some(vec![]), row(B, 1), row(D, 0), row(C, 4097)] {
+        let html = annotated(
+            None,
+            Some(Content::Text("one")),
+            PATH,
+            true,
+            true,
+            Some(Blame { start: 1, lines }),
+        )
+        .unwrap();
+        assert!(
+            html.contains("unavailable")
+                && !html.contains("blame-origin")
+                && !html.contains("blame-wrap")
+        );
+    }
+    let html = annotated(
+        None,
+        Some(Content::Text("one")),
+        PATH,
+        true,
+        true,
+        Some(Blame {
+            start: 2,
+            lines: row(C, 1),
+        }),
+    )
+    .unwrap();
+    assert!(html.contains("blame=1") && !html.contains("blame-origin"));
+    for variant in [
+        Content::Text(""),
+        Content::Text("bare\rreturn"),
+        Content::Lfs,
+        Content::Binary,
+        Content::Limited,
+    ] {
+        assert!(
+            !page(Some(variant), PATH, true, true)
+                .unwrap()
+                .contains("class=\"blame-link\"")
+        );
+    }
+    assert!(
+        page(Some(Content::Text("x")), PATH, true, true)
+            .unwrap()
+            .contains(&format!("expected_tip={A}&amp;rev={C}&amp;blame=1"))
     );
 }

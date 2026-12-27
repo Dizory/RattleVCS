@@ -148,7 +148,7 @@ fn lfs_help(l:Locale,s:Code<'_>)->String{
     let track=if s.permission.write(){fill(LFS_CODE_HELP_0,&[&l.tr("code.lfs_track_example"),&l.tr("code.lfs_stage_file"),&l.tr("code.lfs_commit_push")])}else{String::new()};
     fill(LFS_CODE_HELP_1,&[&icon("archive"),&icon("down"),&l.tr("code.lfs_description"),&l.tr("code.lfs_install_help"),&l.tr("code.lfs_pull_help"),&track])
 }
-fn pointer(text:&str)->Option<(&str,&str)>{
+pub(super) fn pointer(text:&str)->Option<(&str,&str)>{
     if text.len()>=1024{return None}
     let mut parts=text.split_terminator('\n');
     if !text.ends_with('\n')||parts.next()? != "version https://git-lfs.github.com/spec/v1"{return None}
@@ -267,9 +267,16 @@ pub fn render(c:Chrome<'_>,s:Code<'_>)->Result<String,Denial>{
                 Node::Text(text) if text.len()<=128*1024=>source::stats(l,text),
                 _=>l.tr("wb.preview"),
             };
-            let file_history=s.tip.filter(|_|s.actions.commit_details)
-                .and_then(|tip|file_history::url(slug,s.branch,tip,s.path,None))
-                .map(|href|format!(r#"<a class="gh-history-link file-history-link" href="{}">{}<span>{}</span></a>"#,escape(&href),icon("commit"),l.tr("history.file")));
+            let file_history=s.tip.filter(|_|s.actions.commit_details).and_then(|tip|{
+                let href=file_history::url(slug,s.branch,tip,s.path,None)?;
+                let link=format!(r#"<a class="gh-history-link file-history-link" href="{}">{}<span>{}</span></a>"#,escape(&href),icon("commit"),l.tr("history.file"));
+                if let Node::Text(text)=s.node {
+                    if let Some(action)=file_history::blame_action(l,&href,tip,text){
+                        return Some(format!(r#"<span class="file-actions">{action}{link}</span>"#));
+                    }
+                }
+                Some(link)
+            });
             fill(REPO_9,&[&n,&summary,file_history.as_deref().unwrap_or(&history)])
         }else if let Some(tip)=s.tip.or_else(||s.commits.first().map(|c|c.oid)){
             let subject=s.commits.first().filter(|c|c.oid==tip&&!c.subject.is_empty()).map_or_else(||l.tr("code.current_commit"),|c|escape(c.subject));

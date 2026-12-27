@@ -2,8 +2,8 @@
 //! File history against stock Git in private disposable repositories.
 use super::*;
 use rv_git::{
-    prepare_commit_for_path, prepare_file_comparison, prepare_file_history, FileContent,
-    FileHistory, FilePatch, PreparedFileHistory,
+    prepare_commit_for_path, prepare_file_blame, prepare_file_comparison, prepare_file_history,
+    FileContent, FileHistory, FilePatch, LineOrigin, PreparedFileHistory,
 };
 use std::os::unix::fs::DirBuilderExt;
 
@@ -116,6 +116,48 @@ impl Fixture {
             .unwrap()
             .finish(self.open(), MARKER, until(), || true)
             .unwrap()
+    }
+
+    fn prepare_blame(
+        &self,
+        tip: &str,
+        path: &str,
+        revision: &str,
+    ) -> Result<PreparedFileHistory, ReadError> {
+        prepare_file_blame(self.open(), MARKER, "main", tip, path, revision, until())
+    }
+
+    fn blame(&self, tip: &str, path: &str, revision: &str) -> FileHistory {
+        self.prepare_blame(tip, path, revision)
+            .unwrap()
+            .finish(self.open(), MARKER, until(), || true)
+            .unwrap()
+    }
+
+    fn git_blame(&self, path: &str, revision: &str) -> Vec<LineOrigin> {
+        let porcelain = git(
+            &self.bare,
+            &[
+                "blame",
+                "--first-parent",
+                "--line-porcelain",
+                revision,
+                "--",
+                path,
+            ],
+        );
+        porcelain
+            .lines()
+            .filter(|line| !line.starts_with('\t'))
+            .filter_map(|line| {
+                let mut fields = line.split(' ');
+                let oid = fields.next()?;
+                rv_git::hex_id(oid.as_bytes()).then(|| LineOrigin {
+                    oid: oid.to_owned(),
+                    line: fields.next().unwrap().parse().unwrap(),
+                })
+            })
+            .collect()
     }
 
     fn loose_object(&self, id: &str) -> PathBuf {
@@ -562,11 +604,216 @@ fn file_history_listing_reads_no_blobs_or_unselected_subtrees() {
         Err(ReadError::Unavailable)
     ));
     assert!(matches!(
+        repo.prepare_blame(&tip, TRACKED, &tip),
+        Err(ReadError::Unavailable)
+    ));
+    assert!(matches!(
         repo.prepare(&tip, "unrelated/doc", None),
         Err(ReadError::Unavailable)
     ));
     for (path, contents) in deleted {
         fs::write(path, contents).unwrap();
     }
+    repo.fsck();
+}
+
+#[test]
+fn file_blame_matches_stock_git_for_older_revisions_and_first_parent_merges() {
+    let repo = Fixture::new();
+    repo.write(TRACKED, "alpha\r\nbeta\r\nend");
+    repo.write("gap.txt", "a new life\n");
+    let root = repo.commit("Initial lines");
+    repo.write(TRACKED, "inserted\r\nalpha\r\nbeta edited\r\nend");
+    fs::remove_file(repo.work.join("gap.txt")).unwrap();
+    let edit = repo.commit("Insert and edit");
+    fs::set_permissions(repo.work.join(TRACKED), Permissions::from_mode(0o755)).unwrap();
+    repo.write("gap.txt", "a new life\n");
+    let mode = repo.commit("Change file mode and recreate gap.txt");
+    git(&repo.work, &["switch", "-qc", "changes"]);
+    repo.write(TRACKED, "inserted\r\nalpha\r\nbeta edited\r\nmerged\r\nend");
+    let side = repo.commit("Introduced on the side");
+    git(&repo.work, &["switch", "-q", "main"]);
+    git(
+        &repo.work,
+        &["merge", "-q", "--no-ff", "-m", "Merge changes", "changes"],
+    );
+    let tip = repo.revision("HEAD");
+    repo.publish(&["main", "changes"]);
+
+    for packed in [false, true] {
+        if packed {
+            git(&repo.bare, &["gc", "--prune=now"]);
+            assert!(!repo.loose_object(&tip).exists());
+        }
+        for revision in [&root, &edit, &mode, &tip] {
+            let origins = repo.blame(&tip, TRACKED, revision).blame.unwrap();
+            let expected = repo
+                .git_blame(TRACKED, revision)
+                .into_iter()
+                .map(Some)
+                .collect::<Vec<_>>();
+            assert_eq!(origins, expected);
+        }
+        let origins = repo.blame(&tip, TRACKED, &tip).blame.unwrap();
+        assert_eq!(origins[3].as_ref().unwrap().oid, tip);
+        assert!(origins.iter().flatten().all(|origin| origin.oid != mode));
+        assert!(matches!(
+            repo.prepare_blame(&tip, TRACKED, &side),
+            Err(ReadError::Invalid)
+        ));
+
+        assert_eq!(
+            repo.blame(&tip, "gap.txt", &tip).blame.unwrap(),
+            vec![Some(LineOrigin {
+                oid: mode.clone(),
+                line: 1
+            })]
+        );
+        assert!(repo.history(&tip, TRACKED, Some(&root)).blame.is_none());
+        let sealed = repo.prepare_blame(&tip, TRACKED, &tip).unwrap();
+        assert_eq!(
+            sealed.finish(repo.open(), MARKER, until(), || false),
+            Err(ReadError::Denied)
+        );
+        repo.fsck();
+    }
+}
+
+#[test]
+fn file_blame_leaves_boundary_lines_unknown_without_reading_the_parent_blob() {
+    let repo = Fixture::new();
+    repo.write(TRACKED, "older line\n");
+    let outside = repo.commit("Outside available history");
+    repo.write(TRACKED, "older line\nat the boundary\n");
+    repo.write("created.txt", "new path in the oldest available commit\n");
+    let oldest = repo.commit("Oldest available revision");
+    repo.write(TRACKED, "older line\nat the boundary\nknown addition\n");
+    let known = repo.commit("Known addition");
+    for _ in 0..18 {
+        git(&repo.work, &["commit", "--allow-empty", "-qm", "Unchanged"]);
+    }
+    let tip = repo.revision("HEAD");
+    repo.publish(&["main"]);
+    assert_eq!(oldest, repo.revision("HEAD~19"));
+
+    let expected = repo
+        .git_blame(TRACKED, &tip)
+        .into_iter()
+        .map(|origin| (origin.oid == known).then_some(origin))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        expected,
+        vec![
+            None,
+            None,
+            Some(LineOrigin {
+                oid: known,
+                line: 3
+            })
+        ]
+    );
+    let outside_blob = git(&repo.bare, &["rev-parse", &format!("{outside}:{TRACKED}")]);
+    let path = repo.loose_object(outside_blob.trim());
+    let saved = fs::read(&path).unwrap();
+    fs::remove_file(&path).unwrap();
+
+    let report = repo.blame(&tip, TRACKED, &tip);
+    assert!(report.limited);
+    assert_eq!(report.blame.unwrap(), expected);
+    assert_eq!(
+        repo.blame(&tip, TRACKED, &oldest).blame.unwrap(),
+        vec![None, None]
+    );
+    assert_eq!(
+        repo.blame(&tip, "created.txt", &tip).blame.unwrap(),
+        vec![Some(LineOrigin {
+            oid: oldest,
+            line: 1
+        })]
+    );
+    assert!(matches!(
+        repo.prepare_blame(&tip, TRACKED, &outside),
+        Err(ReadError::Invalid)
+    ));
+    fs::write(&path, saved).unwrap();
+    repo.fsck();
+}
+
+#[test]
+fn file_blame_preserves_available_preview_when_projection_is_unsupported() {
+    let repo = Fixture::new();
+    repo.write("empty", b"");
+    repo.write("cr", b"old\rline\n");
+    repo.write("large", vec![b'x'; 128 * 1024 + 1]);
+    repo.write("lines", b"x\n".repeat(4097));
+    repo.write("binary", b"prefix\0older binary");
+    repo.write(
+        "lfs",
+        format!(
+            "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 10\n",
+            "a".repeat(64)
+        ),
+    );
+    repo.write(
+        "work",
+        format!(
+            "{}retained\n{}",
+            "older\n".repeat(1500),
+            "removed\n".repeat(1500)
+        ),
+    );
+    let root = repo.commit("Unsupported previews and work budgets");
+    for path in ["cr", "large", "lines", "binary", "lfs"] {
+        repo.write(path, "current preview is available\n");
+    }
+    repo.write(
+        "work",
+        format!(
+            "{}retained\n{}",
+            "newer\n".repeat(1500),
+            "inserted\n".repeat(1500)
+        ),
+    );
+    let tip = repo.commit("Readable text after unsupported ancestors");
+    repo.publish(&["main"]);
+
+    for path in ["cr", "large", "lines", "binary", "lfs"] {
+        assert!(repo.blame(&tip, path, &root).blame.is_none(), "{path}");
+        let report = repo.blame(&tip, path, &tip);
+        assert!(report.blame.is_none(), "{path}");
+        assert_eq!(
+            report.snapshot.unwrap().content,
+            FileContent::Text("current preview is available\n".into())
+        );
+    }
+    let costly = repo.blame(&tip, "work", &tip);
+    assert!(costly.blame.is_none());
+    assert!(matches!(
+        costly.snapshot.unwrap().content,
+        FileContent::Text(_)
+    ));
+    assert_eq!(repo.blame(&tip, "empty", &tip).blame, Some(Vec::new()));
+    assert!(repo.blame(&tip, "does-not-exist", &tip).blame.is_none());
+    assert!(repo.comparison(&tip, "work", &root, &tip).blame.is_none());
+    repo.fsck();
+}
+
+#[test]
+fn file_blame_shares_preview_byte_budget_across_the_window() {
+    let repo = Fixture::new();
+    for byte in b'a'..=b'i' {
+        let mut content = b"unchanged through all versions\n".to_vec();
+        content.extend(std::iter::repeat_n(byte, 120 * 1024));
+        repo.write(TRACKED, content);
+        repo.commit("Spend preview budget while tracing the persistent line");
+    }
+    let tip = repo.revision("HEAD");
+    repo.publish(&["main"]);
+    let history = repo.blame(&tip, TRACKED, &tip);
+    assert!(history.blame.is_none());
+    assert!(matches!(
+        history.snapshot.unwrap().content,
+        FileContent::Text(_)
+    ));
     repo.fsck();
 }
