@@ -41,6 +41,7 @@ for build in unset 'invalid' "$RV_RELEASE_VERSION"; do
 done
 
 cargo test --locked --offline --workspace --all-targets
+python3 -IB ../scripts/verify-native-cli.py "$CARGO_TARGET_DIR/debug/rv"
 
 # The release checker is a standalone workspace shipped without a lockfile.
 mkdir "$scratch/checker"
