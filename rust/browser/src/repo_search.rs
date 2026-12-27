@@ -178,36 +178,9 @@ fn render(
         .iter()
         .map(|s| ui::Slug::from_catalog(s))
         .collect::<Option<_>>()?;
-    let slug = ui::Slug::from_catalog(slug)?;
-    let csrf = ui::Csrf::from_session(&actor.csrf)?;
-    let account = ui::Account {
-        name: &actor.name,
-        role: actor.role,
-    };
-    let chrome = ui::Chrome {
-        locale,
-        session: ui::Session {
-            actor: account,
-            csrf,
-        },
-        visible_repos: &visible,
-        query: "",
-        notice: None,
-    };
-    let features = ui::RepoFeatures {
-        search: true,
-        discussions: true,
-        admin: actor.access == 3 && actor.role == ui::Role::Owner,
-        ..Default::default()
-    };
     let branch = request.target.branch.as_str();
-    let repo = ui::RepoChrome {
-        slug,
-        active: ui::RepoTab::Search,
-        features,
-        detail: false,
-        branch: Some(branch),
-    };
+    let (chrome, repo) =
+        git_session::chrome(actor, &visible, slug, branch, locale, ui::RepoTab::Search)?;
     let names: Vec<_> = branches.iter().map(|(name, _)| name.as_str()).collect();
     let tip = match branches.iter().find(|(b, _)| b == branch) {
         Some((_, oid)) => Some(ui::code::Oid::from_git(oid)?),

@@ -104,7 +104,7 @@ pub(super) fn render_code(a:&facts::Actor,slug:&str,loc:ui::Locale,f:&facts::Cod
  None=>code::ReadmeStatus::Missing,
  }}else{code::ReadmeStatus::Hidden};
  code::render(c,code::Code{repo:r,permission,branch:&f.branch,branches:&branches,path:&f.path,node,commits:&committed,tip,readme,tags:None,
- actions:code::Actions{named_branches:flags.branch_create,lfs:flags.lfs,archive:flags.archive},canonical_origin:Some(origin)}).ok()
+ actions:code::Actions{named_branches:flags.branch_create,lfs:flags.lfs,archive:flags.archive,commit_details:!flags.peer_read},canonical_origin:Some(origin)}).ok()
 }
 pub(super) const MAX_CODE_PAGE:usize=1024*1024;
 pub fn code_page(f:&volume::Fence,path:&str,cookies:&[&str],flags:CodeFeatures)->Reply{

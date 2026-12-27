@@ -29,7 +29,7 @@ pub struct Readme<'a> { pub path:&'a str,pub preview:Node<'a> }
 #[derive(Clone, Copy)]
 pub enum ReadmeStatus<'a> { Hidden, Missing, Existing(Readme<'a>) }
 #[derive(Clone, Copy, Default)]
-pub struct Actions { pub named_branches:bool,pub lfs:bool,pub archive:bool }
+pub struct Actions { pub named_branches:bool,pub lfs:bool,pub archive:bool,pub commit_details:bool }
 #[derive(Clone, Copy)]
 pub struct Code<'a> {
     pub repo:RepoChrome<'a>,
@@ -80,11 +80,19 @@ fn clone_url(s:Code<'_>)->String{
     s.canonical_origin.filter(|o|validate_origin(o)).map_or_else(||path.clone(),|o|format!("{o}{path}"))
 }
 pub(super) fn commits(l:Locale, records:&[Commit<'_>])->String {
+    timeline(l, records, None)
+}
+fn timeline(l:Locale, records:&[Commit<'_>], pin:Option<(Slug<'_>, &str, Oid<'_>)>)->String {
     if records.is_empty(){return empty(l,"commit","code.no_commits","code.history_after_push")}
     let mut out=String::from(r#"<ol class="timeline">"#);
     for c in records {
         let subject=if c.subject.is_empty(){l.text("code.no_commit_subject")}else{c.subject};
-        out.push_str(&fill(COMMITS_0,&[&icon("commit"),&escape(subject),c.oid.0,c.oid.short(12)]));
+        if let Some((slug, branch, tip)) = pin {
+            let href = escape(&commit::url(slug,branch,tip,c.oid));
+            let _=write!(out,r#"<li><span class="timeline-node">{}</span><a class="review-link" href="{href}"><span class="commit-subject">{}</span><code title="{}">{}</code></a></li>"#,icon("commit"),escape(subject),c.oid.0,c.oid.short(12));
+        } else {
+            out.push_str(&fill(COMMITS_0,&[&icon("commit"),&escape(subject),c.oid.0,c.oid.short(12)]));
+        }
     }out.push_str("</ol>");out
 }
 fn crumbs(l:Locale,s:Code<'_>)->String{
@@ -272,7 +280,8 @@ pub fn render(c:Chrome<'_>,s:Code<'_>)->Result<String,Denial>{
             }
         }}
         let about=if resources.is_empty(){String::new()}else{fill(REPO_14,&[&l.tr("wb.resources")])+&resources+"</ul></aside>"};
-        let branch_history=fill(REPO_16,&[&l.tr("wb.branch_history"),&l.tr("code.recent_first_parent"),&commits(l,s.commits)]);
+        let pin=s.tip.filter(|_|s.actions.commit_details).map(|id|(slug,s.branch,id));
+        let branch_history=fill(REPO_16,&[&l.tr("wb.branch_history"),&l.tr("code.recent_first_parent"),&timeline(l,s.commits,pin)]);
         heading+&fill(REPO_17,&[if about.is_empty(){""}else{" with-resources"},&crumbs(l,s),&context,&content,&readme,&branch_history,&panel,&about])
     };
     Ok(document(l,slug.0,&shell(c,Active::Repos,Some(RepoChrome{active:RepoTab::Code,branch:Some(s.branch),..s.repo}),&body)))

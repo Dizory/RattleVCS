@@ -1,0 +1,353 @@
+// SPDX-License-Identifier: MIT
+//! A pinned first-parent comparison. Only the selected patch is rendered.
+use crate::{
+    code::{self, Oid},
+    *,
+};
+#[path = "../../line_diff.rs"]
+mod line_diff;
+
+pub struct Change<'a> {
+    pub path: &'a str,
+    pub before: Option<u32>,
+    pub after: Option<u32>,
+}
+
+#[derive(Clone, Copy)]
+pub enum Patch<'a> {
+    Text { before: &'a str, after: &'a str },
+    Binary,
+    Lfs,
+    Limited,
+    ModeOnly,
+}
+
+pub struct Review<'a> {
+    pub repo: RepoChrome<'a>,
+    pub branch: &'a str,
+    pub tip: Oid<'a>,
+    pub commit: code::Commit<'a>,
+    pub parent: Option<Oid<'a>>,
+    pub parent_visible: bool,
+    pub merge: bool,
+    pub files: &'a [Change<'a>],
+    pub selected: usize,
+    pub patch: Option<Patch<'a>>,
+}
+
+pub(super) fn url(slug: Slug<'_>, branch: &str, tip: Oid<'_>, id: Oid<'_>) -> String {
+    format!(
+        "{}/commit/{}?branch={}&expected_tip={}",
+        slug.url(),
+        id.as_str(),
+        form_pct(branch),
+        tip.as_str()
+    )
+}
+
+fn heading(locale: Locale, s: &Review<'_>) -> String {
+    let title = if s.commit.subject.is_empty() {
+        locale.text("code.no_commit_subject")
+    } else {
+        s.commit.subject
+    };
+    let history = escape(&code::repo_url(s.repo.slug, s.branch, ""));
+    let mut out = format!(
+        r#"<header class="review-heading">
+        <a class="review-back" href="{history}#commits-title">{} {} <code>{}</code></a>
+        <h1>{}</h1><div class="review-meta"><span>{} <code class="review-id" translate="no">{}</code></span>"#,
+        icon("commit"),
+        locale.tr("wb.branch_history"),
+        escape(s.branch),
+        escape(title),
+        locale.tr("commit.heading"),
+        s.commit.oid.as_str()
+    );
+    if let Some(parent) = s.parent {
+        let label = locale.tr(if s.merge {
+            "commit.first"
+        } else {
+            "commit.parent"
+        });
+        let hash = format!(
+            r#"<code title="{}">{}</code>"#,
+            parent.as_str(),
+            parent.short(12)
+        );
+        let link = if s.parent_visible {
+            let path = escape(&url(s.repo.slug, s.branch, s.tip, parent));
+            format!(r#"<a href="{path}">{hash}</a>"#)
+        } else {
+            hash
+        };
+        let _ = write!(out, r#"<span>{label} {link}</span>"#);
+    } else {
+        let _ = write!(out, "<span>{}</span>", locale.tr("commit.root"));
+    }
+    out.push_str("</div></header>");
+    out
+}
+
+fn file_list(l: Locale, s: &Review<'_>, base: &str) -> String {
+    let mut out = format!(
+        r#"<nav class="panel review-files" aria-labelledby="review-files-title">
+        <header class="panel-header"><h2 id="review-files-title">{}</h2><span class="count">{}</span></header>
+        <ul>"#,
+        l.tr("commit.changes"),
+        s.files.len()
+    );
+    for (i, file) in s.files.iter().enumerate() {
+        let (status, key) = match (file.before, file.after) {
+            (None, _) => ("A", "commit.added"),
+            (_, None) => ("D", "commit.deleted"),
+            _ => ("M", "commit.modified"),
+        };
+        let current = if i == s.selected {
+            r#" aria-current="page""#
+        } else {
+            ""
+        };
+        let _ = write!(
+            out,
+            r##"<li><a href="{base}&amp;file={}#patch"{current}>
+            <span class="review-kind review-{status}" title="{label}" aria-hidden="true">{status}</span>
+            <span class="sr-only">{label}</span><bdi translate="no">{}</bdi></a></li>"##,
+            i + 1,
+            escape(file.path),
+            label = l.tr(key)
+        );
+    }
+    out.push_str("</ul></nav>");
+    out
+}
+
+struct Preview {
+    html: String,
+    counts: Option<(usize, usize)>,
+    first_added: Option<usize>,
+    limited: bool,
+}
+
+impl Preview {
+    fn message(locale: Locale, key: &str) -> Self {
+        Self {
+            html: format!(r#"<p class="review-note">{}</p>"#, locale.tr(key)),
+            counts: None,
+            first_added: None,
+            limited: false,
+        }
+    }
+
+    fn text(l: Locale, before: &str, after: &str) -> Self {
+        if before.is_empty() && after.is_empty() {
+            return Self::message(l, "commit.empty_file");
+        }
+        let mut budget = line_diff::COMPARISON_BUDGET;
+        let Ok(lines) = line_diff::edits(before.as_bytes(), after.as_bytes(), &mut budget, true)
+        else {
+            return Self::message(l, "commit.limited");
+        };
+        let plus = lines.iter().filter(|(op, _)| *op == b'+').count();
+        let minus = lines.iter().filter(|(op, _)| *op == b'-').count();
+        let mut out = Self {
+            html: String::new(),
+            counts: Some((plus, minus)),
+            first_added: None,
+            limited: false,
+        };
+        let mut used = 0;
+        // Reserve room for the rest of the response. Include complete rows
+        // only, and always label an incomplete preview.
+        'hunks: for hunk in line_diff::hunks(&lines) {
+            let (mut old, mut new) = (hunk.old, hunk.new);
+            let mut first = true;
+            for &(op, bytes) in hunk.lines {
+                used += 1;
+                if used > 1800 {
+                    out.limited = true;
+                    break 'hunks;
+                }
+                let (class, left, right) = match op {
+                    b'+' => {
+                        new += 1;
+                        ("plus", String::new(), new.to_string())
+                    }
+                    b'-' => {
+                        old += 1;
+                        ("minus", old.to_string(), String::new())
+                    }
+                    _ => {
+                        old += 1;
+                        new += 1;
+                        ("context", old.to_string(), new.to_string())
+                    }
+                };
+                let raw = bytes.strip_suffix(b"\n").unwrap_or(bytes);
+                // Keep CR visible, including CRLF-only changes. Splitting
+                // valid UTF-8 at ASCII LF cannot divide a code point.
+                let text = std::str::from_utf8(raw).expect("line of UTF-8 input");
+                let text = source::code_text(text).replace('\r', "␍");
+                let mut row = format!(
+                    r#"<div class="review-row {class}"><span class="review-nums" aria-hidden="true"><i>{left}</i><i>{right}</i></span><code>{}{text}</code></div>"#,
+                    op as char
+                );
+                if !bytes.ends_with(b"\n") {
+                    let _ = write!(
+                        row,
+                        r#"<div class="review-eof">\ {}</div>"#,
+                        l.tr("commit.newline")
+                    );
+                }
+                if out.html.len() + row.len() + 128 > 480 * 1024 {
+                    out.limited = true;
+                    break 'hunks;
+                }
+                if first {
+                    let _ = write!(
+                        out.html,
+                        r#"<div class="review-hunk">{}</div>"#,
+                        hunk.header()
+                    );
+                    first = false;
+                }
+                if op == b'+' {
+                    out.first_added.get_or_insert(new);
+                }
+                out.html.push_str(&row);
+            }
+        }
+        out
+    }
+}
+
+fn patch(l: Locale, s: &Review<'_>, file: &Change<'_>, content: Patch<'_>, base: &str) -> String {
+    let view = match content {
+        Patch::Text { before, after } => Preview::text(l, before, after),
+        Patch::Binary => Preview::message(l, "commit.binary"),
+        Patch::Lfs => Preview::message(l, "commit.lfs"),
+        Patch::Limited => Preview::message(l, "commit.limited"),
+        Patch::ModeOnly => Preview::message(l, "commit.mode"),
+    };
+    let mut out = format!(
+        r#"<section id="patch" class="panel review-patch" aria-labelledby="patch-title">
+        <header class="panel-header"><h2 id="patch-title"><bdi translate="no">{}</bdi></h2>"#,
+        escape(file.path)
+    );
+    if let Some((adds, deletes)) = view.counts {
+        let _ = write!(
+            out,
+            r#"<span class="review-counts"><b class="review-A">+{adds}</b> <b class="review-D">−{deletes}</b></span>"#
+        );
+    }
+    out.push_str("</header><div class=\"review-tools\">");
+    if s.files.len() > 1 {
+        out.push_str(r#"<span class="review-pager">"#);
+        for (offset, icon_name, key) in [(-1, "‹", "commit.previous"), (1, "›", "commit.next")]
+        {
+            if offset == 1 {
+                let _ = write!(out, "<span>{} / {}</span>", s.selected + 1, s.files.len());
+            }
+            let Some(next) = s
+                .selected
+                .checked_add_signed(offset)
+                .filter(|&n| n < s.files.len())
+            else {
+                let _ = write!(
+                    out,
+                    r#"<span class="review-step" aria-hidden="true">{icon_name}</span>"#
+                );
+                continue;
+            };
+            let label = l.tr(key);
+            let _ = write!(
+                out,
+                r#"<a class="review-step" href="{base}&amp;file={}#patch" title="{label}" aria-label="{label}">{icon_name}</a>"#,
+                next + 1
+            );
+        }
+        out.push_str("</span>");
+    }
+    if let (Some(a), Some(b)) = (file.before, file.after) {
+        if a != b {
+            let _ = write!(out, r#"<code>{a:o} → {b:o}</code>"#);
+        }
+    }
+    if view.counts.is_some() {
+        let _ = write!(
+            out,
+            r#"<label><input id="review-wrap" type="checkbox"> {}</label>"#,
+            l.tr("commit.wrap")
+        );
+    }
+    if s.commit.oid == s.tip && file.after.is_some() {
+        let mut path = code::repo_url(s.repo.slug, s.branch, file.path);
+        let _ = write!(path, "&expected_tip={}", s.tip.as_str());
+        if let Some(line) = view.first_added.filter(|&n| n <= 4096) {
+            let _ = write!(path, "#L{line}");
+        }
+        if path.len() <= 4096 {
+            let _ = write!(
+                out,
+                r#"<a class="review-open" href="{}">{}</a>"#,
+                escape(&path),
+                l.tr("commit.file")
+            );
+        }
+    }
+    out.push_str("</div>");
+    if view.counts.is_some() {
+        let _ = write!(
+            out,
+            r#"<div class="review-scroll" role="region" aria-label="{}" tabindex="0"><div class="review-code">{}</div></div>"#,
+            l.tr("commit.patch"),
+            view.html
+        );
+    } else {
+        out.push_str(&view.html);
+    }
+    if view.limited {
+        let _ = write!(
+            out,
+            r#"<p class="review-note">{}</p>"#,
+            l.tr("commit.limited")
+        );
+    }
+    out.push_str("</section>");
+    out
+}
+
+pub fn render(c: Chrome<'_>, s: Review<'_>) -> Result<String, Denial> {
+    if !c.visible_repos.contains(&s.repo.slug) {
+        return Err(Denial::UnknownRepository);
+    }
+    let l = c.locale;
+    let base = escape(&url(s.repo.slug, s.branch, s.tip, s.commit.oid));
+    let mut body = heading(l, &s);
+    match (s.files.get(s.selected), s.patch) {
+        (Some(file), Some(content)) => {
+            body.push_str(r#"<div class="review-layout">"#);
+            body.push_str(&file_list(l, &s, &base));
+            body.push_str(&patch(l, &s, file, content, &base));
+            body.push_str("</div>");
+        }
+        (None, None) if s.files.is_empty() && s.selected == 0 => {
+            let _ = write!(
+                body,
+                r#"<p class="panel review-note">{}</p>"#,
+                l.tr("commit.empty")
+            );
+        }
+        _ => return Err(Denial::UnknownRepository),
+    }
+    let repo = RepoChrome {
+        active: RepoTab::Code,
+        detail: true,
+        branch: Some(s.branch),
+        ..s.repo
+    };
+    Ok(document(
+        l,
+        &format!("{} {}", l.text("commit.heading"), s.commit.oid.short(12)),
+        &shell(c, Active::Repos, Some(repo), &body),
+    ))
+}

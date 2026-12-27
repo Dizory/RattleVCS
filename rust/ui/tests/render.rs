@@ -77,7 +77,7 @@ fn repo<'a>(s:Slug<'a>)->RepoChrome<'a>{RepoChrome{slug:s,active:RepoTab::Code,f
     let request=Code{repo:root,permission:Permission::Viewer,branch:branches[0],branches:&branches,path:"",
         node:Node::Tree{entries:&entries,omitted:false},commits:&commits,tip:None,
         readme:ReadmeStatus::Existing(Readme{path:"README.md",preview:Node::Text("# Project\n[shown](https://example.invalid) <svg onload=alert(1)>")}),
-        tags:None,actions:Actions{named_branches:true,lfs:true,archive:true},canonical_origin:Some("https://user@attack.invalid")};
+        tags:None,actions:Actions{named_branches:true,lfs:true,archive:true,commit_details:true},canonical_origin:Some("https://user@attack.invalid")};
     let html=render(c(Role::Reader,&repos),request).unwrap();
     assert!(html.contains("path=nested%2F%23%3F%3Cx%3E.rs"));
     assert!(html.contains("archive.zip?branch=feature%2F"));

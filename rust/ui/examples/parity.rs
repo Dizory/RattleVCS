@@ -73,6 +73,28 @@ fn main() {
                 tip:Some(if stale{dst}else{src}),path:"src",query:if by_path{"часть"}else{"<a>"},
                 by_path,stale,results:(!stale).then_some(results)}).unwrap()
         }
+        "commit-diff"|"commit-binary"|"commit-root"|"commit-empty"=>{
+            let paths=[
+                commit::Change{path:"src/часть.rs",before:Some(0o100644),after:Some(0o100644)},
+                commit::Change{path:"static/preview.png",before:None,after:Some(0o100644)},
+                commit::Change{path:"tests/old_case.rs",before:Some(0o100644),after:None},
+            ];
+            let first=[commit::Change{path:"src/часть.rs",before:None,after:Some(0o100644)}];
+            let root=args[1]=="commit-root";
+            let empty=args[1]=="commit-empty";
+            let binary=args[1]=="commit-binary";
+            let before="fn main() {\n    let x = \"old\";\n\n    println!(\"{}\", x);\n}\n";
+            let patch=if empty{None}else if binary{Some(commit::Patch::Binary)}
+                else{Some(commit::Patch::Text{before:if root{""}else{before},after:FILE})};
+            let subject=if root{"Initial files"}else if empty{"Start review"}else if l==Locale::Ru {
+                "Обновить вывод деталей в консоли"
+            }else{"Update part details in the console"};
+            commit::render(c,commit::Review{repo,branch:"feature/work",tip:src,
+                commit:code::Commit{oid:if root{dst}else{src},subject},
+                parent:(!root).then_some(dst),parent_visible:!root,merge:false,
+                files:if empty{&[]}else if root{&first}else{&paths},selected:usize::from(binary),patch
+            }).unwrap()
+        }
         "code-tree"|"code-file"|"code-dense"|"code-markdown"=>code::render(c,code::Code{
             repo,permission:code::Permission::Owner,branch:"feature/work",branches:&branches,
             path:if file.is_some(){"src/часть.rs"}else{""},
@@ -81,7 +103,7 @@ fn main() {
                code::ReadmeStatus::Existing(code::Readme{path:"README.md",preview:code::Node::Text(
                  "# Summary\r\n\r\nA **strong** `inline` *em* _hint_ __bold__ [local](https://bad.invalid) ![alt](https://bad.invalid).\r\n\r\n- item\r\n  2. nested\r\n  - item\r\n\r\n> a\r\n> > b\r\n\r\n~~~ code\r\n<svg>text</svg>\r\n~~~\r\n\r\n---\r\n[safe]: javascript:bad\r\n")})
             }else{code::ReadmeStatus::Existing(code::Readme{path:"README",preview:code::Node::Text("Read <me>")})},
-            tags:Some(&tags),actions:code::Actions{named_branches:true,lfs:true,archive:true},canonical_origin:Some("https://repo.example.invalid"),
+            tags:Some(&tags),actions:code::Actions{named_branches:true,lfs:true,archive:true,commit_details:true},canonical_origin:Some("https://repo.example.invalid"),
         }).unwrap(),
         "pull-list"=>pr::list(c,pr::PullList{repo,permission:code::Permission::Owner,branches:&branches,pulls:&pulls,
             before:Some(42.try_into().unwrap()),truncated:true,actions:all_actions}).unwrap(),

@@ -54,7 +54,7 @@ pub(super) fn stats(locale: Locale, text: &str) -> String {
 
 // Only for the text node inside <code>. Quotes are ordinary text here.
 // Bounding the expansion to 5 bytes leaves room for all 4096 line links.
-fn code_text(text: &str) -> String {
+pub(super) fn code_text(text: &str) -> String {
     let mut body = String::with_capacity(text.len());
     for ch in text.chars() {
         match ch {

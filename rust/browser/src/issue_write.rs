@@ -6,6 +6,7 @@ mod repo_facts;
 mod git_session;
 mod repo_pages;
 mod repo_search;
+mod repo_commit;
 mod frontend;
 mod printable;
 mod volume;
@@ -421,6 +422,15 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
   if op=="search" && !peer_read {
    let result=repo_search::route(stream,initial,f,slug,&mut state.search,method,path,origin,site,mode,dest,ct,len,&cookies);
    if matches!(result.0,200|429){*delivery=Delivery::Search}
+   return result
+  }
+  if let Some(oid)=op.strip_prefix("commit/").filter(|_|!peer_read){
+   if method!="GET"{return method_denied()}
+   if mode!=Some("navigate")||dest!=Some("document")||!matches!(site,Some("none")|Some("same-origin")){return untrusted()}
+   if !initial.is_empty()||ct.is_some()||len.is_some_and(|s|s!="0"){return bad_head()}
+   let Some((_,query))=repo.split_once('?')else{return bad_view()};
+   let result=repo_commit::page(f,slug,oid,query,&cookies);
+   if result.0==200{*delivery=Delivery::Code}
    return result
   }
   if matches!(op.split('/').next(),Some("issues"|"discussions"|"pulls")){

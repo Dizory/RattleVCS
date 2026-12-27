@@ -3,6 +3,7 @@
 //! through rendering. The cold profile already holds an exclusive copy lease.
 use super::{copy_lease, repo_facts as facts, volume};
 use rv_git::{json::Params, prepare_read, PreparedRead, ReadError, ReadOp, SearchReport};
+use rv_ui as ui;
 use std::fs::File;
 use std::time::{Duration, Instant};
 
@@ -94,6 +95,27 @@ impl<'a> Repository<'a> {
         self.read(ReadOp::Browse, args).ok()
     }
 
+    pub fn commit(
+        &self,
+        branch: &str,
+        tip: &str,
+        oid: &str,
+        file: Option<usize>,
+    ) -> Result<rv_git::CommitReport, ReadError> {
+        rv_git::prepare_commit(
+            self.root()?,
+            &self.registration,
+            branch,
+            tip,
+            oid,
+            file,
+            self.until,
+        )?
+        .finish(self.root()?, &self.registration, self.until, || {
+            self.authorized() == Some(true)
+        })
+    }
+
     pub fn search(&self, args: &Params) -> Result<SearchReport, ReadError> {
         self.prepare(ReadOp::SearchPage, args)?.finish_search(
             self.root()?,
@@ -102,4 +124,44 @@ impl<'a> Repository<'a> {
             || self.authorized() == Some(true),
         )
     }
+}
+
+pub(super) fn chrome<'a>(
+    actor: &'a facts::Actor,
+    visible: &'a [ui::Slug<'a>],
+    slug: &'a str,
+    branch: &'a str,
+    locale: ui::Locale,
+    active: ui::RepoTab,
+) -> Option<(ui::Chrome<'a>, ui::RepoChrome<'a>)> {
+    let slug = ui::Slug::from_catalog(slug)?;
+    let csrf = ui::Csrf::from_session(&actor.csrf)?;
+    let account = ui::Account {
+        name: &actor.name,
+        role: actor.role,
+    };
+    let chrome = ui::Chrome {
+        locale,
+        session: ui::Session {
+            actor: account,
+            csrf,
+        },
+        visible_repos: visible,
+        query: "",
+        notice: None,
+    };
+    let features = ui::RepoFeatures {
+        search: true,
+        discussions: true,
+        admin: actor.access == 3 && actor.role == ui::Role::Owner,
+        ..Default::default()
+    };
+    let repo = ui::RepoChrome {
+        slug,
+        active,
+        features,
+        detail: false,
+        branch: Some(branch),
+    };
+    Some((chrome, repo))
 }

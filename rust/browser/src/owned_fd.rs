@@ -58,6 +58,11 @@ pub fn lane<'a>(path:&'a str,method:&str)->Option<(Lane,Option<&'a str>)>{
  let (p,q)=path.split_once('?').map_or((path,false),|(p,_)|(p,true));let rest=p.strip_prefix("/r/")?;
  let (name,op)=rest.split_once('/').unwrap_or((rest,""));if !slug(name)||p.ends_with('/'){return None}
  if op=="search" && (method=="GET" || (method=="POST" && !q)){return Some((Lane::Nested,Some(name)))}
+ if q && method=="GET" && op.strip_prefix("commit/").is_some_and(|id|
+  id.len()==40 && id.bytes().all(|b|b.is_ascii_digit()||matches!(b,b'a'..=b'f')) && id.bytes().any(|b|b!=b'0')
+ ){
+  return Some((Lane::Nested,Some(name)))
+ }
  if matches!(op,"settings"|"settings/set"|"tokens"|"tokens/issue"|"tokens/revoke")&&!q{return Some((Lane::Gate,Some(name)))}
  if op.is_empty()||matches!(op.split('/').next(),Some("issues"|"discussions"|"pulls")){return Some((Lane::Nested,Some(name)))}
  None

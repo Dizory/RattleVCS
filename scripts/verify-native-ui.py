@@ -19,6 +19,7 @@ VIEWS = (
     "code-markdown", "pull-list", "pull-detail", "pull-stale", "issue-list",
     "issue-detail", "discussion-list", "discussion-detail", "discussion-hidden",
     "search-results", "search-stale", "search-path", "code-dense",
+    "commit-diff", "commit-binary", "commit-root", "commit-empty",
 )
 WIDTHS = (320, 390, 768, 1024, 1440)
 CSP = ("default-src 'none'; style-src 'self'; font-src 'self'; "
@@ -175,6 +176,62 @@ def check_search_layout(page, width):
         assert metrics["full"], metrics
 
 
+def check_commit(page, lang, view):
+    assert page.locator(".review-id").count() == 1
+    assert page.locator(".review-id").text_content() == ("2" if view == "commit-root" else "1") * 40
+    if view == "commit-empty":
+        assert page.locator(".review-note").text_content().strip()
+        assert not page.locator(".review-files, #patch").count()
+        return
+    assert page.locator('.review-files a[aria-current="page"]').count() == 1
+    if view == "commit-root":
+        assert not page.locator(".review-meta a, .review-open, .review-step").count()
+        assert page.locator(".review-row.plus").count() == 7
+        return
+    parent = urlsplit(page.locator(".review-meta a").get_attribute("href"))
+    assert parent.path == "/r/field-work/commit/" + "2" * 40
+    assert parse_qs(parent.query) == {"branch": ["feature/work"], "expected_tip": ["1" * 40]}
+    for i, href in enumerate(page.locator(".review-files a").evaluate_all(
+            "links => links.map(a => a.getAttribute('href'))"), 1):
+        link = urlsplit(href)
+        assert link.path == "/r/field-work/commit/" + "1" * 40
+        assert parse_qs(link.query) == {"branch": ["feature/work"], "expected_tip": ["1" * 40],
+                                       "file": [str(i)]}
+        assert link.fragment == "patch"
+    if view == "commit-binary":
+        assert "preview.png" in page.locator("#patch-title").text_content()
+        assert not page.locator(".review-scroll").count()
+        assert ("Двоичный" if lang == "ru" else "Binary") in page.locator(".review-note").text_content()
+        return
+    assert page.locator(".review-row.plus").count() == 3
+    assert page.locator(".review-row.minus").count() == 1
+    assert page.locator(".review-row.plus code").first.text_content() == '+    let x = "<a>";'
+    assert page.locator(".review-row.plus .review-nums i").nth(1).text_content() == "2"
+    assert page.locator(".review-open").get_attribute("href").endswith("1" * 40 + "#L2")
+
+
+def check_commit_layout(page, width):
+    files, patch = (page.locator(sel).bounding_box() for sel in (".review-files", "#patch"))
+    if width <= 760:
+        assert patch["y"] >= files["y"] + files["height"] - 1
+    else:
+        assert patch["x"] >= files["x"] + files["width"] - 1
+    scroll = page.locator(".review-scroll")
+    toggle = page.locator("#review-wrap")
+    toggle.focus()
+    page.keyboard.press("Space")
+    assert toggle.is_checked()
+    assert scroll.evaluate("e => e.scrollWidth <= e.clientWidth + 1")
+    page.keyboard.press("Space")
+    if width < 400:
+        assert scroll.evaluate("e => e.scrollWidth > e.clientWidth")
+        gutter = page.locator(".review-nums").first
+        old_x = gutter.bounding_box()["x"]
+        scroll.evaluate("e => e.scrollLeft = e.scrollWidth")
+        assert abs(gutter.bounding_box()["x"] - old_x) < 1
+        scroll.evaluate("e => e.scrollLeft = 0")
+
+
 def check_view(page, lang, view):
     assert page.locator("html").get_attribute("lang") == lang
     assert page.locator("main#content h1").count() == 1
@@ -225,6 +282,8 @@ def check_view(page, lang, view):
         }""")
     elif view.startswith("search-"):
         check_search(page, view)
+    elif view.startswith("commit-"):
+        check_commit(page, lang, view)
 
 
 def main():
@@ -282,6 +341,8 @@ def main():
                         check_source(page, lang, width)
                     elif view.startswith("search-"):
                         check_search_layout(page, width)
+                    elif view == "commit-diff":
+                        check_commit_layout(page, width)
                     assert not errors, errors
             except Exception as exc:
                 exc.add_note(f"Native UI fixture {lang}/{view}, viewport {page.viewport_size}")
