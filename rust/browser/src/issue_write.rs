@@ -451,18 +451,18 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
    if result.0==200{*delivery=Delivery::Code}
    return result
   }
-  if matches!(op,"pulls/create"|"pulls/merge"|"pulls/comment"|"pulls/close"){
+  if matches!(op,"pulls/create"|"pulls/merge"|"pulls/merge-commit"|"pulls/comment"|"pulls/close"){
    let Some(socket)=state.owner else{return not_found()};
    if method!="POST"||peer_read||repo!=route||slug!=f.slug{return not_found()}
    if origin!=Some(f.origin.as_str())||site!=Some("same-origin")||mode!=Some("navigate")||dest!=Some("document"){return untrusted()}
    if ct!=Some("application/x-www-form-urlencoded"){return bad_head()}
    let Some(size)=len.and_then(copy_lease::decimal).and_then(|n|usize::try_from(n).ok())else{return bad_head()};
-   let limit=match op{"pulls/create"=>16384,"pulls/comment"=>7168,_=>512};
+   let limit=match op{"pulls/create"=>16384,"pulls/comment"|"pulls/merge-commit"=>7168,_=>512};
    if size>limit{return answer(413,"Form too large")}
    let Some(raw)=input_body(stream,initial,size)else{return bad_head()};
    return match op{
     "pulls/create"=>repo_pull_open::create(socket,f,slug,&raw,&cookies),
-    "pulls/merge"=>repo_pull_merge::merge(socket,f,slug,&raw,&cookies),
+    "pulls/merge"|"pulls/merge-commit"=>repo_pull_merge::merge(socket,f,slug,&raw,&cookies,op=="pulls/merge-commit"),
     _=>repo_pull_activity::post(f,slug,op,&raw,&cookies),
    };
   }
@@ -680,19 +680,19 @@ fn main()->ExitCode{
  unsafe{volume::umask(0o077);}
  // The external profile is paired-anchor only. Fresh trust and the
  // durable catalogue are separate fixed production directories.
- if a.len()==25&&a[1]=="--borrow-owner-service-catalogue-fd-external-pr-merge-v1"{
+ if a.len()==25&&matches!(a[1].as_str(),"--borrow-owner-service-catalogue-fd-external-pr-merge-v1"|"--borrow-owner-service-catalogue-fd-external-pr-merge-v2"){
   let Some(external)=external_trust::External::parse(&a[5..11])else{return ExitCode::from(3)};
   let open=match a[13].as_str(){"0"=>false,"1"=>true,_=>return ExitCode::from(3)};
-  let config=copy_lease::MergeConfig{trust:std::path::Path::new(&a[11]),pack:&a[12],open,fingerprint:&a[14]};
+  let config=copy_lease::MergeConfig{trust:std::path::Path::new(&a[11]),pack:&a[12],open,merge_commit:a[1].ends_with("-v2"),fingerprint:&a[14]};
   return if serve_owned_fd(&a[2],&a[3],&a[4],&a[15..],Some(config),Some(external)){ExitCode::SUCCESS}else{ExitCode::from(3)};
  }
  if a.len()==21&&a[1]=="--borrow-owner-service-catalogue-fd-external-v1"{
   let Some(external)=external_trust::External::parse(&a[5..11])else{return ExitCode::from(3)};
   return if serve_owned_fd(&a[2],&a[3],&a[4],&a[11..],None,Some(external)){ExitCode::SUCCESS}else{ExitCode::from(3)};
  }
- if (19..=26).contains(&a.len())&&a[1]=="--borrow-owner-service-catalogue-fd-pr-merge-v1"{
+ if (19..=26).contains(&a.len())&&matches!(a[1].as_str(),"--borrow-owner-service-catalogue-fd-pr-merge-v1"|"--borrow-owner-service-catalogue-fd-pr-merge-v2"){
   let open=match a[7].as_str(){"0"=>false,"1"=>true,_=>return ExitCode::from(3)};
-  let config=copy_lease::MergeConfig{trust:std::path::Path::new(&a[5]),pack:&a[6],open,fingerprint:&a[8]};
+  let config=copy_lease::MergeConfig{trust:std::path::Path::new(&a[5]),pack:&a[6],open,merge_commit:a[1].ends_with("-v2"),fingerprint:&a[8]};
   return if serve_owned_fd(&a[2],&a[3],&a[4],&a[9..],Some(config),None){ExitCode::SUCCESS}else{ExitCode::from(3)};
  }
  if a.len()>=15&&a[1]=="--borrow-owner-service-catalogue-fd-v1"{

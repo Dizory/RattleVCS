@@ -7,6 +7,9 @@
 pub const LIMIT: usize = 5120;
 const OPEN: &[u8] = b"RVPO1";
 const MERGE: &[u8] = b"RVPM1";
+const MERGE_COMMIT: &[u8] = b"RVPM2";
+#[path = "merge_message.rs"]
+mod message;
 
 pub fn valid_username(s: &str) -> bool {
     !s.is_empty()
@@ -189,6 +192,76 @@ impl<'a> Merge<'a> {
     }
 }
 
+/// A two-parent merge requires its own operation and a complete reviewed
+/// plan. No legacy frame can accidentally opt into creating a commit.
+#[derive(Clone, Copy)]
+pub struct Approval<'a> {
+    pub ancestor: &'a str,
+    pub tree: &'a str,
+    pub subject: &'a str,
+    pub description: &'a str,
+}
+
+impl Approval<'_> {
+    pub fn valid(&self, pair: &Merge<'_>) -> bool {
+        [self.ancestor, self.tree].iter().all(|id| {
+            oid(id)
+                && id.as_bytes().iter().any(|b| *b != b'0')
+                && *id != pair.expected_target
+                && *id != pair.expected_source
+        }) && self.ancestor != self.tree
+            && message::valid_message(self.subject, self.description)
+    }
+}
+
+pub struct MergeCommit<'a> {
+    pub pair: Merge<'a>,
+    pub approval: Approval<'a>,
+}
+
+impl<'a> MergeCommit<'a> {
+    pub fn encode(&self) -> Option<Vec<u8>> {
+        let a = self.approval;
+        if !a.valid(&self.pair) {
+            return None;
+        }
+        let pair = self.pair.encode()?;
+        let mut buf = MERGE_COMMIT.to_vec();
+        buf.extend_from_slice(&(pair.len() as u16).to_be_bytes());
+        buf.extend_from_slice(&pair);
+        buf.extend_from_slice(a.ancestor.as_bytes());
+        buf.extend_from_slice(a.tree.as_bytes());
+        for s in [a.subject, a.description] {
+            buf.extend_from_slice(&(s.len() as u16).to_be_bytes());
+            buf.extend_from_slice(s.as_bytes());
+        }
+        (buf.len() <= LIMIT).then_some(buf)
+    }
+
+    pub fn decode(bytes: &'a [u8]) -> Option<Self> {
+        fn part(input: &[u8]) -> Option<(&[u8], &[u8])> {
+            let (n, raw) = input.split_first_chunk::<2>()?;
+            raw.split_at_checked(u16::from_be_bytes(*n) as usize)
+        }
+        if bytes.len() > LIMIT {
+            return None;
+        }
+        let (pair, raw) = part(bytes.strip_prefix(MERGE_COMMIT)?)?;
+        let pair = Merge::decode(pair)?;
+        let (ancestor, raw) = raw.split_first_chunk::<40>()?;
+        let (tree, raw) = raw.split_first_chunk::<40>()?;
+        let (subject, raw) = part(raw)?;
+        let (description, rest) = part(raw)?;
+        let approval = Approval {
+            ancestor: std::str::from_utf8(ancestor).ok()?,
+            tree: std::str::from_utf8(tree).ok()?,
+            subject: std::str::from_utf8(subject).ok()?,
+            description: std::str::from_utf8(description).ok()?,
+        };
+        (rest.is_empty() && approval.valid(&pair)).then_some(Self { pair, approval })
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Outcome {
     Opened(u32),
@@ -310,6 +383,52 @@ mod tests {
         message.session.username = "agent:test";
         assert!(message.encode().is_none());
     }
+    #[test]
+    fn commit_frames_bind_both_heads_the_plan_and_bounded_utf8_message() {
+        let (csrf, a, b, c, d) = (
+            "a".repeat(43),
+            "1".repeat(40),
+            "2".repeat(40),
+            "3".repeat(40),
+            "4".repeat(40),
+        );
+        let pair = Merge {
+            session: Session {
+                digest: &[4; 32],
+                username: "reviewer",
+                csrf: &csrf,
+            },
+            number: 17,
+            expected_source: &a,
+            expected_target: &b,
+        };
+        assert!(MergeCommit::decode(&pair.encode().unwrap()).is_none());
+        let mut frame = MergeCommit {
+            pair,
+            approval: Approval {
+                ancestor: &c,
+                tree: &d,
+                subject: "Объединить ветки",
+                description: "one\n\ntwo",
+            },
+        };
+        let mut raw = frame.encode().unwrap();
+        assert_eq!(MergeCommit::decode(&raw).unwrap().encode().unwrap(), raw);
+        assert!(Merge::decode(&raw).is_none() && Open::decode(&raw).is_none());
+        for n in 0..raw.len() {
+            assert!(MergeCommit::decode(&raw[..n]).is_none());
+        }
+        raw.push(0);
+        assert!(MergeCommit::decode(&raw).is_none());
+        frame.approval.ancestor = &a;
+        assert!(frame.encode().is_none());
+        frame.approval.ancestor = &c;
+        for value in ["", "a\nb", " leading", "a\0b", &"x".repeat(257)] {
+            frame.approval.subject = value;
+            assert!(frame.encode().is_none());
+        }
+    }
+
     #[test]
     fn only_numbered_success_frames_can_redirect() {
         use Outcome::*;

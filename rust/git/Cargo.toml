@@ -10,3 +10,4 @@ publish = false
 path = "src/lib.rs"
 
 [dependencies]
+rv-kernel = { path = "../kernel" }

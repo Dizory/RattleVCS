@@ -25,6 +25,8 @@ mod direct;
 pub use direct::{prepare_read,PreparedRead,ReadError,ReadOp};
 pub use direct::{prepare_comparison, prepare_pull_review, BranchPin, PreparedComparison};
 pub use storage::commit::branches::{BranchCommit, BranchComparison, CompareMode, MergeBase};
+pub use storage::merge::MergePreview;
+pub use rv_kernel::merge::{Conflict as MergeConflict, Reason as MergeReason};
 pub use direct::{
     prepare_commit, prepare_commit_for_path, prepare_file_blame, prepare_file_comparison,
     prepare_file_history, PreparedCommit, PreparedFileHistory,

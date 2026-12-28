@@ -3,6 +3,7 @@
 use super::{core::{self,Core},files::Id,finish,graph,ledger::{Journal,NamedRecovery,PrLatest,PrPhase,PrTxn},
             now,open_guard,packed::PackedObjects,policy::Policy,pr_sql as sql,refs,Admission,Anchor,Oid,PublishGate};
 use sql::V::{T,N};
+use super::browser_pr::{Approval, Merge, MergeCommit, Outcome};
 use std::time::{Duration,Instant};
 const WRITE:i64=256;
 const MERGE:i64=512;
@@ -43,7 +44,7 @@ fn same_pending(p:&sql::Pending,r:&PrLatest)->bool{
  p.dev.as_deref()==Some(&r.witness.0.to_string())&&p.ino.as_deref()==Some(&r.witness.1.to_string())
 }
 fn db_tip(row:&sql::Row,r:&PrLatest)->bool{
- row.target==r.branch&&row.from==r.value&&row.base==r.old
+ row.source!=row.target&&row.target==r.branch&&row.from==r.source&&row.base==r.old
 }
 pub fn reconcile_pr_registered(claim:&Admission,gate:&PublishGate<'_>,stop:Instant)->Option<()>{
  gate.verify(claim).ok()?;
@@ -61,7 +62,7 @@ pub fn reconcile_pr_registered(claim:&Admission,gate:&PublishGate<'_>,stop:Insta
   (None,Some(_))=>return None, // Not a publication made by this joint host.
   (Some(r),pending)=>{
    let recorded=sql::row(&db,claim.slug(),r.txn.number)??;
-   if !db_tip(&recorded,&r){return None;}
+   if !db_tip(&recorded,&r)||j.snapshot().ok()?.tip(&recorded.source)?.value!=r.source{return None;}
    let published=r.phase==PrPhase::Landed;
    if let Some(ref p)=pending{
     if !same_pending(p,&r)||recorded.status!="open"{return None;}
@@ -69,7 +70,7 @@ pub fn reconcile_pr_registered(claim:&Admission,gate:&PublishGate<'_>,stop:Insta
    }else if published{
     if recorded.status!="merged"||recorded.merged!=Some(r.value)||recorded.merged_by.is_none(){return None;}
    }else if !matches!(recorded.status.as_str(),"open"|"closed"){return None;}
-   // recover(true) only when the latest exact RPP1 entry is a recorded
+   // recover(true) only when the latest exact PR entry is a recorded
    // pre-rename attempt. It never advances the actual target ref.
    let recovered=j.recover(!published).ok()?.ok()?;
    let expected=if published{r.value}else{r.old};
@@ -77,7 +78,9 @@ pub fn reconcile_pr_registered(claim:&Admission,gate:&PublishGate<'_>,stop:Insta
    if let Some(p)=pending{
     let event=sql::outbox(&db,claim.slug(),&p)?;
     sql::release(&db,claim.slug(),&p,&event,published)?;
-    sql::complete(&db,claim.slug(),&p,&recorded,published)?;
+    if r.txn.three_way&&!published{
+     cancel_reviewed(&j,&db,claim.slug(),&p,&recorded)?;
+    }else{sql::complete(&db,claim.slug(),&p,&recorded,published)?;}
    }
   }
  }
@@ -86,14 +89,22 @@ pub fn reconcile_pr_registered(claim:&Admission,gate:&PublishGate<'_>,stop:Insta
  finish(&anchor,db)
 }
 
+fn cancel_reviewed(j:&Journal<'_>,db:&super::Db,slug:&str,p:&sql::Pending,row:&sql::Row)->Option<()>{
+ let disk=j.latest_pr().ok()??;
+ let snap=j.snapshot().ok()?;
+ if !disk.txn.three_way||disk.phase!=PrPhase::Aborted||!same_pending(p,&disk)||!db_tip(row,&disk)||
+    !snap.locks.is_empty()||snap.tip(&row.source)?.value!=row.from||snap.tip(&row.target)?.value!=row.base{return None;}
+ sql::cancel_reviewed(db,slug,p)
+}
+
 enum Caller<'a>{
  Agent{token:&'a [u8],audience:PrAudience},
- Browser{request:super::browser_pr::Session<'a>,grant_live:&'a dyn Fn()->bool,merge:bool},
+ Browser{request:super::browser_pr::Session<'a>,grant_live:&'a dyn Fn()->bool,merge:bool,approval:Option<Approval<'a>>},
 }
 impl Caller<'_>{
  fn authorized(&self,db:&super::Db,slug:&str,who:&Option<PrPrincipal>,scope:i64)->Option<bool>{
   match (self,who){
-   (Caller::Browser{request,grant_live,merge},None)=>Some(
+   (Caller::Browser{request,grant_live,merge,..},None)=>Some(
      matches!((*merge,scope),(true,MERGE)|(false,WRITE))&&grant_live()&&sql::browser_writer(db,slug,request)?),
    (Caller::Agent{token,audience},Some(expected))=>Some(sql::agent(db,slug,token,*audience,scope)?.as_ref()==Some(expected)),
    _=>Some(false),
@@ -122,7 +133,7 @@ pub fn open_browser_pr(claim:&Admission,gate:&PublishGate<'_>,bytes:&[u8],pack_p
   else{return Outcome::Denied};
  if !grant_live()||Instant::now()>=until{return Outcome::Denied}
  let input=PrCall::Open{source:request.source.into(),target:request.target.into(),from,base,title:request.title.into(),body:request.body.into()};
- match registered(claim,gate,Caller::Browser{request:request.session(),grant_live,merge:false},input,pack_pin,until){
+ match registered(claim,gate,Caller::Browser{request:request.session(),grant_live,merge:false,approval:None},input,pack_pin,until){
   PrReply::Done{number,ref_after:None,..}=>Outcome::Opened(number),
   PrReply::Existing(number)=>Outcome::Existing(number),
   PrReply::Stale=>Outcome::Stale,
@@ -139,15 +150,25 @@ pub fn open_browser_pr(claim:&Admission,gate:&PublishGate<'_>,bytes:&[u8],pack_p
 pub fn merge_browser_pr(claim:&Admission,gate:&PublishGate<'_>,bytes:&[u8],pack_pin:[u8;32],
                        grant_live:&dyn Fn()->bool,until:Instant,
                        landed:impl FnOnce(&str,Oid,Oid)->bool)->super::browser_pr::Outcome{
- use super::browser_pr::{Merge,Outcome};
  let Some(request)=Merge::decode(bytes) else{return Outcome::Denied};
+ merge_reviewed(claim,gate,request,None,pack_pin,grant_live,until,landed)
+}
+pub fn merge_commit_browser_pr(claim:&Admission,gate:&PublishGate<'_>,bytes:&[u8],pack_pin:[u8;32],
+                       grant_live:&dyn Fn()->bool,until:Instant,
+                       landed:impl FnOnce(&str,Oid,Oid)->bool)->Outcome{
+ let Some(request)=MergeCommit::decode(bytes) else{return Outcome::Denied};
+ merge_reviewed(claim,gate,request.pair,Some(request.approval),pack_pin,grant_live,until,landed)
+}
+fn merge_reviewed(claim:&Admission,gate:&PublishGate<'_>,request:Merge<'_>,approval:Option<Approval<'_>>,
+                  pack_pin:[u8;32],grant_live:&dyn Fn()->bool,until:Instant,
+                  landed:impl FnOnce(&str,Oid,Oid)->bool)->Outcome{
  let (Some(from),Some(base))=(core::oid(request.expected_source.as_bytes()),core::oid(request.expected_target.as_bytes()))
   else{return Outcome::Denied};
  if !grant_live()||Instant::now()>=until{return Outcome::Denied}
- let caller=Caller::Browser{request:request.session,grant_live,merge:true};
+ let caller=Caller::Browser{request:request.session,grant_live,merge:true,approval};
  let input=PrCall::Merge{number:request.number,from,base};
  match registered(claim,gate,caller,input,pack_pin,until){
-  PrReply::Done{number,ref_after:Some((branch,new)),..} if number==request.number&&new==from=>{
+  PrReply::Done{number,ref_after:Some((branch,new)),..} if number==request.number&&new!=base&&(new!=from)==approval.is_some()=>{
    if !landed(&branch,base,new){return Outcome::Uncertain}
    // A revoked session must not suppress a committed ref in the Git cache.
    let live=(||{
@@ -179,8 +200,9 @@ fn registered(claim:&Admission,gate:&PublishGate<'_>,caller:Caller<'_>,input:PrC
   let anchor=Anchor::open(claim.auth_path().ok()?.to_owned())?;
   let f=refs::Fixture::open(claim).ok()?;
   let core=Core::open().ok()?;let policy=Policy::open().ok()?;
-  let packs=if claim.named_dynamic(){PackedObjects::open_initial(f.objects(),until)}else{PackedObjects::open(f.objects(),until)}.ok()?;
+  let mut packs=if claim.named_dynamic(){PackedObjects::open_initial(f.objects(),until)}else{PackedObjects::open(f.objects(),until)}.ok()?;
   if packs.pin()!=pack_pin{return None;}
+  if matches!(&caller,Caller::Browser{approval:Some(_),..}){packs.retain_merge_reads();}
   let j=Journal{f:&f,guest:&core,policy:&policy,packs:&packs,until};
   // A later tool invocation may not finalize or advance a prior
   // transaction by interpreting an unmatched ref witness. Recover under
@@ -243,7 +265,8 @@ fn registered(claim:&Admission,gate:&PublishGate<'_>,caller:Caller<'_>,input:PrC
     let ts=now()?;
     sql::act(&db,b"INSERT INTO main.pull_requests(slug,number,title,body,author,source,target,source_oid,target_oid,status,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,'open',?10,?10)\0",
            &[T(slug),N(number),T(&title),T(&body),T(&actor),T(&source),T(&target),T(&core::hex(&from)),T(&core::hex(&base)),N(ts)])?;
-    if sql::emit(&db,slug,author,sql::Kind::Opened,number as u32,ts)?.is_none(){return Some(PrReply::Queue);}
+    let Some(event)=sql::plan_event(&db,slug,author,sql::Kind::Opened,number as u32,ts)? else{return Some(PrReply::Queue);};
+    event.write(&db)?;
     let response=sql::response(&db,slug,number as u32)?;
     if j.snapshot().ok()?!=current.snap{return Some(PrReply::Bad);}
     proofs.recheck(f.objects(),f.mid,[0;20],from,&packs,until).ok()?;
@@ -258,11 +281,24 @@ fn registered(claim:&Admission,gate:&PublishGate<'_>,caller:Caller<'_>,input:PrC
    PrCall::Merge{number,from,base}=>{
     let author=caller.author(&who)?;
     let actor=author.name();
+    let approval=match &caller{Caller::Browser{approval,..}=>*approval,Caller::Agent{..}=>None};
     let Some(row)=sql::row(&db,slug,number)? else{return Some(PrReply::Denied);};
     // A repeat of the exact human form can only reopen the finished card.
     // No new ref publication, intent, event or change of merged_by.
     if matches!(&caller,Caller::Browser{..})&&row.status=="merged"&&row.from==from&&row.base==base&&
-       row.merged==Some(from)&&row.merged_by.is_some()&&!sql::has_intent(&db,slug,number)?{
+       row.merged_by.is_some()&&!sql::has_intent(&db,slug,number)?{
+     if let Some(a)=approval{
+      let result=row.merged?;
+      if result==from || row.merged_by.as_deref()!=Some(actor.as_str()){return Some(PrReply::Stale);}
+      let record=graph::merge_record(&j,base,result).ok()?;
+      if record.source!=from || core::hex(&record.tree)!=a.tree ||
+          record.message!=rv_kernel::merge::commit_message(a.subject,a.description).as_bytes(){
+       return Some(PrReply::Stale)
+      }
+      // Verify the exact reviewed pair, even after a later push moved a tip.
+      let historical=graph::prepare_merge(&j,[base,from].into_iter(),base,from).ok()?;
+      if historical.tree!=record.tree || core::hex(&historical.ancestor)!=a.ancestor{return Some(PrReply::Stale)}
+     }else if row.merged!=Some(from){return Some(PrReply::Stale)}
      if !caller.authorized(&db,slug,&who,MERGE)?{return Some(PrReply::Denied)}
      gate.verify(claim).ok()?;db.signed_id()?;
      finish(&anchor,db)?;
@@ -278,30 +314,58 @@ fn registered(claim:&Admission,gate:&PublishGate<'_>,caller:Caller<'_>,input:PrC
      None=>Some(false),
     };
     if subscribed(&db)?{return Some(PrReply::Denied);}
-    let graph=match graph::check(f.objects(),f.mid,current.snap.refs.values().map(|v|v.value),base,from,&core,&packs,until){
-      Ok(g)=>g,Err(_)=>return Some(PrReply::Bad), // no fallback to a 3-way merge.
-    };
+    if current.consumed>=super::ledger::LIMIT{return Some(PrReply::Limit);}
+    let roots=||current.snap.refs.values().map(|v|v.value);
+    let ts=now()?;
+    // Neither MCP nor RVPM1 may fall back to a merge commit. Only RVPM2
+    // can supply an approval, and its tree is a comparison, never input.
+    let objects=if let Some(a)=approval{
+     let Ok(plan)=graph::prepare_merge(&j,roots(),base,from) else{return Some(PrReply::Stale)};
+     if core::hex(&plan.ancestor)!=a.ancestor||core::hex(&plan.tree)!=a.tree{return Some(PrReply::Stale);}
+     Some(plan.commit(&actor,ts,a.subject,a.description)?)
+    }else{None};
+    let result=objects.as_ref().map_or(from,|p|p.commit);
+    // Keep RVPM1/MCP ancestry validation ahead of queue admission.
+    let check_graph=||graph::check(f.objects(),f.mid,roots(),base,result,&core,&packs,until);
+    let ff_proof=if objects.is_none(){
+     match check_graph(){Ok(g)=>Some(g),Err(_)=>return Some(PrReply::Bad)}
+    }else{None};
     if j.snapshot().ok()?!=current.snap{return Some(PrReply::Bad);}
     if !caller.authorized(&db,slug,&who,MERGE)?{return Some(PrReply::Denied)}
     if Instant::now()>=until{return Some(PrReply::Busy)}
-    let txn=PrTxn{number,attempt:sql::attempt()?};
-    let ts=now()?;
-    sql::act(&db,b"INSERT INTO main.pull_request_merges(slug,pr_number,target,attempt,actor_name,started_at,state) VALUES(?1,?2,?3,?4,?5,?6,'pending')\0",
-             &[T(slug),N(number.into()),T(&row.target),T(&txn.attempt),T(&actor),N(ts)])?;
-    let Some(eid)=sql::emit(&db,slug,author,sql::Kind::Merged,number,ts)? else{return Some(PrReply::Queue);};
-    sql::act(&db,b"INSERT INTO main.forge_merge_event_gates(slug,pr_number,attempt,event_id) VALUES(?1,?2,?3,?4)\0",
-             &[T(slug),N(number.into()),T(&txn.attempt),T(&eid)])?;
+    let txn=PrTxn{number,attempt:sql::attempt()?,three_way:approval.is_some()};
+    let Some(event)=sql::plan_event(&db,slug,author,sql::Kind::Merged,number,ts)? else{return Some(PrReply::Queue);};
+    if let Some(objects)=objects.as_ref(){
+     gate.verify(claim).ok()?;
+     if !caller.authorized(&db,slug,&who,MERGE)?{return Some(PrReply::Denied)}
+     graph::install_merge(&j,objects).ok()?;
+     if graph::merge_record(&j,base,result).ok()?.source!=from{return None;}
+    }
+    let graph=match ff_proof{
+     Some(proof)=>proof,
+     None=>match check_graph(){Ok(g)=>g,Err(_)=>return Some(PrReply::Bad)},
+    };
+    if j.snapshot().ok()?!=current.snap{return Some(PrReply::Stale);}
+    if !caller.authorized(&db,slug,&who,MERGE)?{return Some(PrReply::Denied)}
     // From durable native staging forward, no unqualified retry or no-effect
     // response. On uncertainty the host stops writes; exact replay recovers.
     let after_stage=(||{
-     let mut stage=j.prepare_pr(&current,&row.target,from,&txn).ok()?;
+     let mut stage=j.prepare_pr(&current,&row.target,result,&txn).ok()?;
      let Id(dev,ino)=stage.witness();
-     sql::act(&db,b"UPDATE main.pull_request_merges SET device=?1,inode=?2,result_oid=?3 WHERE slug=?4 AND pr_number=?5 AND attempt=?6 AND state='pending' AND device IS NULL\0",
-              &[T(&dev.to_string()),T(&ino.to_string()),T(&core::hex(&from)),T(slug),N(number.into()),T(&txn.attempt)])?;
-     if sql::changes(&db)?!=1{return None;}
-     let p=sql::pending(&db,slug)??;
      let disk=j.latest_pr().ok()??;
-     if disk.phase!=PrPhase::Staged||!same_pending(&p,&disk)||p.author!=actor||sql::outbox(&db,slug,&p)?!=eid{return None;}
+     if disk.phase!=PrPhase::Staged||disk.txn!=txn||!db_tip(&row,&disk)||disk.witness!=Id(dev,ino)||disk.value!=result{return None;}
+     gate.verify(claim).ok()?;db.signed_id()?;
+     // The complete Git intent can be cancelled even if the owner stops
+     // before the first database write. No rollback journal spans staging.
+     barrier("before-db")?;
+     sql::act(&db,b"INSERT INTO main.pull_request_merges(slug,pr_number,target,attempt,actor_name,started_at,state,device,inode,result_oid) VALUES(?1,?2,?3,?4,?5,?6,'pending',?7,?8,?9)\0",
+              &[T(slug),N(number.into()),T(&row.target),T(&txn.attempt),T(&actor),N(ts),T(&dev.to_string()),T(&ino.to_string()),T(&core::hex(&result))])?;
+     if sql::changes(&db)?!=1{return None;}
+     let eid=event.write(&db)?;
+     sql::act(&db,b"INSERT INTO main.forge_merge_event_gates(slug,pr_number,attempt,event_id) VALUES(?1,?2,?3,?4)\0",
+              &[T(slug),N(number.into()),T(&txn.attempt),T(&eid)])?;
+     let p=sql::pending(&db,slug)??;
+     if !same_pending(&p,&disk)||p.author!=actor||sql::outbox(&db,slug,&p)?!=eid{return None;}
      gate.verify(claim).ok()?;db.signed_id()?;
      finish(&anchor,db)?;
      barrier("before-rename")?;
@@ -314,25 +378,26 @@ fn registered(claim:&Admission,gate:&PublishGate<'_>,caller:Caller<'_>,input:PrC
      if subscribed(&guard)?||!caller.authorized(&guard,slug,&who,MERGE)?{
       stage.cancel().ok()?;
       sql::release(&guard,slug,&p,&eid,false)?;
-      sql::complete(&guard,slug,&p,&row,false)?;
+      if txn.three_way{cancel_reviewed(&j,&guard,slug,&p,&row)?;}else{sql::complete(&guard,slug,&p,&row,false)?;}
       finish(&anchor,guard)?;
       return Some(PrReply::Denied);
      }
      gate.verify(claim).ok()?;guard.signed_id()?;
-     graph.recheck(f.objects(),f.mid,base,from,&packs,until).ok()?;
+     if txn.three_way{f.no_merge_overrides().ok()?;}
+     graph.recheck(f.objects(),f.mid,base,result,&packs,until).ok()?;
      stage.ready().ok()?;
      if !caller.authorized(&guard,slug,&who,MERGE)?{return None;}
      stage.rename().ok()?;
      barrier("after-rename")?;
      stage.durable().ok()?;
      let landed=j.latest_pr().ok()??;
-     if landed.phase!=PrPhase::Landed||!same_pending(&p,&landed){return None;}
+     if landed.phase!=PrPhase::Landed||landed.txn!=txn||!db_tip(&row,&landed)||!same_pending(&p,&landed){return None;}
      sql::release(&guard,slug,&p,&eid,true)?;
      sql::complete(&guard,slug,&p,&row,true)?;
      gate.verify(claim).ok()?;guard.signed_id()?;
      finish(&anchor,guard)?;
-     Some(PrReply::Done{number,body:format!(r#"{{"number":{number},"status":"merged","merged_oid":"{}"}}"#,core::hex(&from)),
-         ref_after:Some((row.target.clone(),from))})
+     Some(PrReply::Done{number,body:format!(r#"{{"number":{number},"status":"merged","merged_oid":"{}"}}"#,core::hex(&result)),
+         ref_after:Some((row.target.clone(),result))})
     })();
     Some(after_stage.unwrap_or(PrReply::Uncertain))
    },

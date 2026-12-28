@@ -157,6 +157,8 @@ fn mode_deletion_lfs_merge_and_history_boundary() {
             "--no-ff",
             "-m",
             "Merge <test>",
+            "-m",
+            "Details <quoted>\n\nAnother line",
             "feature/file",
         ],
     );
@@ -170,6 +172,8 @@ fn mode_deletion_lfs_merge_and_history_boundary() {
     assert!(data.merge);
     assert_eq!(data.subject, "Merge <test>");
     assert_eq!(data.parent, Some(old));
+    assert_eq!(data.description, "Details <quoted>\n\nAnother line");
+    assert_eq!(data.other_parents, vec![(second.clone(), None)]);
     assert!(matches!(data.patch, Some(FilePatch::Lfs)));
     assert_eq!(data.files.len(), 3);
     assert_eq!(data.files[1].after, None);

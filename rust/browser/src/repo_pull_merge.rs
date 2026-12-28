@@ -2,7 +2,7 @@
 //! A scoped confirmation names a PR and its exact reviewed tips. Only the
 //! owner resolves branches, checks ancestry and publishes the update.
 use super::*;
-use browser_pr::{Merge, Outcome, Session};
+use browser_pr::{Approval, Merge, MergeCommit, Outcome, Session};
 use rv_git::ReadError;
 use std::os::unix::net::UnixDatagram;
 
@@ -11,10 +11,18 @@ struct Form {
     csrf: String,
     source: String,
     target: String,
+    commit: Option<Commit>,
 }
 
-fn form(slug: &str, raw: &[u8]) -> Option<Form> {
-    let mut fields = [const { None }; 5];
+struct Commit {
+    ancestor: String,
+    tree: String,
+    subject: String,
+    description: String,
+}
+
+fn parse_form(slug: &str, raw: &[u8], create_commit: bool) -> Option<Form> {
+    let mut fields = [const { None }; 9];
     for pair in raw.split(|&b| b == b'&') {
         let i = pair.iter().position(|&b| b == b'=')?;
         let (index, max) = match &pair[..i] {
@@ -23,6 +31,10 @@ fn form(slug: &str, raw: &[u8]) -> Option<Form> {
             b"id" => (2, 10),
             b"expected_source" => (3, 40),
             b"expected_target" => (4, 40),
+            b"expected_ancestor" if create_commit => (5, 40),
+            b"expected_tree" if create_commit => (6, 40),
+            b"subject" if create_commit => (7, 512),
+            b"description" if create_commit => (8, 1024),
             _ => return None,
         };
         let value = browser_issue::unquote(&pair[i + 1..], max)?;
@@ -30,7 +42,7 @@ fn form(slug: &str, raw: &[u8]) -> Option<Form> {
             return None;
         }
     }
-    let [csrf, repo, id, source, target] = fields;
+    let [csrf, repo, id, source, target, ancestor, tree, subject, description] = fields;
     let (csrf, source, target) = (csrf?, source?, target?);
     let number = u32::try_from(copy_lease::decimal(&id?)?).ok()?;
     if repo? != slug
@@ -43,11 +55,40 @@ fn form(slug: &str, raw: &[u8]) -> Option<Form> {
     {
         return None;
     }
+    let commit = if create_commit {
+        let (ancestor, tree) = (ancestor?, tree?);
+        let subject = subject?.trim().to_owned();
+        let description = field(&description?, true)?.trim().to_owned();
+        if !rv_git::hex_id(ancestor.as_bytes())
+            || !rv_git::hex_id(tree.as_bytes())
+            || ancestor == tree
+            || [&source, &target]
+                .iter()
+                .any(|id| **id == ancestor || **id == tree)
+            || subject.is_empty()
+            || subject.chars().count() > 128
+            || description.chars().count() > 256
+            || subject
+                .chars()
+                .any(|c| c.is_control() || (!printable::ok(c) && !separator(c)))
+        {
+            return None;
+        }
+        Some(Commit {
+            ancestor,
+            tree,
+            subject,
+            description,
+        })
+    } else {
+        None
+    };
     Some(Form {
         number,
         csrf,
         source,
         target,
+        commit,
     })
 }
 
@@ -58,7 +99,7 @@ fn prepare(
     v: &Form,
 ) -> Result<Vec<u8>, ReadError> {
     let repo = repo_pull_open::writer(f, slug, digest, &v.csrf)?;
-    Merge {
+    let pair = Merge {
         session: Session {
             digest,
             username: &repo.actor.name,
@@ -67,8 +108,20 @@ fn prepare(
         number: v.number,
         expected_source: &v.source,
         expected_target: &v.target,
+    };
+    match &v.commit {
+        Some(commit) => MergeCommit {
+            pair,
+            approval: Approval {
+                ancestor: &commit.ancestor,
+                tree: &commit.tree,
+                subject: &commit.subject,
+                description: &commit.description,
+            },
+        }
+        .encode(),
+        None => pair.encode(),
     }
-    .encode()
     .ok_or(ReadError::Invalid)
 }
 
@@ -78,8 +131,17 @@ pub(super) fn merge(
     slug: &str,
     raw: &[u8],
     cookies: &[&str],
+    create_commit: bool,
 ) -> Reply {
-    if slug != f.slug || !f.maintenance().is_some_and(|h| h.pr_merge()) {
+    if slug != f.slug
+        || !f.maintenance().is_some_and(|h| {
+            if create_commit {
+                h.pr_merge_commit()
+            } else {
+                h.pr_merge()
+            }
+        })
+    {
         return not_found();
     }
     let digest = match human_auth::cookie(cookies) {
@@ -88,7 +150,7 @@ pub(super) fn merge(
         None => return bad_head(),
     };
     let l = browser_discussion::locale(cookies);
-    let Some(v) = form(slug, raw) else {
+    let Some(v) = parse_form(slug, raw, create_commit) else {
         return bad_view();
     };
     let mut packet = match prepare(f, slug, &digest, &v) {
@@ -125,19 +187,55 @@ mod tests {
     use super::*;
     #[test]
     fn only_a_scoped_post_can_reach_merge() {
-        let url = "/r/project/pulls/merge";
-        assert_eq!(
-            owned_fd::lane(url, "POST"),
-            Some((owned_fd::Lane::Nested, Some("project")))
-        );
-        assert!(owned_fd::lane(&format!("{url}?id=1"), "POST").is_none());
-        for method in ["GET", "HEAD", "PUT"] {
-            assert!(owned_fd::lane(url, method).is_none());
+        for url in ["/r/project/pulls/merge", "/r/project/pulls/merge-commit"] {
+            assert_eq!(
+                owned_fd::lane(url, "POST"),
+                Some((owned_fd::Lane::Nested, Some("project")))
+            );
+            assert!(owned_fd::lane(&format!("{url}?id=1"), "POST").is_none());
+            for method in ["GET", "HEAD", "PUT"] {
+                assert!(owned_fd::lane(url, method).is_none());
+            }
+            assert!(!owned_fd::peer_read(url, "POST", "project"));
         }
-        assert!(!owned_fd::peer_read(url, "POST", "project"));
+    }
+    #[test]
+    fn two_parent_confirmation_needs_a_full_plan_and_a_valid_message() {
+        let pair = format!(
+            "csrf={}&slug=project&id=27&expected_source={}&expected_target={}",
+            "X".repeat(43),
+            "a".repeat(40),
+            "b".repeat(40)
+        );
+        let raw = format!(
+            "{pair}&expected_ancestor={}&expected_tree={}&subject=Merge+PR&description=A%0D%0AB",
+            "c".repeat(40),
+            "d".repeat(40)
+        );
+        let read = |s: &str| parse_form("project", s.as_bytes(), true);
+        let change = read(&raw).unwrap().commit.unwrap();
+        assert_eq!(
+            (change.subject.as_str(), change.description.as_str()),
+            ("Merge PR", "A\nB")
+        );
+        assert!(read(&pair).is_none());
+        assert!(parse_form("project", raw.as_bytes(), false).is_none());
+        for bad in [
+            raw.replace("Merge+PR", "+++"),
+            raw.replace("Merge+PR", "A%0AB"),
+            raw.replace("A%0D%0AB", "%00"),
+            raw.replace("Merge+PR", &"x".repeat(129)),
+            raw.replace("A%0D%0AB", &"y".repeat(257)),
+            raw.replace("expected_tree", "expected_target"),
+            raw.replace(&"c".repeat(40), &"a".repeat(40)),
+            format!("{raw}&force=1"),
+        ] {
+            assert!(read(&bad).is_none());
+        }
     }
     #[test]
     fn merge_forms_bind_one_number_and_two_distinct_reviewed_tips() {
+        let form = |slug: &str, raw: &[u8]| parse_form(slug, raw, false);
         let a = "a".repeat(40);
         let b = "b".repeat(40);
         let raw = format!(

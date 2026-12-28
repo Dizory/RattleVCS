@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Open, discuss, close and fast-forward PRs on a fresh native browser store.
+"""Open, discuss, close and merge fast-forward and divergent PRs on a fresh native browser store.
 Run only in the isolated Docker test proxy namespace. The single-use login
 is read from stdin. Never print HTTP content, tokens or Git diagnostics.
 """
@@ -189,6 +189,192 @@ def git_client(ip, token, folder):
     return git
 
 
+def compose(client, source, target, number):
+    path = REPO + "/compare?" + urlencode({"base": target, "head": source})
+    comparison = client.page(path)
+    start = re.search(r'<a class="[^"]*compare-create" href="([^"]+)">', comparison)
+    check(start, "divergent PR compose link")
+    page = client.page(html.unescape(start[1]))
+    form = re.search(r'<form class="panel compare-new".*?</form>', page, re.S)
+    check(form, "divergent PR form")
+    status = "blocked" if source == "feature/conflict" else "ready"
+    for content in (comparison, form[0]):
+        check(f'class="compare-merge {status}"' in content and "fast-forward" not in content,
+              "pre-PR merge check agrees with the live PR")
+    fields = {k: value(form[0], k) for k in ("csrf", "source", "target", "expected_source", "expected_target")}
+    fields.update(title="Согласовать размеры <партия 2>", body="Проверить правки в обеих ветках.")
+    location = client.page(REPO + "/pulls/create", fields, 303)
+    check(location == REPO + "/pulls/" + str(number), "divergent PR number")
+    return location, client.page(location)
+
+
+def confirmation(card, number):
+    path, fields = activity(card, "merge-commit", number)
+    for key in ("expected_source", "expected_target", "expected_tree", "expected_ancestor"):
+        fields[key] = value(card, key)
+    title = re.search(r'<input [^>]*name="subject"[^>]*value="([^"]+)"', card)
+    note = re.search(r'<textarea name="description"[^>]*>(.*?)</textarea>', card, re.S)
+    check(title and note and html.unescape(note[1]) == "Согласовать размеры <партия 2>", "editable message")
+    check(f"Merge pull request #{number}" in title[1], "default subject")
+    fields.update(subject="Слияние чертежей", description="Проверили допуски\r\nОба изменения сохранены")
+    return path, fields
+
+
+def merge_fixture(git, folder):
+    git("switch", "-q", "-c", "integration", "main")
+    spec = folder / "spec.txt"
+    spec.write_bytes("width = 1\r\n# размеры\r\nheight = 2".encode())
+    git("add", "spec.txt")
+    git("commit", "-qm", "Common dimensions")
+    base = git("rev-parse", "HEAD")
+    git("branch", "feature/height")
+    spec.write_bytes("width = 3\r\n# размеры\r\nheight = 2".encode())
+    (folder / "target-only.txt").write_text("target\n")
+    git("add", "-A")
+    git("commit", "-qm", "Base width")
+    target = git("rev-parse", "HEAD")
+    git("push", "-q", "origin", "HEAD:refs/heads/integration")
+    git("switch", "-q", "feature/height")
+    spec.write_bytes("width = 1\r\n# размеры\r\nheight = 4".encode())
+    (folder / "source-only.txt").write_text("source\n")
+    git("add", "-A")
+    git("commit", "-qm", "Proposed height")
+    source = git("rev-parse", "HEAD")
+    git("push", "-q", "origin", "HEAD:refs/heads/feature/height")
+    tree = git("merge-tree", "--write-tree", target, source)
+    return base, target, source, tree
+
+
+def heads(git):
+    return {ref.removeprefix("refs/heads/"): oid for oid, ref in
+            (line.split() for line in git("ls-remote", "--heads", "origin").splitlines())}
+
+
+def verify_merge_commit(client, git, location, result, target, source, tree):
+    git("fetch", "-q", "origin", "integration")
+    check(git("rev-parse", "FETCH_HEAD") == result, "merge commit fetch")
+    check(git("show", "-s", "--format=%P", result) == target + " " + source, "ordered merge parents")
+    check(git("show", "-s", "--format=%T", result) == tree, "stock Git merge-tree parity")
+    check(git("show", "-s", "--format=%an %cn", result) == "owner owner", "server identities")
+    check(git("show", "-s", "--format=%B", result) ==
+          "Слияние чертежей\n\nПроверили допуски\nОба изменения сохранены", "commit message")
+    git("fsck", "--strict", "--full")
+    card = client.page(location)
+    check('id="pull-state">Merged' in card and 'Merged by <bdi>owner</bdi>' in card and
+          'id="pull-merge' not in card, "two-parent merged state")
+    link = re.search(r'<a href="([^"]+/commit/' + result + r'\?[^"]+)">', card)
+    check(link, "result commit link")
+    detail = client.page(html.unescape(link[1]))
+    check("Слияние чертежей" in detail and "Проверили допуски\nОба изменения сохранены" in detail and
+          "First parent" in detail and "Second parent" in detail and
+          f"/commit/{source}?branch=feature%2Fheight&amp;expected_tip={source}" in detail, "result details and parent links")
+    check("Proposed height" in client.page(location + "/commits"), "historical source commit")
+    files = client.page(location + "/files")
+    check("source-only.txt" in files and "target-only.txt" not in files, "historical source diff")
+
+
+def divergent(client, git, folder):
+    base, target, source, tree = merge_fixture(git, folder)
+    before = heads(git)
+    location, card = compose(client, "feature/height", "integration", 3)
+    check("No merge conflicts" in card and 'id="pull-merge"' not in card, "clean divergent preview")
+    path, fields = confirmation(card, 3)
+    check([fields[k] for k in ("expected_ancestor", "expected_target", "expected_source", "expected_tree")]
+          == [base, target, source, tree], "preview matches stock Git")
+    legacy = {key: fields[key] for key in ("csrf", "slug", "id", "expected_source", "expected_target")}
+    client.page(REPO + "/pulls/merge", legacy, 409)
+    client.page(path, legacy, 400)
+    client.page(path, dict(fields, csrf="Z"*43), 403)
+    client.page(path, fields, 400, origin="https://other.example.org")
+    for extra in ({"subject": "new\nheader"}, {"description": "x"*257}, {"force": "1"}, {"id": "03"}):
+        client.page(path, dict(fields, **extra), 400)
+    for key in ("expected_tree", "expected_source", "expected_target", "expected_ancestor"):
+        changed = client.page(path, dict(fields, **{key: "9"*40}), 409)
+        check('class="pr-merge-alert"' in changed and 'id="pull-merge-commit"' not in changed, "changed plan")
+    check(heads(git) == before, "preview and refused requests must not move any refs")
+    check(client.page(path, fields, 303) == location, "merge commit redirect")
+    result = heads(git)["integration"]
+    check(result not in (target, source) and heads(git) == dict(before, integration=result), "target only")
+    check(client.page(path, fields, 303) == location, "exact duplicate")
+    for key, changed in (("subject", "Other title"), ("description", "Second tab"),
+                         ("expected_ancestor", "7"*40), ("expected_tree", "8"*40)):
+        duplicate = client.page(path, dict(fields, **{key: changed}), 409)
+        check("already merged" in duplicate and 'id="pull-merge-commit"' not in duplicate,
+              "an edited confirmation does not claim success")
+    client.page(REPO + "/pulls/merge", legacy, 409)
+    check(heads(git) == dict(before, integration=result), "no second publication")
+    verify_merge_commit(client, git, location, result, target, source, tree)
+    print("Two-parent browser merge matches stock Git. Verified the message, parents, tree, history and exact retry.")
+
+    git("switch", "-q", "-c", "feature/conflict", base)
+    (folder / "spec.txt").write_text("different dimensions\n")
+    git("commit", "-qam", "Competing width")
+    git("push", "-q", "origin", "HEAD:refs/heads/feature/conflict")
+    location, card = compose(client, "feature/conflict", "integration", 4)
+    check('class="conflict-list"' in card and "spec.txt" in card and 'id="pull-merge' not in card
+          and "git switch feature/conflict" in card, "conflict path and local instructions")
+    client.page(path, dict(fields, id="4", expected_source=git("rev-parse", "HEAD"), expected_target=result), 409)
+    check(heads(git)["integration"] == result, "conflict blocks publication")
+    link = re.search(r'<a href="([^"]+)"[^>]*>spec\.txt</a>', card)
+    check(link and "mode=tips" in link[1] and "expected_base=" + result in link[1] and
+          "expected_head=" + git("rev-parse", "HEAD") in link[1], "conflict points to the exact pair")
+    direct = client.page(html.unescape(link[1]).split("#")[0])
+    check("different dimensions" in direct and "width = 3" in direct and "height = 4" in direct,
+          "conflict link shows both tips at the selected file")
+
+    git("switch", "-q", "-c", "feature/later", base)
+    (folder / "later").write_text("one\n")
+    git("add", "later")
+    git("commit", "-qm", "A later change")
+    git("push", "-q", "origin", "HEAD:refs/heads/feature/later")
+    location, card = compose(client, "feature/later", "integration", 5)
+    path, fields = confirmation(card, 5)
+    (folder / "later").write_text("two\n")
+    git("commit", "-qam", "Another push")
+    git("push", "-q", "origin", "HEAD:refs/heads/feature/later")
+    before = heads(git)
+    card = client.page(path, fields, 409)
+    check('class="pr-merge-alert"' in card and 'id="pull-merge' not in card and heads(git) == before,
+          "source moved after preview")
+    print("Conflict and changed tips refused. Both refs remained unchanged.")
+
+
+def reopened_commit(client, git, folder):
+    location = REPO + "/pulls/3"
+    result = git("rev-parse", "origin/integration")
+    target, source = git("show", "-s", "--format=%P", result).split()
+    tree = git("merge-tree", "--write-tree", target, source)
+    check(git("rev-parse", "origin/feature/height") == source, "unchanged source after restart")
+    verify_merge_commit(client, git, location, result, target, source, tree)
+    check('class="conflict-list"' in client.page(REPO + "/pulls/4"), "conflict after restart")
+    git("switch", "-q", "-c", "follow-up", source)
+    (folder / "follow-up").write_text("Follow-up\n")
+    git("add", "follow-up")
+    git("commit", "-qm", "Later source push")
+    git("push", "-q", "origin", "HEAD:refs/heads/feature/height")
+    card = client.page(location)
+    fields = dict(csrf=value(card, "csrf"), slug="sandbox", id="3", expected_target=target, expected_source=source,
+                  expected_ancestor=git("merge-base", target, source), expected_tree=tree, subject="Слияние чертежей",
+                  description="Проверили допуски\r\nОба изменения сохранены")
+    refs = heads(git)
+    check(client.page(REPO + "/pulls/merge-commit", fields, 303) == location and heads(git) == refs, "no rewind")
+    files = client.page(location + "/files")
+    check("source-only.txt" in files and "follow-up" not in files and
+          "Later source push" not in client.page(location + "/commits"), "review after source advance")
+    git("switch", "-q", "-c", "later-integration", result)
+    (folder / "target-only.txt").write_text("New integration work\n")
+    git("commit", "-qam", "Later target push")
+    latest = git("rev-parse", "HEAD")
+    git("push", "-q", "origin", "HEAD:refs/heads/integration")
+    refs = heads(git)
+    card = client.page(location)
+    link = f"{REPO}/commit/{result}?branch=integration&expected_tip={latest}"
+    check(html.escape(link) in card and "Слияние чертежей" in client.page(link), "older result remains navigable")
+    check(client.page(REPO + "/pulls/merge-commit", fields, 303) == location and heads(git) == refs,
+          "exact repeat after both tips have moved cannot rewind target")
+    print("Merge, Git fetch, conflict paths and reviewed revisions persisted across a verified restart.")
+
+
 def run(ip, password, folder):
     client = Client(ip)
     client.page("/login", {"username": "owner", "password": password}, 303)
@@ -306,6 +492,7 @@ def run(ip, password, folder):
     check_line_history(client, location)
     print("Line comment returned to the reviewed patch. Its permalink survived the merge.")
     print("Confirmed a browser fast-forward. Stock Git fetched the reviewed commit and the source branch stayed intact.")
+    divergent(client, git, folder)
 
 
 def after_restart(ip, password):
@@ -318,9 +505,10 @@ def after_restart(ip, password):
         folder = Path(directory)
         git = git_client(ip, pat(client), folder)
         verify_refs(git, confirmation["expected_target"], confirmation["expected_source"])
+        reopened_commit(client, git, folder)
         # A later push must neither rewrite the historical review nor
         # allow a repeat of the original confirmation to rewind the branch.
-        git("switch", "-q", "-c", "next-release", "FETCH_HEAD")
+        git("switch", "-q", "-c", "next-release", confirmation["expected_source"])
         (folder / "test.txt").write_text("Review 1\nReview 2\nPost-review change\n")
         git("commit", "-qam", "Post-review change")
         later = git("rev-parse", "HEAD")

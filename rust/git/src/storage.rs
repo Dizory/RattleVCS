@@ -2,6 +2,7 @@
 //! Private marked fixture snapshot. Query strings never become OS paths.
 use super::{branch_policy,graph_links,named_refs,oid,packed_refs,zlib};
 mod packed_storage;
+pub(crate) mod merge;
 #[path="storage/search.rs"]
 pub mod search;
 pub mod commit;

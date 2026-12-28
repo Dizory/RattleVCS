@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: MIT
+//! A PR preview borrows the same pinned catalogue and shared lock as history.
+//! Never expose generated objects to the caller or persist them on GET.
+use super::{hex, Catalogue, Repo, Rows};
+use rv_kernel::merge::{self, Conflict, Id, Refusal};
+use std::time::Instant;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum MergePreview {
+    Clean { tree: String },
+    Conflicts { paths: Vec<Conflict>, count: usize },
+    Limited(Conflict),
+    Unsupported,
+}
+
+fn id(value: &str) -> Option<Id> {
+    if !crate::hex_id(value.as_bytes()) {
+        return None;
+    }
+    let mut result = [0; 20];
+    for (i, byte) in result.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&value[2 * i..2 * i + 2], 16).ok()?;
+    }
+    Some(result)
+}
+
+pub(crate) fn preview(
+    repo: &Repo,
+    pack: &Catalogue,
+    refs: &Rows,
+    (base, head): (&str, &str),
+    ancestor: &str,
+    until: Instant,
+) -> MergePreview {
+    let info = super::anchored(&repo.root, "info");
+    match std::fs::symlink_metadata(&info) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Ok(_)
+            if super::dir_at(&repo.root, "info", repo.mid)
+                .and_then(|dir| super::optional(&dir, "attributes", 0, repo.mid))
+                == Some(None) =>
+        {
+            ()
+        }
+        _ => {
+            return MergePreview::Limited(Conflict {
+                path: "info/attributes".into(),
+                reason: merge::Reason::Attributes,
+            })
+        }
+    }
+    let ids = refs
+        .iter()
+        .map(|(_, value)| id(value))
+        .collect::<Option<Vec<_>>>();
+    let (Some(roots), Some(target), Some(source)) = (ids, id(base), id(head)) else {
+        return MergePreview::Unsupported;
+    };
+    let mut total = 0;
+    let read = |id: Id, kind: &[u8]| repo.object(&hex(&id), kind, &mut total, until, Some(pack));
+    match merge::prepare(roots.into_iter(), target, source, read, until) {
+        Ok(plan) if hex(&plan.ancestor) == ancestor => MergePreview::Clean {
+            tree: hex(&plan.tree),
+        },
+        Err(Refusal::Limited(detail)) => MergePreview::Limited(detail),
+        Err(Refusal::Conflicts { paths, count }) => MergePreview::Conflicts { paths, count },
+        _ => MergePreview::Unsupported,
+    }
+}

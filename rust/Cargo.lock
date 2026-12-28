@@ -32,6 +32,9 @@ dependencies = [
 [[package]]
 name = "rv-git"
 version = "0.1.0"
+dependencies = [
+ "rv-kernel",
+]
 
 [[package]]
 name = "rv-harness-receipt"

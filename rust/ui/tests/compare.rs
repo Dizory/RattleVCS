@@ -78,6 +78,7 @@ fn create_is_bound_to_a_visible_pair_and_an_explicit_permission() {
                     fork: Fork::Unique(Oid::from_git(A).unwrap()),
                     ahead,
                     behind: 0,
+                    merge: None,
                     commits: &commits,
                     files: Some(&[]),
                     selected: 0,
@@ -174,6 +175,7 @@ fn branch_review_escapes_text_and_pins_both_sides_of_every_patch() {
             fork: Fork::Unique(Oid::from_git(C).unwrap()),
             ahead: 2,
             behind: 1,
+            merge: Some(compare::MergeCheck::Clean),
             commits: &commits,
             files: Some(&files),
             selected: 1,
@@ -193,6 +195,7 @@ fn branch_review_escapes_text_and_pins_both_sides_of_every_patch() {
     );
     let html = page(render(Mode::Changes), true, false, Locale::En).unwrap();
     assert!(html.contains("&lt;review&gt; &amp; verify"));
+    assert!(html.contains("compare-merge ready"));
     assert!(html.contains("dir/&lt;part&gt; &amp; sample.rs"));
     assert!(html.contains("+&lt;script&gt;") && !html.contains("<script>"));
     assert!(html.contains(&format!(

@@ -29,7 +29,8 @@ pub struct Review<'a> {
     pub commit: code::Commit<'a>,
     pub parent: Option<Oid<'a>>,
     pub parent_visible: bool,
-    pub merge: bool,
+    pub other_parents: &'a [(Oid<'a>, Option<&'a str>)],
+    pub description: &'a str,
     pub files: &'a [Change<'a>],
     pub selected: usize,
     pub patch: Option<Patch<'a>>,
@@ -52,10 +53,18 @@ fn heading(locale: Locale, s: &Review<'_>) -> String {
         s.commit.subject
     };
     let history = escape(&code::repo_url(s.repo.slug, s.branch, ""));
+    let description = if s.description.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#"<p class="review-description" dir="auto">{}</p>"#,
+            escape(s.description)
+        )
+    };
     let mut out = format!(
         r#"<header class="review-heading">
         <a class="review-back" href="{history}#commits-title">{} {} <code>{}</code></a>
-        <h1>{}</h1><div class="review-meta"><span>{} <code class="review-id" translate="no">{}</code></span>"#,
+        <h1>{}</h1>{description}<div class="review-meta"><span>{} <code class="review-id" translate="no">{}</code></span>"#,
         icon("commit"),
         locale.tr("wb.branch_history"),
         escape(s.branch),
@@ -64,7 +73,7 @@ fn heading(locale: Locale, s: &Review<'_>) -> String {
         s.commit.oid.as_str()
     );
     if let Some(parent) = s.parent {
-        let label = locale.tr(if s.merge {
+        let label = locale.tr(if !s.other_parents.is_empty() {
             "commit.first"
         } else {
             "commit.parent"
@@ -84,6 +93,22 @@ fn heading(locale: Locale, s: &Review<'_>) -> String {
     } else {
         let _ = write!(out, "<span>{}</span>", locale.tr("commit.root"));
     }
+    for (index, &(id, branch)) in s.other_parents.iter().enumerate() {
+        let label = if index == 0 {
+            locale.tr("commit.second").to_owned()
+        } else {
+            format!("{} {}", locale.tr("commit.parent"), index + 2)
+        };
+        let hash = format!(r#"<code title="{}">{}</code>"#, id.as_str(), id.short(12));
+        let link = match branch {
+            Some(name) => {
+                let path = escape(&url(s.repo.slug, name, id, id));
+                format!(r#"<a href="{path}">{hash}</a>"#)
+            }
+            None => hash,
+        };
+        let _ = write!(out, r#"<span>{label} {link}</span>"#);
+    }
     out.push_str("</div></header>");
     out
 }
@@ -101,7 +126,7 @@ pub(super) struct Files<'a> {
     pub annotations: Option<&'a pr::Annotations>,
 }
 
-fn file_link(base: &str, index: usize) -> String {
+pub(super) fn file_link(base: &str, index: usize) -> String {
     let separator = if base.contains('?') { "&amp;" } else { "?" };
     format!("{base}{separator}file={}#patch", index + 1)
 }

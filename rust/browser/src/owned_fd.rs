@@ -62,7 +62,7 @@ pub fn lane<'a>(path:&'a str,method:&str)->Option<(Lane,Option<&'a str>)>{
  let (name,op)=rest.split_once('/').unwrap_or((rest,""));if !slug(name)||p.ends_with('/'){return None}
  if op=="search" && (method=="GET" || (method=="POST" && !q)){return Some((Lane::Nested,Some(name)))}
  if op=="history" && method=="GET" && q{return Some((Lane::Nested,Some(name)))}
- if matches!(op,"pulls/create"|"pulls/merge"|"pulls/comment"|"pulls/close"){return (method=="POST"&&!q).then_some((Lane::Nested,Some(name)))}
+ if matches!(op,"pulls/create"|"pulls/merge"|"pulls/merge-commit"|"pulls/comment"|"pulls/close"){return (method=="POST"&&!q).then_some((Lane::Nested,Some(name)))}
  if pull_review(op){return (method=="GET").then_some((Lane::Nested,Some(name)))}
  if op=="compare" && method=="GET"{return Some((Lane::Nested,Some(name)))}
  if q && method=="GET" && op.strip_prefix("commit/").is_some_and(|id|

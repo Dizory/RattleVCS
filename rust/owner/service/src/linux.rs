@@ -25,8 +25,6 @@ extern "C" {
     fn fcntl(fd: i32, op: i32, ...) -> i32;
     fn geteuid() -> u32;
     fn mkdirat(dir:i32,path:*const std::os::raw::c_char,mode:u32)->i32;
-    fn linkat(srcdir:i32, src:*const std::os::raw::c_char, targetdir:i32,
-              target:*const std::os::raw::c_char, flags:i32)->i32;
 }
 fn denied() -> io::Error { io::Error::new(io::ErrorKind::PermissionDenied, "fixture path refused") }
 
@@ -172,39 +170,7 @@ pub fn ensure_dir(parent:&File,name:&str,device:u64)->io::Result<File> {
     Ok(result)
 }
 
-/// Publish an fsynced, already verified loose object. The anonymous source
-/// has no pathname before this one no-replace link; crash can leave only
-/// a complete immutable loose object, never a partial object or temp name.
-pub fn install_loose(parent:&File,name:&str,dev:u64,bytes:&[u8])->io::Result<bool> {
-    use std::io::Write;
-    if name.len()!=38 || !name.bytes().all(|x| x.is_ascii_digit() || (b'a'..=b'f').contains(&x)) {
-        return Err(denied());
-    }
-    const O_TMPFILE:i32=0o20000000|O_DIRECTORY;
-    let fd=unsafe { openat(parent.as_raw_fd(),b".\0".as_ptr().cast(),O_TMPFILE|2|O_CLOEXEC,0o600u32) };
-    if fd<0 { return Err(io::Error::last_os_error()); }
-    let mut f=unsafe {File::from_raw_fd(fd)};
-    let meta=f.metadata()?;
-    if !owned(&meta)||!meta.is_file()||meta.st_dev()!=dev||meta.st_nlink()!=0||meta.st_mode()&0o077!=0 {
-        return Err(denied());
-    }
-    f.write_all(bytes)?;
-    f.sync_all()?;
-    let pathname=CString::new(format!("/proc/self/fd/{}",f.as_raw_fd())).map_err(|_|denied())?;
-    let dest=CString::new(name).map_err(|_|denied())?;
-    const AT_FDCWD:i32=-100;
-    const AT_SYMLINK_FOLLOW:i32=0x400;
-    let linked=unsafe {linkat(AT_FDCWD,pathname.as_ptr(),parent.as_raw_fd(),dest.as_ptr(),AT_SYMLINK_FOLLOW)};
-    if linked!=0 {
-        let e=io::Error::last_os_error();
-        if e.kind()==io::ErrorKind::AlreadyExists { return Ok(false); }
-        return Err(e);
-    }
-    if f.metadata()?.st_nlink()!=1 { return Err(denied()); }
-    f.sync_all()?;
-    parent.sync_all()?;
-    Ok(true)
-}
+pub use rv_owner_custody::install_loose;
 
 pub fn fsync_loose(parent:&File,name:&str,dev:u64,maximum:usize)->io::Result<()> {
     let f=leaf(parent.as_raw_fd(),OsStr::new(name),O_CLOEXEC)?;
@@ -233,4 +199,3 @@ pub fn retained_size(dir:&File,name:&str,dev:u64)->io::Result<u64> {
     if !m.is_file()||!owned(&m)||m.st_dev()!=dev||m.st_nlink()!=1 {return Err(denied());}
     Ok(m.st_size())
 }
-

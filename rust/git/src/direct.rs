@@ -230,7 +230,7 @@ fn prepare_commit_selected(
         return Err(ReadError::Invalid);
     }
     let (snapshot, pack) = pinned_branch(root, registration, branch, expected_tip, until)?;
-    let report = storage::commit::read(
+    let mut report = storage::commit::read(
         &snapshot.repo,
         &pack,
         expected_tip,
@@ -238,6 +238,9 @@ fn prepare_commit_selected(
         selection,
         snapshot.until,
     )?;
+    for (id, branch) in &mut report.other_parents {
+        *branch = snapshot.refs.iter().find(|(_, tip)| tip == id).map(|(name, _)| name.clone());
+    }
     Ok(PreparedCommit {
         snapshot: snapshot.with_pack(pack),
         report,
@@ -322,7 +325,7 @@ pub fn prepare_pull_review(
     file: Option<usize>,
     until: Instant,
 ) -> Result<PreparedComparison, ReadError> {
-    if mode == crate::CompareMode::Tips
+    if !matches!(mode, crate::CompareMode::History | crate::CompareMode::Changes)
         || (mode == crate::CompareMode::History && file.is_some())
         || base.tip == head.tip
     {
@@ -364,11 +367,20 @@ fn prepare_range(
         }
         Range::Current(mode) | Range::Reviewed(mode) => mode,
     };
-    let pack = storage::Catalogue::load(&snapshot.repo, snapshot.until)
+    let mut pack = storage::Catalogue::load(&snapshot.repo, snapshot.until)
         .ok_or(ReadError::Unavailable)?;
-    let report = storage::commit::branches::read(
+    if mode.previews_merge() {pack.retain_merge_reads();}
+    let pins = (base.recorded, head.recorded);
+    let mut report = storage::commit::branches::read(
         &snapshot.repo, &pack, base, head, mode, file, snapshot.until,
     )?;
+    if mode.previews_merge() && report.ahead > 0 && report.behind > 0 {
+        if let crate::MergeBase::Unique(ancestor) = &report.merge_base {
+            report.merge = Some(storage::merge::preview(
+                &snapshot.repo, &pack, &snapshot.refs, pins, ancestor, snapshot.until,
+            ));
+        }
+    }
     Ok(PreparedComparison { snapshot: snapshot.with_pack(pack), report })
 }
 

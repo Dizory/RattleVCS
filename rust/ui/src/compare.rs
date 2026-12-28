@@ -48,7 +48,15 @@ pub struct Draft<'a> {
     pub body: &'a str,
 }
 
+#[derive(Clone, Copy)]
+pub enum MergeCheck {
+    Clean,
+    Conflicts(usize),
+    Unsupported,
+}
+
 pub struct Review<'a> {
+    pub merge: Option<MergeCheck>,
     pub pull: Pull<'a>,
     pub base: Branch<'a>,
     pub head: Branch<'a>,
@@ -163,6 +171,19 @@ fn controls(l: Locale, slug: Slug<'_>, branches: &[&str], s: &Review<'_>, primar
     }
     html.push_str("</div>");
     html
+}
+
+fn merge_status(l: Locale, s: &Review<'_>) -> String {
+    let (class, label) = match s.merge {
+        Some(MergeCheck::Clean) => ("ready", l.tr("compare.merge_clean").to_owned()),
+        Some(MergeCheck::Conflicts(n)) => (
+            "blocked",
+            format!("{} · {n}", l.tr("compare.merge_conflicts")),
+        ),
+        Some(MergeCheck::Unsupported) => ("limited", l.tr("compare.merge_limited").to_owned()),
+        None => return String::new(),
+    };
+    format!(r#"<p class="compare-merge {class}">{label}</p>"#)
 }
 
 fn commits(l: Locale, slug: Slug<'_>, s: &Review<'_>) -> String {
@@ -361,7 +382,8 @@ fn form(
     } else {
         (subject, "", "compare.submit")
     };
-    if s.behind > 0 {
+    html.push_str(&merge_status(l, s));
+    if s.behind > 0 && s.merge.is_none() {
         let _ = write!(
             html,
             r#"<p class="compare-alert">{} {}</p>"#,
@@ -506,6 +528,7 @@ pub fn render(c: Chrome<'_>, repo: RepoChrome<'_>, state: State<'_>) -> Result<S
             if !(can_open && matches!(s.pull, Pull::Compose(_))) {
                 let primary = !can_open || !matches!(s.pull, Pull::New);
                 body.push_str(&controls(l, slug, branches, &s, primary));
+                body.push_str(&merge_status(l, &s));
             }
             body.push_str(&commits(l, slug, &s));
             body.push_str(&changes(l, slug, &s, &link, true, None)?);

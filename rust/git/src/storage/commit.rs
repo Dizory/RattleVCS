@@ -28,6 +28,10 @@ pub struct CommitReport {
     pub parent: Option<String>,
     pub parent_visible: bool,
     pub merge: bool,
+    /// Parent identifiers are part of the selected commit. A link needs a
+    /// separate, currently visible branch pinned to that exact parent.
+    pub other_parents: Vec<(String, Option<String>)>,
+    pub description: String,
     pub files: Vec<ChangedFile>,
     /// None for an empty change. Only the two selected versions are read.
     pub patch: Option<FilePatch>,
@@ -36,6 +40,7 @@ pub struct CommitReport {
 pub(super) struct Commit {
     pub tree: String,
     pub parents: Vec<String>,
+    message_offset: usize,
     pub subject: String,
 }
 
@@ -50,26 +55,35 @@ pub(super) fn parse(body: &[u8]) -> Option<Commit> {
     }
     let offset = u32::from_be_bytes(links[1..5].try_into().ok()?) as usize;
     let message = body.get(offset..)?;
-    let prefix = &message[..message.len().min(256)];
-    let end = prefix.iter().position(|&b| b == b'\n');
-    let mut subject: String = String::from_utf8_lossy(&prefix[..end.unwrap_or(prefix.len())])
+    Some(Commit {
+        tree: hex(&links[6..26]),
+        parents: links[26..].chunks_exact(20).map(hex).collect(),
+        message_offset: offset,
+        subject: projection(message, 256, false),
+    })
+}
+
+fn projection(text: &[u8], limit: usize, multiline: bool) -> String {
+    let line = if multiline {
+        text
+    } else {
+        text.split(|&b| b == b'\n').next().unwrap_or_default()
+    };
+    let prefix = &line[..line.len().min(limit)];
+    let mut result: String = String::from_utf8_lossy(prefix)
         .chars()
         .map(|ch| {
-            if ch == '\t' || crate::printable::ok(ch) {
+            if ch == '\t' || (multiline && ch == '\n') || crate::printable::ok(ch) {
                 ch
             } else {
                 '�'
             }
         })
         .collect();
-    if message.len() > prefix.len() && end.is_none() {
-        subject.push('…');
+    if line.len() > prefix.len() {
+        result.push('…');
     }
-    Some(Commit {
-        tree: hex(&links[6..26]),
-        parents: links[26..].chunks_exact(20).map(hex).collect(),
-        subject,
-    })
+    result
 }
 
 #[derive(PartialEq, Eq)]
@@ -195,16 +209,29 @@ pub(crate) fn read(
     let mut reader = Reader::new(repo, pack, until);
     let mut current = tip.to_owned();
     let mut seen = BTreeSet::new();
-    let selected = loop {
+    let (selected, description) = loop {
         if seen.len() == MAX_COMMITS {
             return Err(Invalid);
         }
         if !seen.insert(current.clone()) {
             return Err(Unavailable);
         }
-        let commit = parse(&reader.object(&current, b"commit")?).ok_or(Unavailable)?;
+        let body = reader.object(&current, b"commit")?;
+        let mut commit = parse(&body).ok_or(Unavailable)?;
         if current == requested {
-            break commit;
+            let mut description = String::new();
+            if commit.parents.len() > 1 {
+                // Keep the entire approved UTF-8 merge message, without
+                // carrying raw commit bodies through the history window.
+                let message = &body[commit.message_offset..];
+                commit.subject = projection(message, 128 * 4, false);
+                if let Some(newline) = message.iter().position(|&b| b == b'\n') {
+                    let rest = &message[newline + 1..];
+                    let rest = rest.strip_prefix(b"\n").unwrap_or(rest);
+                    description = projection(rest, 256 * 4 + 1, true).trim().to_owned();
+                }
+            }
+            break (commit, description);
         }
         current = commit.parents.into_iter().next().ok_or(Invalid)?;
     };
@@ -226,7 +253,14 @@ pub(crate) fn read(
         subject: selected.subject,
         parent_visible: !selected.parents.is_empty() && seen.len() < MAX_COMMITS,
         merge: selected.parents.len() > 1,
-        parent: selected.parents.into_iter().next(),
+        parent: selected.parents.first().cloned(),
+        other_parents: selected
+            .parents
+            .into_iter()
+            .skip(1)
+            .map(|id| (id, None))
+            .collect(),
+        description,
         files,
         patch,
     })

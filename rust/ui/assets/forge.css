@@ -1371,6 +1371,7 @@ textarea:hover { border-color: var(--muted); }
 .review-link:hover .commit-subject, .review-link:hover code,
 .review-heading a:hover, .review-open:hover { color: var(--gh-link); text-decoration: underline; }
 .review-heading { display: grid; gap: .55rem; margin-bottom: 1.15rem; overflow-wrap: anywhere; }
+.review-description { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .92rem; line-height: 1.55; }
 .review-heading h1 { font-size: clamp(1.2rem, 2.4vw, 1.6rem); line-height: 1.24; margin: 0; }
 .review-back, .review-meta { display: flex; align-items: center; flex-wrap: wrap; gap: .45rem; }
 .review-heading a, .review-patch .review-open { color: var(--gh-link); }
@@ -2154,6 +2155,64 @@ textarea:hover { border-color: var(--muted); }
   line-height: 1.5; font-size: .9rem; color: var(--wb-text); background: var(--wb-raised);
 }
 .gh-app .pr-merge-alert a { text-decoration: underline; }
+.gh-app .pr-create-merge { width: 100%; min-width: 0; position: relative; }
+.gh-app .pr-create-merge .btn { font-size: .88rem; font-weight: 500; }
+.gh-app .pr-create-merge summary span { display: inline-flex; gap: .45rem; align-items: center; }
+.gh-app .pr-create-merge:not([open]) summary span:last-child,
+.gh-app .pr-create-merge[open] summary span:first-child { display: none; }
+.gh-app .pr-create-merge[open] summary {
+  position: absolute; inset-inline-end: 0; bottom: 0;
+  color: var(--wb-text); background: var(--wb-surface); border-color: var(--wb-control);
+}
+.gh-app .pr-create-merge[open] summary:hover { background: var(--wb-hover); }
+.gh-app #pull-merge-commit {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: .38rem;
+  margin: 0; font-size: .88rem; line-height: 1.5;
+}
+.gh-app #pull-merge-commit label { font-weight: 500; color: var(--wb-text); }
+.gh-app #pull-merge-commit :is(input[type="text"],textarea) {
+  display: block; min-width: 0; width: 100%; padding: .46rem .62rem;
+  font: inherit; background: var(--wb-surface); color: var(--wb-text);
+}
+.gh-app #pull-merge-commit textarea { resize: vertical; min-height: 4.25rem; }
+.gh-app #pull-merge-commit input + label { margin-top: .35rem; }
+.gh-app #pr-merge-effect { margin: .2rem 0 .45rem; color: var(--wb-muted); overflow-wrap: anywhere; }
+.gh-app #pull-merge-commit button { justify-self: start; max-width: calc(100% - 7rem); }
+.gh-app .conflict-list code a { color: var(--gh-link); }
+.gh-app .conflict-list code a:hover { text-decoration: underline; }
+.gh-app .pr-limitation {
+  margin: 0; padding: .7rem 1.1rem; color: var(--wb-text); font-size: .88rem; line-height: 1.55; overflow-wrap: anywhere;
+}
+.gh-app .pr-resolve {
+  padding: .7rem 1.1rem; color: var(--wb-muted); font-size: .88rem; line-height: 1.55;
+  border-bottom: 1px solid var(--wb-rule); overflow-wrap: anywhere;
+}
+.gh-app .pr-resolve summary {
+  display: flex; gap: .55rem; align-items: center; width: fit-content;
+  color: var(--gh-link); cursor: pointer; font-weight: 500;
+}
+.gh-app .pr-resolve summary::before {
+  content: ""; flex: 0 0 .45rem; height: .45rem; border: solid currentColor; border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+}
+.gh-app .pr-resolve[open] summary::before { transform: rotate(45deg); }
+.gh-app .pr-resolve summary:hover { text-decoration: underline; }
+.gh-app .pull-merged-head code a { color: var(--gh-link); }
+.gh-app .pull-merged-head code a:hover { text-decoration: underline; }
+.gh-app .pr-resolve p { margin: .5rem 0; }
+.gh-app .pr-resolve pre {
+  margin: .4rem 0; padding: .55rem .7rem; border-radius: .35rem; background: var(--wb-surface);
+  color: var(--wb-text); border: 1px solid var(--wb-rule); white-space: pre-wrap; overflow-wrap: anywhere;
+}
+@media (max-width: 49rem) {
+  .gh-app .pr-create-merge .btn { min-height: 2.75rem; }
+  .gh-app .pr-resolve { padding-inline: .8rem; }
+}
+@media (max-width: 24rem) {
+  .gh-app .pr-create-merge[open] .btn { padding-inline: .5rem; font-size: .84rem; }
+  .gh-app .pr-create-merge[open] summary svg { display: none; }
+  .gh-app #pull-merge-commit button { max-width: calc(100% - 5.4rem); }
+}
 .gh-app .pr-fast-forward { width: 100%; min-width: 0; }
 .gh-app .pr-fast-forward .btn { font-size: .88rem; font-weight: 500; }
 .gh-app .pr-fast-forward summary span { display: inline-flex; gap: .45rem; align-items: center; }
@@ -2241,6 +2300,20 @@ textarea:hover { border-color: var(--muted); }
 .compare-pair .compare-arrow { font-size: 1.2rem; }
 .gh-app .compare-alert { font-size: .875rem; line-height: 1.45; flex-wrap: nowrap; margin: .55rem 0 0; }
 .compare-alert .icon { flex: none; }
+.gh-app .compare-merge {
+  display: flex; align-items: center; gap: .55rem; margin: .6rem 0 0;
+  color: var(--wb-text); font-size: .88rem; font-weight: 400; line-height: 1.5;
+}
+.gh-app .compare-options + .compare-merge { margin-bottom: .65rem; }
+.gh-app .compare-merge::before {
+  content: ""; flex: 0 0 .56rem; height: .56rem; border-radius: 50%; background: var(--wb-muted);
+}
+.gh-app .compare-merge.ready::before { background: #1a7f37; }
+.gh-app .compare-merge.blocked::before { background: #9a6700; }
+@media (prefers-color-scheme: dark) {
+  .gh-app .compare-merge.ready::before { background: #3fb950; }
+  .gh-app .compare-merge.blocked::before { background: #d29922; }
+}
 .gh-app .compare-new .compare-changed {
   color: var(--wb-text); background: var(--gh-selection); padding: .7rem .8rem;
   border-radius: var(--wb-panel-radius); margin-block-start: .9rem;

@@ -80,6 +80,13 @@ impl<'p> Fixture<'p>{
  pub fn dynamic_new(&self)->bool{self.claim.dynamic_new()}
  pub fn initial_main(&self)->bool{self.claim.initial_main()}
  pub fn objects(&self)->&File{&self.objects}
+ pub(crate) fn no_merge_overrides(&self)->io::Result<()>{
+  match files::directory(&self.root,"info",self.mid){
+   Err(e) if e.kind()==io::ErrorKind::NotFound=>Ok(()),
+   Ok(dir) if files::optional(&dir,"attributes")?.is_none()=>Ok(()),
+   _=>Err(bad()),
+  }
+ }
  pub fn root_id(&self)->io::Result<Id>{files::inode(&self.root,true,self.mid)}
  pub fn verify(&self)->io::Result<()>{
   self.claim.verify()?;

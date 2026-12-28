@@ -80,7 +80,7 @@ fn scan(repo:&Repo,until:Instant,load:bool)->Option<View>{
  Some((marks,out))
 }
 
-pub struct Catalogue{marks:Checked,rows:Vec<Mat>,work:Cell<usize>}
+pub struct Catalogue{marks:Checked,rows:Vec<Mat>,work:Cell<usize>,merge_cache:Option<rv_kernel::merge::PackedCache>}
 impl Catalogue{
  pub fn load(repo:&Repo,until:Instant)->Option<Self>{
   let (marks,mut rows)=scan(repo,until,true)?;
@@ -95,10 +95,11 @@ impl Catalogue{
    if names>MAX_NAMES{return None}
    row.names=ids;
   }
-  let image=Self{marks,rows,work:Cell::new(work)};
+  let image=Self{marks,rows,work:Cell::new(work),merge_cache:None};
   if !image.still(repo,until){return None}
   Some(image)
  }
+ pub(crate) fn retain_merge_reads(&mut self){self.merge_cache=Some(Default::default());}
  pub(super) fn stored(&self)->(usize,usize){
   self.rows.iter().fold((0,0),|(count,bytes),r|(count+r.names.len()/20,bytes+r.idx.len()+r.pack.len()))
  }
@@ -112,6 +113,8 @@ impl Catalogue{
   let nib=|b:u8|if b.is_ascii_digit(){b-b'0'}else{b-b'a'+10};
   let mut name=[0u8;20];
   for (i,p) in id.as_bytes().chunks_exact(2).enumerate(){name[i]=(nib(p[0])<<4)|nib(p[1]);}
+  let want=if kind==b"commit"{1}else if kind==b"tree"{2}else if kind==b"blob"{3}else{return None};
+  if let Some(raw)=self.merge_cache.as_ref().and_then(|cache|cache.get(name,want)){return Some(raw);}
   for row in &self.rows{
    // Catalogue is sorted by Git OID. No decode for an unrelated pair.
    let mut lo=0;let mut hi=row.names.len()/20;
@@ -122,8 +125,8 @@ impl Catalogue{
    if row.names.get(lo*20..(lo+1)*20)!=Some(name.as_slice()){continue}
    self.work.set(self.work.get().checked_sub(row.idx.len()+row.pack.len())?);
    let (typ,raw)=pack::read(&row.idx,&row.pack,&name)?;
-   let want=if kind==b"commit"{1}else if kind==b"tree"{2}else if kind==b"blob"{3}else{return None};
    if typ!=want||raw.len()>crate::ordinary_limits::body_limit(kind)||Instant::now()>=until{return None}
+   if let Some(cache)=&self.merge_cache{cache.remember(name,want,&raw);}
    return Some(raw)
   }
   None

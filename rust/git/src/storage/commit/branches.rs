@@ -14,10 +14,24 @@ const MAX_GRAPH: usize = 512;
 pub enum CompareMode {
     /// Pull request metadata needs ancestry only, never a tree or a blob.
     History,
+    /// Also compute a write-free merge plan for a current, divergent PR.
+    MergePreview,
     /// The changes introduced on the head branch (base...head).
     Changes,
     /// Compare the two trees directly (base..head).
     Tips,
+    /// Compute the same write-free plan alongside a live changes or tips diff.
+    ChangesWithMerge,
+    TipsWithMerge,
+}
+
+impl CompareMode {
+    pub(crate) fn previews_merge(self) -> bool {
+        matches!(
+            self,
+            Self::MergePreview | Self::ChangesWithMerge | Self::TipsWithMerge
+        )
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -35,6 +49,7 @@ pub struct BranchCommit {
 }
 
 pub struct BranchComparison {
+    pub merge: Option<crate::MergePreview>,
     /// Only a still-advertised head can back live source and history links.
     pub head_current: bool,
     pub merge_base: MergeBase,
@@ -139,6 +154,7 @@ pub(crate) fn read(
         }
         parse(&reader.object(head.recorded, b"commit")?).ok_or(Unavailable)?;
         return Ok(BranchComparison {
+            merge: None,
             head_current,
             merge_base: MergeBase::Unique(head.recorded.to_owned()),
             ahead: 0,
@@ -179,9 +195,11 @@ pub(crate) fn read(
         .collect();
 
     let from = match (mode, &merge_base) {
-        (CompareMode::History, _) => None,
-        (CompareMode::Tips, _) => Some(base),
-        (CompareMode::Changes, MergeBase::Unique(id)) => Some(id.as_str()),
+        (CompareMode::History | CompareMode::MergePreview, _) => None,
+        (CompareMode::Tips | CompareMode::TipsWithMerge, _) => Some(base),
+        (CompareMode::Changes | CompareMode::ChangesWithMerge, MergeBase::Unique(id)) => {
+            Some(id.as_str())
+        }
         _ => None,
     };
     let (files, patch) = if let Some(id) = from {
@@ -198,6 +216,7 @@ pub(crate) fn read(
         (None, None)
     };
     Ok(BranchComparison {
+        merge: None,
         head_current,
         merge_base,
         ahead,

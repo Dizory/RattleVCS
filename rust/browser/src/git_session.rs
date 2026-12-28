@@ -154,6 +154,14 @@ impl<'a> Repository<'a> {
         })
     }
 
+    pub fn previews_merges(&self) -> bool {
+        self.slug == self.fence.slug
+            && self
+                .fence
+                .maintenance()
+                .is_some_and(|h| h.pr_merge_commit())
+    }
+
     pub fn pull_action(
         &self,
         source: &str,

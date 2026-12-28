@@ -8,9 +8,10 @@ use std::fs::File;
 use std::io;
 use std::time::Instant;
 
-const COUNT:usize=128;
+use rv_kernel::merge::{MAX_OBJECTS as COUNT,MAX_BYTES as GRAPH};
+mod merge;
+pub(crate) use merge::{prepare_merge,install_merge,merge_record};
 use rv_kernel::ordinary_limits::{canonical_limit,LOOSE_BYTES as COMPRESSED,METADATA_BYTES as OBJECT};
-const GRAPH:usize=1024*1024;
 const STORED_COUNT:usize=512;
 const STORED_BYTES:u64=8*1024*1024;
 type Id=[u8;20];
@@ -39,7 +40,7 @@ impl Proof{
 fn width(name:&str,count:usize)->bool{
  name.len()==count&&name.bytes().all(|c|c.is_ascii_digit()||(b'a'..=b'f').contains(&c))
 }
-fn inventory(objects:&File,mid:u64,packed:&PackedObjects,deadline:Instant)->io::Result<()>{
+fn inventory(objects:&File,mid:u64,packed:&PackedObjects,deadline:Instant)->io::Result<(usize,u64)>{
  packed.verify_live(objects,deadline)?;
  let mut count=packed.count();let mut bytes=packed.stored_bytes();
  if count>STORED_COUNT||bytes>STORED_BYTES{return Err(bad());}
@@ -58,7 +59,7 @@ fn inventory(objects:&File,mid:u64,packed:&PackedObjects,deadline:Instant)->io::
    if count>STORED_COUNT||bytes>STORED_BYTES{return Err(bad());}
   }
  }
- Ok(())
+ Ok((count,bytes))
 }
 fn loose(repo:&File,mid:u64,oid:Id)->io::Result<Option<File>>{
  let name=core::hex(&oid);

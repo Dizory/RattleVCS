@@ -3,7 +3,7 @@
 //! Recorded tips are a statement about what was reviewed. A moved or
 //! missing branch must not silently replace that statement.
 use super::*;
-use rv_git::{BranchPin, CompareMode, MergeBase, ReadError};
+use rv_git::{BranchPin, CompareMode, MergeBase, MergePreview, MergeReason, ReadError};
 use rv_ui::{
     code::Oid,
     pr::{self, Merge},
@@ -16,6 +16,31 @@ fn relation(base: &MergeBase, ahead: usize, behind: usize) -> Merge {
         MergeBase::Unique(_) if ahead == 0 => Merge::AlreadyMerged,
         MergeBase::Unique(_) if behind == 0 => Merge::FastForward,
         MergeBase::Unique(_) => Merge::Diverged,
+    }
+}
+
+fn conflict<'a>(
+    path: &'a rv_git::MergeConflict,
+    files: &[rv_git::ChangedFile],
+) -> pr::Conflict<'a> {
+    use pr::ConflictReason as Why;
+    let reason = match path.reason {
+        MergeReason::Overlap => Why::Overlap,
+        MergeReason::Binary => Why::Binary,
+        MergeReason::Mode => Why::Mode,
+        MergeReason::AddAdd => Why::AddAdd,
+        MergeReason::ModifyDelete => Why::ModifyDelete,
+        MergeReason::FileDirectory => Why::FileDirectory,
+        MergeReason::TooLarge => Why::TooLarge,
+        MergeReason::UnsafePath => Why::UnsafePath,
+        MergeReason::Attributes => Why::Attributes,
+        MergeReason::Rename => Why::Rename,
+        MergeReason::Ambiguous => Why::Ambiguous,
+    };
+    pr::Conflict {
+        path: &path.path,
+        reason: Some(reason),
+        comparison_file: files.iter().position(|file| file.path == path.path),
     }
 }
 
@@ -38,7 +63,31 @@ pub(super) fn page(
     let mut preview = pr::Compare::default();
     let refs;
     let history;
-    if row.state == pr::State::Open && row.publication == pr::Publication::None {
+    let conflicts;
+    let merge_commit = repo.previews_merges();
+    if let (pr::State::Merged, Some(result)) = (row.state, row.merged.as_deref()) {
+        // Only link through a current first-parent witness. An ordinary
+        // later push does not make the reviewed merge commit disappear.
+        refs = match repo.branches() {
+            Ok(refs) => refs,
+            Err(ReadError::Denied) => return not_found(),
+            Err(_) => Vec::new(),
+        };
+        if let Some((branch, tip)) = refs.iter().find(|(name, _)| name == &row.target) {
+            let available = if tip == result {
+                true
+            } else {
+                match repo.commit(branch, tip, result, None, None) {
+                    Ok(_) => true,
+                    Err(ReadError::Denied) => return not_found(),
+                    Err(_) => false,
+                }
+            };
+            if available {
+                preview.result_tip = Oid::from_git(tip);
+            }
+        }
+    } else if row.state == pr::State::Open && row.publication == pr::Publication::None {
         refs = match repo.branches() {
             Ok(v) => v,
             Err(ReadError::Denied) => return not_found(),
@@ -56,18 +105,25 @@ pub(super) fn page(
         {
             preview.status = Merge::Stale;
         } else {
-            history = repo.compare(
-                BranchPin {
-                    name: &row.target,
-                    tip: &row.dst,
-                },
-                BranchPin {
-                    name: &row.source,
-                    tip: &row.src,
-                },
-                CompareMode::History,
-                None,
-            );
+            let compare = |mode| {
+                repo.compare(
+                    BranchPin {
+                        name: &row.target,
+                        tip: &row.dst,
+                    },
+                    BranchPin {
+                        name: &row.source,
+                        tip: &row.src,
+                    },
+                    mode,
+                    None,
+                )
+            };
+            history = compare(if merge_commit {
+                CompareMode::MergePreview
+            } else {
+                CompareMode::History
+            });
             match &history {
                 Ok(h) => {
                     preview.status = relation(&h.merge_base, h.ahead, h.behind);
@@ -76,6 +132,37 @@ pub(super) fn page(
                     }
                     preview.ahead = h.ahead.try_into().ok();
                     preview.behind = h.behind.try_into().ok();
+                    match &h.merge {
+                        Some(MergePreview::Clean { tree }) => {
+                            preview.merge_tree = Oid::from_git(tree);
+                            preview.status = Merge::ThreeWay;
+                        }
+                        Some(MergePreview::Conflicts { paths, count }) => {
+                            // A conflict concerns the two current files, not
+                            // just the source change since their merge base.
+                            // Use the reader's actual path order for links.
+                            let files = match compare(CompareMode::Tips) {
+                                Ok(diff) => diff.files.unwrap_or_default(),
+                                Err(ReadError::Denied) => return not_found(),
+                                Err(ReadError::Stale) => return unavailable(),
+                                Err(_) => Vec::new(),
+                            };
+                            conflicts = paths
+                                .iter()
+                                .map(|p| conflict(p, &files))
+                                .collect::<Vec<_>>();
+                            preview.status = Merge::Conflicted;
+                            preview.conflicts = &conflicts;
+                            preview.conflict_count = (*count).try_into().ok();
+                            preview.conflicts_truncated = *count > paths.len();
+                        }
+                        Some(MergePreview::Limited(detail)) => {
+                            preview.status = Merge::Unsupported;
+                            preview.limitation = Some(conflict(detail, &[]));
+                        }
+                        Some(MergePreview::Unsupported) => preview.status = Merge::Unsupported,
+                        None => (),
+                    }
                 }
                 Err(ReadError::Denied) => return not_found(),
                 Err(ReadError::Stale) => return unavailable(),
@@ -85,7 +172,13 @@ pub(super) fn page(
             }
         }
     }
-    features.pr_actions.merge &= f.maintenance().is_some_and(|h| h.pr_merge());
+    features.pr_actions.merge &= f.maintenance().is_some_and(|h| {
+        if preview.status == Merge::ThreeWay {
+            h.pr_merge_commit()
+        } else {
+            h.pr_merge()
+        }
+    });
     let Some(page) =
         repo_pages::render_with_review(&repo.actor, slug, loc, &data, features, preview)
     else {

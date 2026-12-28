@@ -139,6 +139,12 @@ fn main() {
             };
             let after="fn format_size(part: &Part) -> String {\n    let (w, h) = (part.width, part.height);\n    format!(\"{w} × {h} mm\")\n}\n\n#[test]\nfn dimensions_include_units() {\n    let part = Part::new(120, 45);\n    assert_eq!(format_size(&part), \"120 × 45 mm\");\n}\n";
             let review=Review{
+                merge:match view{
+                    "branch-compare"|"branch-tips"|"branch-new"=>Some(compare::MergeCheck::Clean),
+                    "branch-restored"|"branch-existing"=>Some(compare::MergeCheck::Conflicts(2)),
+                    "branch-long"=>Some(compare::MergeCheck::Unsupported),
+                    _=>None,
+                },
                 pull:match view{
                     "branch-new"=>compare::Pull::Compose(None),
                     "branch-restored"=>compare::Pull::Compose(Some(compare::Draft{source:branch,target:"main",
@@ -280,7 +286,7 @@ fn main() {
             }else{"Update part details in the console"};
             commit::render(c,commit::Review{repo,branch:"feature/work",tip:src,
                 commit:code::Commit{oid:if root{dst}else{src},subject},
-                parent:(!root).then_some(dst),parent_visible:!root,merge:false,
+                parent:(!root).then_some(dst),parent_visible:!root,other_parents:&[],description:"",
                 files:if empty{&[]}else if root{&first}else{&paths},selected:usize::from(binary),patch
             }).unwrap()
         }
@@ -296,6 +302,31 @@ fn main() {
         }).unwrap(),
         "pull-list"|"pull-filtered"=>pr::list(c,pr::PullList{repo,search,permission:code::Permission::Owner,branches:&branches,pulls:&pulls,
             before:filtered.then(||42.try_into().unwrap()),truncated:filtered,actions:all_actions}).unwrap(),
+        "pull-three-way"|"pull-conflicts"|"pull-merge-limited"|"pull-commit-result"=>{
+            let done=args[1]=="pull-commit-result";
+            let conflict=args[1]=="pull-conflicts";
+            let limited=args[1]=="pull-merge-limited";
+            let ancestor=code::Oid::from_git("3333333333333333333333333333333333333333").unwrap();
+            let tree=code::Oid::from_git("4444444444444444444444444444444444444444").unwrap();
+            let result=code::Oid::from_git("5555555555555555555555555555555555555555").unwrap();
+            let paths=[
+                pr::Conflict{path:"src/поиск.rs",reason:Some(pr::ConflictReason::Overlap),comparison_file:Some(1)},
+                pr::Conflict{path:"tests/fixture <file> & data",reason:Some(pr::ConflictReason::ModifyDelete),comparison_file:Some(2)},
+                pr::Conflict{path:"assets/preview.png",reason:Some(pr::ConflictReason::Binary),comparison_file:Some(0)},
+            ];
+            let comparison=pr::Compare{
+                status:if limited{pr::Merge::Unsupported}else if conflict{pr::Merge::Conflicted}else{pr::Merge::ThreeWay},
+                limitation:limited.then_some(pr::Conflict{path:"config/<data> & options.ini",reason:Some(pr::ConflictReason::Ambiguous),comparison_file:None}),
+                current_source:Some(src),current_target:Some(dst),merge_base:Some(ancestor),ahead:Some(2),behind:Some(1),
+                merge_tree:(!conflict&&!limited).then_some(tree),conflicts:if conflict{&paths}else{&[]},..Default::default()
+            };
+            pr::review(c,pr::PullDetail{repo,permission:code::Permission::Owner,
+                pull:pr::Pull{comment_count:0,state:if done{pr::State::Merged}else{pr::State::Open},..pulls[0]},
+                source_oid:Some(src),target_oid:Some(dst),merged_oid:done.then_some(result),merged_by:done.then_some("reviewer"),
+                description,publication:pr::Publication::None,
+                comparison:if done{pr::Compare{result_tip:Some(result),..Default::default()}}else{comparison},
+                comments:&[],comments_truncated:false,after:None,actions:pr::Actions{comment:true,close:true,merge:true,..Default::default()}}).unwrap()
+        },
         "pull-review"|"pull-merged"|"pull-moved"=>pr::review(c,pr::PullDetail{repo,permission:code::Permission::Owner,
             pull:pr::Pull{comment_count:0,state:if args[1]=="pull-merged"{pr::State::Merged}else{pr::State::Open},..pulls[0]},
             source_oid:Some(src),target_oid:Some(dst),merged_oid:(args[1]=="pull-merged").then_some(src),

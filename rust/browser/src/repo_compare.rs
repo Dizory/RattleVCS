@@ -179,9 +179,11 @@ fn render(
             name: head.name,
             tip: head.tip.as_str(),
         },
-        match mode {
-            Mode::Changes => CompareMode::Changes,
-            Mode::Tips => CompareMode::Tips,
+        match (mode, repo.previews_merges()) {
+            (Mode::Changes, true) => CompareMode::ChangesWithMerge,
+            (Mode::Tips, true) => CompareMode::TipsWithMerge,
+            (Mode::Changes, false) => CompareMode::Changes,
+            (Mode::Tips, false) => CompareMode::Tips,
         },
         req.file,
     )?;
@@ -251,6 +253,13 @@ pub(super) fn with_review(
         fork,
         ahead: data.ahead,
         behind: data.behind,
+        merge: data.merge.as_ref().map(|plan| match plan {
+            rv_git::MergePreview::Clean { .. } => compare::MergeCheck::Clean,
+            rv_git::MergePreview::Conflicts { count, .. } => compare::MergeCheck::Conflicts(*count),
+            rv_git::MergePreview::Limited(_) | rv_git::MergePreview::Unsupported => {
+                compare::MergeCheck::Unsupported
+            }
+        }),
         commits: &commits,
         files: files.as_deref(),
         selected: file.unwrap_or(0),

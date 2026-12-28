@@ -15,7 +15,7 @@ fn hex(value:&str)->io::Result<[u8;32]>{
  }Ok(out)
 }
 fn config()->io::Result<BTreeMap<String,String>>{
- const NAMES:&[&str]=&["--source-forge","--forge-copy","--enrollment","--registry","--slug","--reader-trust","--reader-program","--reader-sha","--worker-authority","--mcp-authority","--port","--requests","--supervised-epoch","--verified-stop","--multi-repo","--classic-large-read","--classic-large-write","--member-trust","--writer-trust","--writer-program","--writer-sha","--writer-mask","--api-mask","--pr-trust","--pr-open","--pr-merge","--lfs-original","--lfs-copy","--lfs-enrollment","--lfs-public-host","--lfs-public-port","--lfs-uploads","--browser-trust","--browser-program","--browser-sha","--browser-authority","--local-hook-trust","--local-hook-program","--local-hook-sha","--local-hook-register","--local-hook-roster","--local-hook-member"];
+ const NAMES:&[&str]=&["--source-forge","--forge-copy","--enrollment","--registry","--slug","--reader-trust","--reader-program","--reader-sha","--worker-authority","--mcp-authority","--port","--requests","--supervised-epoch","--verified-stop","--multi-repo","--classic-large-read","--classic-large-write","--member-trust","--writer-trust","--writer-program","--writer-sha","--writer-mask","--api-mask","--pr-trust","--pr-open","--pr-merge","--browser-merge-commit","--lfs-original","--lfs-copy","--lfs-enrollment","--lfs-public-host","--lfs-public-port","--lfs-uploads","--browser-trust","--browser-program","--browser-sha","--browser-authority","--local-hook-trust","--local-hook-program","--local-hook-sha","--local-hook-register","--local-hook-roster","--local-hook-member"];
  let mut raw=std::env::args().skip(1);let mut out=BTreeMap::new();
  while let Some(k)=raw.next(){let v=raw.next().ok_or_else(bad)?;if !NAMES.contains(&k.as_str())||out.insert(k,v).is_some(){return Err(bad())}}
  Ok(out)
@@ -150,6 +150,8 @@ fn run()->io::Result<()>{
   if ["--lfs-copy","--lfs-enrollment","--lfs-public-host","--lfs-public-port","--lfs-uploads"].iter().any(|k|options.contains_key(*k)){return Err(bad())}
   None
  };
+ let merge_commit=options.contains_key("--browser-merge-commit")&&boolean("--browser-merge-commit")?;
+ if merge_commit&&(!options.contains_key("--browser-trust")||!boolean("--pr-open")?||!boolean("--pr-merge")?){return Err(bad());}
  let browser=if options.contains_key("--browser-trust"){
   let program=Program::from_operator(&path("--browser-program")?,hex(get("--browser-sha")?)?)?;
   // Only scopes actually backed by an ingress and supported by browser catalogue.
@@ -158,7 +160,7 @@ fn run()->io::Result<()>{
   let merge_witness=lanes.browser_merge_witness()?;
   Some(if let Some(expected)=merge_witness.as_ref(){
    let pr_trust=path("--pr-trust")?;
-   let policy=browser::MergePolicy{trust:&pr_trust,pack_pin:pin,open:boolean("--pr-open")?,expected,cache:cache.clone()};
+   let policy=browser::MergePolicy{trust:&pr_trust,pack_pin:pin,open:boolean("--pr-open")?,merge_commit,expected,cache:cache.clone()};
    browser::BrowserLife::start_with_merge(&claim,&roster.claims(),&browser_trust,program,browser_host,(mcp_mask&503)|512,api_mask&503,Some(policy),until)?
   }else{
    browser::BrowserLife::start_with_merge(&claim,&roster.claims(),&browser_trust,program,browser_host,mcp_mask&503,api_mask&503,None,until)?

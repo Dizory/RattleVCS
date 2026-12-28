@@ -24,6 +24,7 @@ extern "C"{
  fn renameat(dir:i32,old:*const c_char,to:i32,new:*const c_char)->i32;
  fn renameat2(dir:i32,old:*const c_char,to:i32,new:*const c_char,flags:u32)->i32;
  fn mkdirat(dir:i32,p:*const c_char,mode:u32)->i32;
+ fn linkat(srcdir:i32,src:*const c_char,targetdir:i32,dest:*const c_char,flags:i32)->i32;
  fn flock(fd:i32,op:i32)->i32;
  fn geteuid()->u32;
  fn fcntl(fd:i32,mode:i32,...)->i32;
@@ -93,6 +94,39 @@ pub(crate) fn lock_shared(file:&File)->io::Result<()>{
  if unsafe{flock(file.as_raw_fd(),1|4)}!=0{return Err(io::Error::last_os_error());}
  Ok(())
 }
+/// Publish an fsynced, already verified loose object. The anonymous source
+/// has no pathname before this one no-replace link; crash can leave only
+/// a complete immutable loose object, never a partial object or temp name.
+pub fn install_loose(parent:&File,name:&str,dev:u64,bytes:&[u8])->io::Result<bool> {
+    if name.len()!=38 || !name.bytes().all(|x| x.is_ascii_digit() || (b'a'..=b'f').contains(&x)) {
+        return Err(bad());
+    }
+    const O_TMPFILE:i32=0o20000000|DIRECTORY;
+    let fd=unsafe { openat(parent.as_raw_fd(),b".\0".as_ptr().cast(),O_TMPFILE|2|CLOEXEC,0o600u32) };
+    if fd<0 { return Err(io::Error::last_os_error()); }
+    let mut f=unsafe {File::from_raw_fd(fd)};
+    let meta=f.metadata()?;
+    if meta.uid()!=unsafe{geteuid()}||!meta.is_file()||meta.dev()!=dev||meta.nlink()!=0||meta.mode()&0o077!=0 {
+        return Err(bad());
+    }
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    let pathname=CString::new(format!("/proc/self/fd/{}",f.as_raw_fd())).map_err(|_|bad())?;
+    let dest=CString::new(name).map_err(|_|bad())?;
+    const AT_FDCWD:i32=-100;
+    const AT_SYMLINK_FOLLOW:i32=0x400;
+    let linked=unsafe {linkat(AT_FDCWD,pathname.as_ptr(),parent.as_raw_fd(),dest.as_ptr(),AT_SYMLINK_FOLLOW)};
+    if linked!=0 {
+        let e=io::Error::last_os_error();
+        if e.kind()==io::ErrorKind::AlreadyExists { return Ok(false); }
+        return Err(e);
+    }
+    if f.metadata()?.nlink()!=1 { return Err(bad()); }
+    f.sync_all()?;
+    parent.sync_all()?;
+    Ok(true)
+}
+
 pub fn mkdir(dir:&File,name:&str,mid:u64)->io::Result<File>{
  if name.is_empty()||name=="."||name==".."||name.contains('/')||name.len()>64{return Err(bad());}
  let c=CString::new(name).map_err(|_|bad())?;

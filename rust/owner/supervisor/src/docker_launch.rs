@@ -210,7 +210,7 @@ fn publish(dir: &File, previous: &[u8], state: &[u8]) -> io::Result<()> {
     dir.sync_all()
 }
 
-pub fn run() -> io::Result<()> {
+pub fn run(merge_commit: bool) -> io::Result<()> {
     if std::process::id() != 1 || linux::uid() != UID || unsafe { getegid() } != UID {
         return Err(bad());
     }
@@ -227,7 +227,13 @@ pub fn run() -> io::Result<()> {
     if first != second || start.elapsed() >= WAIT || linux::stopped() {
         return Err(bad());
     }
-    let config = crate::parse(second.argv)?;
+    // Separate image opt-in for human PRs, in addition to the complete
+    // Docker profile's pinned, live PR and browser permissions.
+    let mut argv = second.argv;
+    if merge_commit {
+        argv.extend(["--browser-merge-commit".into(), "1".into()]);
+    }
+    let config = crate::parse(argv)?;
     if !config.verified_stop || config.epochs.is_some() || config.edge.is_none() {
         return Err(bad());
     }

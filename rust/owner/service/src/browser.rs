@@ -13,9 +13,9 @@ use std::{fs::File,io::{self},net::TcpStream,os::{fd::AsRawFd,unix::fs::Metadata
 unsafe extern "C"{fn fcntl(fd:i32,cmd:i32,...)->i32;}
 fn bad()->io::Error{io::Error::new(io::ErrorKind::InvalidData,"owner browser unavailable; inspect before retrying writes")}
 pub fn route(path:&str,post:bool)->bool{fd::lane(path,if post{"POST"}else{"GET"}).is_some()}
-pub struct MergePolicy<'a>{pub trust:&'a Path,pub pack_pin:[u8;32],pub open:bool,pub expected:&'a File,pub cache:Arc<RefCache>}
-struct RegisteredPr{proof:grant::Evidence,pin:[u8;32],cache:Arc<RefCache>}
-enum Operation{Open,Merge}
+pub struct MergePolicy<'a>{pub trust:&'a Path,pub pack_pin:[u8;32],pub open:bool,pub merge_commit:bool,pub expected:&'a File,pub cache:Arc<RefCache>}
+struct RegisteredPr{proof:grant::Evidence,merge_commit:bool,pin:[u8;32],cache:Arc<RefCache>}
+enum Operation{Open,Merge,MergeCommit}
 pub struct BrowserLife{child:Child,life:UnixStream,channel:UnixDatagram,_old:File,_copy:File,claim:Arc<Admission>,pr:Option<RegisteredPr>}
 impl BrowserLife{
  pub fn start_with_merge(claim:&Arc<Admission>,members:&[Arc<Admission>],trust:&Path,program:Program,host:&str,mcp_mask:u16,api_mask:u16,merge:Option<MergePolicy<'_>>,until:Instant)->io::Result<Self>{
@@ -55,7 +55,10 @@ impl BrowserLife{
   let(life,peer)=UnixStream::pair()?;let(channel,child_channel)=UnixDatagram::pair()?;
   let keep=[child_channel.as_raw_fd(),old.as_raw_fd(),copy.as_raw_fd(),peer.as_raw_fd()];
   let mut cmd=program.command()?;
+  let merge_commit=merge.as_ref().is_some_and(|m|m.open&&m.merge_commit);
   let mode=match(external.is_some(),merge_proof.is_some()){
+   (true,true) if merge_commit=>"--borrow-owner-service-catalogue-fd-external-pr-merge-v2",
+   (false,true) if merge_commit=>"--borrow-owner-service-catalogue-fd-pr-merge-v2",
    (true,true)=>"--borrow-owner-service-catalogue-fd-external-pr-merge-v1",
    (true,false)=>"--borrow-owner-service-catalogue-fd-external-v1",
    (false,true)=>"--borrow-owner-service-catalogue-fd-pr-merge-v1",
@@ -69,7 +72,7 @@ impl BrowserLife{
   cmd.args(keep[1..].iter().map(|n|n.to_string())).arg(side).args(values.map(|n|n.to_string())).arg(format!("{}:{mcp_mask}:{api_mask}",claim.slug())).args(peers)
    .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
   unsafe{cmd.pre_exec(move||{for f in keep{if fcntl(f,2,0i32)<0{return Err(io::Error::last_os_error())}}Ok(())});}
-  let pr=merge_proof.zip(merge).map(|((_,_,_,_,proof),m)|RegisteredPr{proof,pin:m.pack_pin,cache:m.cache});
+  let pr=merge_proof.zip(merge).map(|((_,_,_,_,proof),m)|RegisteredPr{proof,merge_commit,pin:m.pack_pin,cache:m.cache});
   let child=cmd.spawn()?;drop((peer,child_channel));let mut this=Self{child,life,channel,_old:old,_copy:copy,claim:claim.clone(),pr};
   let remaining=until.checked_duration_since(Instant::now()).ok_or_else(bad)?.min(Duration::from_secs(8));
   this.channel.set_read_timeout(Some(remaining))?;this.channel.set_write_timeout(Some(Duration::from_secs(2)))?;
@@ -80,13 +83,16 @@ impl BrowserLife{
  pub fn alive(&mut self)->bool{matches!(self.child.try_wait(),Ok(None))&&self.claim.verify().is_ok()}
  fn transaction(&self,op:Operation,bytes:&[u8])->browser_pr::Outcome{
   use browser_pr::Outcome;
-  let Some(RegisteredPr{proof,pin,cache})=&self.pr else{return Outcome::Denied};
-  let live=||match op{Operation::Open=>proof.permits_open(),Operation::Merge=>proof.permits_merge()};
+  let Some(RegisteredPr{proof,merge_commit,pin,cache})=&self.pr else{return Outcome::Denied};
+  let live=||match op{Operation::Open=>proof.permits_open(),Operation::Merge=>proof.permits_merge(),
+   Operation::MergeCommit=>*merge_commit&&proof.permits_open()&&proof.permits_merge()};
   if !live(){return Outcome::Denied}
   let Ok(gate)=self.claim.enter() else{return Outcome::Busy};
   let until=Instant::now()+Duration::from_secs(8);
   let result=match op{
    Operation::Open=>rv_owner_custody::open_browser_pr(&self.claim,&gate,bytes,*pin,&live,until),
+   Operation::MergeCommit=>rv_owner_custody::merge_commit_browser_pr(&self.claim,&gate,bytes,*pin,&live,until,
+     |branch,expected_before,new|cache.under_gate(Effect::RefLanded{branch,expected_before,new},&gate)),
    Operation::Merge=>rv_owner_custody::merge_browser_pr(&self.claim,&gate,bytes,*pin,&live,until,
      |branch,expected_before,new|cache.under_gate(Effect::RefLanded{branch,expected_before,new},&gate)),
   };
@@ -108,6 +114,7 @@ impl BrowserLife{
    let op=match path.strip_prefix(&format!("/r/{}/pulls/",self.claim.slug())){
     Some("create")=>Operation::Open,
     Some("merge")=>Operation::Merge,
+    Some("merge-commit")=>Operation::MergeCommit,
     _=>return Err(bad()),
    };
    let out=self.transaction(op,&ack[..n]);

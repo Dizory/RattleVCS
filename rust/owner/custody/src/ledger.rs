@@ -12,7 +12,7 @@ pub enum NamedRecovery{
  Ready(BTreeMap<String,Oid>), PreparedNeedsCleanup, Ambiguous, Refused,
 }
 #[derive(Clone,Debug,PartialEq,Eq)]
-pub(crate) struct PrTxn{pub number:u32,pub attempt:String}
+pub(crate) struct PrTxn{pub number:u32,pub attempt:String,pub three_way:bool}
 impl PrTxn{
  fn encode(&self)->io::Result<Vec<u8>>{
   let a=self.attempt.as_bytes();
@@ -20,9 +20,9 @@ impl PrTxn{
    !a.iter().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_')){return Err(bad());}
   let mut raw=self.number.to_be_bytes().to_vec();raw.extend_from_slice(a);Ok(raw)
  }
- fn from_bytes(raw:&[u8])->io::Result<Self>{
+ fn from_bytes(raw:&[u8],three_way:bool)->io::Result<Self>{
   if raw.len()!=26{return Err(bad());}
-  let p=Self{number:u32::from_be_bytes(raw[..4].try_into().unwrap()),
+  let p=Self{number:u32::from_be_bytes(raw[..4].try_into().unwrap()),three_way,
       attempt:std::str::from_utf8(&raw[4..]).map_err(|_|bad())?.to_owned()};
   if p.encode()?.as_slice()!=raw{return Err(bad());}Ok(p)
  }
@@ -35,7 +35,7 @@ impl Intent{
  fn bytes(&self)->Vec<u8>{
   let (tag,actor)=match &self.actor{
    Actor::Git(name)=>(b"RPB1",name.clone()),
-   Actor::Pr(p)=>(b"RPP1",p.encode().expect("validated durable PR identity")),
+   Actor::Pr(p)=>(if p.three_way{b"RPP2"}else{b"RPP1"},p.encode().expect("validated durable PR identity")),
   };
   let mut body=tag.to_vec();
   body.extend_from_slice(&self.n.to_be_bytes());
@@ -49,8 +49,8 @@ impl Intent{
   body
  }
  fn read(bytes:&[u8])->io::Result<Self>{
-  if bytes.len()!=RECORD||!matches!(&bytes[..4],b"RPB1"|b"RPP1"){return Err(bad());}
-  let pr=bytes.starts_with(b"RPP1");
+  if bytes.len()!=RECORD||!matches!(&bytes[..4],b"RPB1"|b"RPP1"|b"RPP2"){return Err(bad());}
+  let pr=bytes.starts_with(b"RPP");
   let n=u32::from_be_bytes(bytes[4..8].try_into().unwrap());
   let root=id(&bytes[8..24]);let db=id(&bytes[24..40]);let parent=id(&bytes[40..56]);
   let old=decode_ref(&bytes[56..109])?;
@@ -64,7 +64,10 @@ impl Intent{
    ||old.is_some_and(|r|r.inode.0!=root.0||r.value==new.value||r.inode==new.inode){return Err(bad());}
   let branch=std::str::from_utf8(&bytes[197..197+n_len]).map_err(|_|bad())?.to_owned();
   let actor=&bytes[163..163+a_len];
-  let actor=if pr{Actor::Pr(PrTxn::from_bytes(actor)?)}else{
+  let actor=if pr{
+   if old.is_none(){return Err(bad());}
+   Actor::Pr(PrTxn::from_bytes(actor,bytes.starts_with(b"RPP2"))?)
+  }else{
    if !safe_user(actor){return Err(bad());}Actor::Git(actor.to_vec())
   };
   Ok(Self{n,root,db,parent,old,new,branch,actor,packs:bytes[389..].try_into().unwrap()})
@@ -144,11 +147,16 @@ pub struct Journal<'a>{
  pub f:&'a Fixture<'a>,pub guest:&'a Core,pub policy:&'a Policy,pub packs:&'a PackedObjects,pub until:Instant,
 }
 pub(crate) struct PrLatest{
- pub txn:PrTxn,pub branch:String,pub old:Oid,pub value:Oid,pub witness:Id,pub phase:PrPhase,
+ pub txn:PrTxn,pub branch:String,pub old:Oid,pub source:Oid,pub value:Oid,pub witness:Id,pub phase:PrPhase,
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub(crate) enum PrPhase{Staged,Landed,Aborted}
 impl Journal<'_>{
+ // RPP1 directly points at the reviewed source. RPP2 binds it through
+ // the second parent after validating the exact original first parent.
+ fn reviewed_source(&self,txn:&PrTxn,old:Oid,result:Oid)->io::Result<Oid>{
+  if txn.three_way {Ok(crate::graph::merge_record(self,old,result)?.source)}else{Ok(result)}
+ }
  pub(crate) fn latest_pr(&self)->io::Result<Option<PrLatest>>{
   // The normal journal scanner still validates the whole lineage. This
   // method classifies exactly the final identified attempt for recovery.
@@ -166,7 +174,9 @@ impl Journal<'_>{
    Some(b'a') if aborted||staged=>PrPhase::Aborted,
    _=>return Err(bad()),
   };
-  Ok(Some(PrLatest{txn,branch:row.branch,old:row.old.ok_or_else(bad)?.value,value:row.new.value,witness:row.new.inode,phase}))
+  let old=row.old.ok_or_else(bad)?.value;
+  let source=self.reviewed_source(&txn,old,row.new.value)?;
+  Ok(Some(PrLatest{txn,branch:row.branch,old,source,value:row.new.value,witness:row.new.inode,phase}))
  }
  pub fn snapshot(&self)->io::Result<Snapshot>{
   self.f.verify()?;
@@ -237,7 +247,13 @@ impl Journal<'_>{
     let (db,slug)=pr.ok_or_else(bad)?;
     let row=crate::pr_sql::row(db,slug,txn.number).flatten().ok_or_else(bad)?;
     if !self.policy.good(&row.source,self.until)?{return Err(bad())}
-    history.published(txn.number,&txn.attempt,&r.branch,r.old.map(|v|v.value),r.new.value,state,&row,&expected)?;
+    let old=r.old.ok_or_else(bad)?.value;
+    let source=self.reviewed_source(txn,old,r.new.value)?;
+    if state==Some(b'a')&&txn.three_way{
+     history.cancelled(txn,&r.branch,old,source,&row,&expected)?;
+    }else{
+     history.published(txn.number,&txn.attempt,&r.branch,Some(old),source,r.new.value,state,&row,&expected)?;
+    }
    }
    if tips.get(&r.branch).is_some_and(|(old,parent)|*old!=r.old||*parent!=r.parent){return Err(bad())}
    let result=match state{Some(b'p')=>{expected.insert(r.branch.clone(),r.new.value);Some(r.new)},

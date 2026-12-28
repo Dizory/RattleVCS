@@ -146,7 +146,14 @@ pub enum Author<'a>{Agent(&'a str),Human(&'a str)}
 impl Author<'_>{
  pub fn name(&self)->String{match self{Self::Agent(id)=>format!("agent:{id}"),Self::Human(name)=>name.to_string()}}
 }
-pub fn emit(db:&Db,slug:&str,author:Author<'_>,kind:Kind,pr:u32,ts:i64)->Option<Option<String>>{
+// The same BEGIN IMMEDIATE guard must cover planning and publication.
+// Hold the quota and subscriber snapshot without starting a SQLite write
+// journal while local Git objects and the durable ref witness are prepared.
+pub struct Event<'a>{
+ slug:&'a str,actor:String,id:&'a str,entity:String,payload:String,kind:&'static str,ts:i64,
+ event:String,eligible:i64,recv:String,
+}
+pub fn plan_event<'a>(db:&Db,slug:&'a str,author:Author<'a>,kind:Kind,pr:u32,ts:i64)->Option<Option<Event<'a>>>{
  if pr==0||pr>2147483647{return None;}
  // Agent ids have 22 characters. Human events exclude no subscriber and
  // store SQL NULL for origin_agent, exactly like browser issue events.
@@ -169,6 +176,11 @@ pub fn emit(db:&Db,slug:&str,author:Author<'_>,kind:Kind,pr:u32,ts:i64)->Option<
      n(db,b"SELECT count(*) FROM main.forge_wake_jobs\0",&[])?+eligible>65536{return Some(None)}
  }
  let event=core::hex(&random16()?);
+ Some(Some(Event{slug,actor,id,entity,payload,kind,ts,event,eligible,recv}))
+}
+impl Event<'_>{
+ pub fn write(self,db:&Db)->Option<String>{
+ let Self{slug,actor,id,entity,payload,kind,ts,event,eligible,recv}=self;
  act(db,b"INSERT INTO main.forge_events(event_id,slug,kind,actor,entity,payload,origin_agent,causation_id,hop,created_at) VALUES(?1,?2,?3,?4,?5,?6,NULLIF(?7,''),NULL,0,?8)\0",
      &[T(&event),T(slug),T(kind),T(&actor),T(&entity),T(&payload),T(id),N(ts)])?;
  if eligible>0{
@@ -176,7 +188,8 @@ pub fn emit(db:&Db,slug:&str,author:Author<'_>,kind:Kind,pr:u32,ts:i64)->Option<
   act(db,q.as_bytes(),&[T(slug),T(&entity),T(kind),N(ts),T(id),T(&event)])?;
   if changes(db)?!=eligible{return None;}
  }
- Some(Some(event))
+ Some(event)
+ }
 }
 // Recovery authenticates the exact durable event, even after the session
 // or agent credential has expired. Human authors never have an agent id.
@@ -212,6 +225,14 @@ pub fn release(db:&Db,slug:&str,p:&Pending,event:&str,published:bool)->Option<()
   if changes(db)?!=1{return None;}
  }
  Some(())
+}
+/// Only after a durable RPP2 abort, removed lock and exact outbox rollback.
+/// The immutable PR can then be attempted again with a fresh transaction.
+pub fn cancel_reviewed(db:&Db,slug:&str,p:&Pending)->Option<()>{
+ let result=core::hex(&p.result?);
+ act(db,b"DELETE FROM main.pull_request_merges WHERE slug=?1 AND pr_number=?2 AND attempt=?3 AND state='pending' AND target=?4 AND actor_name=?5 AND device=?6 AND inode=?7 AND result_oid=?8 AND NOT EXISTS (SELECT 1 FROM main.forge_merge_event_gates WHERE slug=?1 AND pr_number=?2)\0",
+     &[T(slug),N(p.number.into()),T(&p.attempt),T(&p.branch),T(&p.author),T(p.dev.as_deref()?),T(p.ino.as_deref()?),T(&result)])?;
+ (changes(db)?==1).then_some(())
 }
 pub fn complete(db:&Db,slug:&str,p:&Pending,row:&Row,published:bool)->Option<()>{
  if !published{

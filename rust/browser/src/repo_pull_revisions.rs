@@ -177,8 +177,9 @@ pub(super) fn page(f: &volume::Fence, path: &str, cookies: &[&str], owner: bool)
         && f.maintenance().is_some_and(|h| h.pr_open());
     let render =
         |state| pr::revisions(chrome, scope, pull, tab, state).map_err(|_| ReadError::Unavailable);
-    // After FF, the target attests both versions even if the source moved.
-    let witness = if row.state == pr::State::Merged && row.merged.as_deref() == Some(&row.src) {
+    // Both FF and a two-parent commit make the reviewed source reachable
+    // from the target. The reader still proves both exact pins on every GET.
+    let witness = if row.state == pr::State::Merged && row.merged.is_some() {
         &row.target
     } else {
         &row.source

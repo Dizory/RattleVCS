@@ -17,6 +17,7 @@ VIEWS = (
     "login", "login-error", "repos", "repos-search", "accounts", "repo-settings",
     "tokens", "tokens-issued", "tokens-scoped", "code-tree", "code-file",
     "code-markdown", "pull-list", "pull-detail", "pull-stale", "pull-review", "pull-moved", "pull-merged",
+    "pull-three-way", "pull-conflicts", "pull-merge-limited", "pull-commit-result",
     "pull-commits", "pull-files", "pull-files-old", "pull-line", "pull-line-merged", "pull-lost", "issue-list",
     "issue-detail", "discussion-list", "discussion-detail", "discussion-hidden",
     "issue-filtered", "issue-no-results", "pull-filtered", "discussion-filtered",
@@ -592,6 +593,12 @@ def check_comment(page, view):
 
 def check_branches(page, view):
     main = page.locator("main")
+    status = {"branch-new": "ready", "branch-compare": "ready", "branch-tips": "ready",
+              "branch-restored": "blocked", "branch-existing": "blocked", "branch-long": "limited"}.get(view)
+    if status:
+        assert main.locator(".compare-merge." + status).is_visible()
+        assert main.locator(".compare-merge").count() == 1
+        assert main.locator(".compare-alert:not(.compare-changed)").count() == 0
     assert "/pulls" in page.locator(".wb-tab-strip [aria-current]").get_attribute("href")
     if view in ("branch-new", "branch-restored"):
         form = main.locator("form.compare-new")
@@ -730,6 +737,7 @@ def check_view(page, lang, view):
     assert page.locator(".token-secret").count() == int(view == "tokens-issued")
     assert page.locator('form[action="/pulls/merge"]').count() == int(view == "pull-detail")
     assert page.locator('form[action="/r/field-work/pulls/merge"]').count() == int(view == "pull-review")
+    assert page.locator('form[action="/r/field-work/pulls/merge-commit"]').count() == int(view == "pull-three-way")
     content = page.locator("main").text_content()
     assert "must not leak" not in content
     if view in WORKLISTS:
@@ -740,7 +748,8 @@ def check_view(page, lang, view):
         assert page.locator(".compare-link").get_attribute("href").startswith("/r/field-work/compare")
     if view in ("issue-detail", "discussion-detail", "pull-detail"):
         check_comment(page, view)
-    if view in ("pull-commits", "pull-files", "pull-files-old", "pull-line", "pull-line-merged", "pull-lost", "pull-review", "pull-merged", "pull-moved"):
+    if view in ("pull-commits", "pull-files", "pull-files-old", "pull-line", "pull-line-merged", "pull-lost",
+                "pull-review", "pull-merged", "pull-moved", "pull-three-way", "pull-conflicts", "pull-merge-limited", "pull-commit-result"):
         root = "/r/field-work/pulls/42"
         selected = "/commits" if view == "pull-commits" else "/files" if view in ("pull-files", "pull-files-old", "pull-line", "pull-line-merged", "pull-lost") else ""
         assert page.locator(".pr-tabs a").evaluate_all("aa => aa.map(a => a.getAttribute('href'))") == [
@@ -798,6 +807,55 @@ def check_view(page, lang, view):
     elif view == "tokens-scoped":
         options = page.locator('form:has(input[value=write]) select[name=slug] option:enabled')
         assert options.evaluate_all("os => os.map(o => o.value)") == ["field-work"]
+    elif view == "pull-three-way":
+        merge = page.locator("#pull-merge-commit")
+        toggle = page.locator(".pr-create-merge summary")
+        assert page.locator(".comparison-note.ready").is_visible()
+        assert not merge.is_visible() and toggle.is_visible()
+        toggle.press("Enter")
+        assert merge.is_visible() and merge.get_attribute("method") == "post"
+        for field, digit in (("source", "1"), ("target", "2"), ("ancestor", "3"), ("tree", "4")):
+            assert merge.locator(f"input[name=expected_{field}]").input_value() == digit * 40
+        expected = "Слияние запроса #42 из ветки feature/work" if lang == "ru" else "Merge pull request #42 from feature/work"
+        assert merge.locator("#pr-subject").input_value() == expected
+        assert merge.locator("#pr-description").input_value()
+        page.keyboard.press("Tab")
+        assert page.locator("#pr-subject:focus").count()
+        for title in ("", "    "):
+            page.locator("#pr-subject").fill(title)
+            assert not merge.evaluate("f => f.checkValidity()")
+        page.locator("#pr-subject").fill("Слияние" if lang == "ru" else "Merge")
+        page.keyboard.press("Tab")
+        assert page.locator("#pr-description:focus").count()
+        page.keyboard.press("Tab")
+        assert merge.locator("button:focus").count() and merge.evaluate("f => f.checkValidity()")
+        toggle.press("Space")
+        assert not merge.is_visible()
+    elif view == "pull-conflicts":
+        assert page.locator(".comparison-note.blocked").is_visible()
+        assert page.locator(".conflict-list li").count() == 3
+        paths = page.locator(".conflict-list code a")
+        assert paths.count() == 3
+        for anchor, number in zip(paths.all(), (2, 3, 1)):
+            url = urlsplit(anchor.get_attribute("href"))
+            assert url.path == "/r/field-work/compare" and url.fragment == "patch"
+            assert parse_qs(url.query) == {"base": ["main"], "head": ["feature/work"], "mode": ["tips"],
+                                           "expected_base": ["2"*40], "expected_head": ["1"*40], "file": [str(number)]}
+        assert page.locator(".conflict-list code").nth(1).inner_text() == "tests/fixture <file> & data"
+        assert not page.locator('#pull-merge, #pull-merge-commit').count()
+        page.locator(".pr-resolve summary").press("Enter")
+        assert "git switch feature/work" in page.locator(".pr-resolve pre").first.inner_text()
+    elif view == "pull-merge-limited":
+        assert page.locator(".comparison-note.blocked").is_visible()
+        assert page.locator(".pr-limitation code").inner_text() == "config/<data> & options.ini"
+        assert not page.locator("#pull-merge, #pull-merge-commit, .conflict-list").count()
+        page.locator(".pr-resolve summary").press("Enter")
+        assert "git merge --no-commit --no-ff" in page.locator(".pr-resolve pre").first.inner_text()
+    elif view == "pull-commit-result":
+        assert page.locator(".pull-merged-head a").get_attribute("href") == (
+            "/r/field-work/commit/" + "5" * 40 + "?branch=main&expected_tip=" + "5" * 40)
+        assert page.locator(".pr-merged-by bdi").inner_text() == "reviewer"
+        assert not page.locator("#pull-merge, #pull-merge-commit, #pull-close, #pull-comment").count()
     elif view == "pull-merged":
         assert page.locator('#pull-state.merged').is_visible()
         assert page.locator('.pr-merged-by bdi').inner_text() == "reviewer"
@@ -1049,12 +1107,12 @@ def main():
                             scroll.scrollLeft = 0;
                             return visible && ok();
                         }"""), width
-                    elif view == "pull-review":
-                        toggle = page.locator(".pr-fast-forward summary")
+                    elif view in ("pull-review", "pull-three-way"):
+                        toggle = page.locator(".pr-fast-forward summary, .pr-create-merge summary")
                         toggle.press("Enter")
                         assert toggle.evaluate("""el => {
                             const cancel = el.getBoundingClientRect();
-                            const ok = document.querySelector('#pull-merge button').getBoundingClientRect();
+                            const ok = document.querySelector('#pull-merge button, #pull-merge-commit button').getBoundingClientRect();
                             const h = innerWidth <= 784 ? 44 : 32;
                             return ok.height >= h && cancel.height >= h && ok.left >= 0 && cancel.right <= innerWidth &&
                                 document.documentElement.scrollWidth <= innerWidth + 1 &&

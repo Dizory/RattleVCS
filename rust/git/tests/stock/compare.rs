@@ -2,9 +2,9 @@
 //! Compare pinned, advertised branches against stock Git in synthetic repos.
 use super::*;
 use rv_git::{
-    BranchComparison, BranchPin,
+    prepare_comparison, BranchComparison, BranchPin,
     CompareMode::{self, Changes, Tips},
-    FilePatch, MergeBase, PreparedComparison, prepare_comparison,
+    FilePatch, MergeBase, PreparedComparison,
 };
 
 struct Fixture {
@@ -76,7 +76,7 @@ impl Fixture {
             );
         }
         if let Some(files) = &data.files {
-            let range = if mode == Changes {
+            let range = if matches!(mode, Changes | CompareMode::ChangesWithMerge) {
                 range
             } else {
                 format!("{base}..{head}")
@@ -361,4 +361,173 @@ fn branch_comparison_distinguishes_empty_behind_and_stale() {
         ));
         git(&f.repo, &["update-ref", &branch, old, &middle]);
     }
+}
+
+#[test]
+fn three_way_preview_matches_git_for_loose_and_packed_tips_without_writing() {
+    use rv_git::MergePreview;
+    let f = Fixture::new();
+    let w = f.dir.join("source");
+    fs::create_dir(w.join("foo")).unwrap();
+    fs::write(w.join("foo/f"), "a\r\nb\r\nc").unwrap();
+    fs::write(w.join("foo.ext"), "base\n").unwrap();
+    fs::write(w.join("script"), "echo start\n").unwrap();
+    fs::write(w.join("before"), "moved\n").unwrap();
+    f.work(&["add", "-A"]);
+    f.work(&["commit", "-qm", "Common"]);
+    f.work(&["branch", "topic"]);
+    fs::write(w.join("foo/f"), "A\r\nb\r\nc").unwrap();
+    fs::rename(w.join("before"), w.join("after")).unwrap();
+    f.work(&["add", "-A"]);
+    fs::set_permissions(w.join("script"), Permissions::from_mode(0o755)).unwrap();
+    f.work(&["add", "script"]);
+    f.work(&["commit", "-qm", "Base"]);
+    f.push("main", "main");
+    f.work(&["switch", "-q", "topic"]);
+    fs::write(w.join("foo/f"), "a\r\nb\r\nC").unwrap();
+    fs::write(w.join("before"), "edited after move\n").unwrap();
+    fs::write(w.join("script"), "echo changed\n").unwrap();
+    fs::write(w.join("док/ещё"), "добавлено\n").unwrap();
+    f.work(&["add", "-A"]);
+    f.work(&["commit", "-qm", "Topic"]);
+    f.push("topic", "review/topic");
+    let oracle = f.work(&["merge-tree", "--write-tree", "main", "topic"]);
+    assert_eq!(
+        f.work(&["show", &format!("{oracle}:after")]),
+        "edited after move"
+    );
+    for packed in [false, true] {
+        // The ordinary owner allows flat packed refs and nested loose refs.
+        if packed {
+            git(&f.repo, &["-c", "gc.packRefs=false", "gc", "--prune=now"]);
+        }
+        let count = git(&f.repo, &["count-objects", "-v"]);
+        let refs = git(&f.repo, &["show-ref"]);
+        for (a, b) in [("main", "review/topic"), ("review/topic", "main")] {
+            let comparison = f.compare(a, b, CompareMode::MergePreview);
+            assert_eq!(
+                comparison.merge,
+                Some(MergePreview::Clean {
+                    tree: oracle.clone()
+                })
+            );
+            let stale = f.prepare(a, b, CompareMode::MergePreview, None).unwrap();
+            assert!(matches!(f.finish(stale, false), Err(ReadError::Denied)));
+        }
+        assert_eq!(git(&f.repo, &["count-objects", "-v"]), count);
+        assert_eq!(git(&f.repo, &["show-ref"]), refs);
+    }
+    // An override outside the reviewed trees must never be silently ignored.
+    let info = f.repo.join("info");
+    fs::create_dir_all(&info).unwrap();
+    let attrs = info.join("attributes");
+    assert!(!attrs.exists());
+    fs::write(&attrs, b"* -merge\n").unwrap();
+    assert!(
+        matches!(f.compare("main","review/topic",CompareMode::ChangesWithMerge).merge,
+        Some(MergePreview::Limited(c)) if c.reason == rv_git::MergeReason::Attributes)
+    );
+    fs::remove_file(attrs).unwrap();
+    // A corrupt loose shadow of a packed blob must never pick the pack.
+    let oid = f.id("main:foo/f");
+    let path = f.repo.join("objects").join(&oid[..2]);
+    fs::create_dir_all(&path).unwrap();
+    fs::write(path.join(&oid[2..]), b"not an object").unwrap();
+    assert_eq!(
+        f.compare("main", "review/topic", CompareMode::MergePreview)
+            .merge,
+        Some(MergePreview::Unsupported)
+    );
+}
+
+#[test]
+fn three_way_conflicts_have_paths_and_never_promote_history_only_reads() {
+    use rv_git::{MergePreview, MergeReason};
+    let f = Fixture::new();
+    let w = f.dir.join("source");
+    f.work(&["branch", "topic"]);
+    for side in ["main", "topic"] {
+        f.work(&["switch", "-q", side]);
+        fs::write(w.join("bin"), [0, side.as_bytes()[0]]).unwrap();
+        fs::write(w.join("both"), side).unwrap();
+        fs::write(w.join("док/фреза.txt"), side).unwrap();
+        if side == "main" {
+            fs::remove_file(w.join("loose.txt")).unwrap();
+            fs::write(w.join("collision"), "file").unwrap();
+        } else {
+            fs::write(w.join("loose.txt"), "edited").unwrap();
+            fs::create_dir(w.join("collision")).unwrap();
+            fs::write(w.join("collision/nested"), "nested").unwrap();
+        }
+        f.work(&["add", "-A"]);
+        f.work(&["commit", "-qm", side]);
+        f.push(side, side);
+    }
+    let merge = f.compare("main", "topic", CompareMode::MergePreview).merge;
+    let Some(MergePreview::Conflicts { paths, count }) = merge else {
+        panic!("missing conflicts")
+    };
+    assert_eq!(count, 5);
+    assert_eq!(
+        paths
+            .iter()
+            .map(|p| (p.path.as_str(), p.reason))
+            .collect::<Vec<_>>(),
+        vec![
+            ("bin", MergeReason::Binary),
+            ("both", MergeReason::AddAdd),
+            ("collision", MergeReason::FileDirectory),
+            ("loose.txt", MergeReason::ModifyDelete),
+            ("док/фреза.txt", MergeReason::Overlap)
+        ]
+    );
+    assert!(f
+        .compare("main", "topic", CompareMode::History)
+        .merge
+        .is_none());
+    assert!(f
+        .compare("archive", "main", CompareMode::MergePreview)
+        .merge
+        .is_none());
+}
+
+#[test]
+fn diff_and_merge_share_one_pinned_pack_work_limit() {
+    use rv_git::MergePreview;
+    let f = Fixture::new();
+    let w = f.dir.join("source");
+    // Make one ~350 KiB incompressible frame. Replaying the same packed
+    // history twice would exhaust the 32 MiB verification budget.
+    let mut state = 123u32;
+    for i in 0..28 {
+        let bytes: Vec<_> = (0..12_800)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                state as u8
+            })
+            .collect();
+        fs::write(w.join(format!("sample-{i}")), bytes).unwrap();
+    }
+    f.work(&["add", "-A"]);
+    f.work(&["commit", "-qm", "Files"]);
+    for i in 0..28 {
+        f.work(&["commit", "--allow-empty", "-qm", &format!("Base {i}")]);
+    }
+    f.work(&["branch", "topic"]);
+    fs::write(w.join("left"), "one").unwrap();
+    f.work(&["add", "left"]);
+    f.work(&["commit", "-qm", "Left"]);
+    f.push("main", "main");
+    f.work(&["switch", "-q", "topic"]);
+    fs::write(w.join("right"), "two").unwrap();
+    f.work(&["add", "right"]);
+    f.work(&["commit", "-qm", "Right"]);
+    f.push("topic", "topic");
+    git(&f.repo, &["-c", "gc.packRefs=false", "gc", "--prune=now"]);
+    let expected = f.work(&["merge-tree", "--write-tree", "main", "topic"]);
+    let report = f.compare("main", "topic", CompareMode::ChangesWithMerge);
+    assert_eq!(report.merge, Some(MergePreview::Clean { tree: expected }));
+    assert_eq!(report.files.unwrap().len(), 1);
 }

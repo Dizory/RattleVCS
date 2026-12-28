@@ -138,6 +138,11 @@ fn render(
         None => None,
         Some(id) => Some(Oid::from_git(id)?),
     };
+    let other_parents = data
+        .other_parents
+        .iter()
+        .map(|(oid, branch)| Some((Oid::from_git(oid)?, branch.as_deref())))
+        .collect::<Option<Vec<_>>>()?;
     commit::render(
         chrome,
         Review {
@@ -150,7 +155,8 @@ fn render(
             },
             parent,
             parent_visible: data.parent_visible,
-            merge: data.merge,
+            other_parents: &other_parents,
+            description: &data.description,
             files: &files,
             selected: match r.path.as_deref() {
                 Some(path) => data.files.iter().position(|f| f.path == path)?,

@@ -17,6 +17,16 @@ pub struct Link {
 /// The caller has consumed the success marker. Each link has a mode byte,
 /// a length-prefixed name and a raw SHA-1 object ID.
 pub fn decode(raw: &[u8]) -> Option<Vec<Link>> {
+    decode_named(raw, |_, mode, oid| Link {
+        is_tree: mode == 0,
+        oid,
+    })
+}
+
+pub(crate) fn decode_named<T>(
+    raw: &[u8],
+    mut entry: impl FnMut(&[u8], u8, [u8; 20]) -> T,
+) -> Option<Vec<T>> {
     let (header, mut bytes) = raw.split_first_chunk::<4>()?;
     let count = u32::from_be_bytes(*header) as usize;
     if count > MAX_ROWS {
@@ -26,11 +36,9 @@ pub fn decode(raw: &[u8]) -> Option<Vec<Link>> {
     let mut names = BTreeSet::new();
     for _ in 0..count {
         let ([mode, length], rest) = bytes.split_first_chunk::<2>()?;
-        let is_tree = match mode {
-            0 => true,
-            1 | 2 => false,
-            _ => return None,
-        };
+        if *mode > 2 {
+            return None;
+        }
         let (name, rest) = rest.split_at_checked(*length as usize)?;
         if !name_ok(name) || !names.insert(name) {
             return None;
@@ -39,7 +47,7 @@ pub fn decode(raw: &[u8]) -> Option<Vec<Link>> {
         if oid == &[0; 20] {
             return None;
         }
-        links.push(Link { is_tree, oid: *oid });
+        links.push(entry(name, *mode, *oid));
         bytes = rest;
     }
     bytes.is_empty().then_some(links)

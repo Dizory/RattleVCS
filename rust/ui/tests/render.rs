@@ -141,6 +141,29 @@ fn scoped_merge_requires_live_ancestry_and_a_writer_and_shows_the_result(){
         disabled(PullDetail{comparison,..v});
     }
     let problem=render(PullDetail{comparison:Compare{merge_conflict:true,status:Merge::Stale,..x},..v});
+    let ancestor=Oid::from_git("3333333333333333333333333333333333333333").unwrap();
+    let tree=Oid::from_git("4444444444444444444444444444444444444444").unwrap();
+    let three=Compare{status:Merge::ThreeWay,merge_base:Some(ancestor),merge_tree:Some(tree),behind:Some(1),..x};
+    let approved=PullDetail{pull:Pull{title:"</textarea><b>escaped</b>",..p},comparison:three,..v};
+    let clean=render(approved);
+    assert!(clean.contains(r#"action="/r/field-work/pulls/merge-commit" method="post""#));
+    assert!(clean.contains("&lt;/textarea&gt;&lt;b&gt;escaped&lt;/b&gt;"));
+    assert!(!clean.contains(r#"action="/r/field-work/pulls/merge""#));
+    for (field,val) in [("expected_ancestor",ancestor.as_str()),("expected_tree",tree.as_str())]{
+        assert!(clean.contains(&format!(r#"name="{field}" value="{val}""#)));
+    }
+    let paths=[Conflict{path:"a <file>",reason:Some(ConflictReason::Binary),comparison_file:None}];
+    for comparison in [Compare{merge_base:None,..three},Compare{merge_tree:None,..three},
+        Compare{merge_base:Some(a),..three},Compare{behind:Some(0),..three},Compare{ahead:None,..three},
+        Compare{current_target:None,..three},Compare{current_source:Some(b),..three},
+        Compare{conflicts:&paths,..three},Compare{conflict_count:Some(1),..three},
+        Compare{merge_conflict:true,..three},Compare{status:Merge::Unsupported,..three}]{
+        disabled(PullDetail{comparison,..v});
+    }
+    disabled(PullDetail{actions:Actions::default(),..approved});
+    disabled(PullDetail{permission:Permission::Viewer,..approved});
+    let conflict=render(PullDetail{comparison:Compare{status:Merge::Conflicted,conflicts:&paths,..three},..v});
+    assert!(conflict.contains("a &lt;file&gt;")&&conflict.contains("git switch feature/x")&&!conflict.contains("pulls/merge"));
     assert!(problem.contains(r#"role="alert""#)&&problem.contains(r#"href="/r/field-work/pulls/42""#));
     let merged=render(PullDetail{pull:Pull{state:State::Merged,target:"release/x",..p},merged_by:Some("<writer>"),merged_oid:Some(a),..v});
     assert!(merged.contains("&lt;writer&gt;")&&merged.contains(r#"href="/r/field-work?branch=release%2Fx""#));

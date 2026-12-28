@@ -6,6 +6,7 @@ mod length;
 pub mod ordinary_limits;
 pub mod graph_links;
 pub mod ordinary_tree;
+pub mod merge;
 mod decision;
 mod plan;
 pub mod refs;

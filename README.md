@@ -60,28 +60,39 @@ the remaining character and byte limits after accounting for the link.
 Line comments and general replies share the same per-request limit.
 
 The commit list and patches use the original revisions even after closure
-or merge. After a fast-forward the target branch can prove both revisions.
-If either revision is no longer reachable from its branch or the preview
-exceeds the limits, the page explains why. The history walk is bounded
-to 512 distinct commits across both branches.
+or merge. After a merge the target branch can prove both revisions. The
+history walk covers up to 512 distinct commits across both branches. The
+page explains when a revision is unavailable or the preview exceeds a limit.
 
-The open request checks both branches against the reviewed commits. When
-they match, the card shows the commits unique to each branch and whether
-a fast-forward is possible. If a tip has changed, **Review updated branches**
-opens the updated comparison. The original commits stay on the card.
+#### Merging branches
 
-When fast-forward merging is enabled for the primary repository, owners
-and writers with a contributor grant can choose **Merge changes**. Check
-the target branch and the two commit IDs, then choose **Confirm merge**.
-The target advances to the reviewed head without creating a merge commit.
-The source branch stays intact. The card records who merged the request
-and links to the resulting branch. Repeating the same confirmation returns
-to the merged card.
+Compare the source branch with the target in the primary repository. When
+both branches have new commits, the comparison and PR form show whether the
+changes can be merged automatically. On the PR, review both tips and the
+merge base. Owners and writers with a contributor grant can confirm a merge.
 
+- **Diverged branches.** If the merge is clean, choose **Create merge commit**.
+  Edit the subject and optional description, then choose **Confirm merge**.
+  The target receives a two-parent commit. Its first parent is the previous
+  target and its second parent is the reviewed source. The result page
+  shows the message and the changes relative to the first parent.
+- **Fast-forward.** Choose **Merge changes**, check the target and choose
+  **Confirm merge** to advance the target directly to the reviewed source.
+- **Conflicts.** Check the listed paths and reasons. Expand **Resolve conflicts
+  locally** for commands. You can still discuss the PR. Use Git locally
+  when limits, ambiguous line matches, renames or custom merge rules prevent
+  an automatic check.
+
+The source branch stays intact. An exact repeat opens the merged PR.
 If either branch moves before confirmation, the server stops the merge
-and shows the current request (HTTP 409). Review the updated comparison,
-close the old request and open a new one. Diverged branches cannot be
-merged in the native browser.
+and shows the current request (HTTP 409). Choose **Review updated branches**.
+After updating the branches, including a local conflict resolution, close
+the old PR and open a new one for the revised pair.
+
+The ordinary Dokploy Docker profile enables browser merge commits where
+the existing merge grants are live. See the [startup and compatibility
+notes](rust/owner/DEPLOY-PAIRED.ru.md). MCP and the Large profile retain
+their fast-forward restriction.
 
 Anyone with access to the repository can comment on an open request while
 no merge is in progress or blocked. The browser takes you to the new reply.
@@ -157,7 +168,7 @@ through and finishes with `git fsck --strict`.
 
 With the Python `playwright` package and its Chromium installed, run
 `python3 -IB scripts/verify-native-ui.py` for an offline browser check.
-It renders 62 fixtures in two languages at five viewport widths. Chromium
+It renders 68 fixtures in two languages at five viewport widths. Chromium
 receives the native HTML, CSS and bundled fonts through request interception.
 The checks cover keyboard navigation, the branch menu, clone URL, scoped
 tokens, hidden discussions, merge visibility, search links, a 128 KiB
@@ -169,12 +180,13 @@ links from a search result through history and the patch to an exact line.
 The browser test leaves form submission and server login to integration tests.
 The Docker check runs [a separate HTTP test](scripts/verify-native-pull-open.py)
 in its isolated proxy network. It signs in, pushes a branch with stock Git,
-submits a stale form, opens a PR and posts a comment. A second PR tests a
-fast-forward into a separate branch, mismatched tips and repeat confirmation.
-Before and after container replacement the test fetches the merged commit
-with stock Git and checks the file contents. A later push checks that the
-original review survives and a retry cannot rewind the branch. The test
-then closes the first PR and checks that its discussion and branches survived.
+submits a stale form, opens a PR and posts a comment. It tests fast-forward
+and a divergent merge with independent edits to the same file. It compares
+the result against `git merge-tree --write-tree`, checks both parents and
+the message, and runs `git fsck --strict --full`. It also covers conflicts,
+moved tips and repeat submissions. After container replacement it fetches
+the result, advances both branches, and checks that the original review
+survives and a retry cannot rewind the target.
 
 #### Staging and reviewing a directory
 

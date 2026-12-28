@@ -26,7 +26,7 @@ fn hex(v:&str)->io::Result<[u8;32]>{let b=v.as_bytes();if b.len()!=64{return Err
 const PATHS:&[&str]=&["--source-forge","--forge-copy","--enrollment","--registry","--reader-trust","--reader-program","--writer-trust","--writer-program","--pr-trust","--lfs-original","--lfs-copy","--lfs-enrollment","--browser-trust","--browser-program","--local-hook-program","--local-hook-trust","--local-hook-roster","--member-trust"];
 const DIGESTS:&[&str]=&["--reader-sha","--writer-sha","--browser-sha","--local-hook-sha"];
 const AUTHORITY:&[&str]=&["--worker-authority","--mcp-authority","--browser-authority","--lfs-public-host"];
-const BOOLEANS:&[&str]=&["--pr-open","--pr-merge","--lfs-uploads","--local-hook-register","--multi-repo","--classic-large-read"];
+const BOOLEANS:&[&str]=&["--pr-open","--pr-merge","--browser-merge-commit","--lfs-uploads","--local-hook-register","--multi-repo","--classic-large-read"];
 const NUMBERS:&[&str]=&["--requests","--writer-mask","--api-mask","--lfs-public-port"];
 fn validate(k:&str,v:&str)->io::Result<()>{
  if v.is_empty()||v.len()>1024||v.chars().any(|c|c.is_control()){return Err(invalid())}
@@ -204,10 +204,10 @@ fn managed() -> io::Result<()> {
     compose::seal()
 }
 fn main(){let a=std::env::args().skip(1).collect::<Vec<_>>();
- if a.as_slice()==["--help"]{println!("rv-owner-supervisor --service ABSOLUTE_ELF --service-sha SHA256 --port PORT [--max-epochs N] [--verified-stop] -- OWNER_OPTIONS\nrv-owner-supervisor --operator-launch-v1\nrv-owner-supervisor --operator-launch-full-v1\nrv-owner-supervisor --operator-launch-full-v2\nrv-owner-supervisor --operator-compose-v2\nrv-owner-supervisor --docker-application\nrv-owner-supervisor --compose-health\nExplicit opt-in. Operator launch is minimal PID1 profile and requires a fresh protected namespace-bound permit and verified stop. No automatic enrollment or retry after uncertainty.");return}
+ if a.as_slice()==["--help"]{println!("rv-owner-supervisor --service ABSOLUTE_ELF --service-sha SHA256 --port PORT [--max-epochs N] [--verified-stop] -- OWNER_OPTIONS\nrv-owner-supervisor --operator-launch-v1\nrv-owner-supervisor --operator-launch-full-v1\nrv-owner-supervisor --operator-launch-full-v2\nrv-owner-supervisor --operator-compose-v2\nrv-owner-supervisor --docker-application [--browser-merge-commit]\nrv-owner-supervisor --compose-health\nExplicit opt-in. Operator launch is minimal PID1 profile and requires a fresh protected namespace-bound permit and verified stop. No automatic enrollment or retry after uncertainty.");return}
  if a.as_slice()==["--compose-health"]{if compose::probe().is_err(){std::process::exit(1)}return}
- if a.as_slice()==["--docker-application"]{
-  if operator_launch::docker::run().is_err(){eprintln!("Docker launch or clean handoff refused. Check the last verified stop and mounted stores.");std::process::exit(1)}
+ if a.as_slice()==["--docker-application"]||a.as_slice()==["--docker-application","--browser-merge-commit"]{
+  if operator_launch::docker::run(a.len()==2).is_err(){eprintln!("Docker launch or clean handoff refused. Check the last verified stop and mounted stores.");std::process::exit(1)}
   return
  }
  if a.as_slice()==[compose::FLAG]{

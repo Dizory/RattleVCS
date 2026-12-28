@@ -234,14 +234,14 @@ impl Hot{
   (id(&m)==self.gate_id&&m.len()==0).then_some(f)
  }
 }
-pub(super) struct MergeConfig<'a>{pub trust:&'a Path,pub pack:&'a str,pub open:bool,pub fingerprint:&'a str}
+pub(super) struct MergeConfig<'a>{pub trust:&'a Path,pub pack:&'a str,pub open:bool,pub merge_commit:bool,pub fingerprint:&'a str}
 pub struct Handoff{
  src:PathBuf, dst:PathBuf, pub root:File,pub repos:File,
  source:File,_source_lock:File,_dest_lock:File,
  source_mid:u64,copy_mid:u64,source_id:(u64,u64),dest_id:(u64,u64),
  source_lock:(u64,u64),dest_lock:(u64,u64),
  binding:File,record:Vec<u8>,receipt:Vec<u8>,cwd:File,control_path:PathBuf,external:Option<super::external_trust::External>,
- pub registry:File,pub anchor:String,forge_id:Vec<u8>,hot:Option<Hot>,merge:Option<merge_issue_grant::Evidence>,
+ pub registry:File,pub anchor:String,forge_id:Vec<u8>,hot:Option<Hot>,merge:Option<merge_issue_grant::Evidence>,merge_commit:bool,
 }
 impl Handoff{
  pub fn start(f:&volume::Fence,args:Option<&[String]>,merge:Option<MergeConfig<'_>>,external:Option<super::external_trust::External>)->Option<Self>{
@@ -303,6 +303,7 @@ impl Handoff{
   if read(&dir(&original,&format!("{anchor}.git"))?,".rv-forge-registration",128)?!=reg||
      read(&dir(&repos,&format!("{anchor}.git"))?,".rv-forge-registration",128)?!=reg{return None}
   let registry=dir(&cwd,"native-enrolled-v2")?;
+  let merge_commit=merge.as_ref().is_some_and(|c|c.open&&c.merge_commit);
   let merge=match merge{
    None=>None,
    Some(config)=>{
@@ -313,7 +314,7 @@ impl Handoff{
    }
   };
   let out=Self{src,dst,root,repos,source,_source_lock:first,_dest_lock:second,source_mid,copy_mid,source_id:src_id,dest_id:dst_id,
-      source_lock,dest_lock,binding,record:plan.clone(),receipt:receipt.clone(),cwd,control_path,external,registry,anchor:anchor.to_string(),forge_id,hot,merge};
+      source_lock,dest_lock,binding,record:plan.clone(),receipt:receipt.clone(),cwd,control_path,external,registry,anchor:anchor.to_string(),forge_id,hot,merge,merge_commit};
   out.live(dest_lock)?;Some(out)
  }
  /// A display/read witness, never an agent token or a mutation grant.
@@ -334,6 +335,7 @@ impl Handoff{
  }
  pub fn pr_open(&self)->bool{self.is_hot()&&self.merge.as_ref().is_some_and(|p|p.permits_open())}
  pub fn pr_merge(&self)->bool{self.is_hot()&&self.merge.as_ref().is_some_and(|p|p.permits_merge())}
+ pub fn pr_merge_commit(&self)->bool{self.merge_commit&&self.pr_merge()&&self.pr_open()}
  pub fn hot_gate(&self)->Option<Option<File>>{
   let Some(h)=&self.hot else{return Some(None);};
   self.live(self.dest_lock)?;

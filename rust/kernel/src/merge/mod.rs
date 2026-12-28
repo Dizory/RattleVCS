@@ -1,0 +1,214 @@
+// SPDX-License-Identifier: MIT
+//! A bounded merge of two *divergent* ordinary Git tips. Reads verified
+//! object bodies through the caller's snapshot. Neither planning nor creating
+//! the canonical objects touches refs, a work tree, Git config or the network.
+mod alignment;
+mod graph;
+mod packed_cache;
+pub use packed_cache::PackedCache;
+#[allow(dead_code)]
+#[path = "../../../line_diff.rs"]
+mod line_diff;
+mod text;
+mod trees;
+
+use crate::{canonical, oid, ordinary_limits::METADATA_BYTES};
+use std::collections::BTreeMap;
+use std::time::Instant;
+
+pub type Id = [u8; 20];
+pub const MAX_OBJECTS: usize = 128;
+pub const MAX_BYTES: usize = 1024 * 1024;
+const MAX_CONFLICTS: usize = 32;
+// Enough for two parents, two server identities and the bounded web form.
+const COMMIT_ROOM: usize = 2048;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Reason {
+    Overlap,
+    Binary,
+    Mode,
+    AddAdd,
+    ModifyDelete,
+    FileDirectory,
+    TooLarge,
+    UnsafePath,
+    Attributes,
+    Rename,
+    Ambiguous,
+}
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Conflict {
+    pub path: String,
+    pub reason: Reason,
+}
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refusal {
+    NotDiverged,
+    Unsupported,
+    Limited(Conflict),
+    Conflicts { paths: Vec<Conflict>, count: usize },
+}
+
+type Result<T> = std::result::Result<T, Refusal>;
+use Refusal::Unsupported;
+
+#[derive(Debug)]
+pub struct Plan {
+    pub ancestor: Id,
+    pub tree: Id,
+    target: Id,
+    source: Id,
+    additions: BTreeMap<Id, Vec<u8>>,
+}
+
+#[derive(Debug)]
+pub struct Publication {
+    pub commit: Id,
+    /// Only canonical objects absent from the advertised closure.
+    pub additions: BTreeMap<Id, Vec<u8>>,
+}
+
+/// Roots are the complete advertised snapshot, including the two selected
+/// tips. Read callbacks receive a binary id and a Git type, returning a body
+/// without the header. Check content and type again before following links.
+pub fn prepare(
+    roots: impl Iterator<Item = Id>,
+    target: Id,
+    source: Id,
+    read: impl FnMut(Id, &[u8]) -> Option<Vec<u8>>,
+    until: Instant,
+) -> Result<Plan> {
+    let (mut have_target, mut have_source) = (false, false);
+    let roots = roots.inspect(|id| {
+        have_target |= *id == target;
+        have_source |= *id == source;
+    });
+    let graph = graph::Graph::load(roots, read, until)?;
+    if !have_target || !have_source {
+        return Err(Unsupported);
+    }
+    let ancestor = graph.ancestor(target, source)?;
+    let mut output = Output {
+        graph: &graph,
+        additions: BTreeMap::new(),
+        bytes: graph.bytes,
+    };
+    let tree = trees::resolve(&mut output, [ancestor, target, source], until)?;
+    if Instant::now() >= until
+        || output.bytes + 4 + COMMIT_ROOM > MAX_BYTES
+        || graph.objects.len() + output.additions.len() >= MAX_OBJECTS
+    {
+        return Err(Unsupported);
+    }
+    Ok(Plan {
+        ancestor,
+        tree,
+        target,
+        source,
+        additions: output.additions,
+    })
+}
+
+struct Output<'a> {
+    graph: &'a graph::Graph,
+    additions: BTreeMap<Id, Vec<u8>>,
+    bytes: usize,
+}
+
+impl Output<'_> {
+    fn object(&mut self, kind: u8, body: &[u8]) -> Result<Id> {
+        let raw = canonical(kind, body).ok_or(Unsupported)?;
+        if kind == b'T' && raw.len() > METADATA_BYTES {
+            return Err(Unsupported);
+        }
+        let id = oid::digest_bytes(&raw);
+        if let Some(existing) = self.graph.objects.get(&id) {
+            if existing.kind != kind || existing.body != body {
+                return Err(Unsupported);
+            }
+        } else if let Some(existing) = self.additions.get(&id) {
+            if *existing != raw {
+                return Err(Unsupported);
+            }
+        } else {
+            self.bytes += 4 + raw.len();
+            if self.bytes > MAX_BYTES
+                || self.graph.objects.len() + self.additions.len() >= MAX_OBJECTS
+            {
+                return Err(Unsupported);
+            }
+            self.additions.insert(id, raw);
+        }
+        Ok(id)
+    }
+}
+
+pub fn hex(id: Id) -> String {
+    use std::fmt::Write;
+    let mut s = String::with_capacity(40);
+    for b in id {
+        let _ = write!(s, "{b:02x}");
+    }
+    s
+}
+
+pub fn commit_message(subject: &str, description: &str) -> String {
+    if description.is_empty() {
+        format!("{subject}\n")
+    } else {
+        format!("{subject}\n\n{description}\n")
+    }
+}
+
+impl Plan {
+    /// Both parents and the tree come exclusively from the verified plan.
+    /// The caller supplies the authenticated username and the owner's clock.
+    pub fn commit(
+        mut self,
+        actor: &str,
+        timestamp: i64,
+        subject: &str,
+        description: &str,
+    ) -> Option<Publication> {
+        if actor.is_empty()
+            || actor.len() > 32
+            || !actor
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+            || timestamp < 0
+            || !valid_message(subject, description)
+        {
+            return None;
+        }
+        let identity = format!("{actor} <{actor}@users.noreply.forge.local> {timestamp} +0000");
+        let mut body = format!(
+            "tree {}\nparent {}\nparent {}\nauthor {identity}\ncommitter {identity}\n\n",
+            hex(self.tree),
+            hex(self.target),
+            hex(self.source)
+        );
+        body.push_str(&commit_message(subject, description));
+        let raw = canonical(b'C', body.as_bytes())?;
+        if raw.len() > COMMIT_ROOM {
+            return None;
+        }
+        let commit = oid::digest_bytes(&raw);
+        if [self.target, self.source, [0; 20]].contains(&commit)
+            || self.additions.insert(commit, raw).is_some()
+        {
+            return None;
+        }
+        Some(Publication {
+            commit,
+            additions: self.additions,
+        })
+    }
+}
+
+#[path = "../../../merge_message.rs"]
+mod message;
+pub use message::valid_message;
+
+#[cfg(test)]
+mod tests;

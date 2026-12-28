@@ -4,6 +4,7 @@
 use crate::*;
 use crate::{approved_code::*, approved_pr::*, code::{self,Commit,Oid,Permission}};
 mod line;
+mod merge;
 pub use line::{Line,ReviewLines};
 pub(crate) use line::Annotations;
 mod tabs;
@@ -41,15 +42,16 @@ impl Merge{
  fn ready(self)->bool{matches!(self,Self::Ready|Self::ThreeWay)}
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum ConflictReason{Overlap,Binary,Mode,AddAdd,ModifyDelete,FileDirectory,TooLarge,UnsafePath,Attributes}
+pub enum ConflictReason{Overlap,Binary,Mode,AddAdd,ModifyDelete,FileDirectory,TooLarge,UnsafePath,Attributes,Rename,Ambiguous}
 impl ConflictReason{
  fn key(self)->&'static str{match self{
     Self::Overlap=>"pull.conflict_overlap",Self::Binary=>"pull.conflict_binary",Self::Mode=>"pull.conflict_modes",
     Self::AddAdd=>"pull.conflict_added_twice",Self::ModifyDelete=>"pull.conflict_modify_delete",Self::FileDirectory=>"pull.conflict_file_directory",
-    Self::TooLarge=>"pull.conflict_large",Self::UnsafePath=>"pull.conflict_unsafe_path",Self::Attributes=>"pull.conflict_attributes",
+    Self::Ambiguous=>"pull.conflict_alignment",
+    Self::TooLarge=>"pull.conflict_large",Self::UnsafePath=>"pull.conflict_unsafe_path",Self::Attributes=>"pull.conflict_attributes",Self::Rename=>"pull.conflict_rename",
  }}
 }
-#[derive(Clone,Copy)] pub struct Conflict<'a>{pub path:&'a str,pub reason:Option<ConflictReason>}
+#[derive(Clone,Copy)] pub struct Conflict<'a>{pub path:&'a str,pub reason:Option<ConflictReason>,pub comparison_file:Option<usize>}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)] pub enum ChangeState{Added,Modified,Deleted}
 impl ChangeState{
  fn keys(self)->(&'static str,&'static str){match self{Self::Added=>("pull.added","added"),Self::Modified=>("pull.modified","modified"),Self::Deleted=>("pull.deleted","deleted")}}
@@ -76,6 +78,9 @@ pub struct PullList<'a>{
 pub struct Compare<'a>{
     pub status:Merge,pub current_source:Option<Oid<'a>>,pub current_target:Option<Oid<'a>>,
     pub merge_conflict:bool,
+    pub merge_tree:Option<Oid<'a>>,
+    pub limitation:Option<Conflict<'a>>,
+    pub result_tip:Option<Oid<'a>>,
     pub merge_base:Option<Oid<'a>>,pub conflicts:&'a [Conflict<'a>],pub conflict_count:Option<u32>,
     pub conflict_reason:Option<ConflictReason>,pub conflicts_truncated:bool,
     pub ahead:Option<u32>,pub behind:Option<u32>,pub commits:&'a [Commit<'a>],pub commits_truncated:bool,
@@ -209,11 +214,18 @@ fn metrics(l:Locale,c:Compare<'_>)->String{
         n.map(|n|fill(PULL_METRICS_0,&[&l.tr(k),&n.to_string()]))).collect::<String>();
     if counts.is_empty(){counts}else{fill(PULL_METRICS_1,&[&l.tr("pull.counts")])+&counts+"</dl>"}
 }
-fn evidence(l:Locale,c:Compare<'_>)->String{
+fn evidence(l:Locale,c:Compare<'_>,tips:Option<&str>)->String{
     let base=c.merge_base.map_or_else(String::new,|o|fill(MERGE_EVIDENCE_0,&[&l.tr("pull.merge_base"),o.as_str()]));
     let mut rows=String::new();let mut n=0usize;
     for x in c.conflicts.iter().take(32).filter(|x|!x.path.is_empty()){
-        rows.push_str(&fill(MERGE_EVIDENCE_1,&[&escape(x.path),&l.tr(x.reason.map_or("pull.conflict_generic",ConflictReason::key))]));n+=1
+        let path=match (tips,x.comparison_file) {
+            (Some(base),Some(index)) if index<256=>{
+                let url=commit::file_link(base,index);
+                format!(r#"<a href="{url}" title="{}">{}</a>"#,l.tr("pull.conflict_compare"),escape(x.path))
+            }
+            _=>escape(x.path),
+        };
+        rows.push_str(&fill(MERGE_EVIDENCE_1,&[&path,&l.tr(x.reason.map_or("pull.conflict_generic",ConflictReason::key))]));n+=1
     }
     let count=c.conflict_count.map(|u|u as usize).filter(|u|*u>=c.conflicts.len());
     let displayed=count.unwrap_or(c.conflicts.len());let truncated=c.conflicts_truncated||displayed>n;
@@ -268,6 +280,9 @@ fn comparison(c:Chrome<'_>,s:PullDetail<'_>,native:Option<bool>)->String{
             s.publication==Publication::None && !x.merge_conflict && m==Merge::FastForward && still_reviewed &&
             src!=dst && p.source!=p.target && x.merge_base==Some(dst) && x.behind==Some(0) && x.ahead.is_some_and(|n|n>0) =>
             confirm_fast_forward(c,s,src,dst),
+        (Some(src),Some(dst)) if native_merge && !large && open && s.repo.features.compare &&
+            s.publication==Publication::None && m==Merge::ThreeWay && still_reviewed =>
+            merge::confirmation(c,s,src,dst),
         (Some(src),Some(dst)) if open&&s.publication==Publication::None&&m.ready()&&still_reviewed&&s.actions.merge =>
             fill(PULL_COMPARE_0,&[&token,slug,&id,src.as_str(),dst.as_str(),&icon("pull"),&l.tr(if m==Merge::ThreeWay{"pull.merge_commit"}else{"pull.merge"})]),
         _=>String::new(),
@@ -305,7 +320,26 @@ fn comparison(c:Chrome<'_>,s:PullDetail<'_>,native:Option<bool>)->String{
             &l.tr(if details{"pull.diff_open_details"}else{"pull.diff_summary_only"}),&no_merge])
     };
     let patch=if x.patches_truncated{fill(PULL_COMPARE_7,&[&l.tr("pull.diff_truncated")])}else{String::new()};
-    let evidence=if large{String::new()}else{evidence(l,x)};
+    let tips=match (s.target_oid,s.source_oid){
+        (Some(base),Some(head)) if native.is_some() && m==Merge::Conflicted && still_reviewed && s.repo.features.compare=>
+            Some(escape(&compare::pinned(s.repo.slug,compare::Branch{name:p.target,tip:base},
+                compare::Branch{name:p.source,tip:head},compare::Mode::Tips))),
+        _=>None,
+    };
+    let mut evidence=if large{String::new()}else{evidence(l,x,tips.as_deref())};
+    if m==Merge::Unsupported && !large {
+        if let Some(detail)=x.limitation {
+            let reason=match detail.reason {
+                Some(ConflictReason::Rename)=>"pull.merge_rename_check",
+                Some(reason)=>reason.key(),
+                None=>"compare.merge_limited",
+            };
+            let _=write!(evidence,r#"<p class="pr-limitation"><code dir="auto">{}</code> · {}</p>"#,escape(detail.path),l.tr(reason));
+        }
+    }
+    if native_merge && !large && open && matches!(m,Merge::Conflicted|Merge::Unsupported) && still_reviewed && !x.merge_conflict {
+        evidence.push_str(&merge::instructions(l,s));
+    }
     fill(PULL_COMPARE_8,&[&l.tr("pull.compare"),&review,variant,&l.tr(title),&l.tr(copy),&evidence,&metrics(l,x),&summary,&files,&patch,&actions,&commit_panel])
 }
 fn comments(c:Chrome<'_>,s:PullDetail<'_>,activity:&str)->String{
@@ -393,13 +427,19 @@ fn detail_at(c:Chrome<'_>,s:PullDetail<'_>,activity:&str,native_merge:Option<boo
         tabs::nav(l,slug,p,None)
     }else{outline(l)};
     let refs=git_ref(l,true,p.source,s.source_oid,s.comparison.current_source)+&git_ref(l,false,p.target,s.target_oid,s.comparison.current_target);
-    let mut merged=s.merged_oid.map_or_else(String::new,|o|fill(PULL_DETAIL_2,&[&l.tr("pull.resulting_commit"),o.as_str()]));
+    let mut merged=s.merged_oid.map_or_else(String::new,|o|{
+        let value=if let (Some(_), State::Merged, Some(tip))=(native_merge,p.state,s.comparison.result_tip) {
+            let url=commit::url(slug,p.target,tip,o);
+            format!(r#"<a href="{}">{}</a>"#,escape(&url),o.as_str())
+        }else{o.as_str().to_string()};
+        fill(PULL_DETAIL_2,&[&l.tr("pull.resulting_commit"),&value])
+    });
     if let (State::Merged,Some(actor))=(p.state,s.merged_by){
         let _=write!(merged,r#"<p class="pr-merged-by">{} <bdi>{}</bdi></p>"#,l.tr("pull.merged_by"),escape(actor));
     }
     let notice=if s.comparison.merge_conflict{
         format!(r#"<div class="pr-merge-alert" role="alert">{} <a href="{}">{}</a></div>"#,
-            l.tr("pull.merge_changed"),link(slug,p.id),l.tr("pull.open"))
+            l.tr(if p.state==State::Merged{"pull.merge_already_done"}else{"pull.merge_changed"}),link(slug,p.id),l.tr("pull.open"))
     }else{String::new()};
     let description=if s.description.is_empty(){String::new()}else{fill(PULL_DETAIL_1,&[&comment_markdown::render(s.description,slug,"pulls",l)])};
     let body=h+&notice+&nav+&fill(PULL_DETAIL_4,&[&l.tr("pull.overview"),&refs,&merged,&description,&comparison(c,s,native_merge),&comments(c,s,activity)]);

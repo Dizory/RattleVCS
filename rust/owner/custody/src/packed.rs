@@ -103,6 +103,7 @@ pub struct PackedObjects{
  storage:Storage,
  pairs:Vec<Pair>,
  budget:Cell<usize>,
+ merge_cache:Option<rv_kernel::merge::PackedCache>,
  count:usize,
  pin:[u8;32],initial:bool,
 }
@@ -117,7 +118,7 @@ impl PackedObjects{
   let mid=files::mount(objects)?;
   let storage=capture(objects,mid,until,initial)?;
   let pin=fingerprint(storage.root,&storage.stamps)?;
-  let mut cat=Self{mid,storage,pairs:Vec::new(),budget:Cell::new(REPLAY_BYTES),count:0,pin,initial};
+  let mut cat=Self{mid,storage,pairs:Vec::new(),budget:Cell::new(REPLAY_BYTES),merge_cache:None,count:0,pin,initial};
   for (key,parts) in &cat.storage.paths{
    let (idx,iw)=parts.idx.as_ref().ok_or_else(bad)?;
    let (pack,pw)=parts.pack.as_ref().ok_or_else(bad)?;
@@ -148,7 +149,11 @@ impl PackedObjects{
   self.budget.set(self.budget.get().checked_sub(frame.len()).ok_or_else(bad)?);
   core::pair(frame,verb,id,limit,until)
  }
+ pub(crate) fn retain_merge_reads(&mut self){self.merge_cache=Some(Default::default());}
  pub fn count(&self)->usize{self.count}
+ pub(crate) fn contains(&self,id:&Oid)->bool{
+  self.pairs.iter().any(|p|p.names.binary_search(id).is_ok())
+ }
  pub fn stored_bytes(&self)->u64{self.storage.bytes}
  pub fn pin(&self)->[u8;32]{self.pin}
  pub fn verify_live(&self,objects:&File,until:Instant)->io::Result<()>{
@@ -159,8 +164,12 @@ impl PackedObjects{
  pub fn object(&self,id:&Oid,kind:&[u8],until:Instant)->io::Result<Vec<u8>>{
   let backing=self.pairs.iter().find(|p|p.names.binary_search(id).is_ok()).ok_or_else(bad)?;
   let want=match kind{b"commit"=>1,b"tree"=>2,b"blob"=>3,_=>return Err(bad())};
+  core::time(until)?;
+  if let Some(raw)=self.merge_cache.as_ref().and_then(|cache|cache.get(*id,want)){return Ok(raw);}
   let mut out=self.call(&backing.frame,"get",Some(id),body_limit(kind)+2,until)?;
   if out.get(..2)!=Some(&[b'+',want]){return Err(bad());}
-  Ok(out.split_off(2))
+  let raw=out.split_off(2);
+  if let Some(cache)=&self.merge_cache{cache.remember(*id,want,&raw);}
+  Ok(raw)
  }
 }
