@@ -44,6 +44,23 @@ assert probe_origin("/",proto="http")[0] == 403
 assert probe_origin("/git/readiness.git/info/refs?service=git-upload-pack")[0] == 401
 assert probe_origin("/git/readiness.git/info/lfs/objects/" + "0"*64)[0] == 401
 '
+    # The long-lived instance ID survives while the loopback leaf rotates.
+    read -r identity leaf < <(docker exec "$cid" python3 -B -c '
+from pathlib import Path
+from hashlib import sha256
+import private_boot
+from pilot import check_edge
+cert, = Path("/tmp").glob("rv-pilot-*/loopback/pilot-ca.pem")
+check_edge(cert)
+persisted = Path("/data")/private_boot.DIR/"pilot-ca.pem"
+print(sha256(persisted.read_bytes()).hexdigest(), sha256(cert.read_bytes()).hexdigest())
+')
+    [[ $identity != "$leaf" ]]
+    if [[ $round == 2 ]]; then
+        [[ $identity == "$initial" && $leaf != "$previous" ]]
+    fi
+    initial=$identity
+    previous=$leaf
     docker stop -t 25 "$cid" >/dev/null
     [[ $(docker inspect -f '{{.State.ExitCode}}' "$cid") == 0 ]]
     docker rm "$cid" >/dev/null

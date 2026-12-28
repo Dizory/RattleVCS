@@ -300,6 +300,14 @@ def main(nginx="/usr/sbin/nginx"):
     children=[]
     with tempfile.TemporaryDirectory(prefix="rv-pilot-",dir="/tmp") as work:
         tmp=Path(work)
+        if via_domain:
+            # The persistent bootstrap CA is the Forge instance identifier.
+            # Keep it pinned, but give the isolated startup probe a fresh
+            # loopback certificate even if the instance is older than 90 days.
+            tls=tmp/"loopback"
+            tls.mkdir(mode=0o700)
+            private_boot.issue_internal_tls(tls)
+            ca=tls/"pilot-ca.pem"
         cfg=tmp/"nginx.conf";cfg.write_text(config(tmp,scope,tls,via_domain,forge,lfs,stream_enabled))
         run(nginx,"-t","-p",str(tmp)+"/","-c",str(cfg))
         run(sys.executable,str(APP/"arm-probe.py"))

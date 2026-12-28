@@ -66,6 +66,22 @@ def openssl(*args):
     sp.run(["openssl",*args],check=True,stdin=sp.DEVNULL,stdout=sp.DEVNULL,stderr=sp.DEVNULL,timeout=30,
            env={"PATH":"/usr/local/bin:/usr/bin:/bin"})
 
+def issue_internal_tls(stage):
+    """Issue a self-signed leaf inside the caller's new private directory."""
+    check_dir(stage)
+    require(not any(os.path.lexists(stage/name) for name in ("server.key","server-chain.pem","pilot-ca.pem")),
+            "Refusing to overwrite an internal TLS identity")
+    openssl("req","-x509","-newkey","ec","-pkeyopt","ec_paramgen_curve:prime256v1","-noenc","-days","90",
+            "-subj","/CN="+HOST,"-addext","basicConstraints=critical,CA:FALSE","-addext","keyUsage=critical,digitalSignature",
+            "-addext","extendedKeyUsage=serverAuth","-addext","subjectAltName=DNS:"+HOST,
+            "-keyout",str(stage/"server.key"),"-out",str(stage/"server-chain.pem"))
+    for n in ("server.key","server-chain.pem"):
+        (stage/n).chmod(0o600)
+        fd=os.open(stage/n,os.O_RDONLY|os.O_NOFOLLOW)
+        try:os.fsync(fd)
+        finally:os.close(fd)
+    write(stage/"pilot-ca.pem",read(stage/"server-chain.pem"))
+
 def setup(root):
     check_dir(root); target=root/DIR; stage=root/STAGE
     require(not os.path.lexists(stage),"Interrupted private initialization; inspect the dedicated volume; no repair attempted")
@@ -81,16 +97,7 @@ def setup(root):
         write(stage/"marker",MARK)
         for role in ("read","write"):
             write(stage/(role+".token"),secrets.token_urlsafe(36).encode("ascii")+b"\n")
-        openssl("req","-x509","-newkey","ec","-pkeyopt","ec_paramgen_curve:prime256v1","-noenc","-days","90",
-                "-subj","/CN="+HOST,"-addext","basicConstraints=critical,CA:FALSE","-addext","keyUsage=critical,digitalSignature",
-                "-addext","extendedKeyUsage=serverAuth","-addext","subjectAltName=DNS:"+HOST,
-                "-keyout",str(stage/"server.key"),"-out",str(stage/"server-chain.pem"))
-        for n in ("server.key","server-chain.pem"):
-            (stage/n).chmod(0o600)
-            fd=os.open(stage/n,os.O_RDONLY|os.O_NOFOLLOW)
-            try:os.fsync(fd)
-            finally:os.close(fd)
-        write(stage/"pilot-ca.pem",read(stage/"server-chain.pem"))
+        issue_internal_tls(stage)
         values=validate(stage);sync_dir(stage)
         require(not os.path.lexists(target),"Private state appeared concurrently")
         os.rename(stage,target);published=True;sync_dir(root)

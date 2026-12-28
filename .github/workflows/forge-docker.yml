@@ -2,7 +2,7 @@ name: Forge Docker
 
 on:
   push:
-    branches: [production, dev]
+    branches: [production]
 
 permissions:
   contents: read
@@ -22,7 +22,7 @@ jobs:
     environment: ${{ github.ref_name }}
     env:
       IMAGE: ghcr.io/dizory/rattlevcs
-      TAG: ${{ github.ref_name == 'production' && 'latest' || 'dev' }}
+      TAG: latest
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:

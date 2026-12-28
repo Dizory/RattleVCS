@@ -43,9 +43,10 @@ docker run --rm -i --network none --cap-drop ALL \
 
 The installer refuses nonempty, shared or missing mounts. Keep the three
 volumes together across deployments. Stop the application before archiving
-them and verify the backup before removing any storage. The existing
-bootstrap uses a separate internal loopback certificate. Its lifetime and
-rotation are independent of the public certificate managed by Dokploy.
+them and verify the backup before removing any storage. Dokploy manages
+public TLS. Each container start issues a separate internal certificate
+for the loopback checks. The original bootstrap certificate stays pinned
+as the Forge instance identifier, even after its validity period ends.
 
 ## Local verification
 
