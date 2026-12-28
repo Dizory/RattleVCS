@@ -30,7 +30,9 @@ jobs:
       - name: Native workspace and synthetic Git fixtures
         run: |
           set -euo pipefail
-          CARGO_TARGET_DIR="$RUNNER_TEMP/rv-target" bash scripts/verify-native.sh
+          docker build --pull --target checks -f Dockerfile.dokploy -t rv-checks .
+          docker run --rm --network none --mount "type=bind,src=$GITHUB_WORKSPACE,dst=/src,readonly" \
+            rv-checks bash -ec 'mkdir -p "$HOME"; git --version; rustc --version; bash scripts/verify-native.sh'
       - name: Verify native ARM64 startup, clean replacement and refusal of unsafe state
         run: |
           set -euo pipefail

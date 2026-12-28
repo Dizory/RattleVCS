@@ -1,9 +1,20 @@
 # SPDX-License-Identifier: MIT
 # GitHub's native ARM64 runner builds just the allowlisted Rust executables.
-FROM debian:trixie-slim AS build
+FROM debian:trixie-slim AS toolchain
 RUN apt-get update && apt-get install -y --no-install-recommends \
         cargo rustc gcc libc6-dev libssl-dev libsqlite3-dev zlib1g-dev \
     && rm -rf /var/lib/apt/lists/*
+# Run the Git oracle against the same distribution and Rust compiler we ship.
+# The workflow bind-mounts the checkout read-only for this stage only.
+FROM toolchain AS checks
+RUN apt-get update && apt-get install -y --no-install-recommends git python3 \
+    && rm -rf /var/lib/apt/lists/*
+ENV HOME=/tmp/rv-ci CARGO_TARGET_DIR=/tmp/rv-target
+USER nobody:nogroup
+WORKDIR /src
+CMD ["bash","scripts/verify-native.sh"]
+
+FROM toolchain AS build
 WORKDIR /src
 COPY rust/ ./
 RUN cargo build --release --workspace --bins --frozen -j2 && \
