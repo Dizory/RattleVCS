@@ -74,6 +74,24 @@ def activity(card, action, number=1):
     return match[1], data
 
 
+def check_review(client, card, location, tip, *, current=True):
+    for sub in ("/commits", "/files"):
+        check('href="' + location + sub + '"' in card, "review tab " + sub)
+    commits = client.page(location + "/commits")
+    check('aria-current="page"' in commits and 'id="pr-commits-title"' in commits and
+          "Measure part width" in commits and "Measure part height" in commits and
+          tip[:10] in commits, "both reviewed commits")
+    files = client.page(location + "/files?file=1")
+    check('id="patch-title"' in files and "test.txt" in files and "Review 1" in files and
+          "Review 2" in files and 'href="' + location + '/files?file=1#patch"' in files,
+          "reviewed file and patch")
+    check('name="return_to" value="' + location + '/files?file=1"' in files, "locale retains selected file")
+    check(('class="review-open"' in files) == current, "source link matches reviewed head")
+    for page in (commits, files):
+        check("Post-review change" not in page and 'id="pull-merge"' not in page and 'id="pull-close"' not in page and
+              'href="' + location + '"' in page, "read-only review with conversation link")
+
+
 def merged_card(client, location, tip):
     card = client.page(location)
     check('id="pull-state">Merged' in card and 'Merged by <bdi>owner</bdi>' in card,
@@ -81,6 +99,7 @@ def merged_card(client, location, tip):
     check('class="pull-merged-head"' in card and tip in card and 'expected_base=' not in card,
           "recorded tip without an obsolete comparison")
     check(not re.search(r'<form id="pull-(?:comment|merge|close)"', card), "merged actions hidden")
+    check_review(client, card, location, tip)
     result = REPO + "?branch=stable"
     check('href="' + result + '"' in card and 'test.txt' in client.page(result),
           "working link to the merged tree")
@@ -190,6 +209,9 @@ def run(ip, password, folder):
     check("Размер детали &lt;test&gt;" in card and "Результат" in card and "owner" in card and
           "expected_head=" + second in card and "expected_base=" + base in card, "rendered PR card")
     listing = client.page(REPO + "/pulls")
+    check_review(client, card, location, second)
+    for bad in ("/commits?file=1", "/files?file=2", "/files?file=0", "/files?file=1&file=1", "/files?oid=" + second):
+        client.page(location + bad, status=400)
     check("Размер детали &lt;test&gt;" in listing and REPO + "/pulls/2" not in listing, "one PR in list")
     page = client.page(path)
     check('class="btn compare-existing"' in page and 'href="' + location + '"' in page
@@ -245,8 +267,21 @@ def after_restart(ip, password):
     merge, confirmation = activity(card, "merge")
     merged_card(client, REPO + "/pulls/2", confirmation["expected_source"])
     with tempfile.TemporaryDirectory(prefix="rv-pr-fetch-") as directory:
-        git = git_client(ip, pat(client), Path(directory))
+        folder = Path(directory)
+        git = git_client(ip, pat(client), folder)
         verify_refs(git, confirmation["expected_target"], confirmation["expected_source"])
+        # A later push must neither rewrite the historical review nor
+        # allow a repeat of the original confirmation to rewind the branch.
+        git("switch", "-q", "-c", "next-release", "FETCH_HEAD")
+        (folder / "test.txt").write_text("Review 1\nReview 2\nPost-review change\n")
+        git("commit", "-qam", "Post-review change")
+        later = git("rev-parse", "HEAD")
+        git("push", "-q", "origin", "HEAD:refs/heads/stable")
+        merged = REPO + "/pulls/2"
+        check_review(client, client.page(merged), merged, confirmation["expected_source"], current=False)
+        check(client.page(merge, dict(confirmation, id="2"), 303) == merged, "reopen completed merge")
+        check(git("ls-remote", "origin", "refs/heads/stable").split()[0] == later, "retry cannot rewind target")
+        print("Review still shows its original changes after a later push, with no rewind on retry.")
     print("Merged card, actor, tree and stock Git fetch verified after replacement.")
     comparison = client.page(REPO + "/compare?base=main&head=feature%2Freview")
     check("Размер детали &lt;test&gt;" in card and "Результат" in card, "persisted PR")
@@ -270,6 +305,7 @@ def after_restart(ip, password):
     check('id="pull-comment-1"' in closed and "Review &lt;tag&gt;" in closed and "Pull request closed" in closed,
           "history visible after closing")
     check('id="pull-comment"' not in closed and 'id="pull-close"' not in closed, "closed actions hidden")
+    check_review(client, closed, location, confirmation["expected_source"])
     next_page = client.page(REPO + "/compare?base=main&head=feature%2Freview")
     check("compare-existing" not in next_page and "compare-create" in next_page, "new review possible after close")
     for key in ("expected_base", "expected_head"):

@@ -96,6 +96,13 @@ pub(super) struct Files<'a> {
     pub files: &'a [Change<'a>],
     pub selected: usize,
     pub patch: Option<Patch<'a>>,
+    /// False for an archived PR whose head is no longer the branch tip.
+    pub source_links: bool,
+}
+
+fn file_link(base: &str, index: usize) -> String {
+    let separator = if base.contains('?') { "&amp;" } else { "?" };
+    format!("{base}{separator}file={}#patch", index + 1)
 }
 
 fn file_list(l: Locale, s: &Files<'_>, base: &str) -> String {
@@ -119,10 +126,10 @@ fn file_list(l: Locale, s: &Files<'_>, base: &str) -> String {
         };
         let _ = write!(
             out,
-            r##"<li><a href="{base}&amp;file={}#patch"{current}>
+            r##"<li><a href="{}"{current}>
             <span class="review-kind review-{status}" title="{label}" aria-hidden="true">{status}</span>
             <span class="sr-only">{label}</span><bdi translate="no">{}</bdi></a></li>"##,
-            i + 1,
+            file_link(base, i),
             escape(file.path),
             label = l.tr(key)
         );
@@ -353,8 +360,8 @@ fn patch(l: Locale, s: &Files<'_>, file: &Change<'_>, content: Patch<'_>, base: 
             let label = l.tr(key);
             let _ = write!(
                 out,
-                r#"<a class="review-step" href="{base}&amp;file={}#patch" title="{label}" aria-label="{label}">{icon_name}</a>"#,
-                next + 1
+                r#"<a class="review-step" href="{}" title="{label}" aria-label="{label}">{icon_name}</a>"#,
+                file_link(base, next)
             );
         }
         out.push_str("</span>");
@@ -365,6 +372,16 @@ fn patch(l: Locale, s: &Files<'_>, file: &Change<'_>, content: Patch<'_>, base: 
         }
     }
     view.wrap(l, &mut out);
+    if s.source_links {
+        source_links(l, s, file, &view, &mut out);
+    }
+    out.push_str("</div>");
+    view.body(l, "commit.patch", &mut out);
+    out.push_str("</section>");
+    out
+}
+
+fn source_links(l: Locale, s: &Files<'_>, file: &Change<'_>, view: &Preview, out: &mut String) {
     if let Some(href) = file_history::url(s.slug, s.branch, s.tip, file.path, None) {
         let _ = write!(
             out,
@@ -396,10 +413,6 @@ fn patch(l: Locale, s: &Files<'_>, file: &Change<'_>, content: Patch<'_>, base: 
             );
         }
     }
-    out.push_str("</div>");
-    view.body(l, "commit.patch", &mut out);
-    out.push_str("</section>");
-    out
 }
 
 /// The caller constructs and escapes the pinned query, without a file number.
@@ -438,6 +451,7 @@ pub fn render(c: Chrome<'_>, s: Review<'_>) -> Result<String, Denial> {
             branch: s.branch,
             tip: s.tip,
             revision: s.commit.oid,
+            source_links: true,
             files: s.files,
             selected: s.selected,
             patch: s.patch,

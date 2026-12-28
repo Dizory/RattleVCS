@@ -16,7 +16,8 @@ ORIGIN = "https://rv.invalid"
 VIEWS = (
     "login", "login-error", "repos", "repos-search", "accounts", "repo-settings",
     "tokens", "tokens-issued", "tokens-scoped", "code-tree", "code-file",
-    "code-markdown", "pull-list", "pull-detail", "pull-stale", "pull-review", "pull-moved", "pull-merged", "issue-list",
+    "code-markdown", "pull-list", "pull-detail", "pull-stale", "pull-review", "pull-moved", "pull-merged",
+    "pull-commits", "pull-files", "pull-files-old", "pull-lost", "issue-list",
     "issue-detail", "discussion-list", "discussion-detail", "discussion-hidden",
     "issue-filtered", "issue-no-results", "pull-filtered", "discussion-filtered",
     "search-results", "search-stale", "search-path", "code-dense",
@@ -739,6 +740,31 @@ def check_view(page, lang, view):
         assert page.locator(".compare-link").get_attribute("href").startswith("/r/field-work/compare")
     if view in ("issue-detail", "discussion-detail", "pull-detail"):
         check_comment(page, view)
+    if view in ("pull-commits", "pull-files", "pull-files-old", "pull-lost", "pull-review", "pull-merged", "pull-moved"):
+        root = "/r/field-work/pulls/42"
+        selected = "/commits" if view == "pull-commits" else "/files" if view in ("pull-files", "pull-files-old", "pull-lost") else ""
+        assert page.locator(".pr-tabs a").evaluate_all("aa => aa.map(a => a.getAttribute('href'))") == [
+            root, root + "/commits", root + "/files"]
+        assert page.locator('.pr-tabs [aria-current="page"]').get_attribute("href") == root + selected
+        if selected:
+            assert not page.locator("#pull-merge, #pull-close, #pull-comment").count()
+        if view == "pull-commits":
+            assert page.locator(".pr-commits li").count() == 2
+            assert page.locator(".pr-commits li a").first.get_attribute("href").startswith("/r/field-work/commit/dd62a9a")
+            assert not page.locator("#patch").count()
+        elif view in ("pull-files", "pull-files-old"):
+            old = view == "pull-files-old"
+            n = 2 if old else 1
+            assert page.locator(".review-files li").count() == 3
+            assert page.locator('.review-files a[aria-current="page"]').get_attribute("href") == root + f"/files?file={n}#patch"
+            assert page.locator('input[name=return_to]').first.input_value() == root + f"/files?file={n}"
+            assert page.locator("#patch-title").inner_text() == ("assets/part.png" if old else "src/report.rs")
+            assert page.locator(".review-open").count() == int(not old)
+            assert page.locator(".review-history").count() == int(not old)
+            assert page.locator("a.review-step").first.get_attribute("href") == root + f"/files?file={3-n}#patch"
+        elif view == "pull-lost":
+            assert page.locator('.pr-merge-alert a').get_attribute("href") == root
+            assert not page.locator("#patch, .review-layout").count()
     if view == "login":
         form = page.locator("#signin-form")
         assert not form.evaluate("f => f.checkValidity()")
@@ -974,6 +1000,12 @@ def main():
                     check_typography(page, view)
                     if page.locator(".wb-tab-strip").count():
                         check_tabs(page, width)
+                    if page.locator(".pr-tabs").count():
+                        assert page.locator(".pr-tabs a").evaluate_all("""aa => aa.every(a => {
+                            const r = a.getBoundingClientRect();
+                            return r.left >= 0 && r.right <= innerWidth && r.height >= (innerWidth <= 784 ? 44 : 34) &&
+                                parseInt(getComputedStyle(a).fontWeight) <= 500;
+                        })"""), width
                     if view == "code-tree":
                         check_code_menu(page, width)
                     elif view == "code-file":

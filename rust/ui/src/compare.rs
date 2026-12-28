@@ -180,11 +180,18 @@ fn commits(l: Locale, slug: Slug<'_>, s: &Review<'_>) -> String {
         );
     }
     html = format!(
-        r#"<details class="compare-log"><summary>{} {} {}{html}</summary><ol>"#,
+        r#"<details class="compare-log"><summary>{} {} {}{html}</summary>"#,
         icon("chevron"),
         l.tr("compare.commits"),
         branch_link_text(s.head)
     );
+    html.push_str(&commit_rows(l, slug, s, true));
+    html.push_str("</details>");
+    html
+}
+
+pub(super) fn commit_rows(l: Locale, slug: Slug<'_>, s: &Review<'_>, head_current: bool) -> String {
+    let mut html = String::from("<ol>");
     for (c, linkable) in s.commits {
         let label = if c.subject.is_empty() {
             l.tr("code.no_commit_subject")
@@ -196,7 +203,7 @@ fn commits(l: Locale, slug: Slug<'_>, s: &Review<'_>) -> String {
             c.oid.as_str(),
             c.oid.short(10)
         );
-        if *linkable {
+        if head_current && *linkable {
             let href = escape(&commit::url(slug, s.head.name, s.head.tip, c.oid));
             let _ = write!(html, r#"<li><a href="{href}">{title}</a></li>"#);
         } else {
@@ -211,7 +218,6 @@ fn commits(l: Locale, slug: Slug<'_>, s: &Review<'_>) -> String {
             l.tr("compare.commits_limit")
         );
     }
-    html.push_str("</details>");
     html
 }
 
@@ -265,7 +271,9 @@ git push -u origin feature/review</code></pre></details>"#,
     body
 }
 
-fn changes(l: Locale, slug: Slug<'_>, s: &Review<'_>, pinned_url: &str) -> Result<String, Denial> {
+pub(super) fn changes(
+    l: Locale, slug: Slug<'_>, s: &Review<'_>, pinned_url: &str, source_links: bool,
+) -> Result<String, Denial> {
     let Some(files) = s.files else {
         return Ok(note(
             l,
@@ -277,7 +285,7 @@ fn changes(l: Locale, slug: Slug<'_>, s: &Review<'_>, pinned_url: &str) -> Resul
         ));
     };
     if files.is_empty() {
-        let key = if s.base.name == s.head.name {
+        let key = if s.base.name == s.head.name && s.base.tip == s.head.tip {
             "compare.same"
         } else if s.base.tip == s.head.tip {
             "compare.one_tip"
@@ -295,6 +303,7 @@ fn changes(l: Locale, slug: Slug<'_>, s: &Review<'_>, pinned_url: &str) -> Resul
             branch: s.head.name,
             tip: s.head.tip,
             revision: s.head.tip,
+            source_links,
             files,
             selected: s.selected,
             patch: s.patch,
@@ -497,7 +506,7 @@ pub fn render(c: Chrome<'_>, repo: RepoChrome<'_>, state: State<'_>) -> Result<S
                 body.push_str(&controls(l, slug, branches, &s, primary));
             }
             body.push_str(&commits(l, slug, &s));
-            body.push_str(&changes(l, slug, &s, &link)?);
+            body.push_str(&changes(l, slug, &s, &link, true)?);
         }
     }
     let body = format!(

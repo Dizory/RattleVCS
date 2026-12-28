@@ -185,6 +185,42 @@ fn render(
         },
         req.file,
     )?;
+    let branches: Vec<_> = refs.iter().map(|(name, _)| name.as_str()).collect();
+    let pull = repo.pull_action(head.name, base.name, req.new)?;
+    with_review(&data, base, head, mode, req.file, |review| {
+        let pull = match req.draft {
+            None => pull,
+            Some(draft)
+                if matches!(pull, compare::Pull::Compose(None))
+                    && data.ahead > 0
+                    && matches!(review.fork, Fork::Unique(_)) =>
+            {
+                compare::Pull::Compose(Some(draft))
+            }
+            Some(_) => return Err(ReadError::Stale),
+        };
+        compare::render(
+            chrome,
+            scope,
+            State::Compared {
+                branches: &branches,
+                review: compare::Review { pull, ..review },
+            },
+        )
+        .map_err(|_| ReadError::Unavailable)
+    })
+}
+
+/// Keep borrowed UI slices scoped to a single rendering call, for both
+/// live comparisons and the immutable pair from an authorized PR.
+pub(super) fn with_review(
+    data: &rv_git::BranchComparison,
+    base: Branch<'_>,
+    head: Branch<'_>,
+    mode: Mode,
+    file: Option<usize>,
+    show: impl FnOnce(compare::Review<'_>) -> Result<String, ReadError>,
+) -> Result<String, ReadError> {
     let fork = match &data.merge_base {
         rv_git::MergeBase::Unique(id) => {
             Fork::Unique(Oid::from_git(id).ok_or(ReadError::Unavailable)?)
@@ -192,7 +228,6 @@ fn render(
         rv_git::MergeBase::Unrelated => Fork::Unrelated,
         rv_git::MergeBase::Ambiguous => Fork::Ambiguous,
     };
-    let branches: Vec<_> = refs.iter().map(|(name, _)| name.as_str()).collect();
     let commits: Vec<_> = data
         .commits
         .iter()
@@ -208,20 +243,8 @@ fn render(
         })
         .collect::<Result<_, ReadError>>()?;
     let files = data.files.as_deref().map(repo_commit::changes);
-    let pull = repo.pull_action(head.name, base.name, req.new)?;
-    let pull = match req.draft {
-        None => pull,
-        Some(draft)
-            if matches!(pull, compare::Pull::Compose(None))
-                && data.ahead > 0
-                && matches!(fork, Fork::Unique(_)) =>
-        {
-            compare::Pull::Compose(Some(draft))
-        }
-        Some(_) => return Err(ReadError::Stale),
-    };
-    let review = compare::Review {
-        pull,
+    show(compare::Review {
+        pull: compare::Pull::None,
         base,
         head,
         mode,
@@ -230,12 +253,8 @@ fn render(
         behind: data.behind,
         commits: &commits,
         files: files.as_deref(),
-        selected: req.file.unwrap_or(0),
+        selected: file.unwrap_or(0),
         patch: data.patch.as_ref().map(repo_commit::patch),
-    };
-    show(State::Compared {
-        branches: &branches,
-        review,
     })
 }
 

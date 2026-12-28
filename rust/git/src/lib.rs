@@ -23,7 +23,7 @@ pub fn hex_id(v:&[u8])->bool{
 
 mod direct;
 pub use direct::{prepare_read,PreparedRead,ReadError,ReadOp};
-pub use direct::{prepare_comparison, BranchPin, PreparedComparison};
+pub use direct::{prepare_comparison, prepare_pull_review, BranchPin, PreparedComparison};
 pub use storage::commit::branches::{BranchCommit, BranchComparison, CompareMode, MergeBase};
 pub use direct::{
     prepare_commit, prepare_commit_for_path, prepare_file_blame, prepare_file_comparison,

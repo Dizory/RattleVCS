@@ -24,6 +24,7 @@ pub fn target(src:&str)->&str{
     match sub{
         "" if !p.ends_with('/')=>p,
         "compare" if repo_compare::return_target(src)=>src,
+        _ if owned_fd::pull_review(sub)&&repo_pull_revisions::return_target(src)=>src,
         "large"=>p.strip_suffix("/large").unwrap_or("/"),
         "search"|"large-tags"|"settings"|"settings/agents"|"settings/wake"|"webhooks"|"pulls"|"issues"|"discussions"|"discussions/audit"=>p,
         _=>{

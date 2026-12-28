@@ -102,6 +102,88 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn reviewed_pair_survives_fast_forward_and_later_commits_but_not_lost_reachability() {
+    let f = Fixture::new();
+    let base = f.id("archive");
+    let reviewed = f.id("main~1");
+    let later = f.id("main");
+    let prepare = |target, source, mode, file| {
+        rv_git::prepare_pull_review(
+            File::open(&f.repo).unwrap(),
+            MARKER,
+            BranchPin {
+                name: target,
+                tip: &base,
+            },
+            BranchPin {
+                name: source,
+                tip: &reviewed,
+            },
+            mode,
+            file,
+            Instant::now() + Duration::from_secs(5),
+        )
+    };
+    // Both sides of a merged request remain visible on the target alone.
+    let report = || prepare("main", "main", Changes, None).unwrap();
+    let data = f.finish(report(), true).unwrap();
+    assert!(!data.head_current);
+    assert_eq!((data.ahead, data.behind), (1, 0));
+    assert_eq!(data.commits[0].oid, reviewed);
+    assert!(!data.commits[0].linkable);
+    let files = data.files.unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].path, "док/фреза.txt");
+    assert!(
+        matches!(data.patch,Some(FilePatch::Text{before,after}) if before.starts_with("первая") && after.starts_with("вторая"))
+    );
+    assert!(matches!(f.finish(report(), false), Err(ReadError::Denied)));
+    assert!(matches!(
+        prepare("main", "main", Changes, Some(1)),
+        Err(ReadError::Invalid)
+    ));
+    assert!(matches!(
+        prepare("main", "main", Tips, None),
+        Err(ReadError::Invalid)
+    ));
+    // 'main' loaded this object already, but it does not belong to 'archive'.
+    assert!(matches!(
+        prepare("main", "archive", Changes, None),
+        Err(ReadError::Stale)
+    ));
+    assert!(matches!(
+        prepare("missing", "main", Changes, None),
+        Err(ReadError::Stale)
+    ));
+    let prepared = report();
+    git(
+        &f.repo,
+        &["update-ref", "refs/heads/main", &reviewed, &later],
+    );
+    assert!(matches!(f.finish(prepared, true), Err(ReadError::Stale)));
+    let history = f
+        .finish(
+            prepare("archive", "main", CompareMode::History, None).unwrap(),
+            true,
+        )
+        .unwrap();
+    assert!(
+        history.head_current
+            && history.commits[0].linkable
+            && history.files.is_none()
+            && history.patch.is_none()
+    );
+    git(
+        &f.repo,
+        &["update-ref", "refs/heads/main", &base, &reviewed],
+    );
+    assert!(matches!(
+        prepare("main", "main", Changes, None),
+        Err(ReadError::Stale)
+    ));
+}
+
+#[test]
 fn branch_review_uses_the_fork_point_and_only_the_selected_blobs() {
     let f = Fixture::new();
     let dir = f.dir.join("source");

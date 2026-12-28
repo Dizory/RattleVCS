@@ -21,7 +21,7 @@ pub struct Features{
 fn permission(v:u8)->Option<code::Permission>{match v{1=>Some(code::Permission::Viewer),2=>Some(code::Permission::Contributor),3=>Some(code::Permission::Owner),_=>None}}
 fn issue(v:&facts::Issue)->issue::Issue<'_>{issue::Issue{number:v.id,title:&v.title,author:&v.author,created:v.created,status:v.state,comment_count:v.count,body:&v.body}}
 fn topic(v:&facts::Topic)->discussion::Topic<'_>{discussion::Topic{number:v.id,category:&v.category,kind:v.kind,title:&v.title,author:&v.author,created:v.created,locked:v.locked,hidden:v.hidden,accepted:v.accepted,count:v.count,body:&v.body}}
-fn pull(v:&facts::Pull)->pr::Pull<'_>{pr::Pull{id:u64::from(v.id.get()).try_into().expect("nonzero"),author:&v.author,created:v.created,title:&v.title,source:&v.source,target:&v.target,state:v.state,body:&v.body,comment_count:v.count}}
+pub(super) fn pull(v:&facts::Pull)->pr::Pull<'_>{pr::Pull{id:u64::from(v.id.get()).try_into().expect("nonzero"),author:&v.author,created:v.created,title:&v.title,source:&v.source,target:&v.target,state:v.state,body:&v.body,comment_count:v.count}}
 fn list_search(v:&facts::ListSearch)->ui::list_search::Search<'_>{
  ui::list_search::Search{
   q:&v.q,sort:&v.sort,state:&v.state,counts:&v.counts,state_q:&v.state_q,mine_q:v.mine_q.as_deref(),

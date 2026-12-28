@@ -45,6 +45,9 @@ pub fn recv_stream(channel:&UnixDatagram)->io::Result<TcpStream>{
 /// Non-authoritative, exact route-family selector for the owner's mux and
 /// browser's hot gate. Unsupported families never inherit Git/MCP trust.
 #[derive(Copy,Clone,Debug,Eq,PartialEq)]pub enum Lane{Gate,Nested,Stopped}
+pub fn pull_review(op:&str)->bool{
+ op.strip_prefix("pulls/").and_then(|s|s.split_once('/')).is_some_and(|(_,part)|matches!(part,"commits"|"files"))
+}
 fn slug(s:&str)->bool{!s.is_empty()&&s.len()<=63&&!s.starts_with('-')&&!s.ends_with('-')&&s.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||b==b'-')}
 pub fn lane<'a>(path:&'a str,method:&str)->Option<(Lane,Option<&'a str>)>{
  if path.len()>4096||!path.is_ascii()||path.bytes().any(|b|!(33..127).contains(&b))||path.contains('#'){return None}
@@ -60,6 +63,7 @@ pub fn lane<'a>(path:&'a str,method:&str)->Option<(Lane,Option<&'a str>)>{
  if op=="search" && (method=="GET" || (method=="POST" && !q)){return Some((Lane::Nested,Some(name)))}
  if op=="history" && method=="GET" && q{return Some((Lane::Nested,Some(name)))}
  if matches!(op,"pulls/create"|"pulls/merge"|"pulls/comment"|"pulls/close"){return (method=="POST"&&!q).then_some((Lane::Nested,Some(name)))}
+ if pull_review(op){return (method=="GET").then_some((Lane::Nested,Some(name)))}
  if op=="compare" && method=="GET"{return Some((Lane::Nested,Some(name)))}
  if q && method=="GET" && op.strip_prefix("commit/").is_some_and(|id|
   id.len()==40 && id.bytes().all(|b|b.is_ascii_digit()||matches!(b,b'a'..=b'f')) && id.bytes().any(|b|b!=b'0')
@@ -78,6 +82,7 @@ pub fn peer_read(path:&str,method:&str,name:&str)->bool{
  if member!=name{return false}
  let bare=path.split('?').next().unwrap_or("");
  let Some(after)=bare.strip_prefix("/r/").and_then(|p|p.strip_prefix(name))else{return false};
+ if after.strip_prefix('/').is_some_and(pull_review){return false}
  after.is_empty()||matches!(after.strip_prefix('/').and_then(|p|p.split('/').next()),Some("issues"|"discussions"|"pulls"))
 }
 #[cfg(test)]mod tests{

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-//! Compare two advertised tips. Unlike the file-history window, reachability
-//! here follows every parent. No commit ID comes from a history query.
+//! Compare advertised tips or a recorded PR pair still reachable from them.
+//! Unlike the file-history window, reachability follows every parent.
 use super::{
     Catalogue, ChangedFile, Commit, FilePatch, Invalid, MAX_COMMITS, Reader, Repo, Result,
     Selection, TooLarge, Unavailable, parse,
@@ -35,6 +35,8 @@ pub struct BranchCommit {
 }
 
 pub struct BranchComparison {
+    /// Only a still-advertised head can back live source and history links.
+    pub head_current: bool,
     pub merge_base: MergeBase,
     pub ahead: usize,
     pub behind: usize,
@@ -99,23 +101,46 @@ fn common_base(graph: &Graph, left: &BTreeSet<&str>, right: &BTreeSet<&str>) -> 
     }
 }
 
+/// A normal comparison uses the advertised tip. For a PR, first prove
+/// membership in that specific branch's history. A hit in the shared
+/// object cache alone would also admit commits unique to the other branch.
+pub(crate) struct Point<'a> {
+    pub advertised: &'a str,
+    pub recorded: &'a str,
+}
+
+fn history(reader: &mut Reader<'_>, graph: &mut Graph, point: &Point<'_>) -> Result<Vec<String>> {
+    let order = visit(reader, graph, point.advertised)?;
+    if point.recorded == point.advertised {
+        return Ok(order);
+    }
+    if !order.iter().any(|id| id == point.recorded) {
+        return Err(crate::ReadError::Stale);
+    }
+    // The full walk above has cached these commits. Re-root the traversal
+    // to exclude later commits and side branches from the reviewed diff.
+    visit(reader, graph, point.recorded)
+}
+
 pub(crate) fn read(
     repo: &Repo,
     pack: &Catalogue,
-    base: &str,
-    head: &str,
+    base: Point<'_>,
+    head: Point<'_>,
     mode: CompareMode,
     file: Option<usize>,
     until: Instant,
 ) -> Result<BranchComparison> {
     let mut reader = Reader::new(repo, pack, until);
-    if base == head {
+    let head_current = head.recorded == head.advertised;
+    if head_current && base.advertised == base.recorded && base.recorded == head.recorded {
         if file.is_some() {
             return Err(Invalid);
         }
-        parse(&reader.object(head, b"commit")?).ok_or(Unavailable)?;
+        parse(&reader.object(head.recorded, b"commit")?).ok_or(Unavailable)?;
         return Ok(BranchComparison {
-            merge_base: MergeBase::Unique(head.to_owned()),
+            head_current,
+            merge_base: MergeBase::Unique(head.recorded.to_owned()),
             ahead: 0,
             behind: 0,
             commits: vec![],
@@ -124,8 +149,9 @@ pub(crate) fn read(
         });
     }
     let mut graph = Graph::new();
-    let left_order = visit(&mut reader, &mut graph, base)?;
-    let right_order = visit(&mut reader, &mut graph, head)?;
+    let left_order = history(&mut reader, &mut graph, &base)?;
+    let right_order = history(&mut reader, &mut graph, &head)?;
+    let (base, head) = (base.recorded, head.recorded);
     let left: BTreeSet<_> = left_order.iter().map(String::as_str).collect();
     let right: BTreeSet<_> = right_order.iter().map(String::as_str).collect();
     let merge_base = common_base(&graph, &left, &right);
@@ -148,7 +174,7 @@ pub(crate) fn read(
         .map(|id| BranchCommit {
             oid: id.clone(),
             subject: graph[id].subject.clone(),
-            linkable: linkable.contains(id.as_str()),
+            linkable: head_current && linkable.contains(id.as_str()),
         })
         .collect();
 
@@ -172,6 +198,7 @@ pub(crate) fn read(
         (None, None)
     };
     Ok(BranchComparison {
+        head_current,
         merge_base,
         ahead,
         behind,

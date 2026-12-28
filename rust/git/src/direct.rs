@@ -307,17 +307,67 @@ pub fn prepare_comparison(
     file: Option<usize>,
     until: Instant,
 ) -> Result<PreparedComparison, ReadError> {
+    prepare_range(root, registration, base, head, Range::Current(mode), file, until)
+}
+
+/// Read the immutable commit pair of an authorized PR. Names here are
+/// reachability witnesses supplied by the stored PR. After a fast-forward
+/// the target alone can witness both sides. No fallback to a newer tip.
+pub fn prepare_pull_review(
+    root: File,
+    registration: &[u8],
+    base: BranchPin<'_>,
+    head: BranchPin<'_>,
+    mode: crate::CompareMode,
+    file: Option<usize>,
+    until: Instant,
+) -> Result<PreparedComparison, ReadError> {
+    if mode == crate::CompareMode::Tips
+        || (mode == crate::CompareMode::History && file.is_some())
+        || base.tip == head.tip
+    {
+        return Err(ReadError::Invalid);
+    }
+    prepare_range(root, registration, base, head, Range::Reviewed(mode), file, until)
+}
+
+enum Range {
+    Current(crate::CompareMode),
+    Reviewed(crate::CompareMode),
+}
+
+fn prepare_range(
+    root: File,
+    registration: &[u8],
+    base: BranchPin<'_>,
+    head: BranchPin<'_>,
+    range: Range,
+    file: Option<usize>,
+    until: Instant,
+) -> Result<PreparedComparison, ReadError> {
+    use storage::commit::branches::Point;
     for pin in [base, head] {
         if !crate::valid_branch(pin.name.as_bytes()) || !crate::hex_id(pin.tip.as_bytes()) {
             return Err(ReadError::Invalid);
         }
     }
-    let (snapshot, pack) = pinned_branch(root, registration, base.name, base.tip, until)?;
-    if !snapshot.refs.iter().any(|(name, oid)| name == head.name && oid == head.tip) {
-        return Err(ReadError::Stale);
-    }
+    let snapshot = prepare_read(root, registration, ReadOp::Branches, &vec![], until)?;
+    let advertised = |name: &str| {
+        snapshot.refs.iter().find(|(n, _)| n == name)
+            .map(|(_, oid)| oid.as_str()).ok_or(ReadError::Stale)
+    };
+    let base = Point { advertised: advertised(base.name)?, recorded: base.tip };
+    let head = Point { advertised: advertised(head.name)?, recorded: head.tip };
+    let mode = match range {
+        Range::Current(_) if base.advertised != base.recorded || head.advertised != head.recorded => {
+            return Err(ReadError::Stale);
+        }
+        Range::Current(mode) | Range::Reviewed(mode) => mode,
+    };
+    let pack = storage::Catalogue::load(&snapshot.repo, snapshot.until)
+        .ok_or(ReadError::Unavailable)?;
     let report = storage::commit::branches::read(
-        &snapshot.repo, &pack, base.tip, head.tip, mode, file, snapshot.until,
+        &snapshot.repo, &pack, base, head, mode, file, snapshot.until,
     )?;
     Ok(PreparedComparison { snapshot: snapshot.with_pack(pack), report })
 }

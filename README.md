@@ -42,6 +42,18 @@ and submit again. The page keeps the draft text even if comparison is no
 longer possible. An existing open request for that pair takes you to its
 card. Creating a request leaves both branches unchanged.
 
+In the primary repository, **Conversation** shows the description, state
+and replies. **Commits** lists up to 20 commits unique to the original
+head. **Changed files** lists up to 256 files and previews the selected
+patch. Copy the file link from the address bar. Changing the language
+keeps that file selected.
+
+The commit list and patches use the original revisions even after closure
+or merge. After a fast-forward the target branch can prove both revisions.
+If either revision is no longer reachable from its branch or the preview
+exceeds the limits, the page explains why. The history walk is bounded
+to 512 distinct commits across both branches.
+
 The open request checks both branches against the reviewed commits. When
 they match, the card shows the commits unique to each branch and whether
 a fast-forward is possible. If a tip has changed, **Review updated branches**
@@ -134,7 +146,7 @@ through and finishes with `git fsck --strict`.
 
 With the Python `playwright` package and its Chromium installed, run
 `python3 -IB scripts/verify-native-ui.py` for an offline browser check.
-It renders 58 fixtures in two languages at five viewport widths. Chromium
+It renders 62 fixtures in two languages at five viewport widths. Chromium
 receives the native HTML, CSS and bundled fonts through request interception.
 The checks cover keyboard navigation, the branch menu, clone URL, scoped
 tokens, hidden discussions, merge visibility, search links, a 128 KiB
@@ -149,8 +161,9 @@ in its isolated proxy network. It signs in, pushes a branch with stock Git,
 submits a stale form, opens a PR and posts a comment. A second PR tests a
 fast-forward into a separate branch, mismatched tips and repeat confirmation.
 Before and after container replacement the test fetches the merged commit
-with stock Git and checks the file contents. It then closes the first PR
-and checks that its discussion and both branches survived.
+with stock Git and checks the file contents. A later push checks that the
+original review survives and a retry cannot rewind the branch. The test
+then closes the first PR and checks that its discussion and branches survived.
 
 #### Staging and reviewing a directory
 

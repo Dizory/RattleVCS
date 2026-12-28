@@ -106,6 +106,7 @@ fn main() {
              &[RepositoryGrant{user:writer,grant:Grant::Viewer},RepositoryGrant{user:reader,grant:Grant::Contributor}]).unwrap(),
         "tokens"|"tokens-issued"|"tokens-scoped"=>tokens(c,&[Pat{id:PatId::from_store(args.get(2).map_or("Abcdefgh-ijkl_mnopqrsA",String::as_str)).unwrap(),label:"Tool <A> & CI",slug:shown[0],scope:Scope::Read,expires_at:args.get(3).map_or(4102444800,|x|x.parse().unwrap())}],
                if args[1]=="tokens-scoped"{&shown[..1]}else{&shown}, 0, (args[1]=="tokens-issued").then_some(IssuedPat("fixture<&>"))),
+        "pull-files"|"pull-files-old"|"pull-commits"|"pull-lost"|
         "branch-compare"|"branch-tips"|"branch-single"|"branch-moved"|"branch-unrelated"|"branch-long"|"branch-binary"|"branch-equal"|"branch-new"|"branch-restored"|"branch-draft"|"branch-existing"=>{
             use compare::{Branch,Fork,Mode,Review,State};
             let text=|ru,en|if l==Locale::Ru{ru}else{en};
@@ -129,7 +130,7 @@ fn main() {
                 commit::Change{path:"assets/part.png",before:None,after:m},
                 commit::Change{path:"tests/old_report.rs",before:m,after:None},
             ];
-            let binary=view=="branch-binary";
+            let binary=matches!(view,"branch-binary"|"pull-files-old");
             let unrelated=view=="branch-unrelated";
             let equal=view=="branch-equal";
             let direct=view=="branch-tips";
@@ -153,6 +154,12 @@ fn main() {
                 patch:if equal||unrelated{None}else if binary{Some(commit::Patch::Binary)}
                     else{Some(commit::Patch::Text{before,after})},
             };
+            if view.starts_with("pull-"){
+                let tab=if view=="pull-commits"{pr::ReviewTab::Commits}else{pr::ReviewTab::Files};
+                let pull=pr::Pull{state:if binary{pr::State::Merged}else{pr::State::Open},..pulls[0]};
+                let detail=if view=="pull-lost"{pr::Reviewed::Missing}else{pr::Reviewed::Available{review,head_current:!binary}};
+                pr::revisions(c,repo,pull,tab,detail).unwrap()
+            }else{
             let state=match view{
                 "branch-single"=>State::Single{branch:base,can_push:true},
                 "branch-moved"=>State::Moved,
@@ -161,6 +168,7 @@ fn main() {
                 _=>State::Compared{branches:&refs,review},
             };
             compare::render(c,repo,state).unwrap()
+            }
         }
         "search-results"|"search-stale"|"search-path"=>{
             let by_path=args[1]=="search-path";

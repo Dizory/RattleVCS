@@ -200,6 +200,27 @@ impl<'a> Repository<'a> {
         })
     }
 
+    pub fn pull_review(
+        &self,
+        base: rv_git::BranchPin<'_>,
+        head: rv_git::BranchPin<'_>,
+        mode: rv_git::CompareMode,
+        file: Option<usize>,
+    ) -> Result<rv_git::BranchComparison, ReadError> {
+        rv_git::prepare_pull_review(
+            self.root()?,
+            &self.registration,
+            base,
+            head,
+            mode,
+            file,
+            self.until,
+        )?
+        .finish(self.root()?, &self.registration, self.until, || {
+            self.authorized() == Some(true)
+        })
+    }
+
     pub fn file_history(
         &self,
         branch: &str,

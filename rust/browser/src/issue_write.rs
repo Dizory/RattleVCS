@@ -11,6 +11,7 @@ mod repo_compare;
 mod repo_pull_open;
 mod repo_pull_merge;
 mod repo_pull_review;
+mod repo_pull_revisions;
 mod repo_pull_activity;
 #[path="../../browser_pr.rs"]
 mod browser_pr;
@@ -469,6 +470,12 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
    if method!="GET"{return method_denied()}
    if mode!=Some("navigate")||dest!=Some("document")||!matches!(site,Some("none")|Some("same-origin")){return untrusted()}
    if !initial.is_empty()||ct.is_some()||len.is_some_and(|s|s!="0"){return bad_head()}
+   if owned_fd::pull_review(op){
+    if peer_read||slug!=f.slug{return not_found()}
+    let result=repo_pull_revisions::page(f,path,&cookies);
+    if result.0==200{*delivery=Delivery::Code}
+    return result
+   }
    let primary=op.starts_with("pulls/")&&state.owner.is_some()&&!peer_read&&slug==f.slug;
    let activity=primary&&f.maintenance().is_some_and(|h|h.pr_open());
    let merge=primary&&f.maintenance().is_some_and(|h|h.pr_merge());
