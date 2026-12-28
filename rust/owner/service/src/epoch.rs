@@ -2,6 +2,7 @@
 //! Opt-in private socket activation for bounded epochs. Not an HTTP protocol.
 //! Every epoch performs the normal cold owner/ACL admission. The listen socket
 //! may survive a clean rollover; lease or transaction uncertainty never does.
+mod idle;
 use std::{io::{self,Read,Write},net::{Ipv4Addr,Shutdown,SocketAddr,TcpListener},
  os::{fd::{AsRawFd,FromRawFd},unix::net::UnixStream},time::{Duration,Instant}};
 const LISTEN:i32=198;const CONTROL:i32=199;

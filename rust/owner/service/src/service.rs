@@ -247,7 +247,16 @@ pub fn run(mut mcp:Mcp,git:crate::http::Smart,mut roster:crate::multi::Roster,lf
      _=>send(&mut stream,response(404,br#"{"error":"not found"}"#)),
     }
    }
-   Err(e) if e.kind()==io::ErrorKind::WouldBlock=>std::thread::sleep(Duration::from_millis(5)),
+   Err(e) if e.kind()==io::ErrorKind::WouldBlock=>{
+    // A verified stop and an incoming connection can both wake this wait.
+    // Loop back through stop_boundary and every owner check before accept.
+    match epoch.as_deref() {
+     Some(owner) if owner.verified_stop_enabled() && hooks.is_empty() => {
+      owner.wait_idle(&listener, deadline)?;
+     }
+     _ => std::thread::sleep(Duration::from_millis(5)),
+    }
+   }
    Err(e)=>return Err(e),
   }
  }
