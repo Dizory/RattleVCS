@@ -18,9 +18,15 @@ pub struct Features{
  pub peer_read:bool,
 }
 fn permission(v:u8)->Option<code::Permission>{match v{1=>Some(code::Permission::Viewer),2=>Some(code::Permission::Contributor),3=>Some(code::Permission::Owner),_=>None}}
-fn issue(v:&facts::Issue)->issue::Issue<'_>{issue::Issue{number:v.id,title:&v.title,author:&v.author,created:v.created,status:v.state,comment_count:v.count}}
-fn topic(v:&facts::Topic)->discussion::Topic<'_>{discussion::Topic{number:v.id,category:&v.category,kind:v.kind,title:&v.title,author:&v.author,created:v.created,locked:v.locked,hidden:v.hidden,accepted:v.accepted,count:v.count}}
-fn pull(v:&facts::Pull)->pr::Pull<'_>{pr::Pull{id:u64::from(v.id.get()).try_into().expect("nonzero"),author:&v.author,created:v.created,title:&v.title,source:&v.source,target:&v.target,state:v.state}}
+fn issue(v:&facts::Issue)->issue::Issue<'_>{issue::Issue{number:v.id,title:&v.title,author:&v.author,created:v.created,status:v.state,comment_count:v.count,body:&v.body}}
+fn topic(v:&facts::Topic)->discussion::Topic<'_>{discussion::Topic{number:v.id,category:&v.category,kind:v.kind,title:&v.title,author:&v.author,created:v.created,locked:v.locked,hidden:v.hidden,accepted:v.accepted,count:v.count,body:&v.body}}
+fn pull(v:&facts::Pull)->pr::Pull<'_>{pr::Pull{id:u64::from(v.id.get()).try_into().expect("nonzero"),author:&v.author,created:v.created,title:&v.title,source:&v.source,target:&v.target,state:v.state,body:&v.body,comment_count:v.count}}
+fn list_search(v:&facts::ListSearch)->ui::list_search::Search<'_>{
+ ui::list_search::Search{
+  q:&v.q,sort:&v.sort,state:&v.state,counts:&v.counts,state_q:&v.state_q,mine_q:v.mine_q.as_deref(),
+  mine:v.mine,has_previous:v.has_previous,prev_before:v.prev_before,comment_hits:&v.comment_hits,comment_marks:&v.comment_marks,
+ }
+}
 pub(super) fn render(a:&facts::Actor,slug:&str,loc:ui::Locale,data:&facts::Data,features:Features)->Option<String>{
  use facts::Data::*;
  let permitted=permission(a.access)?;
@@ -30,18 +36,18 @@ pub(super) fn render(a:&facts::Actor,slug:&str,loc:ui::Locale,data:&facts::Data,
  let c=ui::Chrome{locale:loc,session:ui::Session{actor:ui::Account{name:&a.name,role:a.role},csrf},visible_repos:&visible,query:"",notice:None};
  let r=ui::RepoChrome{slug,active:ui::RepoTab::Code,features:ui::RepoFeatures{search:features.search,discussions:features.discussions,large:features.large,large_pr:features.large_pr,large_tags:false,admin:!features.peer_read&&a.access==3&&a.role==ui::Role::Owner},detail:false,branch:None};
  match data{
- IssueList(rows,before,counts)=>{
+ IssueList(rows,before,_,search)=>{
  let v:Vec<_>=rows.iter().map(issue).collect();
- issue::list(c,issue::List{repo:r,permission:permitted,issues:&v,counts:Some(*counts),before:*before,actions:features.issue_actions}).ok()
+ issue::list(c,issue::List{repo:r,permission:permitted,issues:&v,search:list_search(search),before:*before,actions:features.issue_actions}).ok()
  },
  IssueDetail(row,comments,after)=>{
  let v:Vec<_>=comments.iter().map(|x|issue::Comment{number:x.id,author:&x.author,body:&x.body,created:x.created,mentioned:None}).collect();
  issue::detail(c,issue::Detail{repo:r,permission:permitted,issue:issue(row),body:&row.body,closed:row.closed.as_ref().map(|(n,t)|(n.as_str(),*t)),comments:&v,after:*after,mentions:&[],actions:features.issue_actions}).ok()
  },
- DiscussionList(cats,topics,before,selected) if features.discussions=>{
+ DiscussionList(cats,topics,before,selected,search) if features.discussions=>{
  let cats:Vec<_>=cats.iter().map(|x|discussion::Category{number:x.id,name:&x.name,kind:x.kind}).collect();
  let topics:Vec<_>=topics.iter().map(topic).collect();
- discussion::list(c,discussion::List{repo:r,permission:permitted,categories:&cats,topics:&topics,selected:*selected,before:*before,actions:features.discussion_actions}).ok()
+ discussion::list(c,discussion::List{repo:r,permission:permitted,categories:&cats,topics:&topics,selected:*selected,search:list_search(search),before:*before,actions:features.discussion_actions}).ok()
  },
  DiscussionDetail(t,replies,after) if features.discussions=>{
  let rows:Vec<_>=replies.iter().map(|x|discussion::Reply{number:x.id,parent:x.parent,depth:x.depth,author:&x.author,body:&x.body,created:x.created,hidden:x.hidden,mentioned:None}).collect();
@@ -51,13 +57,13 @@ pub(super) fn render(a:&facts::Actor,slug:&str,loc:ui::Locale,data:&facts::Data,
  let v:Vec<_>=rows.iter().map(|x|discussion::Audit{topic:x.topic,reply:x.reply,action:x.action,actor:&x.actor,created:x.created,reason:&x.reason}).collect();
  discussion::audit(c,r,permitted,&v,*before).ok()
  },
- PullList(rows,before)=>{
+ PullList(rows,before,search)=>{
  let v:Vec<_>=rows.iter().map(pull).collect();let convert=before.map(|n|u64::from(n.get()).try_into().expect("nonzero"));
  let actions=pr::Actions{create:false,..features.pr_actions}; // branch enumeration not available from SQL
- pr::list(c,pr::PullList{repo:r,permission:permitted,branches:&[],pulls:&v,before:convert,truncated:convert.is_some(),actions}).ok()
+ pr::list(c,pr::PullList{repo:r,permission:permitted,branches:&[],pulls:&v,search:list_search(search),before:convert,truncated:convert.is_some(),actions}).ok()
  },
  PullDetail(row,comments,after)=>{
- let v:Vec<_>=comments.iter().map(|x|pr::Comment{author:&x.author,created:x.created,body:&x.body}).collect();
+ let v:Vec<_>=comments.iter().map(|x|pr::Comment{number:x.id,author:&x.author,created:x.created,body:&x.body}).collect();
  let src=code::Oid::from_git(&row.src)?;let dst=code::Oid::from_git(&row.dst)?;
  let merged=match &row.merged{Some(s)=>Some(code::Oid::from_git(s)?),None=>None};
  // Real current Git refs and diff are not read by this SQL lane.

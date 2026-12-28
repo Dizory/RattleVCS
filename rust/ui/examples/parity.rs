@@ -37,9 +37,48 @@ fn main() {
         code::Entry{name:"LICENSE",path:"LICENSE",directory:false}];
     let history=[code::Commit{oid:src,subject:"Add <files> & test"}];
     let tags=[code::Tag{name:"v1",oid:src}];
-    let pulls=[pr::Pull{id:42.try_into().unwrap(),author:"writer",created:957_182_400,title:"Use <parts> & tags",
-        source:"feature/work",target:"main",state:pr::State::Open}];
-    let comments=[pr::Comment{author:"writer",created:957_182_401,body:"<unsafe> & details"}];
+    let ru = l == Locale::Ru;
+    let description = if ru {
+        "Добавить поиск по **названию** и описанию. Связано с #41.\n\n- [x] Сохранить фильтры в ссылке\n- [x] Показать число результатов\n- [ ] Проверить на телефоне"
+    } else {
+        "Search the **title** and description. See #41.\n\n- [x] Keep filters in links\n- [x] Show the number of matches\n- [ ] Check on mobile"
+    };
+    let reply = "<unsafe> & details\n\n> See #42\n\n```text\n- [x] #9\n```";
+    let view = args[1].as_str();
+    let filtered = view.ends_with("-filtered");
+    let missing = view == "issue-no-results";
+    let topics = view.starts_with("discussion-");
+    let state = if !filtered { "all" } else if topics { "answered" } else { "open" };
+    let terms = if missing { "\"<missing> & #999\"" } else if !filtered { "" }
+        else if topics { "author:@me in:comments" } else if view.starts_with("pull-") { "base:main in:comments" } else { "author:@me in:comments" };
+    let states = ["all", "open", "closed", "merged", "answered", "unanswered", "locked"];
+    let state_q = states.iter().map(|&s| {
+        let q = if s == "all" { terms.into() } else { format!("{terms} is:{s}").trim().to_owned() };
+        (s.to_string(), q)
+    }).collect::<std::collections::BTreeMap<_,_>>();
+    let counts = states.iter().map(|&s| {
+        let n = if missing {0} else if filtered {match s {"all"=>52,"open"|"answered"=>48,"closed"|"unanswered"=>4,_=>0}}
+        else if view=="issue-list" {match s {"all"=>4,"open"=>3,"closed"=>1,_=>0}}
+        else {u32::from(s=="all" || s==if topics{"answered"}else{"open"})};
+        (s.to_string(),n)
+    }).collect();
+    let q = &state_q[state];
+    let mine = if terms.starts_with("author:@me") {format!("in:comments is:{state}")} else {format!("{q} author:@me").trim().to_owned()};
+    let mut comment_hits = std::collections::BTreeMap::new();
+    if filtered {
+        let excerpt = if ru { "Готово. Проверил переход к ответу и отображение <тегов> & ссылок." }
+            else { "Checked the jump to a reply and the display of <tags> & links." };
+        comment_hits.insert(42, (if topics {1} else {23}, "writer".into(),excerpt.into()));
+    }
+    let comment_marks = std::collections::BTreeMap::new();
+    let search = list_search::Search{
+        q,sort:if filtered{"comments"}else{"newest"},state,counts:&counts,state_q:&state_q,
+        mine_q:Some(&mine),mine:terms.starts_with("author:@me"),has_previous:filtered,prev_before:None,comment_hits:&comment_hits,comment_marks:&comment_marks,
+    };
+    let pulls=[pr::Pull{id:42.try_into().unwrap(),author:"writer",created:1798167600,
+        title:if ru {"Поддержать поиск по задачам и обсуждениям"} else {"Search issues and discussions"},
+        source:"feature/work",target:"main",state:pr::State::Open,body:description,comment_count:23}];
+    let comments=[pr::Comment{number:23.try_into().unwrap(),author:"writer",created:1798167840,body:reply}];
     let changes=[pr::Change{path:"src/file.rs",state:pr::ChangeState::Modified,
         diff:pr::Diff::Text("@@ -1 +1 @@\n-old <a>\n+new <b>\n"),executable:None}];
     let all_actions=pr::Actions{create:true,merge:true,close:true,comment:true};
@@ -173,30 +212,41 @@ fn main() {
             }else{code::ReadmeStatus::Existing(code::Readme{path:"README",preview:code::Node::Text("Read <me>")})},
             tags:Some(&tags),actions:code::Actions{named_branches:true,lfs:true,archive:true,commit_details:true},canonical_origin:Some("https://repo.example.invalid"),
         }).unwrap(),
-        "pull-list"=>pr::list(c,pr::PullList{repo,permission:code::Permission::Owner,branches:&branches,pulls:&pulls,
-            before:Some(42.try_into().unwrap()),truncated:true,actions:all_actions}).unwrap(),
+        "pull-list"|"pull-filtered"=>pr::list(c,pr::PullList{repo,search,permission:code::Permission::Owner,branches:&branches,pulls:&pulls,
+            before:filtered.then(||42.try_into().unwrap()),truncated:filtered,actions:all_actions}).unwrap(),
         "pull-detail"|"pull-stale"=>pr::detail(c,pr::PullDetail{repo,permission:code::Permission::Owner,pull:pulls[0],
-            source_oid:Some(src),target_oid:Some(dst),merged_oid:None,description:"Inspect <change>",publication:pr::Publication::None,
+            source_oid:Some(src),target_oid:Some(dst),merged_oid:None,description,publication:pr::Publication::None,
             comparison:pr::Compare{status:pr::Merge::Ready,current_source:Some(if args[1]=="pull-stale"{dst}else{src}),current_target:Some(dst),
                 merge_base:Some(dst),ahead:Some(1),behind:Some(0),commits:&history,changes:Some(&changes),..pr::Compare::default()},
             comments:&comments,comments_truncated:false,after:None,actions:all_actions}).unwrap(),
-        "issue-list"|"issue-detail"=>{
-          let row=issue::Issue{number:42.try_into().unwrap(),title:"Use <parts> & tags",author:"writer",created:957182400,status:issue::State::Open,comment_count:1};
+        "issue-list"|"issue-detail"|"issue-filtered"|"issue-no-results"=>{
+          let row=issue::Issue{number:42.try_into().unwrap(),title:if ru{"Сохранять фильтры при переходе между страницами"}else{"Keep filters when changing pages"},
+              author:"owner",created:1798167600,status:issue::State::Open,comment_count:23,body:description};
+          let rows=[
+              row,
+              issue::Issue{number:41.try_into().unwrap(),title:if ru{"Выбор ветки на узком экране"}else{"Branch picker on narrow screens"},
+                  author:"writer",created:1798052212,status:issue::State::Closed,comment_count:3,body:"- [x] Fix\n- [x] Check",..row},
+              issue::Issue{number:40.try_into().unwrap(),title:if ru{"Показывать различия между версиями файла"}else{"Show changes between file versions"},
+                  author:"writer",created:1798036618,comment_count:0,body:"",..row},
+              issue::Issue{number:39.try_into().unwrap(),title:if ru{"Добавить подсказки для поиска по коду"}else{"Add code search shortcuts"},
+                  created:1797898612,comment_count:5,body:"- [ ] Search\n- [ ] Docs",..row},
+          ];
           let actions=issue::Actions{create:true,close:true,reopen:true,comment:true};
-          let comments=[issue::Comment{number:1.try_into().unwrap(),author:"writer",created:957182401,body:"<unsafe> & details",mentioned:Some("agent-a")}];
+          let comments=[issue::Comment{number:23.try_into().unwrap(),author:"writer",created:1798167840,body:reply,mentioned:Some("agent-a")}];
           let mentions=[collab_view::Mention{id:"Agent_0123456789-abcdeX",alias:"agent-a",audience:collab_view::Audience::Mcp}];
-          if args[1]=="issue-list"{issue::list(c,issue::List{repo,permission:code::Permission::Owner,issues:&[row],counts:Some((1,0)),before:Some(42.try_into().unwrap()),actions}).unwrap()}
-          else{issue::detail(c,issue::Detail{repo,permission:code::Permission::Owner,issue:row,body:"Inspect <change>",closed:None,comments:&comments,after:None,mentions:&mentions,actions}).unwrap()}
+          if view!="issue-detail"{issue::list(c,issue::List{repo,search,permission:code::Permission::Owner,
+              issues:if missing{&[]}else if filtered{&rows[..1]}else{&rows},before:filtered.then(||42.try_into().unwrap()),actions}).unwrap()}
+          else{issue::detail(c,issue::Detail{repo,permission:code::Permission::Owner,issue:row,body:description,closed:None,comments:&comments,after:None,mentions:&mentions,actions}).unwrap()}
         },
-        "discussion-list"|"discussion-detail"|"discussion-hidden"=>{
-          let topic=discussion::Topic{number:42.try_into().unwrap(),category:"Q & A",kind:discussion::Kind::Qa,title:"Use <parts> & tags",author:"writer",created:957182400,locked:false,hidden:args[1]=="discussion-hidden",accepted:Some(1.try_into().unwrap()),count:2};
+        "discussion-list"|"discussion-detail"|"discussion-hidden"|"discussion-filtered"=>{
+          let topic=discussion::Topic{number:42.try_into().unwrap(),category:"Q & A",kind:discussion::Kind::Qa,title:if view=="discussion-hidden"{"Use <parts> & tags"}else if ru{"Как поделиться результатом поиска?"}else{"How can I share a search?"},body:description,author:"owner",created:1798167600,locked:false,hidden:view=="discussion-hidden",accepted:Some(1.try_into().unwrap()),count:2};
           let cats=[discussion::Category{number:1.try_into().unwrap(),name:"Q & A",kind:discussion::Kind::Qa}];
-          let replies=[discussion::Reply{number:1.try_into().unwrap(),parent:None,depth:0,author:"writer",body:"<unsafe> & details",created:957182401,hidden:false,mentioned:Some("agent-a")},
+          let replies=[discussion::Reply{number:1.try_into().unwrap(),parent:None,depth:0,author:"writer",body:reply,created:1798167840,hidden:false,mentioned:Some("agent-a")},
             discussion::Reply{number:2.try_into().unwrap(),parent:Some(1.try_into().unwrap()),depth:1,author:"",body:"must not leak",created:957182402,hidden:true,mentioned:None}];
           let mentions=[collab_view::Mention{id:"Agent_0123456789-abcdeX",alias:"agent-a",audience:collab_view::Audience::Mcp}];
           let actions=discussion::Actions{category:true,create:true,reply:true,nested_reply:true,answer:true,lock:true,hide_topic:true,hide_reply:true,audit:true};
-          if args[1]=="discussion-list"{discussion::list(c,discussion::List{repo,permission:code::Permission::Owner,categories:&cats,topics:&[topic],selected:Some(1.try_into().unwrap()),before:Some(42.try_into().unwrap()),actions}).unwrap()}
-          else{discussion::detail(c,discussion::Detail{repo,permission:code::Permission::Owner,topic,body:"Inspect <change>",replies:&replies,after:None,mentions:&mentions,actions}).unwrap()}
+          if view=="discussion-list"||filtered{discussion::list(c,discussion::List{repo,search,permission:code::Permission::Owner,categories:&cats,topics:&[topic],selected:Some(1.try_into().unwrap()),before:filtered.then(||42.try_into().unwrap()),actions}).unwrap()}
+          else{discussion::detail(c,discussion::Detail{repo,permission:code::Permission::Owner,topic,body:description,replies:&replies,after:None,mentions:&mentions,actions}).unwrap()}
         },
         _=>panic!("unknown fixture"),
     };

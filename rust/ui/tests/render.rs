@@ -116,7 +116,7 @@ fn repo<'a>(s:Slug<'a>)->RepoChrome<'a>{RepoChrome{slug:s,active:RepoTab::Code,f
     use rv_ui::{code::{Oid,Permission},pr::*};
     let repos=[slug("field-work")];let mut r=repo(repos[0]);let a=Oid::from_git("1111111111111111111111111111111111111111").unwrap();
     let b=Oid::from_git("2222222222222222222222222222222222222222").unwrap();
-    let p=Pull{id:42.try_into().unwrap(),author:"writer",created:0,title:"<script>title</script>",source:"feature/x",target:"main",state:State::Open};
+    let p=Pull{id:42.try_into().unwrap(),author:"writer",created:0,title:"<script>title</script>",source:"feature/x",target:"main",state:State::Open,body:"",comment_count:0};
     let change=[Change{path:"<file>",state:ChangeState::Modified,diff:Diff::Text("@@\n+<script>bad</script>"),executable:None}];
     let v=PullDetail{repo:r,permission:Permission::Owner,pull:p,source_oid:Some(a),target_oid:Some(b),merged_oid:None,description:"",
         publication:Publication::None,comparison:Compare{status:Merge::Ready,current_source:Some(a),current_target:Some(b),changes:Some(&change),..Compare::default()},

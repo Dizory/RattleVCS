@@ -4,30 +4,61 @@
 use super::*;
 use rv_ui::{issue,discussion,pr,collab_view::Number};
 use Val::{Text as T,Num as N};
+mod list_search;
+pub use list_search::{ListSearch, Query as ListQuery};
+
 pub const PAGE:usize=20;
-#[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum Page{Issues(Option<Number>,Option<Number>),Discussions(Option<Number>,Option<Number>,Option<Number>),Audit(Option<Number>),Pulls(Option<Number>,Option<Number>)}
-pub fn parse(input:&str)->Option<(&str,Page)>{
- let (p,q)=input.split_once('?').unwrap_or((input,""));
- let mut before=None;let mut after=None;let mut cat=None;
- for a in q.split('&').filter(|x|!x.is_empty()){
-  let (k,v)=a.split_once('=')?;let n=parse_number(v)?;
-  match k{"before" if before.is_none()=>before=Some(n),"after" if after.is_none()=>after=Some(n),"category" if cat.is_none()=>cat=Some(n),_=>return None}
- }
- let p=p.strip_prefix("/r/")?;
- let(slug,route)=p.split_once('/')?;
- rv_ui::Slug::from_catalog(slug)?;
- if route.ends_with('/')||q.contains("&&"){return None}
- let (base,tail)=route.split_once('/').unwrap_or((route,""));
- let id=if tail.is_empty(){None}else if base=="discussions"&&tail=="audit"{None}else{Some(parse_number(tail)?)};
- let list=id.is_none();
- if (list&&after.is_some())||(!list&&(before.is_some()||cat.is_some())){return None}
- let page=match (base,tail){
-  ("issues",_) if cat.is_none()=>Page::Issues(id,if list{before}else{after}),
-  ("pulls",_) if cat.is_none()=>Page::Pulls(id,if list{before}else{after}),
-  ("discussions","audit") if cat.is_none()=>Page::Audit(before),
-  ("discussions",_)=>Page::Discussions(id,if list{before}else{after},cat),_=>return None};
- Some((slug,page))
+const MAX_ISSUES: usize = 512;
+const MAX_TOPICS: usize = 512;
+const MAX_PULLS: usize = 256;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Page {
+    Issues(Option<Number>, Option<Number>, ListQuery),
+    Discussions(Option<Number>, Option<Number>, Option<Number>, ListQuery),
+    Audit(Option<Number>),
+    Pulls(Option<Number>, Option<Number>, ListQuery),
+}
+
+pub fn parse(input: &str) -> Option<(&str, Page)> {
+    let (path, query) = input.split_once('?').unwrap_or((input, ""));
+    let (slug, route) = path.strip_prefix("/r/")?.split_once('/')?;
+    rv_ui::Slug::from_catalog(slug)?;
+    if route.ends_with('/') || query.contains("&&") {
+        return None;
+    }
+    let (base, tail) = route.split_once('/').unwrap_or((route, ""));
+    let list = tail.is_empty();
+    let audit = base == "discussions" && tail == "audit";
+    let id = if list || audit { None } else { Some(parse_number(tail)?) };
+    let (mut before, mut after, mut category, mut q, mut sort) = (None, None, None, None, None);
+    for field in query.split('&').filter(|x| !x.is_empty()) {
+        let (key, value) = field.split_once('=')?;
+        match key {
+            "before" if (list || audit) && before.is_none() => before = Some(parse_number(value)?),
+            "after" if id.is_some() && after.is_none() => after = Some(parse_number(value)?),
+            "category" if list && base == "discussions" && category.is_none() => {
+                category = Some(parse_number(value)?);
+            }
+            "q" if list && q.is_none() => {
+                q = Some(browser_issue::unquote(value.as_bytes(), list_search::QUERY_BYTES)?);
+            }
+            "sort" if list && sort.is_none() => {
+                sort = Some(browser_issue::unquote(value.as_bytes(), "comments".len())?);
+            }
+            _ => return None,
+        }
+    }
+    let query = ListQuery::new(q.unwrap_or_default(), sort.as_deref().unwrap_or(""))?;
+    let cursor = if list { before } else { after };
+    let page = match base {
+        "issues" => Page::Issues(id, cursor, query),
+        "discussions" if audit => Page::Audit(before),
+        "discussions" => Page::Discussions(id, cursor, category, query),
+        "pulls" => Page::Pulls(id, cursor, query),
+        _ => return None,
+    };
+    Some((slug, page))
 }
 fn parse_number(s:&str)->Option<Number>{
  if s.starts_with('0')||s.is_empty()||s.len()>10||!s.bytes().all(|b|b.is_ascii_digit()){return None}
@@ -56,8 +87,8 @@ pub struct Category{pub id:Number,pub name:String,pub kind:discussion::Kind}
 pub struct Topic{pub id:Number,pub category:String,pub kind:discussion::Kind,pub title:String,pub body:String,pub author:String,pub created:i64,pub locked:bool,pub hidden:bool,pub accepted:Option<Number>,pub count:u32}
 pub struct DiscussionReply{pub id:Number,pub parent:Option<Number>,pub depth:u8,pub body:String,pub author:String,pub created:i64,pub hidden:bool}
 pub struct Audit{pub id:Number,pub topic:Number,pub reply:Option<Number>,pub action:discussion::AuditAction,pub actor:String,pub reason:String,pub created:i64}
-pub struct Pull{pub id:Number,pub title:String,pub body:String,pub author:String,pub source:String,pub target:String,pub src:String,pub dst:String,pub merged:Option<String>,pub state:pr::State,pub created:i64,pub publication:pr::Publication}
-pub enum Data{IssueList(Vec<Issue>,Option<Number>,(u32,u32)),IssueDetail(Issue,Vec<Comment>,Option<Number>),DiscussionList(Vec<Category>,Vec<Topic>,Option<Number>,Option<Number>),DiscussionDetail(Topic,Vec<DiscussionReply>,Option<Number>),Audit(Vec<Audit>,Option<Number>),PullList(Vec<Pull>,Option<Number>),PullDetail(Pull,Vec<Comment>,Option<Number>)}
+pub struct Pull{pub id:Number,pub title:String,pub body:String,pub author:String,pub source:String,pub target:String,pub src:String,pub dst:String,pub merged:Option<String>,pub state:pr::State,pub created:i64,pub publication:pr::Publication,pub count:u32}
+pub enum Data{IssueList(Vec<Issue>,Option<Number>,(u32,u32),ListSearch),IssueDetail(Issue,Vec<Comment>,Option<Number>),DiscussionList(Vec<Category>,Vec<Topic>,Option<Number>,Option<Number>,ListSearch),DiscussionDetail(Topic,Vec<DiscussionReply>,Option<Number>),Audit(Vec<Audit>,Option<Number>),PullList(Vec<Pull>,Option<Number>,ListSearch),PullDetail(Pull,Vec<Comment>,Option<Number>)}
 fn actor(db:&Db,f:&volume::Fence,slug:&str,d:&[u8;32])->Option<Option<Actor>>{
  let h=f.maintenance()?;
  let catalog=repo_create::registered(db)?;repo_create::census(h,&catalog,None,false)?;
@@ -90,37 +121,39 @@ fn get_reply(s:Statement)->Option<DiscussionReply>{
  let clean=|c,cap|if hidden{if unsafe{sqlite3_column_type(s,c)}==5{Some(String::new())}else{None}}else{text(s,c,cap)};
  Some(DiscussionReply{id:num(s,0)?,parent:maybe_num(s,1)?,depth:int(s,2)?.try_into().ok().filter(|v|*v<=6)?,body:clean(3,2048)?,author:clean(4,64)?,created:int(s,5)?,hidden})
 }
-const PULL:&str="SELECT p.number,p.title,p.body,p.author,p.source,p.target,p.source_oid,p.target_oid,p.merged_oid,p.status,p.created_at,m.state FROM main.pull_requests p LEFT JOIN main.pull_request_merges m ON p.slug=m.slug AND p.number=m.pr_number";
+const PULL:&str="SELECT p.number,p.title,p.body,p.author,p.source,p.target,p.source_oid,p.target_oid,p.merged_oid,p.status,p.created_at,m.state,(SELECT count(*) FROM main.pull_request_comments c WHERE c.slug=p.slug AND c.pr_number=p.number) FROM main.pull_requests p LEFT JOIN main.pull_request_merges m ON p.slug=m.slug AND p.number=m.pr_number";
 fn get_pull(s:Statement)->Option<Pull>{
  let src=text(s,6,40)?;let dst=text(s,7,40)?;let merged=opt_text(s,8,40)?;
  rv_ui::code::Oid::from_git(&src)?;rv_ui::code::Oid::from_git(&dst)?;
  if let Some(v)=&merged{rv_ui::code::Oid::from_git(v)?;}
  Some(Pull{id:num(s,0)?,title:text(s,1,240)?,body:text(s,2,4096)?,author:text(s,3,64)?,source:text(s,4,192)?,target:text(s,5,192)?,src,dst,merged,
  state:match text(s,9,6)?.as_str(){"open"=>pr::State::Open,"closed"=>pr::State::Closed,"merged"=>pr::State::Merged,_=>return None},created:int(s,10)?,
- publication:match opt_text(s,11,7)?.as_deref(){None=>pr::Publication::None,Some("pending")=>pr::Publication::Pending,Some("blocked")=>pr::Publication::Blocked,_=>return None}})
+ publication:match opt_text(s,11,7)?.as_deref(){None=>pr::Publication::None,Some("pending")=>pr::Publication::Pending,Some("blocked")=>pr::Publication::Blocked,_=>return None},count:count(s,12)?})
 }
 fn before(n:Option<Number>)->i64{n.map_or(2147483648,|v|i64::from(v.get()))}
 fn after(n:Option<Number>)->i64{n.map_or(0,|v|i64::from(v.get()))}
 fn query(db:&Db,slug:&str,p:Page,a:&Actor)->Option<Option<Data>>{
  let data=match p{
- Page::Issues(None,c)=>{
- let mut v=rows(db,format!("{ISSUE} WHERE i.slug=?1 AND i.number<?2 ORDER BY i.number DESC LIMIT 21\0").as_bytes(),&[T(slug),N(before(c))],21,get_issue)?;
- let next=take(&mut v,|x|x.id);let total=|state|db.number(b"SELECT count(*) FROM main.issues WHERE slug=?1 AND status=?2\0",&[T(slug),T(state)])?.try_into().ok();
- Data::IssueList(v,next,(total("open")?,total("closed")?))
+ Page::Issues(None,c,query)=>{
+ let rows=rows(db,format!("{ISSUE} WHERE i.slug=?1 LIMIT {}\0",MAX_ISSUES+1).as_bytes(),&[T(slug)],MAX_ISSUES,get_issue)?;
+ let (items,next,search)=list_search::select(rows,query,c,&a.name,false,list_search::CommentRows{db,slug})?;
+ let counts=(*search.counts.get("open")?,*search.counts.get("closed")?);
+ Data::IssueList(items,next,counts,search)
  },
- Page::Issues(Some(id),c)=>{
+ Page::Issues(Some(id),c,_)=>{
  let n=N(i64::from(id.get()));let mut v=rows(db,format!("{ISSUE} WHERE i.slug=?1 AND i.number=?2 LIMIT 2\0").as_bytes(),&[T(slug),n],1,get_issue)?;
  let Some(issue)=v.pop()else{return Some(None)};
  let mut replies=rows(db,b"SELECT number,author,body,created_at FROM main.issue_comments WHERE slug=?1 AND issue_number=?2 AND number>?3 ORDER BY number LIMIT 21\0",&[T(slug),N(i64::from(id.get())),N(after(c))],21,get_comment)?;
  let next=take(&mut replies,|x|x.id);Data::IssueDetail(issue,replies,next)
  },
- Page::Discussions(None,c,cat)=>{
+ Page::Discussions(None,c,cat,query)=>{
  let cats=rows(db,b"SELECT number,name,kind FROM main.discussion_categories WHERE slug=?1 ORDER BY number LIMIT 25\0",&[T(slug)],24,|s|Some(Category{id:num(s,0)?,name:text(s,1,240)?,kind:kind(s,2)?}))?;
  if cat.is_some_and(|n|!cats.iter().any(|c|c.id==n)){return Some(None)}
- let mut v=rows(db,format!("{TOPIC} WHERE t.slug=?1 AND t.number<?2 AND (?3=0 OR t.category_number=?3) ORDER BY t.number DESC LIMIT 21\0").as_bytes(),&[T(slug),N(before(c)),N(after(cat))],21,get_topic)?;
- let next=take(&mut v,|x|x.id);Data::DiscussionList(cats,v,next,cat)
+ let rows=rows(db,format!("{TOPIC} WHERE t.slug=?1 AND (?2=0 OR t.category_number=?2) LIMIT {}\0",MAX_TOPICS+1).as_bytes(),&[T(slug),N(after(cat))],MAX_TOPICS,get_topic)?;
+ let (topics,next,search)=list_search::select(rows,query,c,&a.name,cat.is_some(),list_search::CommentRows{db,slug})?;
+ Data::DiscussionList(cats,topics,next,cat,search)
  },
- Page::Discussions(Some(id),c,None)=>{
+ Page::Discussions(Some(id),c,None,_)=>{
  let mut v=rows(db,format!("{TOPIC} WHERE t.slug=?1 AND t.number=?2 LIMIT 2\0").as_bytes(),&[T(slug),N(i64::from(id.get()))],1,get_topic)?;
  let Some(topic)=v.pop()else{return Some(None)};
  let mut replies=if topic.hidden{vec![]}else{rows(db,b"SELECT number,parent_number,depth,CASE WHEN hidden=0 THEN body END,CASE WHEN hidden=0 THEN author END,created_at,hidden FROM main.discussion_replies WHERE slug=?1 AND topic_number=?2 AND number>?3 ORDER BY number LIMIT 21\0",&[T(slug),N(i64::from(id.get())),N(after(c))],21,get_reply)?};
@@ -131,11 +164,12 @@ fn query(db:&Db,slug:&str,p:Page,a:&Actor)->Option<Option<Data>>{
  let mut v=rows(db,b"SELECT number,topic_number,reply_number,action,actor,reason,created_at FROM main.discussion_moderation WHERE slug=?1 AND number<?2 ORDER BY number DESC LIMIT 21\0",&[T(slug),N(before(c))],21,|s|Some(Audit{id:num(s,0)?,topic:num(s,1)?,reply:maybe_num(s,2)?,action:match text(s,3,12)?.as_str(){"locked"=>discussion::AuditAction::Locked,"unlocked"=>discussion::AuditAction::Unlocked,"topic-hidden"=>discussion::AuditAction::TopicHidden,"reply-hidden"=>discussion::AuditAction::ReplyHidden,_=>return None},actor:text(s,4,64)?,reason:text(s,5,240)?,created:int(s,6)?}))?;
  let next=take(&mut v,|x|x.id);Data::Audit(v,next)
  },
- Page::Pulls(None,c)=>{
- let mut v=rows(db,format!("{PULL} WHERE p.slug=?1 AND p.number<?2 ORDER BY p.number DESC LIMIT 21\0").as_bytes(),&[T(slug),N(before(c))],21,get_pull)?;
- let next=take(&mut v,|x|x.id);Data::PullList(v,next)
+ Page::Pulls(None,c,query)=>{
+ let rows=rows(db,format!("{PULL} WHERE p.slug=?1 LIMIT {}\0",MAX_PULLS+1).as_bytes(),&[T(slug)],MAX_PULLS,get_pull)?;
+ let (items,next,search)=list_search::select(rows,query,c,&a.name,false,list_search::CommentRows{db,slug})?;
+ Data::PullList(items,next,search)
  },
- Page::Pulls(Some(id),c)=>{
+ Page::Pulls(Some(id),c,_)=>{
  let mut v=rows(db,format!("{PULL} WHERE p.slug=?1 AND p.number=?2 LIMIT 2\0").as_bytes(),&[T(slug),N(i64::from(id.get()))],1,get_pull)?;
  let Some(pull)=v.pop()else{return Some(None)};
  let mut replies=rows(db,b"SELECT number,author,body,created_at FROM main.pull_request_comments WHERE slug=?1 AND pr_number=?2 AND number>?3 ORDER BY number LIMIT 21\0",&[T(slug),N(i64::from(id.get())),N(after(c))],21,get_comment)?;
@@ -160,6 +194,88 @@ use super::*;
  for p in ["/r/a/issues","/r/a/issues/12?after=10","/r/a/discussions?category=9&before=11","/r/a/discussions/audit","/r/a/pulls/2147483647"]{assert!(parse(p).is_some(),"{p}")}
  for p in ["/r/a/issues/","/r/a/issues/0","/r/a/issues/01","/r/a/issues?after=1","/r/a/issues/7?before=2","/r/a/pulls?category=1","/r/a/discussions/1?category=1","/r/a/discussions/audit?after=1","/r/a/issues?before=1&before=2","/r/a/issues?before=1&&after=2","/r/a/discussions/2147483648"]{assert!(parse(p).is_none(),"{p}")}
 }
+#[test]
+fn list_routes_decode_a_bounded_query() {
+    for path in [
+        "/r/a/issues?q=&sort=",
+        "/r/a/issues?q=%23%32+author%3A%40me&sort=comments&before=8",
+        "/r/a/pulls?q=head%3AFeature%2FPart&sort=fewest",
+        "/r/a/discussions?q=%D0%92%D0%9E%D0%9F%D0%A0%D0%9E%D0%A1&sort=oldest&category=3",
+    ] {
+        assert!(parse(path).is_some(), "{path}");
+    }
+    for path in [
+        "/r/a/issues/1?q=", "/r/a/pulls/1?sort=newest", "/r/a/discussions/audit?q=anything",
+        "/r/a/issues?sort=recent", "/r/a/discussions?q=a&q=b",
+        "/r/a/issues?sort=oldest&sort=newest", "/r/a/pulls?q=%",
+        "/r/a/pulls?q=%c0%80", "/r/a/pulls?q=word%0Aword", "/r/a/issues?q=%00",
+    ] {
+        assert!(parse(path).is_none(), "{path}");
+    }
+    assert!(parse(&format!("/r/a/issues?q={}", "x".repeat(513))).is_none());
+    assert!(parse(&format!("/r/a/issues?q={}", ["x"; 25].join("+"))).is_none());
+}
+
+#[test]
+fn list_search_uses_repo_scoped_counts_and_legacy_sql_rows() {
+    let mut raw = ptr::null_mut();
+    let name = b":memory:\0";
+    assert_eq!(
+        unsafe { sqlite3_open_v2(name.as_ptr().cast(), &mut raw, 2 | 4, ptr::null()) },
+        SQLITE_OK
+    );
+    let db = Db(raw, Box::new(Instant::now() + Duration::from_secs(3)));
+    for sql in [
+        b"CREATE TABLE main.issues(slug,number,title,body,author,status,created_at,closed_by,closed_at)\0".as_slice(),
+        b"CREATE TABLE main.issue_comments(slug,issue_number)\0",
+        b"CREATE TABLE main.discussion_categories(slug,number,name,kind)\0",
+        b"CREATE TABLE main.discussion_topics(slug,number,category_number,title,body,author,created_at,locked,hidden,accepted_reply)\0",
+        b"CREATE TABLE main.discussion_replies(slug,topic_number)\0",
+        b"CREATE TABLE main.pull_requests(slug,number,title,body,author,source,target,source_oid,target_oid,merged_oid,status,created_at)\0",
+        b"CREATE TABLE main.pull_request_merges(slug,pr_number,state)\0",
+        b"CREATE TABLE main.pull_request_comments(slug,pr_number)\0",
+        b"INSERT INTO main.issues VALUES('a',1,'CAM open','catalog','alice','open',7,NULL,NULL),('a',2,'CAM closed','catalog','alice','closed',6,'alice',8),('b',2,'CAM closed','private second repo','alice','closed',5,'alice',8)\0",
+        b"INSERT INTO main.issue_comments VALUES('a',1),('a',1),('b',1),('b',2)\0",
+        b"INSERT INTO main.discussion_categories VALUES('a',1,'Questions','qa'),('a',2,'General','discussion')\0",
+        b"INSERT INTO main.discussion_topics VALUES('a',1,1,'Pin','visible first','alice',7,1,0,1),('a',2,1,'Private title','private description','hiddenactor',8,1,1,2),('a',3,2,'Topic','General description','alice',9,0,0,NULL)\0",
+        b"INSERT INTO main.discussion_replies VALUES('a',1),('b',1)\0",
+        b"INSERT INTO main.pull_request_comments VALUES('a',1),('a',1),('a',2),('b',2),('b',2)\0",
+    ] {
+        db.control(sql).unwrap();
+    }
+    for (number, state) in [(1, "open"), (2, "closed"), (3, "merged")] {
+        db.exec(
+            b"INSERT INTO main.pull_requests VALUES('a',?1,'CAM PR','description','alice','Feature/Part','main',?2,?3,NULL,?4,5)\0",
+            &[N(number), T(&"a".repeat(40)), T(&"b".repeat(40)), T(state)],
+        ).unwrap();
+    }
+    let actor = Actor { name: "alice".into(), role: rv_ui::Role::Reader, csrf: "A".repeat(43), access: 1, visible: vec!["a".into()] };
+    let choose = |path| {
+        let (slug, page) = parse(path).unwrap();
+        query(&db, slug, page, &actor).unwrap().unwrap()
+    };
+
+    let Data::IssueList(items, None, counts, search) = choose("/r/a/issues?q=CAM+author%3A%40me+is%3Aopen&sort=comments") else { panic!("issues") };
+    assert_eq!(items.iter().map(|row| (row.id.get(), row.count)).collect::<Vec<_>>(), [(1, 2)]);
+    assert_eq!(counts, (1, 1));
+    assert_eq!(search.counts["all"], 2);
+
+    let Data::PullList(items, None, search) = choose("/r/a/pulls?q=head%3AFeature%2FPart&sort=comments") else { panic!("pulls") };
+    assert_eq!(items.iter().map(|row| (row.id.get(), row.count)).collect::<Vec<_>>(), [(1, 2), (2, 1), (3, 0)]);
+    assert_eq!(search.counts["closed"], 1);
+    assert_eq!(search.counts["merged"], 1);
+
+    let Data::DiscussionList(_, items, None, None, search) = choose("/r/a/discussions") else { panic!("discussions") };
+    assert_eq!(search.counts["all"], 3);
+    assert_eq!(search.counts["locked"], 1);
+    let hidden = items.iter().find(|row| row.hidden).unwrap();
+    assert!(hidden.title.is_empty() && hidden.body.is_empty() && hidden.author.is_empty());
+    let Data::DiscussionList(_, items, None, Some(category), search) = choose("/r/a/discussions?category=1&q=&sort=fewest") else { panic!("category") };
+    assert_eq!(category.get(), 1);
+    assert_eq!(items.iter().map(|row| (row.id.get(), row.count)).collect::<Vec<_>>(), [(1, 1)]);
+    assert_eq!(search.counts["all"], 1);
+}
+
 #[test]fn actual_old029_fixture(){
  let Ok(path)=std::env::var("RV_REPO_FACTS_QA_DB")else{return};
  // Test-only isolated legacy fixture. The production path requires Fence,
@@ -168,22 +284,22 @@ use super::*;
  assert_eq!(unsafe{sqlite3_open_v2(path.as_ptr().cast(),&mut raw,1|OPEN_NOFOLLOW,ptr::null())},SQLITE_OK);
  let db=Db(raw,Box::new(Instant::now()+Duration::from_secs(3)));
  let actor=Actor{name:"owner".into(),role:rv_ui::Role::Owner,csrf:"A".repeat(43),access:3,visible:vec!["sample".into()]};
- let facts=query(&db,"sample",Page::Issues(None,None),&actor).unwrap().unwrap();
- let Data::IssueList(items,None,counts)=&facts else{panic!("list")};
+ let facts=query(&db,"sample",Page::Issues(None,None,ListQuery::default()),&actor).unwrap().unwrap();
+ let Data::IssueList(items,None,counts,_)=&facts else{panic!("list")};
  assert_eq!(counts,&(1,0));assert_eq!(items.len(),1);assert_eq!(items[0].title,"Rust <test>");
  let id=items[0].id;
- let details=query(&db,"sample",Page::Issues(Some(id),None),&actor).unwrap().unwrap();
+ let details=query(&db,"sample",Page::Issues(Some(id),None,ListQuery::default()),&actor).unwrap().unwrap();
  let Data::IssueDetail(row,replies,None)=&details else{panic!("detail")};
  assert_eq!(&row.body,"safe issue");assert_eq!(&replies[0].body,"test comment");
  assert!(repo_pages::render(&actor,"sample",rv_ui::Locale::En,&details,repo_pages::Features::default()).unwrap().contains("test comment"));
- let facts=query(&db,"sample",Page::Discussions(None,None,None),&actor).unwrap().unwrap();
- let Data::DiscussionList(cats,topics,None,None)=facts else{panic!("discussion list")};
+ let facts=query(&db,"sample",Page::Discussions(None,None,None,ListQuery::default()),&actor).unwrap().unwrap();
+ let Data::DiscussionList(cats,topics,None,None,_)=facts else{panic!("discussion list")};
  assert_eq!(cats.len(),1);assert_eq!(topics.len(),2);
  let t=topics.iter().find(|t|t.hidden).unwrap();assert!(t.title.is_empty()&&t.body.is_empty()&&t.author.is_empty());
- let facts=query(&db,"sample",Page::Discussions(Some(t.id),None,None),&actor).unwrap().unwrap();
+ let facts=query(&db,"sample",Page::Discussions(Some(t.id),None,None,ListQuery::default()),&actor).unwrap().unwrap();
  let Data::DiscussionDetail(_,rows,None)=facts else{panic!("hidden detail")};assert!(rows.is_empty());
  let t=topics.iter().find(|t|!t.hidden).unwrap();
- let facts=query(&db,"sample",Page::Discussions(Some(t.id),None,None),&actor).unwrap().unwrap();
+ let facts=query(&db,"sample",Page::Discussions(Some(t.id),None,None,ListQuery::default()),&actor).unwrap().unwrap();
  let Data::DiscussionDetail(_,rows,None)=&facts else{panic!("visible detail")};
  assert_eq!(rows.len(),2);assert!(rows[1].hidden&&rows[1].body.is_empty()&&rows[1].author.is_empty());
  let html=repo_pages::render(&actor,"sample",rv_ui::Locale::Ru,&facts,repo_pages::Features{discussions:true,..Default::default()}).unwrap();

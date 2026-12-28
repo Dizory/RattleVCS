@@ -11,6 +11,8 @@ pub mod file_history;
 pub mod search;
 mod source;
 mod readme;
+mod comment_markdown;
+pub mod list_search;
 mod approved_pr;
 pub mod pr;
 pub mod collab_view;

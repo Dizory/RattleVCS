@@ -26,6 +26,12 @@ path in the 20 most recent first-parent commits. Choose a subject to open
 the corresponding patch or **View file** to read that version. If the branch
 moves, reopen the history to get current links.
 
+In **Issues**, **Pull requests** or **Discussions**, try `author:@me` or
+`in:comments "ready for review"`. Select a matching excerpt to open the
+comment, even in a long thread. Filters and sorting stay in the URL.
+Use Markdown lists such as `- [ ] Review the change` in the description
+to track progress. See [search examples and task lists (Russian)](docs/worklists.ru.md).
+
 The ordinary native profile accepts files up to 128 KiB per Git blob.
 Commit and tree objects keep the 64 KiB limit including the Git header.
 The graph is still limited to 128 objects and 1 MiB. Use Git LFS for larger files.
@@ -86,13 +92,14 @@ through and finishes with `git fsck --strict`.
 
 With the Python `playwright` package and its Chromium installed, run
 `python3 -IB scripts/verify-native-ui.py` for an offline browser check.
-It renders 32 fixtures in two languages at five viewport widths. Chromium
+It renders 43 fixtures in two languages at five viewport widths. Chromium
 receives the native HTML, CSS and bundled fonts through request interception.
 The checks cover keyboard navigation, the branch menu, clone URL, scoped
 tokens, hidden discussions, merge visibility, search links, a 128 KiB
 source preview with 4096 lines and commit views for text, binary files,
 initial commits and empty changes. They also cover file history, navigation
-between revisions and unchanged files. Ten additional runs follow the
+between revisions, unchanged files, list filters, comment links and
+Markdown task lists. Ten additional runs follow the
 links from a search result through history and the patch to an exact line.
 The browser test leaves form submission and server login to integration tests.
 

@@ -3,10 +3,10 @@ use crate::*;
 use crate::{approved_discussion::*,collab_view::*};
 #[derive(Clone,Copy,PartialEq,Eq)]pub enum Kind{Discussion,Qa}
 #[derive(Clone,Copy)]pub struct Category<'a>{pub number:Number,pub name:&'a str,pub kind:Kind}
-#[derive(Clone,Copy)]pub struct Topic<'a>{pub number:Number,pub category:&'a str,pub kind:Kind,pub title:&'a str,pub author:&'a str,pub created:i64,pub locked:bool,pub hidden:bool,pub accepted:Option<Number>,pub count:u32}
+#[derive(Clone,Copy)]pub struct Topic<'a>{pub number:Number,pub category:&'a str,pub kind:Kind,pub title:&'a str,pub author:&'a str,pub created:i64,pub locked:bool,pub hidden:bool,pub accepted:Option<Number>,pub count:u32,pub body:&'a str}
 #[derive(Clone,Copy)]pub struct Reply<'a>{pub number:Number,pub parent:Option<Number>,pub depth:u8,pub author:&'a str,pub body:&'a str,pub created:i64,pub hidden:bool,pub mentioned:Option<&'a str>}
 #[derive(Clone,Copy,Default)]pub struct Actions{pub category:bool,pub create:bool,pub reply:bool,pub nested_reply:bool,pub answer:bool,pub lock:bool,pub hide_topic:bool,pub hide_reply:bool,pub audit:bool}
-#[derive(Clone,Copy)]pub struct List<'a>{pub repo:RepoChrome<'a>,pub permission:code::Permission,pub categories:&'a[Category<'a>],pub topics:&'a[Topic<'a>],pub selected:Option<Number>,pub before:Option<Number>,pub actions:Actions}
+#[derive(Clone,Copy)]pub struct List<'a>{pub repo:RepoChrome<'a>,pub permission:code::Permission,pub categories:&'a[Category<'a>],pub topics:&'a[Topic<'a>],pub selected:Option<Number>,pub search:list_search::Search<'a>,pub before:Option<Number>,pub actions:Actions}
 #[derive(Clone,Copy)]pub struct Detail<'a>{pub repo:RepoChrome<'a>,pub permission:code::Permission,pub topic:Topic<'a>,pub body:&'a str,pub replies:&'a[Reply<'a>],pub after:Option<Number>,pub mentions:&'a[Mention<'a>],pub actions:Actions}
 #[derive(Clone,Copy)]pub enum AuditAction{Locked,Unlocked,TopicHidden,ReplyHidden}
 #[derive(Clone,Copy)]pub struct Audit<'a>{pub topic:Number,pub reply:Option<Number>,pub action:AuditAction,pub actor:&'a str,pub created:i64,pub reason:&'a str}
@@ -35,7 +35,7 @@ pub fn list(c:Chrome<'_>,s:List<'_>)->Result<String,Denial>{
  let l=c.locale;let r=s.repo.slug;if !c.visible_repos.contains(&r){return Err(Denial::UnknownRepository)}
  let base=path_r(r,None);
  let filters=std::iter::once((None,l.text("discussion.category.all"))).chain(s.categories.iter().map(|cat|(Some(cat.number),cat.name))).map(|(n,name)|{
- let url=n.map_or_else(||base.clone(),|n|format!("{base}?category={n}"));
+ let url=s.search.category_link(&base,n);
  fill(TCATEGORY_FILTER_0,&[&url,if n==s.selected{r#" aria-current="page""#}else{""},&escape(name)])
  }).collect::<String>();
  let filters=fill(TCATEGORY_FILTER_1,&[&l.tr("discussion.category.label")])+&filters+"</nav>";
@@ -47,11 +47,17 @@ pub fn list(c:Chrome<'_>,s:List<'_>)->Result<String,Denial>{
  let rows=s.topics.iter().map(|t|{
  let who=if t.hidden||t.author.is_empty(){String::new()}else{fill(TLIST_0,&[&escape(t.author)])};
  let count=if t.hidden{String::new()}else{fill(TLIST_1,&[&l.named("discussion.reply.count","{count}",&t.count.to_string()),&icon("comment"),&t.count.to_string()])};
- fill(TLIST_2,&[&path_r(r,Some(t.number)),&t.number.to_string(),&escape(topic_title(l,*t)),&escape(t.category),&who,&timestamp(t.created),&count,&state(l,*t),&icon("chevron")])
+ fill(TLIST_2,&[&path_r(r,Some(t.number)),&t.number.to_string(),&escape(topic_title(l,*t)),&escape(t.category),&who,&timestamp(t.created),&(count+&if t.hidden{String::new()}else{list_search::tasks(l,t.body)}),&state(l,*t),&icon("chevron"),
+  &if t.hidden{String::new()}else{s.search.hit(l,list_search::Section::Discussions,&path_r(r,Some(t.number)),t.number.get())}])
  }).collect::<String>();
- let listing=if rows.is_empty(){empty(l,"comment","discussion.empty.topics",if s.categories.is_empty(){"discussion.empty.need_category"}else{"discussion.empty.category"})}else{super::list("pull-list",&rows)};
  let audit=if s.actions.audit&&admin(c,s.permission){fill(TLIST_3,&[&(base.clone()+"/audit"),&l.tr("discussion.audit.title")])}else{String::new()};
- let body=code::header(l,r,"discussions",l.text("repo.discussions"),l.text("discussion.list.subtitle"),"",&create,"")+&fill(TLIST_4,&[&l.tr("discussion.list.topics"),&filters,&audit,&listing,&pager(l,&base,s.before,false,s.selected)])+&category;
+ let toolbar=format!(r#"<div class="wb-discussion-toolbar">{filters}{audit}</div>"#);
+ let listing=s.search.render(l,list_search::Results{
+  section:list_search::Section::Discussions,base:&base,category:s.selected,
+  next:s.before.map(|v|u64::from(v.get())),extra:&toolbar,rows:&rows,
+  empty:&empty(l,"comment","discussion.empty.topics",if s.categories.is_empty(){"discussion.empty.need_category"}else{"discussion.empty.category"}),
+ });
+ let body=code::header(l,r,"discussions",l.text("repo.discussions"),"","",&create,"")+&listing+&category;
  Ok(document(l,l.text("repo.discussions"),&shell(c,Active::Repos,Some(RepoChrome{active:RepoTab::Discussions,..s.repo}),&body)))
 }
 fn can_answer(c:Chrome<'_>,s:Detail<'_>)->bool{!s.topic.hidden&&!s.topic.locked&&s.topic.kind==Kind::Qa&&s.actions.answer&&(admin(c,s.permission)||c.session.actor.name==s.topic.author)}
@@ -78,7 +84,7 @@ fn reply_row(c:Chrome<'_>,s:Detail<'_>,r:Reply<'_>)->String{
  let choose=if accepted{String::new()}else{answer(c,s,Some(r.number))};
  let hide=if s.actions.hide_reply{moderation(c,s,"hide-reply","discussion.reply.hide",Some(r.number))}else{String::new()};
  let actions=if nested.is_empty()&&choose.is_empty()&&hide.is_empty(){String::new()}else{fill(TREPLY_ROW_5,&[&nested,&choose,&hide])};
- fill(TREPLY_ROW_6,&[&escape(r.body),&actions])};
+ fill(TREPLY_ROW_6,&[&comment_markdown::render(r.body,s.repo.slug,"discussions"),&actions])};
  fill(TREPLY_ROW_7,&[&number,&r.depth.min(3).to_string(),if accepted{" discussion-accepted"}else{""},&metadata,&content])
 }
 pub fn detail(c:Chrome<'_>,s:Detail<'_>)->Result<String,Denial>{
@@ -91,9 +97,10 @@ pub fn detail(c:Chrome<'_>,s:Detail<'_>)->Result<String,Denial>{
  let accepted=t.accepted.map_or_else(String::new,|n|fill(TDETAIL_2,&[&escape(&reply_url(r,t.number,n)),&l.named("discussion.answer.link","{number}",&n.to_string())])+&answer(c,s,None));
  let ops=if lock.is_empty()&&hide.is_empty()&&accepted.is_empty(){String::new()}else{fill(TDETAIL_3,&[&accepted,&lock,&hide])};
  let rows=s.replies.iter().map(|r|reply_row(c,s,*r)).collect::<String>();
- let listing=if rows.is_empty(){empty(l,"comment","discussion.empty.replies","discussion.empty.reply_hint")}else{format!(r#"<ol class="comment-list">{rows}</ol>"#)};
+ let previous=list_search::Section::Discussions.earlier(l,&base,s.replies.first().map(|v|v.number));
+ let listing=if rows.is_empty(){empty(l,"comment","discussion.empty.replies","discussion.empty.reply_hint")}else{format!(r#"{previous}<ol class="comment-list">{rows}</ol>"#)};
  let form=if !t.locked&&s.actions.reply{reply_form(c,s,None)}else{String::new()};
- head+&fill(TDETAIL_4,&[&l.tr("discussion.topic.heading"),&chip(&kind(l,t.kind)),&escape(t.category),&escape(t.author),&timestamp(t.created),&escape(s.body),&ops,&l.tr("discussion.reply.heading"),&t.count.to_string(),&listing,&pager(l,&base,s.after,true,None),&form])};
+ head+&fill(TDETAIL_4,&[&l.tr("discussion.topic.heading"),&chip(&kind(l,t.kind)),&escape(t.category),&escape(t.author),&timestamp(t.created),&comment_markdown::render(s.body,r,"discussions"),&ops,&l.tr("discussion.reply.heading"),&t.count.to_string(),&listing,&pager(l,&base,s.after,true,None),&form])};
  Ok(document(l,title,&shell_at(c,Active::Repos,Some(RepoChrome{active:RepoTab::Discussions,detail:true,..s.repo}),&body,Some(&base))))
 }
 pub fn audit(c:Chrome<'_>,r:RepoChrome<'_>,p:code::Permission,entries:&[Audit<'_>],before:Option<Number>)->Result<String,Denial>{

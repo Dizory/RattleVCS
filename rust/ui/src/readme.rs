@@ -61,7 +61,7 @@ fn reference(s:&str)->bool{
  let Some((id,rem))=text.split_once(']')else{return false};
  !id.is_empty()&&in_limit(id,192)&&rem.strip_prefix(':').is_some_and(|v|v.trim_start_matches(hspace).chars().next().is_some_and(|c|!ws(c)))
 }
-fn starts(s:&str)->bool{s.trim_matches(ws).is_empty()||heading(s).is_some()||quote(s).is_some()||list_item(s).is_some()||
+pub(super) fn starts(s:&str)->bool{s.trim_matches(ws).is_empty()||heading(s).is_some()||quote(s).is_some()||list_item(s).is_some()||
   fence(s).is_some()||rule(s)||reference(s)}
 fn bounded_until(s:&str,stop:char,limit:usize,allow_empty:bool)->Option<(usize,&str)>{
  for (cnt,(i,ch)) in s.char_indices().enumerate(){
@@ -125,58 +125,152 @@ fn inline(s:&str)->String{
  }
  out
 }
-fn listing(lines:&[&str],begin:usize,depth:usize)->(String,usize){
+pub(super) trait MarkdownRenderer {
+    fn inline(&mut self, text: &str) -> Option<String>;
+
+    fn task(&mut self, _text: &str) -> Option<(bool, usize)> {
+        None
+    }
+
+    fn comments(&self) -> bool {
+        false
+    }
+
+    fn table(&mut self, _lines: &[&str], _begin: usize) -> Result<Option<(String, usize)>, ()> {
+        Ok(None)
+    }
+}
+
+struct Readme;
+
+impl MarkdownRenderer for Readme {
+    fn inline(&mut self, text: &str) -> Option<String> {
+        Some(inline(text))
+    }
+}
+
+fn continuation<'a>(lines: &[&'a str], mut i: usize, indent: usize, column: usize) -> (Vec<&'a str>, usize) {
+    let mut rows = Vec::new();
+    while let Some(&line) = lines.get(i) {
+        if line.trim_matches(ws).is_empty() {
+            let next = (i + 1..lines.len()).find(|&at| !lines[at].trim_matches(ws).is_empty());
+            let Some(next) = next.filter(|&at| ascii_offset(lines[at], b' ') > indent) else {
+                break;
+            };
+            rows.resize(rows.len() + (next - i), "");
+            i = next;
+            continue;
+        }
+        let spaces = ascii_offset(line, b' ');
+        if spaces <= indent {
+            break;
+        }
+        rows.push(&line[column.min(spaces)..]);
+        i += 1;
+    }
+    (rows, i)
+}
+
+fn listing(lines:&[&str],begin:usize,depth:usize,renderer:&mut impl MarkdownRenderer)->Option<(String,usize)>{
  let (indent,marker,_)=list_item(lines[begin]).expect("matched");
  let ordered=marker.as_bytes()[0].is_ascii_digit();
  let tag=if ordered{"ol"}else{"ul"};
  let start=if ordered{marker[..marker.len()-1].parse::<u32>().unwrap_or(1)}else{1};
- let mut out=if ordered&&start!=1{format!(r#"<ol start="{start}">"#)}else{format!("<{tag}>")};
+ let mut out = String::new();
+ let mut task_list = false;
  let mut i=begin;
  while let Some((level,mark,text))=lines.get(i).and_then(|line|list_item(line)){
    if level!=indent||mark.as_bytes()[0].is_ascii_digit()!=ordered{break}
-   out.push_str("<li>");out.push_str(&inline(text));i+=1;
+   let column = lines[i].len() - text.len();
+   if let Some((checked, offset)) = renderer.task(text) {
+       task_list = true;
+       out.push_str(r#"<li class="task-list-item">"#);
+       out.push_str(if checked { r#"<span class="task-checkbox checked">☑</span> "# }
+                    else { r#"<span class="task-checkbox">☐</span> "# });
+       out.push_str(&renderer.inline(&text[offset..])?);
+   } else {
+       out.push_str("<li>");
+       out.push_str(&renderer.inline(text)?);
+   }
+   i += 1;
+   if renderer.comments() {
+       let (nested, next) = continuation(lines, i, indent, column);
+       i = next;
+       if !nested.is_empty() {
+           if depth >= MAX_DEPTH { return None; }
+           out.push_str(&blocks(&nested, depth + 1, renderer)?);
+       }
+       out.push_str("</li>");
+       continue;
+   }
    while let Some(&line)=lines.get(i){
       if line.trim_matches(ws).is_empty()||ascii_offset(line,b' ')<=indent{break}
       if depth<MAX_DEPTH&&list_item(line).is_some(){
-          let (part,next)=listing(lines,i,depth+1);
+          let (part,next)=listing(lines,i,depth+1,renderer)?;
           out.push_str(&part);i=next;
       }else{
-          out.push(' ');out.push_str(&inline(line.trim_start_matches(' ')));i+=1;
+          out.push(' ');out.push_str(&renderer.inline(line.trim_start_matches(' '))?);i+=1;
       }
    }
    out.push_str("</li>");
  }
- out.push_str("</");out.push_str(tag);out.push('>');(out,i)
+ let start_attr = if ordered && start != 1 { format!(r#" start="{start}""#) } else { String::new() };
+ let task_attr = if task_list { r#" class="task-list""# } else { "" };
+ Some((format!("<{tag}{start_attr}{task_attr}>{out}</{tag}>"), i))
 }
-fn blocks(lines:&[&str],depth:usize)->String{
+pub(super) fn code_indent(line: &str) -> usize {
+    if line.starts_with("    ") { 4 }
+    else if line.starts_with('\t') { 1 }
+    else { 0 }
+}
+
+fn blocks(lines:&[&str],depth:usize,renderer:&mut impl MarkdownRenderer)->Option<String>{
  let mut out=String::new();let mut i=0;
  while let Some(&line)=lines.get(i){
    if line.trim_matches(ws).is_empty()||reference(line){i+=1;continue}
+   if renderer.comments() && code_indent(line) != 0 {
+      let mut code = Vec::new();
+      while let Some(&row) = lines.get(i).filter(|row| code_indent(row) != 0 || row.trim_matches(ws).is_empty()) {
+          code.push(&row[code_indent(row)..]);
+          i += 1;
+      }
+      while code.last().is_some_and(|row| row.trim_matches(ws).is_empty()) { code.pop(); }
+      out.push_str(r#"<pre tabindex="0"><code>"#);
+      out.push_str(&escape(&code.join("\n")));
+      out.push_str("</code></pre>");
+      continue;
+   }
    if let Some(f)=fence(line){
       let end=(i+1..lines.len()).find(|j|close_fence(lines[*j],f)).unwrap_or(lines.len());
       out.push_str(r#"<pre tabindex="0"><code>"#);out.push_str(&escape(&lines[i+1..end].join("\n")));out.push_str("</code></pre>");
       i=end+1;continue
    }
    if let Some((n,t))=heading(line){
-      use std::fmt::Write;let _=write!(out,"<h{n}>{}</h{n}>",inline(t));i+=1;continue
+      use std::fmt::Write;let _=write!(out,"<h{n}>{}</h{n}>",renderer.inline(t)?);i+=1;continue
    }
    if rule(line){out.push_str("<hr>");i+=1;continue}
    if quote(line).is_some(){
       let mut quoted=vec![];
       while let Some(q)=lines.get(i).and_then(|r|quote(r)){quoted.push(q);i+=1}
       out.push_str("<blockquote>");
-      if depth<MAX_DEPTH{out.push_str(&blocks(&quoted,depth+1))}
-      else{out.push_str("<p>");out.push_str(&quoted.iter().map(|r|inline(r)).collect::<Vec<_>>().join("\n"));out.push_str("</p>")}
+      if depth<MAX_DEPTH{out.push_str(&blocks(&quoted,depth+1,renderer)?)}
+      else if renderer.comments() { return None; }
+      else{out.push_str("<p>");out.push_str(&quoted.iter().map(|r|renderer.inline(r)).collect::<Option<Vec<_>>>()?.join("\n"));out.push_str("</p>")}
       out.push_str("</blockquote>");continue
    }
-   if list_item(line).is_some(){let (part,j)=listing(lines,i,depth);out.push_str(&part);i=j;continue}
-   out.push_str("<p>");out.push_str(&inline(line));i+=1;
-   while let Some(&line)=lines.get(i).filter(|x|!starts(x)){
-      out.push('\n');out.push_str(&inline(line));i+=1;
+   if list_item(line).is_some(){let (part,j)=listing(lines,i,depth,renderer)?;out.push_str(&part);i=j;continue}
+   if let Some((table, next)) = renderer.table(lines, i).ok()? {
+      out.push_str(&table);
+      i = next;
+      continue;
+   }
+   out.push_str("<p>");out.push_str(&renderer.inline(line)?);i+=1;
+   while let Some(&line)=lines.get(i).filter(|x|!starts(x) && (!renderer.comments() || code_indent(x) == 0)){
+      out.push_str(if renderer.comments() { "<br>" } else { "\n" });out.push_str(&renderer.inline(line)?);i+=1;
    }
    out.push_str("</p>");
  }
- out
+ Some(out)
 }
 fn split_lines(text:&str)->Option<Vec<&str>>{
  let mut lines=Vec::new();let mut start=0;
@@ -192,7 +286,11 @@ fn split_lines(text:&str)->Option<Vec<&str>>{
  (lines.len()<=MAX_LINES).then_some(lines)
 }
 pub fn render(text:&str)->Option<String>{
+ render_with(text, &mut Readme)
+}
+
+pub(super) fn render_with(text:&str,renderer:&mut impl MarkdownRenderer)->Option<String>{
  if text.len()>MAX_SOURCE_BYTES{return None}
- let html=blocks(&split_lines(text)?,0);
+ let html=blocks(&split_lines(text)?,0,renderer)?;
  in_limit(&html,MAX_HTML_CHARS).then_some(html)
 }

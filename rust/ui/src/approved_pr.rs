@@ -56,20 +56,6 @@ pub(crate) const LARGE_PR_POLICY_0: &[&str] = &[
     " <code>fast-forward</code>",
     "</p>",
 ];
-pub(crate) const STATE_FILTER_0: &[&str] = &[
-    "<label><input type=\"radio\" name=\"",
-    "\" value=\"",
-    "\"",
-    "><span>",
-    "</span></label>",
-];
-pub(crate) const STATE_FILTER_1: &[&str] = &[
-    "<fieldset class=\"wb-list-filter\"><legend>",
-    "</legend><div class=\"wb-filter-bar\">",
-    "</div><ul class=\"pull-list\">",
-    "</ul><p class=\"wb-filter-empty\" role=\"status\">",
-    "</p></fieldset>",
-];
 pub(crate) const PAGE_LINKS_0: &[&str] = &[
     "<a href=\"#",
     "\">",
@@ -99,19 +85,11 @@ pub(crate) const PULL_LIST_2: &[&str] = &[
     "",
     "</span></span>\n          ",
     "\n          <span class=\"row-arrow\">",
-    "</span>\n        </a></li>",
+    "</span>\n        </a>","</li>",
 ];
 pub(crate) const PULL_LIST_3: &[&str] = &[
     "<p class=\"panel-note\">",
     "</p>",
-];
-pub(crate) const PULL_LIST_4: &[&str] = &[
-    "    <section class=\"panel wb-list-frame\" aria-labelledby=\"pulls-title\">\n      <header class=\"panel-header\"><h2 id=\"pulls-title\">",
-    "</h2></header>\n      ",
-    "",
-    "",
-    "\n    </section>\n    ",
-    "",
 ];
 pub(crate) const PULL_REF_0: &[&str] = &[
     "<code id=\"pull-",
@@ -296,11 +274,11 @@ pub(crate) const PULL_COMPARE_8: &[&str] = &[
     "",
 ];
 pub(crate) const PULL_COMMENTS_0: &[&str] = &[
-    "<li>\n          <div class=\"comment-meta\"><strong>",
+    "<li",">\n          <div class=\"comment-meta\">","<strong>",
     "</strong>",
     "",
-    "</div>\n          <p class=\"pr-text\" dir=\"auto\">",
-    "</p>\n        </li>",
+    "</div>\n          <div class=\"pr-text comment-markdown\" dir=\"auto\">",
+    "</div>\n        </li>",
 ];
 pub(crate) const PULL_COMMENTS_1: &[&str] = &[
     "<p class=\"panel-note\">",
@@ -331,8 +309,8 @@ pub(crate) const PULL_DETAIL_0: &[&str] = &[
     "</span>",
 ];
 pub(crate) const PULL_DETAIL_1: &[&str] = &[
-    "<p class=\"pr-text pull-description\" dir=\"auto\">",
-    "</p>",
+    "<div class=\"pr-text comment-markdown pull-description\" dir=\"auto\">",
+    "</div>",
 ];
 pub(crate) const PULL_DETAIL_2: &[&str] = &[
     "<div class=\"pull-merged-head\">",

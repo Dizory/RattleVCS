@@ -18,6 +18,7 @@ VIEWS = (
     "tokens", "tokens-issued", "tokens-scoped", "code-tree", "code-file",
     "code-markdown", "pull-list", "pull-detail", "pull-stale", "issue-list",
     "issue-detail", "discussion-list", "discussion-detail", "discussion-hidden",
+    "issue-filtered", "issue-no-results", "pull-filtered", "discussion-filtered",
     "search-results", "search-stale", "search-path", "code-dense",
     "commit-diff", "commit-binary", "commit-root", "commit-empty",
     "file-history", "file-version", "file-version-binary", "file-history-empty",
@@ -54,6 +55,9 @@ UI_WEIGHTS = {
         "500": [".brand", ".wb-tab-strip a[aria-current]", ".gh-repo-identity h1"],
     },
     "code-file": {"400": [".wb-file-head h2", ".source-lines a", ".blame-link"]},
+    "issue-list": {"400": [".record-query input", ".record-states a", ".record-sort summary",
+                          ".record-list .pull-title", ".record-list .record-meta", ".record-tasks"]},
+    "issue-detail": {"400": [".comment-markdown", ".comment-markdown p", ".task-list-item"]},
     "file-blame": {
         "400": [".blame-origin code", ".blame-origin bdi", ".blame-text", ".blame-number"],
         "500": ["#blame-title"],
@@ -464,6 +468,109 @@ def check_wrap(page, width):
         scroll.evaluate("e => e.scrollLeft = 0")
 
 
+WORKLISTS = {"issue-list", "issue-filtered", "issue-no-results", "pull-list",
+             "pull-filtered", "discussion-list", "discussion-filtered"}
+
+
+def check_worklist(page, lang, view):
+    section = "pulls" if view.startswith("pull") else ("discussions" if view.startswith("discussion") else "issues")
+    base = f"/r/field-work/{section}"
+    filtered = view.endswith("-filtered")
+    missing = view.endswith("-no-results")
+    category = {"category": ["1"]} if section == "discussions" else {}
+    form = page.locator("form.record-query")
+    assert form.get_attribute("action") == base and form.get_attribute("method") == "get"
+    field = form.locator("input[name=q]")
+    assert field.get_attribute("placeholder") == ("Поиск" if lang == "ru" else "Search")
+    assert field.get_attribute("aria-label") and form.locator("button[type=submit]").count() == 1
+    assert page.locator(".record-states a[aria-current]").count() == 1
+    assert page.locator(".record-sort a").count() == 4
+    expected = "comments" if filtered else "newest"
+    assert page.locator(".record-sort a[aria-current]").get_attribute("data-sort") == expected
+    assert "author:@me" in page.locator(".record-tips").text_content()
+    assert page.locator(".record-tips dd").count() == (6 if section == "issues" else 7)
+    if missing:
+        assert field.input_value() == '"<missing> & #999"'
+        assert not page.locator("missing, .record-list li").count()
+        assert page.locator(".record-list .empty").is_visible()
+        assert page.locator(".record-reset").get_attribute("href") == base
+        return
+    first = page.locator(".record-list .pull-row").first
+    assert first.get_attribute("href") == base + "/42"
+    assert first.locator(".record-tasks progress").evaluate("e => [e.value, e.max]") == [2, 3]
+    assert (first.locator(".record-tasks progress").get_attribute("aria-label") or "").count("2") == 1
+    if not filtered:
+        assert field.input_value() == ""
+        assert not page.locator(".record-pages").count()
+        return
+    hit = page.locator(".record-hit")
+    anchor = "#discussion-reply-1" if section == "discussions" else f"?after=22#{section[:-1]}-comment-23"
+    assert hit.get_attribute("href") == base + "/42" + anchor
+    assert "writer" in hit.text_content() and "&" in hit.text_content()
+    assert not hit.locator("tags, тегов").count()
+    terms = "base:main in:comments" if section == "pulls" else "author:@me in:comments"
+    state = "answered" if section == "discussions" else "open"
+    q = terms + " is:" + state
+    assert field.input_value() == q
+    assert page.locator(".record-states a[aria-current]").get_attribute("data-state") == state
+    assert page.locator(".record-states a[aria-current] span").inner_text() == "48"
+
+    def link(selector):
+        url = urlsplit(page.locator(selector).get_attribute("href"))
+        assert not url.netloc and url.path == base and not url.fragment
+        return parse_qs(url.query)
+
+    args = {**category, "q": [q], "sort": ["comments"]}
+    assert link(".record-reset") == category
+    assert link(".record-pages a[rel=prev]") == args
+    assert link(".record-pages a[rel=next]") == {**args, "before": ["42"]}
+    assert link(".record-states [data-state=all]") == {**args, "q": [terms]}
+    assert link(".record-sort a[data-sort=oldest]") == {**args, "sort": ["oldest"]}
+    if section == "discussions":
+        any_category = urlsplit(page.locator(".discussion-filters a").first.get_attribute("href"))
+        assert parse_qs(any_category.query) == {"q": [q], "sort": ["comments"]}
+
+
+def check_worklist_layout(page, width):
+    assert page.locator(".wb-tab-strip").evaluate("""el =>
+        el.scrollWidth <= el.clientWidth + 1 &&
+        [...el.querySelectorAll("a")].every(a => a.getAttribute("aria-label") && a.clientWidth >= 43)
+    """), width
+    assert page.locator(".record-query input[name=q]").bounding_box()["width"] >= 65
+    controls = ".record-query button,.record-mine,.record-tips summary,.record-states a,.record-sort summary"
+    assert page.locator(controls).evaluate_all("""(nodes,w) => nodes.every(node => {
+        const r = node.getBoundingClientRect();
+        return r.x >= 0 && r.right <= w+1 && r.height >= (w<=768 ? 43 : 31) && node.scrollWidth <= node.clientWidth+1;
+    })""", width), width
+    for menu in (".record-tips", ".record-sort"):
+        page.locator(menu + " summary").focus()
+        page.keyboard.press("Enter")
+        panel = page.locator(menu + " .record-popover")
+        assert panel.is_visible()
+        box = panel.bounding_box()
+        assert box["x"] >= 0 and box["x"] + box["width"] <= width + 1
+        assert panel.evaluate("e => e.scrollWidth <= e.clientWidth+1")
+        page.keyboard.press("Enter")
+        assert not panel.is_visible()
+
+
+def check_comment(page, view):
+    section = view.split("-")[0] + "s"
+    body = page.locator(".comment-markdown").first
+    assert body.locator("a.comment-reference").get_attribute("href") == f"/r/field-work/{section}/41"
+    assert body.locator(".task-checkbox").count() == 3 and body.locator(".task-checkbox.checked").count() == 2
+    assert body.locator("strong").count() == 1
+    reply = page.locator(".comment-list .comment-markdown").first
+    assert reply.locator("blockquote a").get_attribute("href") == f"/r/field-work/{section}/42"
+    assert "- [x] #9" in reply.locator("pre code").text_content()
+    assert not reply.locator("pre a, unsafe, .task-checkbox").count()
+    if section != "discussions":
+        base = f"/r/field-work/{section}/42"
+        ident = section[:-1] + "-comment-23"
+        assert page.locator(f"#{ident} .comment-link").get_attribute("href") == base + "?after=22#" + ident
+        assert page.locator(".earlier-comments").get_attribute("href") == base + "?after=2#" + section[:-1] + "-comments-title"
+
+
 def check_view(page, lang, view):
     assert page.locator("html").get_attribute("lang") == lang
     icon = page.locator('head link[rel="icon"][type="image/svg+xml"]')
@@ -484,6 +591,10 @@ def check_view(page, lang, view):
     assert page.locator('form[action="/pulls/merge"]').count() == int(view == "pull-detail")
     content = page.locator("main").text_content()
     assert "must not leak" not in content
+    if view in WORKLISTS:
+        check_worklist(page, lang, view)
+    if view in ("issue-detail", "discussion-detail", "pull-detail"):
+        check_comment(page, view)
     if view == "login":
         form = page.locator("#signin-form")
         assert not form.evaluate("f => f.checkValidity()")
@@ -665,6 +776,8 @@ def main():
                         check_blame_layout(page, width)
                     elif view == "file-compare":
                         check_comparison_layout(page, width)
+                    elif view in WORKLISTS:
+                        check_worklist_layout(page, width)
                     elif view == "file-history":
                         button = page.locator(".version-open").first
                         assert button.is_visible()

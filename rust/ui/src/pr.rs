@@ -49,11 +49,12 @@ impl ChangeState{
 #[derive(Clone,Copy)] pub enum Diff<'a>{Text(&'a str),ModeOnly,Binary,TooLarge,NotPreviewed,Unknown}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)] pub enum ExecChange{Added,Removed}
 #[derive(Clone,Copy)] pub struct Change<'a>{pub path:&'a str,pub state:ChangeState,pub diff:Diff<'a>,pub executable:Option<ExecChange>}
-#[derive(Clone,Copy)] pub struct Comment<'a>{pub author:&'a str,pub created:i64,pub body:&'a str}
+#[derive(Clone,Copy)] pub struct Comment<'a>{pub number:collab_view::Number,pub author:&'a str,pub created:i64,pub body:&'a str}
 #[derive(Clone,Copy)]
 pub struct Pull<'a>{
     pub id:std::num::NonZeroU64,pub author:&'a str,pub created:i64,pub title:&'a str,
     pub source:&'a str,pub target:&'a str,pub state:State,
+    pub body:&'a str,pub comment_count:u32,
 }
 #[derive(Clone,Copy,Default)]
 pub struct Actions{pub create:bool,pub merge:bool,pub close:bool,pub comment:bool}
@@ -61,6 +62,7 @@ pub struct Actions{pub create:bool,pub merge:bool,pub close:bool,pub comment:boo
 pub struct PullList<'a>{
     pub repo:RepoChrome<'a>,pub permission:Permission,pub branches:&'a [&'a str],pub pulls:&'a [Pull<'a>],
     pub before:Option<std::num::NonZeroU64>,pub truncated:bool,pub actions:Actions,
+    pub search:list_search::Search<'a>,
 }
 #[derive(Clone,Copy,Default)]
 pub struct Compare<'a>{
@@ -117,20 +119,23 @@ pub fn list(c:Chrome<'_>,s:PullList<'_>)->Result<String,Denial>{
         let when=time(p.created);
         let when=if when.is_empty(){when}else{fill(PULL_LIST_1,&[&when])};
         let line=fill(BRANCHES_LINE_0,&[&escape(p.source),&icon("arrow"),&l.tr("pull.direction"),&escape(p.target)]);
+        let n=p.comment_count.to_string();
+        let comments=if p.comment_count>0{format!(r#"<span class="record-meta" aria-label="{}">{}{n}</span>"#,
+            l.named("issue.list.comment_count","{count}",&n),icon("comment"))}else{String::new()};
+        let meta=when+&comments+&list_search::tasks(l,p.body);
         rows.push_str(&fill(PULL_LIST_2,&[p.state.keys().0,&link(slug,p.id),&icon(if p.state==State::Merged{"merged"}else{"pull"}),
-            &escape(p.title),&p.id.to_string(),&line,&who,&when,&state(l,p.state,false),&icon("chevron")]));
+            &escape(p.title),&p.id.to_string(),&line,&who,&meta,&state(l,p.state,false),&icon("chevron"),
+            &u32::try_from(p.id.get()).ok().map_or_else(String::new,|id|s.search.hit(l,list_search::Section::Pulls,&link(slug,p.id),id))]));
     }
-    let listing=if rows.is_empty(){empty(l,"pull","pull.none","pull.list_empty")}else{
-        let options=["all","open","closed","merged"].iter().map(|v|fill(STATE_FILTER_0,&[
-            "pull-page-filter",v,if *v=="all"{" checked"}else{""},&l.tr(&format!("wb.filter.{v}"))])).collect::<String>();
-        fill(STATE_FILTER_1,&[&l.tr("wb.filter.page"),&options,&rows,&l.tr("wb.filter.none")])
-    };
-    let pager=pager(l,&base(slug),s.before,false);
-    let note=if s.truncated&&pager.is_empty(){fill(PULL_LIST_3,&[&l.tr("pull.pulls_truncated")])}else{String::new()};
+    let note=if s.truncated&&s.before.is_none(){fill(PULL_LIST_3,&[&l.tr("pull.pulls_truncated")])}else{String::new()};
     let create=create(c,s);let toolbar=if create.starts_with("<details"){create.as_str()}else{""};
     let label=l.text("pull.list_title");
-    let h=code::header(l,slug,"pulls",label,l.text("pull.list_hint"),"",toolbar,&large_policy(l,repo));
-    let body=h+&fill(PULL_LIST_4,&[&l.tr("pull.list"),&note,&listing,&pager,if !toolbar.is_empty(){""}else{&create}]);
+    let h=code::header(l,slug,"pulls",label,"","",toolbar,&large_policy(l,repo));
+    let listing=s.search.render(l,list_search::Results{
+        section:list_search::Section::Pulls,base:&base(slug),category:None,
+        next:s.before.map(|v|v.get()),extra:&note,rows:&rows,empty:&empty(l,"pull","pull.none","pull.list_empty"),
+    });
+    let body=h+&listing+if !toolbar.is_empty(){""}else{&create};
     Ok(document(l,l.text("repo.pulls"),&shell(c,Active::Repos,Some(RepoChrome{active:RepoTab::Pulls,..repo}),&body)))
 }
 fn outline(l:Locale)->String{
@@ -250,9 +255,15 @@ fn comparison(c:Chrome<'_>,s:PullDetail<'_>)->String{
 }
 fn comments(c:Chrome<'_>,s:PullDetail<'_>)->String{
     let l=c.locale;let p=s.pull;
-    let rows=s.comments.iter().map(|r|fill(PULL_COMMENTS_0,&[
-        &escape(if r.author.is_empty(){l.text("pull.no_author")}else{r.author}),&time(r.created),"",&escape(r.body)])).collect::<String>();
-    let list=if rows.is_empty(){empty(l,"comment","pull.comments_empty","pull.comments_empty_hint")}else{format!(r#"<ol class="comment-list">{rows}</ol>"#)};
+    let base=link(s.repo.slug,p.id);
+    let rows=s.comments.iter().map(|r|{
+        let (attrs,permalink)=list_search::Section::Pulls.comment_link(l,&base,r.number);
+        fill(PULL_COMMENTS_0,&[&attrs,&permalink,
+            &escape(if r.author.is_empty(){l.text("pull.no_author")}else{r.author}),&time(r.created),"",
+            &comment_markdown::render(r.body,s.repo.slug,"pulls")])
+    }).collect::<String>();
+    let previous=list_search::Section::Pulls.earlier(l,&base,s.comments.first().map(|v|v.number));
+    let list=if rows.is_empty(){empty(l,"comment","pull.comments_empty","pull.comments_empty_hint")}else{format!(r#"{previous}<ol class="comment-list">{rows}</ol>"#)};
     let pager=pager(l,&link(s.repo.slug,p.id),s.after,true);
     let clipped=if s.comments_truncated&&pager.is_empty(){fill(PULL_COMMENTS_1,&[&l.tr("pull.comments_truncated")])}else{String::new()};
     let form=if enabled(s.repo)&&p.state==State::Open&&s.publication==Publication::None&&s.actions.comment{
@@ -270,7 +281,7 @@ pub fn detail(c:Chrome<'_>,s:PullDetail<'_>)->Result<String,Denial>{
     let h=code::header(l,slug,"pulls",title,"",&trail(l,slug,p.id),&state(l,p.state,true),&byline);
     let refs=git_ref(l,true,p.source,s.source_oid,s.comparison.current_source)+&git_ref(l,false,p.target,s.target_oid,s.comparison.current_target);
     let merged=s.merged_oid.map_or_else(String::new,|o|fill(PULL_DETAIL_2,&[&l.tr("pull.resulting_commit"),o.as_str()]));
-    let description=if s.description.is_empty(){String::new()}else{fill(PULL_DETAIL_1,&[&escape(s.description)])};
+    let description=if s.description.is_empty(){String::new()}else{fill(PULL_DETAIL_1,&[&comment_markdown::render(s.description,slug,"pulls")])};
     let body=h+&outline(l)+&fill(PULL_DETAIL_4,&[&l.tr("pull.overview"),&refs,&merged,&description,&comparison(c,s),&comments(c,s)]);
     let t=if p.title.is_empty(){l.text("repo.pull")}else{p.title};
     Ok(document(l,t,&shell_at(c,Active::Repos,Some(RepoChrome{active:RepoTab::Pulls,detail:true,..s.repo}),&body,Some(&link(slug,p.id)))))
