@@ -50,10 +50,26 @@ fn parse(raw:impl IntoIterator<Item=String>)->io::Result<Config>{let mut a=raw.i
     ||val("--writer-trust").is_some()&&!val("--worker-authority").is_some_and(authority_policy::worker){return Err(invalid())}
  if opts.is_empty(){return Err(invalid())}let edge=edge::Config::parse(edge_args,&opts)?;Ok(Config{service:path.ok_or_else(invalid)?,digest:digest.ok_or_else(invalid)?,port:port.ok_or_else(invalid)?,epochs,options:opts,edge,verified_stop})
 }
-#[derive(Copy,Clone,PartialEq,Eq)]enum Phase{Starting,Ready,Done}
-struct Frames{nonce:[u8;32],buffer:[u8;36],used:usize,phase:Phase,eof:bool}
-impl Frames{fn new(nonce:[u8;32])->Self{Self{nonce,buffer:[0;36],used:0,phase:Phase::Starting,eof:false}}
- fn feed(&mut self,bytes:&[u8])->io::Result<()>{if self.eof{return Err(invalid())}for &b in bytes{let magic=match self.phase{Phase::Starting=>b"RVR1",Phase::Ready=>b"RVD1",Phase::Done=>return Err(invalid())};let expected=if self.used<4{magic[self.used]}else{self.nonce[self.used-4]};if b!=expected{return Err(invalid())}self.buffer[self.used]=b;self.used+=1;if self.used==36{self.used=0;self.phase=match self.phase{Phase::Starting=>Phase::Ready,Phase::Ready=>Phase::Done,Phase::Done=>return Err(invalid())}}}Ok(())}
+#[derive(Copy,Clone,PartialEq,Eq)]enum Phase{Starting,Ready,Finishing,Done}
+struct Frames{nonce:[u8;32],verified:bool,used:usize,phase:Phase,eof:bool}
+impl Frames{
+ fn new(nonce:[u8;32],verified:bool)->Self{Self{nonce,verified,used:0,phase:Phase::Starting,eof:false}}
+ fn feed(&mut self,bytes:&[u8])->io::Result<()>{
+  if self.eof{return Err(invalid())}
+  for &b in bytes{
+   let (magic,next)=match self.phase{
+    Phase::Starting=>(b"RVR1",Phase::Ready),
+    Phase::Ready if self.verified=>(b"RVF1",Phase::Finishing),
+    Phase::Ready|Phase::Finishing=>(b"RVD1",Phase::Done),
+    Phase::Done=>return Err(invalid()),
+   };
+   let expected=if self.used<4{magic[self.used]}else{self.nonce[self.used-4]};
+   if b!=expected{return Err(invalid())}
+   self.used+=1;
+   if self.used==36{self.used=0;self.phase=next;}
+  }
+  Ok(())
+ }
  fn eof(&mut self)->io::Result<()>{if self.used!=0||self.phase!=Phase::Done{return Err(invalid())}self.eof=true;Ok(())}
 }
 fn log(line:&str)->io::Result<()>{let mut o=io::stdout().lock();writeln!(o,"{line}")?;o.flush()}
@@ -70,8 +86,8 @@ impl Running{
 }
 impl Drop for Running{fn drop(&mut self){let _=self.terminate();}}
 #[derive(Clone,Copy,Debug,Eq,PartialEq)]enum StopAction{Refuse,Request,ReceiptOnly}
-fn stop_action(ready:bool,done:bool)->StopAction{
- if !ready{StopAction::Refuse}else if done{StopAction::ReceiptOnly}else{StopAction::Request}
+fn stop_action(ready:bool,stop_sent:bool)->StopAction{
+ if !ready{StopAction::Refuse}else if stop_sent{StopAction::ReceiptOnly}else{StopAction::Request}
 }
 fn send_stop(parent:&mut UnixStream,nonce:&[u8;32],deadline:Instant)->io::Result<()>{
  let mut frame=[0u8;36];frame[..4].copy_from_slice(b"RVS1");frame[4..].copy_from_slice(nonce);
@@ -110,18 +126,19 @@ fn epoch(config:&Config,pinned:&pin::Pinned,listener:&TcpListener,port:u16,n:u32
  unsafe{cmd.pre_exec(move||linux::child_setup(parent_pid,lf,sf));}
  if linux::stopped(){if config.verified_stop{stop_ingress(edge)?;}return Ok(Epoch::Stopped)}
  let mut proc=Running(Some(cmd.spawn()?));drop((l,s,child));let child_pid=proc.id();
- let mut f=Frames::new(nonce);let mut timeout=Instant::now()+READY_TIMEOUT;let mut seen_ready=false;let mut seen_done=false;let mut stopping=false;
+ let mut f=Frames::new(nonce,config.verified_stop);let mut timeout=Instant::now()+READY_TIMEOUT;let mut seen_ready=false;let mut seen_done=false;let mut stopping=false;
+ let mut stop_sent=false;
  loop {
   if linux::stopped()&&!stopping{
    if !config.verified_stop{proc.terminate()?;return Ok(Epoch::Stopped)}
    // If a child was started and READY has not been verified, no clean
    // handback is possible. Drop terminates it, but report failure.
-   let action=stop_action(seen_ready,seen_done);
+   let action=stop_action(seen_ready,stop_sent);
    if action==StopAction::Refuse{return Err(invalid())}
    stopping=true;timeout=timeout.min(Instant::now()+VERIFIED_STOP_TIMEOUT);
    stop_ingress(edge)?;
    if Instant::now()>=timeout{return Err(invalid())}
-   if action==StopAction::Request{send_stop(&mut parent,&nonce,timeout)?;}
+   if action==StopAction::Request{send_stop(&mut parent,&nonce,timeout)?;stop_sent=true;}
   }
   if Instant::now()>=timeout||edge.as_ref().is_some_and(|p|linux::exited(p.id()).unwrap_or(true)){return Err(invalid())}
   // Observe exit without reaping *before* draining status; a child which
@@ -129,6 +146,15 @@ fn epoch(config:&Config,pinned:&pin::Pinned,listener:&TcpListener,port:u16,n:u32
   let ended=linux::exited(child_pid)?;
   if !f.eof{let mut b=[0u8;128];loop{match parent.read(&mut b){Ok(0)=>{f.eof()?;break},Ok(k)=>f.feed(&b[..k])?,Err(e) if e.kind()==io::ErrorKind::WouldBlock=>break,Err(e) if e.kind()==io::ErrorKind::Interrupted=>continue,Err(e)=>return Err(e)}}}
   if !seen_ready&&f.phase!=Phase::Starting{seen_ready=true;timeout=Instant::now()+EPOCH_TIMEOUT;log(&format!("EPOCH READY {n} {child_pid}"))?;}
+  // RVF1 announces completed owner checks, never a successful handback.
+  // Natural retirement and an operator stop both send exactly one RVS1.
+  // Only an operator stop withdraws ingress and prevents the next epoch.
+  if f.phase==Phase::Finishing&&!stop_sent{
+   timeout=timeout.min(Instant::now()+DONE_TIMEOUT);
+   send_stop(&mut parent,&nonce,timeout)?;
+   stop_sent=true;
+  }
+  if config.verified_stop&&f.phase==Phase::Done&&!stop_sent{return Err(invalid())}
   if !seen_done&&f.phase==Phase::Done{seen_done=true;let done=Instant::now()+DONE_TIMEOUT;timeout=if stopping{timeout.min(done)}else{done};}
   if !ended && !stopping && !linux::stopped() && f.phase == Phase::Ready {
    if let Some(health) = readiness { health.respond(); }
@@ -242,7 +268,33 @@ fn main(){let a=std::env::args().skip(1).collect::<Vec<_>>();
   let(mut parent,_child)=UnixStream::pair().unwrap();parent.set_nonblocking(true).unwrap();
   assert!(send_stop(&mut parent,&[6;32],Instant::now()).is_err());
  }
- #[test]fn frame_order(){let n=[5;32];let mut f=Frames::new(n);let mut b=[0;36];b[..4].copy_from_slice(b"RVR1");b[4..].copy_from_slice(&n);for q in b.chunks(3){f.feed(q).unwrap()}assert!(f.phase==Phase::Ready);b[..4].copy_from_slice(b"RVD1");f.feed(&b).unwrap();f.eof().unwrap();assert!(f.eof);assert!(f.feed(&[0]).is_err());}
- #[test]fn frame_denials(){for b in [b"RVD1",b"RVR2",b"RVE1"]{let mut f=Frames::new([0;32]);assert!(f.feed(b).is_err())}let mut f=Frames::new([0;32]);f.feed(b"RVR1").unwrap();assert!(f.feed(&[1]).is_err());let mut f=Frames::new([0;32]);assert!(f.eof().is_err());}
+ #[test]
+ fn verified_completion_requires_a_distinct_finish_frame(){
+  let nonce=[8;32];
+  let frame=|tag:&[u8;4]|[tag.as_slice(),nonce.as_slice()].concat();
+  let ready=frame(b"RVR1");
+  let finishing=frame(b"RVF1");
+  let done=frame(b"RVD1");
+  for size in [1,11,36,72,108]{
+   let mut f=Frames::new(nonce,true);
+   for part in [&ready[..],&finishing,&done].concat().chunks(size){f.feed(part).unwrap();}
+   f.eof().unwrap();
+   assert!(f.phase==Phase::Done);
+  }
+  let mut f=Frames::new(nonce,true);
+  f.feed(&ready).unwrap();
+  assert!(f.feed(&done).is_err());
+  let mut f=Frames::new(nonce,true);
+  f.feed(&ready).unwrap();
+  f.feed(&finishing).unwrap();
+  assert!(f.phase==Phase::Finishing);
+  assert!(f.eof().is_err());
+  assert!(f.feed(&finishing).is_err());
+  let mut f=Frames::new(nonce,false);
+  f.feed(&ready).unwrap();
+  assert!(f.feed(&finishing).is_err());
+ }
+ #[test]fn frame_order(){let n=[5;32];let mut f=Frames::new(n,false);let mut b=[0;36];b[..4].copy_from_slice(b"RVR1");b[4..].copy_from_slice(&n);for q in b.chunks(3){f.feed(q).unwrap()}assert!(f.phase==Phase::Ready);b[..4].copy_from_slice(b"RVD1");f.feed(&b).unwrap();f.eof().unwrap();assert!(f.eof);assert!(f.feed(&[0]).is_err());}
+ #[test]fn frame_denials(){for b in [b"RVD1",b"RVR2",b"RVE1"]{let mut f=Frames::new([0;32],false);assert!(f.feed(b).is_err())}let mut f=Frames::new([0;32],false);f.feed(b"RVR1").unwrap();assert!(f.feed(&[1]).is_err());let mut f=Frames::new([0;32],false);assert!(f.eof().is_err());}
  #[test]fn options_fail_closed(){assert!(validate("--port","1").is_err());assert!(validate("--supervised-epoch","1").is_err());assert!(validate("--verified-stop","1").is_err());assert!(validate("--requests","193").is_err());assert!(validate("--worker-authority","https://key@host").is_err());assert!(validate("--token","x").is_err());assert!(validate("--slug","fixture").is_ok())}
 }

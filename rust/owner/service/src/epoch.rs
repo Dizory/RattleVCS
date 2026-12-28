@@ -92,7 +92,22 @@ impl Epoch{
   if !self.announced||self.listener.is_some(){return Err(bad())}
   self.stop.poll(&self.channel,&self.nonce)
  }
- pub fn done(mut self)->io::Result<()>{if !self.announced||self.listener.is_some(){return Err(bad())}self.send(b"RVD1")?;self.channel.shutdown(Shutdown::Write)}
+ pub fn done(mut self)->io::Result<()>{
+  if !self.announced||self.listener.is_some(){return Err(bad())}
+  if self.verified_stop {
+   // Final checks and worker shutdown have completed. A request limit or
+   // timeout can coincide with SIGTERM. Closing with an unread RVS1 would
+   // reset the parent's socket and lose a valid receipt. Rendezvous on the
+   // same one-shot stop frame, whether it came early or in reply to RVF1.
+   self.send(b"RVF1")?;
+   let until=Instant::now()+Duration::from_secs(8);
+   while self.poll_stop()?!=StopPoll::Stop {
+    std::thread::sleep(remaining(until)?.min(Duration::from_millis(5)));
+   }
+  }
+  self.send(b"RVD1")?;
+  self.channel.shutdown(Shutdown::Write)
+ }
 }
 
 #[cfg(test)]mod stop_tests{
@@ -123,6 +138,48 @@ impl Epoch{
   assert!(s.feed(&f[1..],&n,t+STOP_FRAME_TIMEOUT).is_err());
   let mut s=StopState::default();s.feed(&f,&n,t).unwrap();
   assert!(s.eof(t+STOP_FRAME_TIMEOUT).is_err());
+ }
+ fn verified_pair()->(UnixStream,Epoch){
+  let (parent,channel)=UnixStream::pair().unwrap();
+  parent.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+  (parent,Epoch{listener:None,channel,nonce:[7;32],announced:true,verified_stop:true,stop:StopState::default()})
+ }
+ #[test]
+ fn verified_done_drains_exactly_one_stop_before_returning_the_receipt(){
+  for when in ["admission","during checks","natural limit"]{
+   let (mut parent,mut child)=verified_pair();
+   let request=frame([7;32]);
+   if when!="natural limit"{
+    parent.write_all(&request).unwrap();
+    parent.shutdown(Shutdown::Write).unwrap();
+   }
+   if when=="admission"{assert_eq!(child.poll_stop().unwrap(),StopPoll::Stop);}
+   let owner=std::thread::spawn(move||child.done());
+   let mut notice=[0;36];
+   parent.read_exact(&mut notice).unwrap();
+   assert_eq!(&notice[..4],b"RVF1");assert_eq!(&notice[4..],&[7;32]);
+   if when=="natural limit"{
+    parent.write_all(&request[..7]).unwrap();
+    parent.write_all(&request[7..]).unwrap();
+    parent.shutdown(Shutdown::Write).unwrap();
+   }
+   let mut receipt=Vec::new();
+   parent.read_to_end(&mut receipt).unwrap();
+   assert_eq!(receipt,[b"RVD1".as_slice(),&[7;32]].concat());
+   owner.join().unwrap().unwrap();
+  }
+ }
+ #[test]
+ fn invalid_control_at_natural_limit_never_gets_done(){
+  let valid=frame([7;32]);
+  for invalid in [vec![],valid[..35].to_vec(),frame([9;32]).to_vec(),[valid.as_slice(),b"x"].concat()]{
+   let (mut parent,child)=verified_pair();
+   parent.write_all(&invalid).unwrap();parent.shutdown(Shutdown::Write).unwrap();
+   assert!(child.done().is_err());
+   let mut data=Vec::new();
+   parent.read_to_end(&mut data).unwrap();
+   assert_eq!(data,[b"RVF1".as_slice(),&[7;32]].concat());
+  }
  }
  #[test]fn default_epoch_does_not_read_stop_control(){
   let(mut parent,channel)=UnixStream::pair().unwrap();parent.write_all(b"wrong").unwrap();
