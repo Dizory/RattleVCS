@@ -13,7 +13,8 @@ pub enum PrCall{
 }
 #[derive(Debug)]
 pub enum PrReply{
- Done{body:String,ref_after:Option<(String,Oid)>},
+ Done{number:u32,body:String,ref_after:Option<(String,Oid)>},
+ Existing(u32),Stale,Limit,
  Unauthorized,Denied,Bad,Busy,Queue,Unavailable,Uncertain,
 }
 
@@ -85,9 +86,41 @@ pub fn reconcile_pr_registered(claim:&Admission,gate:&PublishGate<'_>,stop:Insta
  finish(&anchor,db)
 }
 
+enum Caller<'a>{
+ Agent{token:&'a [u8],audience:PrAudience},
+ Browser{request:&'a super::browser_pr::Open<'a>,grant_live:&'a dyn Fn()->bool},
+}
+
 pub fn call_pr_registered(claim:&Admission,gate:&PublishGate<'_>,token:&[u8],audience:PrAudience,input:PrCall,
                            pack_pin:[u8;32],deadline:Instant)->PrReply{
- fn call(claim:&Admission,gate:&PublishGate<'_>,token:&[u8],audience:PrAudience,input:PrCall,
+ registered(claim,gate,Caller::Agent{token,audience},input,pack_pin,deadline)
+}
+
+/// The browser channel has no merge command. It supplies neither a slug nor
+/// an agent identity. Both the admitted owner and the human session must be live.
+pub fn open_browser_pr(claim:&Admission,gate:&PublishGate<'_>,bytes:&[u8],pack_pin:[u8;32],
+                      grant_live:&dyn Fn()->bool,until:Instant)->super::browser_pr::Outcome{
+ use super::browser_pr::{Open,Outcome};
+ let Some(request)=Open::decode(bytes) else{return Outcome::Denied};
+ let (Some(from),Some(base))=(core::oid(request.expected_source.as_bytes()),core::oid(request.expected_target.as_bytes()))
+  else{return Outcome::Denied};
+ if !grant_live()||Instant::now()>=until{return Outcome::Denied}
+ let input=PrCall::Open{source:request.source.into(),target:request.target.into(),from,base,title:request.title.into(),body:request.body.into()};
+ match registered(claim,gate,Caller::Browser{request:&request,grant_live},input,pack_pin,until){
+  PrReply::Done{number,ref_after:None,..}=>Outcome::Opened(number),
+  PrReply::Existing(number)=>Outcome::Existing(number),
+  PrReply::Stale=>Outcome::Stale,
+  PrReply::Denied|PrReply::Bad|PrReply::Unauthorized=>Outcome::Denied,
+  PrReply::Busy|PrReply::Queue=>Outcome::Busy,
+  PrReply::Limit=>Outcome::Limit,
+  PrReply::Unavailable=>Outcome::Unavailable,
+  PrReply::Done{..}|PrReply::Uncertain=>Outcome::Uncertain,
+ }
+}
+
+fn registered(claim:&Admission,gate:&PublishGate<'_>,caller:Caller<'_>,input:PrCall,
+              pack_pin:[u8;32],deadline:Instant)->PrReply{
+ fn call(claim:&Admission,gate:&PublishGate<'_>,caller:Caller<'_>,input:PrCall,
          pack_pin:[u8;32],until:Instant)->Option<PrReply>{
   gate.verify(claim).ok()?;
   let slug=claim.slug();
@@ -112,45 +145,76 @@ pub fn call_pr_registered(claim:&Admission,gate:&PublishGate<'_>,token:&[u8],aud
   db.signed_id()?;
   if sql::pending(&db,slug)?.is_some(){return Some(PrReply::Uncertain);}
   let scope=if matches!(&input,PrCall::Merge{..}){MERGE}else{WRITE};
-  let who=match sql::agent(&db,slug,token,audience,scope)?{
-   Some(id)=>id,
-   None=>return Some(if sql::agent(&db,slug,token,audience,1023)?.is_some(){PrReply::Denied}else{PrReply::Unauthorized}),
+  let who=match &caller{
+   Caller::Agent{token,audience}=>match sql::agent(&db,slug,token,*audience,scope)?{
+    Some(id)=>Some(id),
+    None=>return Some(if sql::agent(&db,slug,token,*audience,1023)?.is_some(){PrReply::Denied}else{PrReply::Unauthorized}),
+   },
+   Caller::Browser{request,grant_live}=>{
+    if scope!=WRITE||!grant_live()||!sql::browser_writer(&db,slug,request)?{return Some(PrReply::Denied)}
+    None
+   },
   };
-  let actor=format!("agent:{}",who.id);
   match input{
    PrCall::Open{source,target,from,base,title,body}=>{
+    let author=match (&caller,&who){
+     (Caller::Browser{request,..},None)=>sql::Author::Human(request.username),
+     (Caller::Agent{..},Some(agent))=>sql::Author::Agent(&agent.id),
+     _=>return None,
+    };
+    let actor=author.name();
     if !policy.good(&source,until).ok()?||!policy.good(&target,until).ok()?||source==target||
       title.trim().is_empty()||title.len()>240||title.chars().count()>120||body.len()>4096||body.chars().count()>1000{
      return Some(PrReply::Bad);
     }
     let (Some(source_at),Some(target_at))=(current.snap.tip(&source),current.snap.tip(&target))
-       else{return Some(PrReply::Denied)};
-    if source_at.value!=from||target_at.value!=base||from==base{return Some(PrReply::Bad);}
+       else{return Some(PrReply::Stale)};
+    if source_at.value!=from||target_at.value!=base||from==base{return Some(PrReply::Stale);}
     // Existing bounded native graph/export check with all actual advertised
     // tips. No ancestry constraint for PR creation.
     let proofs=graph::check(f.objects(),f.mid,current.snap.refs.values().map(|v|v.value),[0;20],from,&core,&packs,until).ok()?;
+    let existing=sql::n(&db,b"SELECT coalesce(max(number),0) FROM main.pull_requests WHERE slug=?1 AND source=?2 AND target=?3 AND status='open'\0",
+                          &[T(slug),T(&source),T(&target)])?;
+    if existing!=0{
+     if let Caller::Browser{request,grant_live}=&caller{
+      if !grant_live()||!sql::browser_writer(&db,slug,request)?{return Some(PrReply::Denied)}
+      gate.verify(claim).ok()?;db.signed_id()?;
+      let id=u32::try_from(existing).ok().filter(|n|(1..=2147483647).contains(n))?;
+      finish(&anchor,db)?;
+      return Some(PrReply::Existing(id))
+     }
+     return Some(PrReply::Bad)
+    }
     if sql::n(&db,b"SELECT count(*) FROM main.pull_requests WHERE slug=?1\0",&[T(slug)])?>=256||
-       sql::n(&db,b"SELECT count(*) FROM main.pull_requests\0",&[])?>=4096||
-       sql::n(&db,b"SELECT count(*) FROM main.pull_requests WHERE slug=?1 AND source=?2 AND target=?3 AND status='open'\0",
-               &[T(slug),T(&source),T(&target)])?!=0{return Some(PrReply::Bad)}
-    if sql::subscribed(&db,slug,&who.id)?{return Some(PrReply::Denied)}
+       sql::n(&db,b"SELECT count(*) FROM main.pull_requests\0",&[])?>=4096{return Some(PrReply::Limit)}
+    if let Some(agent)=&who{
+     if sql::subscribed(&db,slug,&agent.id)?{return Some(PrReply::Denied)}
+    }
     let number=sql::n(&db,b"SELECT coalesce(max(number),0) FROM main.pull_requests WHERE slug=?1\0",&[T(slug)])?.checked_add(1)?;
     if !(1..=2147483647).contains(&number){return Some(PrReply::Bad)}
     let ts=now()?;
     sql::act(&db,b"INSERT INTO main.pull_requests(slug,number,title,body,author,source,target,source_oid,target_oid,status,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,'open',?10,?10)\0",
            &[T(slug),N(number),T(&title),T(&body),T(&actor),T(&source),T(&target),T(&core::hex(&from)),T(&core::hex(&base)),N(ts)])?;
-    if sql::emit(&db,slug,&who.id,sql::Kind::Opened,number as u32,ts)?.is_none(){return Some(PrReply::Queue);}
+    if sql::emit(&db,slug,author,sql::Kind::Opened,number as u32,ts)?.is_none(){return Some(PrReply::Queue);}
     let response=sql::response(&db,slug,number as u32)?;
     if j.snapshot().ok()?!=current.snap{return Some(PrReply::Bad);}
     proofs.recheck(f.objects(),f.mid,[0;20],from,&packs,until).ok()?;
-    if sql::agent(&db,slug,token,audience,WRITE)?.as_ref()!=Some(&who){return Some(PrReply::Denied);}
+    let authorized=match (&caller,&who){
+     (Caller::Browser{request,grant_live},None)=>grant_live()&&sql::browser_writer(&db,slug,request)?,
+     (Caller::Agent{token,audience},Some(expected))=>sql::agent(&db,slug,token,*audience,WRITE)?.as_ref()==Some(expected),
+     _=>false,
+    };
+    if !authorized{return Some(PrReply::Denied)}
+    if Instant::now()>=until{return Some(PrReply::Busy)}
     gate.verify(claim).ok()?;db.signed_id()?;
     // COMMIT can succeed even if a subsequent durability witness check
     // fails. Never represent a possibly completed PR open as retryable.
     if finish(&anchor,db).is_none(){return Some(PrReply::Uncertain);}
-    Some(PrReply::Done{body:response,ref_after:None})
+    Some(PrReply::Done{number:number as u32,body:response,ref_after:None})
    },
    PrCall::Merge{number,from,base}=>{
+    let (Caller::Agent{token,audience},Some(who))=(caller,who)else{return Some(PrReply::Denied)};
+    let actor=format!("agent:{}",who.id);
     let Some(row)=sql::row(&db,slug,number)? else{return Some(PrReply::Denied);};
     if row.status!="open"||row.from!=from||row.base!=base||
        sql::has_intent(&db,slug,number)?||row.source==row.target||from==base{return Some(PrReply::Bad);}
@@ -166,7 +230,7 @@ pub fn call_pr_registered(claim:&Admission,gate:&PublishGate<'_>,token:&[u8],aud
     let ts=now()?;
     sql::act(&db,b"INSERT INTO main.pull_request_merges(slug,pr_number,target,attempt,actor_name,started_at,state) VALUES(?1,?2,?3,?4,?5,?6,'pending')\0",
              &[T(slug),N(number.into()),T(&row.target),T(&txn.attempt),T(&actor),N(ts)])?;
-    let Some(eid)=sql::emit(&db,slug,&who.id,sql::Kind::Merged,number,ts)? else{return Some(PrReply::Queue);};
+    let Some(eid)=sql::emit(&db,slug,sql::Author::Agent(&who.id),sql::Kind::Merged,number,ts)? else{return Some(PrReply::Queue);};
     sql::act(&db,b"INSERT INTO main.forge_merge_event_gates(slug,pr_number,attempt,event_id) VALUES(?1,?2,?3,?4)\0",
              &[T(slug),N(number.into()),T(&txn.attempt),T(&eid)])?;
     // From durable native staging forward, no unqualified retry or no-effect
@@ -209,7 +273,7 @@ pub fn call_pr_registered(claim:&Admission,gate:&PublishGate<'_>,token:&[u8],aud
      sql::complete(&guard,slug,&p,&row,true)?;
      gate.verify(claim).ok()?;guard.signed_id()?;
      finish(&anchor,guard)?;
-     Some(PrReply::Done{body:format!(r#"{{"number":{number},"status":"merged","merged_oid":"{}"}}"#,core::hex(&from)),
+     Some(PrReply::Done{number,body:format!(r#"{{"number":{number},"status":"merged","merged_oid":"{}"}}"#,core::hex(&from)),
          ref_after:Some((row.target.clone(),from))})
     })();
     Some(after_stage.unwrap_or(PrReply::Uncertain))
@@ -217,7 +281,7 @@ pub fn call_pr_registered(claim:&Admission,gate:&PublishGate<'_>,token:&[u8],aud
   }
  }
  let until=deadline.min(Instant::now()+Duration::from_secs(30));
- call(claim,gate,token,audience,input,pack_pin,until).unwrap_or(PrReply::Unavailable)
+ call(claim,gate,caller,input,pack_pin,until).unwrap_or(PrReply::Unavailable)
 }
 
 #[cfg(feature="qa-hooks")]

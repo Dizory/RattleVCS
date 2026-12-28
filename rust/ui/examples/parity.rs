@@ -106,7 +106,7 @@ fn main() {
              &[RepositoryGrant{user:writer,grant:Grant::Viewer},RepositoryGrant{user:reader,grant:Grant::Contributor}]).unwrap(),
         "tokens"|"tokens-issued"|"tokens-scoped"=>tokens(c,&[Pat{id:PatId::from_store(args.get(2).map_or("Abcdefgh-ijkl_mnopqrsA",String::as_str)).unwrap(),label:"Tool <A> & CI",slug:shown[0],scope:Scope::Read,expires_at:args.get(3).map_or(4102444800,|x|x.parse().unwrap())}],
                if args[1]=="tokens-scoped"{&shown[..1]}else{&shown}, 0, (args[1]=="tokens-issued").then_some(IssuedPat("fixture<&>"))),
-        "branch-compare"|"branch-tips"|"branch-single"|"branch-moved"|"branch-unrelated"|"branch-long"|"branch-binary"|"branch-equal"=>{
+        "branch-compare"|"branch-tips"|"branch-single"|"branch-moved"|"branch-unrelated"|"branch-long"|"branch-binary"|"branch-equal"|"branch-new"|"branch-restored"|"branch-draft"|"branch-existing"=>{
             use compare::{Branch,Fork,Mode,Review,State};
             let text=|ru,en|if l==Locale::Ru{ru}else{en};
             let oid=|s|code::Oid::from_git(s).unwrap();
@@ -138,6 +138,13 @@ fn main() {
             };
             let after="fn format_size(part: &Part) -> String {\n    let (w, h) = (part.width, part.height);\n    format!(\"{w} × {h} mm\")\n}\n\n#[test]\nfn dimensions_include_units() {\n    let part = Part::new(120, 45);\n    assert_eq!(format_size(&part), \"120 × 45 mm\");\n}\n";
             let review=Review{
+                pull:match view{
+                    "branch-new"=>compare::Pull::Compose(None),
+                    "branch-restored"=>compare::Pull::Compose(Some(compare::Draft{source:branch,target:"main",
+                        title:text("Добавить размеры детали","Add part dimensions"),body:"\n<details> & </textarea> review"})),
+                    "branch-existing"=>compare::Pull::Existing(17),
+                    _=>compare::Pull::New
+                },
                 base,head,mode:if direct{Mode::Tips}else{Mode::Changes},
                 fork:if unrelated{Fork::Unrelated}else{Fork::Unique(if equal{b}else{fork})},
                 ahead:if equal{0}else{2},behind:if equal{0}else{1},commits:if equal{&[]}else{&commits},
@@ -149,6 +156,8 @@ fn main() {
             let state=match view{
                 "branch-single"=>State::Single{branch:base,can_push:true},
                 "branch-moved"=>State::Moved,
+                "branch-draft"=>State::Draft(compare::Draft{source:branch,target:"main",
+                    title:text("Добавить размеры детали","Add part dimensions"),body:"<details> & </textarea> review"}),
                 _=>State::Compared{branches:&refs,review},
             };
             compare::render(c,repo,state).unwrap()

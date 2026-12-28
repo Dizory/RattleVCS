@@ -189,14 +189,14 @@ fn send(s:&mut TcpStream,out:Reply){
   }
  }
 }
-fn first_path(s:&TcpStream)->Option<String>{
+fn first_path(s:&TcpStream)->Option<(String,bool)>{
  let stop=Instant::now()+Duration::from_secs(3);let mut head=[0;8192];
  loop{
   s.set_read_timeout(Some(left(stop)?)).ok()?;let n=s.peek(&mut head).ok()?;if n==0{return None}
   if let Some(at)=head[..n].windows(2).position(|b|b==b"\r\n"){
    let line=std::str::from_utf8(&head[..at]).ok()?;let mut p=line.split(' ');
-   p.next()?;let path=p.next()?;if p.next()!=Some("HTTP/1.1")||p.next().is_some(){return None}
-   return Some(path.to_owned())
+   let post=p.next()?=="POST";let path=p.next()?;if p.next()!=Some("HTTP/1.1")||p.next().is_some(){return None}
+   return Some((path.to_owned(),post))
   }
   if n==head.len(){return None}std::thread::sleep(Duration::from_millis(2));
  }
@@ -229,7 +229,9 @@ pub fn run(mut mcp:Mcp,git:crate::http::Smart,mut roster:crate::multi::Roster,lf
     if stop_boundary(&mut epoch)?{control_stop=true;break}
     used+=1;stream.set_nonblocking(false)?;
     if git.write_halted.load(std::sync::atomic::Ordering::Acquire){send(&mut stream,unavailable());continue}
-    match first_path(&stream){
+    let (path,post)=first_path(&stream).unzip();
+    let post=post==Some(true);
+    match path{
      Some(path) if mcp.matches(&path)=>mcp.serve(stream),
      Some(path) if roster.has_mcp(&path)=>roster.mcp_for(&path).ok_or_else(bad)?.serve(stream),
      Some(path) if lfs.as_ref().is_some_and(|lane|lane.matches(&path))=>{
@@ -243,7 +245,7 @@ pub fn run(mut mcp:Mcp,git:crate::http::Smart,mut roster:crate::multi::Roster,lf
       else if roster.enabled{crate::http::Reply::unauthorized().send(stream)}
       else{send(&mut stream,response(404,br#"{"error":"not found"}"#))}
      }
-     Some(path) if browser.is_some()&&crate::browser::route(&path)=>{browser.as_mut().ok_or_else(bad)?.serve(stream)?;}
+     Some(path) if browser.is_some()&&crate::browser::route(&path,post)=>{browser.as_mut().ok_or_else(bad)?.serve(stream,&path,post)?;}
      _=>send(&mut stream,response(404,br#"{"error":"not found"}"#)),
     }
    }

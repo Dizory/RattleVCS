@@ -421,6 +421,13 @@ pub(super) fn valid_path(path:&str)->bool{
 pub(super) fn decode_branches(json:&str)->Option<Vec<(String,String)>>{
  git_wire::branches(json)
 }
+pub(super) fn open_pull(f:&volume::Fence,slug:&str,source:&str,target:&str)->Option<Option<Number>>{
+ let db=Db::open(f,false)?;db.check_schema(f,false)?;
+ let n=db.number(b"SELECT coalesce(max(number),0) FROM main.pull_requests WHERE slug=?1 AND source=?2 AND target=?3 AND status='open'\0",
+   &[T(slug),T(source),T(target)])?;
+ human_auth::finish(f,db)?;
+ if n==0{Some(None)}else{number(n).map(Some)}
+}
 pub(super) fn code_actor(f:&volume::Fence,slug:&str,d:&[u8;32])->Option<Option<Actor>>{
  let db=Db::open(f,false)?;db.check_schema(f,false)?;
  let a=actor(&db,f,slug,d)?;human_auth::finish(f,db)?;Some(a)

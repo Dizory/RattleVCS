@@ -15,6 +15,8 @@ struct Request<'a> {
     expected: Option<(&'a str, &'a str)>,
     mode: Option<Mode>,
     file: Option<usize>,
+    new: bool,
+    draft: Option<compare::Draft<'a>>,
 }
 
 fn branch(value: &str) -> Option<String> {
@@ -34,6 +36,7 @@ fn parse(query: Option<&str>) -> Option<Request<'_>> {
         match key {
             "base" if r.base.is_none() => r.base = Some(branch(value)?),
             "head" if r.head.is_none() => r.head = Some(branch(value)?),
+            "new" if !r.new && value == "1" => r.new = true,
             "swap" if !swap && value == "1" => swap = true,
             "expected_base" if base.is_none() && rv_git::hex_id(value.as_bytes()) => {
                 base = Some(value)
@@ -66,7 +69,7 @@ fn parse(query: Option<&str>) -> Option<Request<'_>> {
     // A file number has meaning only within the exact pair and diff mode.
     match (base, head) {
         (Some(b), Some(h)) if r.base.is_some() && r.head.is_some() => r.expected = Some((b, h)),
-        (None, None) if r.file.is_none() => (),
+        (None, None) if r.file.is_none() && !r.new => (),
         _ => return None,
     }
     // Swapping submits the current picker values, even after an unsaved
@@ -151,6 +154,9 @@ fn render(
     req: &Request<'_>,
 ) -> Result<String, ReadError> {
     let show = |state| compare::render(chrome, scope, state).map_err(|_| ReadError::Unavailable);
+    if req.draft.is_some() && refs.len() < 2 {
+        return Err(ReadError::Stale);
+    }
     let Some((base, head)) = pair(req, refs)? else {
         return show(State::Empty);
     };
@@ -202,7 +208,20 @@ fn render(
         })
         .collect::<Result<_, ReadError>>()?;
     let files = data.files.as_deref().map(repo_commit::changes);
+    let pull = repo.pull_action(head.name, base.name, req.new)?;
+    let pull = match req.draft {
+        None => pull,
+        Some(draft)
+            if matches!(pull, compare::Pull::Compose(None))
+                && data.ahead > 0
+                && matches!(fork, Fork::Unique(_)) =>
+        {
+            compare::Pull::Compose(Some(draft))
+        }
+        Some(_) => return Err(ReadError::Stale),
+    };
     let review = compare::Review {
+        pull,
         base,
         head,
         mode,
@@ -229,7 +248,36 @@ pub(super) fn page(f: &volume::Fence, slug: &str, query: Option<&str>, cookies: 
         Some(None) => return not_found(),
         None => return bad_head(),
     };
-    let repo = match git_session::Repository::open(f, slug, &digest, Duration::from_secs(4)) {
+    response(f, slug, &digest, cookies, req)
+}
+
+pub(super) fn stale_draft(
+    f: &volume::Fence,
+    slug: &str,
+    digest: &[u8; 32],
+    cookies: &[&str],
+    draft: compare::Draft<'_>,
+) -> Reply {
+    // Restore the text only for the same pair. The new form carries *current*
+    // tips and requires a separate submission after the user reviews them.
+    let req = Request {
+        base: Some(draft.target.into()),
+        head: Some(draft.source.into()),
+        new: true,
+        draft: Some(draft),
+        ..Default::default()
+    };
+    response(f, slug, digest, cookies, req)
+}
+
+fn response(
+    f: &volume::Fence,
+    slug: &str,
+    digest: &[u8; 32],
+    cookies: &[&str],
+    req: Request<'_>,
+) -> Reply {
+    let repo = match git_session::Repository::open(f, slug, digest, Duration::from_secs(4)) {
         Ok(v) => v,
         Err(ReadError::Denied) => return not_found(),
         Err(_) => return unavailable(),
@@ -250,10 +298,27 @@ pub(super) fn page(f: &volume::Fence, slug: &str, query: Option<&str>, cookies: 
     else {
         return unavailable();
     };
-    let result = match repo
+    if req.draft.is_some() && repo.actor.access < 2 {
+        return not_found();
+    }
+    let rendered = repo
         .branches()
-        .and_then(|refs| render(&repo, chrome, scope, &refs, &req))
-    {
+        .and_then(|refs| render(&repo, chrome, scope, &refs, &req));
+    let result = if let Some(draft) = req.draft {
+        // If a ref disappeared, no unique base remains or the new diff is
+        // too large for a 409 page, keep the draft without a submit action.
+        let restored = match rendered {
+            Ok(html) if html.len() <= browser_issue::MAX_PAGE => Ok(html),
+            Err(ReadError::Denied) => return not_found(),
+            Err(ReadError::Unavailable) => return unavailable(),
+            _ => compare::render(chrome, scope, State::Draft(draft)),
+        };
+        match restored {
+            Ok(html) if html.len() <= browser_issue::MAX_PAGE => (409, html),
+            _ => return unavailable(),
+        }
+    } else {
+        match rendered{
         Ok(html) if html.len() <= repo_pages::MAX_CODE_PAGE => (200, html),
         Err(ReadError::Stale) => match compare::render(chrome, scope, State::Moved) {
             Ok(html) => (409, html),
@@ -268,6 +333,7 @@ pub(super) fn page(f: &volume::Fence, slug: &str, query: Option<&str>, cookies: 
         ),
         Err(ReadError::Invalid | ReadError::Denied) => return not_found(),
         Err(ReadError::Unavailable) => return unavailable(),
+        }
     };
     match repo.authorized() {
         Some(true) => result,
@@ -308,6 +374,7 @@ mod tests {
         let b = "b".repeat(40);
         let pin = format!("base=main&head=feature%2Fcam&expected_base={a}&expected_head={b}");
         let query = format!("{pin}&mode=tips&file=2");
+        assert!(parse(Some(&format!("{pin}&new=1"))).unwrap().new);
         let req = parse(Some(&query)).unwrap();
         assert_eq!(req.file, Some(1));
         assert!(req.mode == Some(Mode::Tips));
@@ -341,6 +408,9 @@ mod tests {
             "head=a%252Fb",
             "base=../repo",
             "file=1",
+            "new=1",
+            &format!("{pin}&new=1&new=1"),
+            &format!("{pin}&new=0"),
             "mode=three",
             "mode=tips&mode=tips",
             "head=a&head=b",

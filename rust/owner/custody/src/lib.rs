@@ -31,8 +31,10 @@ pub use cold_collab::{CollabQuery, CollabReply};
 pub use cold_mcp_acl::{ColdError,ColdRead,ColdMcpTrust,OWNER_WRITE,API_WRITE};
 pub use admission::{RosterMember,RosterSelector};
 mod pr_sql;
+#[path="../../../browser_pr.rs"]
+pub mod browser_pr;
 mod pr_registered;
-pub use pr_registered::{PrCall,PrReply,PrAudience,PrPrincipal,transport_pr_principal,pending_pr_guard,reconcile_pr_registered,call_pr_registered};
+pub use pr_registered::{PrCall,PrReply,PrAudience,PrPrincipal,transport_pr_principal,pending_pr_guard,reconcile_pr_registered,call_pr_registered,open_browser_pr};
 pub use ledger::NamedRecovery;
 use guest::{PolicyInput,Worker};
 use std::{ptr,slice};

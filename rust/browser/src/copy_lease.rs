@@ -332,6 +332,7 @@ impl Handoff{
    (*m&merge_issue_grant::OLD_MASK|if enabled{merge_issue_grant::MERGE}else{0},*a)
   })}
  }
+ pub fn pr_open(&self)->bool{self.is_hot()&&self.merge.as_ref().is_some_and(|p|p.permits_open())}
  pub fn hot_gate(&self)->Option<Option<File>>{
   let Some(h)=&self.hot else{return Some(None);};
   self.live(self.dest_lock)?;

@@ -77,6 +77,18 @@ pub fn agent(db:&Db,slug:&str,token:&[u8],audience:PrAudience,scope:i64)->Option
     unsafe{CRYPTO_memcmp(d.as_ptr(),digest.0.as_ptr(),32)}!=0||q.step()!=DONE{return None}
  q.finish()?;Some((mask&scope!=0).then_some(PrPrincipal{id,mask,generation,issuer_revision}))
 }
+// Same role and repository-grant rules as browser_issue::principal. Re-read
+// inside the PR writer's IMMEDIATE transaction, including expiry and revision.
+pub fn browser_writer(db:&Db,slug:&str,request:&super::browser_pr::Open<'_>)->Option<bool>{
+ let q=db.pr_stmt(b"SELECT s.csrf FROM main.sessions s JOIN main.users u ON s.username=u.username AND s.session_revision=u.session_revision JOIN main.repositories r ON r.slug=?1 LEFT JOIN main.repo_grants g ON g.username=u.username AND g.slug=r.slug WHERE s.digest=?4 AND s.expires_at>?2 AND u.username=?3 AND (u.role='owner' OR (u.role='writer' AND g.level='contributor')) LIMIT 2\0",
+   &[T(slug),N(now()?),T(request.username)],true)?;
+ q.bind_blob(4,request.digest)?;
+ match q.step(){DONE=>{q.finish()?;return Some(false)},ROW=>{},_=>return None}
+ let csrf=q.field(0,TEXT,43)?;
+ if q.step()!=DONE{return None}
+ q.finish()?;
+ Some(csrf.len()==43&&request.csrf.len()==43&&unsafe{CRYPTO_memcmp(csrf.as_ptr(),request.csrf.as_ptr(),43)}==0)
+}
 pub fn subscribed(db:&Db,slug:&str,id:&str)->Option<bool>{
  Some(n(db,b"SELECT count(*) FROM main.forge_wake_subscriptions WHERE slug=?1 AND agent_id=?2 AND disabled_at IS NULL\0",&[T(slug),T(id)])?!=0)
 }
@@ -130,9 +142,16 @@ pub fn attempt()->Option<String>{
 pub enum Kind{Opened,Merged}
 impl Kind{fn name(self)->&'static str{match self{Self::Opened=>"pr.opened",Self::Merged=>"pr.merged"}}}
 // return Some(None) only for quota/refusal, not for SQL failures.
-pub fn emit(db:&Db,slug:&str,id:&str,kind:Kind,pr:u32,ts:i64)->Option<Option<String>>{
+pub enum Author<'a>{Agent(&'a str),Human(&'a str)}
+impl Author<'_>{
+ pub fn name(&self)->String{match self{Self::Agent(id)=>format!("agent:{id}"),Self::Human(name)=>name.to_string()}}
+}
+pub fn emit(db:&Db,slug:&str,author:Author<'_>,kind:Kind,pr:u32,ts:i64)->Option<Option<String>>{
  if pr==0||pr>2147483647{return None;}
- let actor=format!("agent:{id}");let entity=format!("pr:{pr}");let payload=format!(r#"{{"pr":{pr}}}"#);let kind=kind.name();
+ // Agent ids have 22 characters. Human events exclude no subscriber and
+ // store SQL NULL for origin_agent, exactly like browser issue events.
+ let actor=author.name();let id=match author{Author::Agent(id)=>id,Author::Human(_)=>""};
+ let entity=format!("pr:{pr}");let payload=format!(r#"{{"pr":{pr}}}"#);let kind=kind.name();
  if n(db,b"SELECT count(*) FROM main.forge_events WHERE slug=?1\0",&[T(slug)])?>=8192||
     n(db,b"SELECT count(*) FROM main.forge_events\0",&[])?>=32768{return Some(None)}
  let base="FROM main.forge_wake_subscriptions s JOIN main.forge_wake_filters f ON f.subscription_id=s.id AND f.kind=?3";
@@ -150,7 +169,7 @@ pub fn emit(db:&Db,slug:&str,id:&str,kind:Kind,pr:u32,ts:i64)->Option<Option<Str
      n(db,b"SELECT count(*) FROM main.forge_wake_jobs\0",&[])?+eligible>65536{return Some(None)}
  }
  let event=core::hex(&random16()?);
- act(db,b"INSERT INTO main.forge_events(event_id,slug,kind,actor,entity,payload,origin_agent,causation_id,hop,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,NULL,0,?8)\0",
+ act(db,b"INSERT INTO main.forge_events(event_id,slug,kind,actor,entity,payload,origin_agent,causation_id,hop,created_at) VALUES(?1,?2,?3,?4,?5,?6,NULLIF(?7,''),NULL,0,?8)\0",
      &[T(&event),T(slug),T(kind),T(&actor),T(&entity),T(&payload),T(id),N(ts)])?;
  if eligible>0{
   let q=format!("INSERT INTO main.forge_wake_jobs(slug,agent_id,event_id,subscription_id,state) SELECT s.slug,s.agent_id,?6,s.id,'pending' {recv} ORDER BY s.id\0");

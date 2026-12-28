@@ -1909,7 +1909,7 @@ textarea:hover { border-color: var(--muted); }
 }
 .compare-heading { justify-content: space-between; margin-block: .1rem 1rem; }
 .gh-app .compare-heading h1 {
-  margin: 0; font-size: clamp(1.25rem, 2.2vw, 1.55rem); font-weight: 400;
+  margin: 0 auto 0 0; font-size: clamp(1.25rem, 2.2vw, 1.55rem); font-weight: 400;
   line-height: 1.35; letter-spacing: -.015em;
 }
 .gh-app .compare-pin, .compare-base { font-size: .82rem; color: var(--wb-muted); }
@@ -1993,7 +1993,7 @@ textarea:hover { border-color: var(--muted); }
   .gh-app .compare-form .compare-swap { grid-area: 1 / 2 / span 2 / 3; width: 2.75rem; }
   .compare-swap svg { transform: rotate(90deg); }
   .gh-app .compare-form .btn { min-height: 2.75rem; }
-  .compare-form .btn-primary { grid-column: 1 / -1; }
+  .compare-form .compare-run { grid-column: 1 / -1; }
   .gh-app .compare-select { grid-template-columns: auto minmax(0,1fr); align-items: center; }
   .compare-select span { padding: 0 0 0 .58rem; font-size: .75rem; }
   .gh-app .compare-select select { min-height: 2.75rem; }
@@ -2006,4 +2006,59 @@ textarea:hover { border-color: var(--muted); }
   .compare-counts { width: 100%; }
   .compare-log li > * { padding-inline: .3rem; }
   .compare-single .panel-header a:last-child { margin-inline-start: 0; min-height: 2.75rem; }
+}
+
+/* Pull request composition stays next to the exact pair and patch. */
+.gh-app .compare-heading .btn, .gh-app .compare-new .btn {
+  display: inline-flex; gap: .45rem; align-items: center; justify-content: center;
+  font-size: .88rem; font-weight: 500; min-height: 2.15rem; text-decoration: none;
+}
+.gh-app .compare-new {
+  display: grid; grid-template-columns: minmax(0, 1fr);
+  margin: 0 0 1rem; padding: 1.15rem 1.25rem 1rem;
+}
+.compare-pair, .compare-pair > span, .compare-submit, .compare-alert {
+  display: flex; flex-wrap: wrap; align-items: center; gap: .5rem;
+}
+.compare-pair, .compare-alert, .compare-new small, .compare-sha { color: var(--wb-muted); }
+.compare-pair { font-size: .88rem; gap: .85rem; }
+.compare-pair > span { min-width: 0; }
+.compare-pair .compare-name { max-width: 100%; overflow-wrap: anywhere; }
+.compare-sha { font-size: .8rem; user-select: all; }
+.compare-pair .compare-arrow { font-size: 1.2rem; }
+.gh-app .compare-alert { font-size: .875rem; line-height: 1.45; flex-wrap: nowrap; margin: .55rem 0 0; }
+.compare-alert .icon { flex: none; }
+.gh-app .compare-new .compare-changed {
+  color: var(--wb-text); background: var(--gh-selection); padding: .7rem .8rem;
+  border-radius: var(--wb-panel-radius); margin-block-start: .9rem;
+}
+.gh-app .compare-new label { font-size: .92rem; font-weight: 500; margin: .9rem 0 .35rem; }
+.gh-app .compare-new :is(input[type=text],textarea) {
+  display: block; min-width: 0; width: 100%; padding: .5rem .7rem;
+  font: inherit; line-height: 1.5; background: var(--wb-surface); color: var(--wb-text);
+  border: 1px solid var(--wb-rule); border-radius: var(--wb-panel-radius);
+}
+.gh-app .compare-new textarea { resize: vertical; min-height: 6rem; }
+.gh-app .compare-new :is(input,textarea):focus { outline: 2px solid var(--wb-ring); outline-offset: -1px; }
+.compare-new small { font-size: .8rem; margin-block-start: .25rem; }
+.compare-submit { margin-top: 1rem; gap: 1rem; justify-content: end; font-size: .88rem; }
+.compare-submit a:not(.btn) { color: var(--gh-link); }
+.compare-draft .compare-alert { margin-top: 0; color: var(--wb-text); }
+@media (max-width: 46rem) {
+  .compare-pair { display: grid; gap: .4rem; }
+  .compare-pair .compare-arrow { display: none; }
+  .gh-app .compare-new { padding: .85rem; }
+}
+@media (max-width: 36rem) {
+  .branch-compare .compare-heading h1 { flex-basis: 100%; }
+  .compare-heading .compare-pin { margin-inline-end: auto; }
+  .gh-app .compare-heading .btn, .gh-app .compare-new .btn { min-height: 2.75rem; }
+  .gh-app .compare-heading .btn { font-size: .84rem; padding-inline: .5rem; }
+  .compare-heading .compare-pin { min-height: 2.75rem; min-width: 2.75rem; justify-content: center; }
+  .compare-submit { justify-content: space-between; gap: .6rem; }
+  .compare-submit > * { display: flex; justify-content: center; align-items: center; min-height: 2.75rem; flex: 1 1 12rem; }
+}
+@media (max-width: 24rem) {
+  .compare-heading:has(.btn) .compare-pin code { display: none; }
+  .compare-heading:has(.btn) .compare-pin { border: 1px solid var(--wb-rule); border-radius: var(--wb-panel-radius); }
 }

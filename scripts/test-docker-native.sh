@@ -47,8 +47,10 @@ for dir in birth active journal control lfs-copy lfs-enrollment edge-spool \
 done
 isolated=(--user 65532:65532 --network none --read-only --cap-drop ALL --security-opt no-new-privileges --no-healthcheck)
 phase=initialize
-openssl rand -hex 32 | docker run --rm -i "${isolated[@]}" --mount "type=bind,src=$root/birth,dst=/birth" \
-    --entrypoint "$bin/rv-instance-init" "$image" --with-readme /birth/instance ciinstance owner "$slug" >/dev/null
+openssl rand -hex 32 > "$root/fixture-login"
+docker run --rm -i "${isolated[@]}" --mount "type=bind,src=$root/birth,dst=/birth" \
+    --entrypoint "$bin/rv-instance-init" "$image" --with-readme /birth/instance ciinstance owner "$slug" \
+    < "$root/fixture-login" >/dev/null
 mv -T "$root/birth/instance/forge" "$root/legacy"
 mv -T "$root/birth/instance/lfs" "$root/lfs-original"
 native_pair "$root" > "$cfg/paired-volumes.v1"
@@ -216,6 +218,11 @@ for epoch in 1 2; do
         -H 'Sec-Fetch-Mode: navigate' -H 'Sec-Fetch-Dest: document' -H 'Sec-Fetch-Site: none' \
         -H 'Accept: text/html,application/xhtml+xml' "http://$ip:18081/login" -o "$root/page"
     grep -Fq 'id="signin-form"' "$root/page"
+    phase="pull-request-$epoch"
+    check_pr=()
+    if [[ $epoch == 2 ]]; then check_pr+=(--reopen); fi
+    nsenter -t "$pid" -n python3 -IB "$(dirname "$(realpath "$0")")/verify-native-pull-open.py" \
+        "$ip" "${check_pr[@]}" < "$root/fixture-login"
     phase="stop-$epoch"
     docker stop -t 235 "$cid" >/dev/null
     [[ $(docker inspect -f '{{.State.ExitCode}}' "$cid") == 0 ]]

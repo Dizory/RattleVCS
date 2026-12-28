@@ -34,6 +34,14 @@ branches to reverse the comparison. The page lists up to 20 head-only
 commits and 256 changed files. A permalink checks both tips and returns
 HTTP 409 if either branch has moved or disappeared.
 
+On the full native profile with PR creation enabled, owners and writers with
+a contributor grant can choose **New pull request** on a comparison. The head
+must have a commit outside the base and a unique merge base. The form pins
+both revisions. If a branch moves before submission, review the updated diff
+and submit again. The page keeps the draft text even if comparison is no
+longer possible. An existing open request for that pair takes you to its
+card. Creating a request leaves both branches unchanged.
+
 In **Issues**, **Pull requests** or **Discussions**, try `author:@me` or
 `in:comments "ready for review"`. Select a matching excerpt to open the
 comment, even in a long thread. Filters and sorting stay in the URL.
@@ -101,16 +109,19 @@ through and finishes with `git fsck --strict`.
 
 With the Python `playwright` package and its Chromium installed, run
 `python3 -IB scripts/verify-native-ui.py` for an offline browser check.
-It renders 43 fixtures in two languages at five viewport widths. Chromium
+It renders 55 fixtures in two languages at five viewport widths. Chromium
 receives the native HTML, CSS and bundled fonts through request interception.
 The checks cover keyboard navigation, the branch menu, clone URL, scoped
 tokens, hidden discussions, merge visibility, search links, a 128 KiB
 source preview with 4096 lines and commit views for text, binary files,
 initial commits and empty changes. They also cover file history, navigation
-between revisions, unchanged files, list filters, comment links and
-Markdown task lists. Ten additional runs follow the
+between revisions, unchanged files, branch comparisons, PR forms, restored
+drafts, list filters, comment links and Markdown task lists. Ten additional runs follow the
 links from a search result through history and the patch to an exact line.
 The browser test leaves form submission and server login to integration tests.
+The Docker check runs [a separate HTTP test](scripts/verify-native-pull-open.py)
+in its isolated proxy network. It signs in, pushes a branch with stock Git,
+submits a stale form, creates one PR and checks it after container replacement.
 
 #### Staging and reviewing a directory
 

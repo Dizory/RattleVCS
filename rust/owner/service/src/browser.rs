@@ -6,13 +6,13 @@
 #[path="../../../browser/src/merge_issue_grant.rs"]mod grant;
 #[path="../../../browser/src/external_trust.rs"]mod external_trust;
 use rv_owner_bridge::pin::Program;
-use rv_owner_custody::Admission;
+use rv_owner_custody::{browser_pr,Admission};
 use std::{fs::File,io::{self},net::TcpStream,os::{fd::AsRawFd,unix::fs::MetadataExt,unix::{net::{UnixStream,UnixDatagram},process::CommandExt}},path::Path,process::{Child,Stdio},sync::Arc,time::{Instant,Duration}};
 unsafe extern "C"{fn fcntl(fd:i32,cmd:i32,...)->i32;}
 fn bad()->io::Error{io::Error::new(io::ErrorKind::InvalidData,"owner browser unavailable; inspect before retrying writes")}
-pub fn route(path:&str)->bool{fd::lane(path,"GET").is_some()}
+pub fn route(path:&str,post:bool)->bool{fd::lane(path,if post{"POST"}else{"GET"}).is_some()}
 pub struct MergePolicy<'a>{pub trust:&'a Path,pub pack_pin:[u8;32],pub open:bool,pub expected:&'a File}
-pub struct BrowserLife{child:Child,life:UnixStream,channel:UnixDatagram,_old:File,_copy:File,claim:Arc<Admission>}
+pub struct BrowserLife{child:Child,life:UnixStream,channel:UnixDatagram,_old:File,_copy:File,claim:Arc<Admission>,pr:Option<(grant::Evidence,[u8;32])>}
 impl BrowserLife{
  pub fn start_with_merge(claim:&Arc<Admission>,members:&[Arc<Admission>],trust:&Path,program:Program,host:&str,mcp_mask:u16,api_mask:u16,merge:Option<MergePolicy<'_>>,until:Instant)->io::Result<Self>{
   // The service's ordinary roster is already frozen. Derive peer witnesses
@@ -38,7 +38,7 @@ impl BrowserLife{
     if control!=Path::new(external_trust::CONTROL){return Err(bad())}
     Some(external_trust::External::observe(external_trust::Witness{dev:values[0],ino:values[1],mid:values[2]}).ok_or_else(bad)?)
    }else{None};
-   let proof=merge.and_then(|m|{
+   let proof=merge.as_ref().and_then(|m|{
     let pack=m.pack_pin.iter().map(|n|format!("{n:02x}")).collect::<String>();
     let p=grant::Evidence::open(trust,m.trust,claim.slug(),claim.registration(),&pack,m.open).ok()?;
     if !p.matches_pr(m.expected){return None}let fingerprint=p.fingerprint().ok()?;
@@ -65,7 +65,8 @@ impl BrowserLife{
   cmd.args(keep[1..].iter().map(|n|n.to_string())).arg(side).args(values.map(|n|n.to_string())).arg(format!("{}:{mcp_mask}:{api_mask}",claim.slug())).args(peers)
    .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
   unsafe{cmd.pre_exec(move||{for f in keep{if fcntl(f,2,0i32)<0{return Err(io::Error::last_os_error())}}Ok(())});}
-  let child=cmd.spawn()?;drop((peer,child_channel));let mut this=Self{child,life,channel,_old:old,_copy:copy,claim:claim.clone()};
+  let pr=merge_proof.zip(merge).map(|((_,_,_,_,proof),m)|(proof,m.pack_pin));
+  let child=cmd.spawn()?;drop((peer,child_channel));let mut this=Self{child,life,channel,_old:old,_copy:copy,claim:claim.clone(),pr};
   let remaining=until.checked_duration_since(Instant::now()).ok_or_else(bad)?.min(Duration::from_secs(8));
   this.channel.set_read_timeout(Some(remaining))?;this.channel.set_write_timeout(Some(Duration::from_secs(2)))?;
   let mut ack=[0;5];let n=this.channel.recv(&mut ack)?;
@@ -73,13 +74,33 @@ impl BrowserLife{
   Ok(this)
  }
  pub fn alive(&mut self)->bool{matches!(self.child.try_wait(),Ok(None))&&self.claim.verify().is_ok()}
- pub fn serve(&mut self,stream:TcpStream)->io::Result<()>{
+ fn open_pr(&self,bytes:&[u8])->browser_pr::Outcome{
+  use browser_pr::Outcome;
+  let Some((proof,pin))=&self.pr else{return Outcome::Denied};
+  if !proof.permits_open(){return Outcome::Denied}
+  let Ok(gate)=self.claim.enter() else{return Outcome::Busy};
+  rv_owner_custody::open_browser_pr(&self.claim,&gate,bytes,*pin,&||proof.permits_open(),Instant::now()+Duration::from_secs(8))
+ }
+ pub fn serve(&mut self,stream:TcpStream,path:&str,post:bool)->io::Result<()>{
   if !self.alive(){return Err(bad())}
   // No fallback HTTP reply after handing over the fd: the browser might
   // already have committed a POST or sent a partial one-time credential.
   self.channel.set_read_timeout(Some(Duration::from_secs(20)))?;
   fd::send_stream(&self.channel,&stream)?;drop(stream);
-  let mut ack=[0;2];if self.channel.recv(&mut ack)?!=1||ack[0]!=b'D'||!self.alive(){return Err(bad())}Ok(())
+  let mut ack=[0;browser_pr::LIMIT+1];
+  let n=self.channel.recv(&mut ack)?;
+  if &ack[..n]!=b"D"{
+   // Only the exact primary-repo POST may ask for one PR transaction.
+   // A parser/CSRF rejection returns the ordinary completion ACK directly.
+   if !post||path!=format!("/r/{}/pulls/create",self.claim.slug())||n>browser_pr::LIMIT||!self.alive(){return Err(bad())}
+   let out=self.open_pr(&ack[..n]);
+   ack.fill(0);
+   let reply=out.encode();
+   if self.channel.send(&reply)?!=reply.len()||self.channel.recv(&mut ack)?!=1||ack[0]!=b'D'{return Err(bad())}
+   // Stop admitting new work after uncertain durability. Never retry.
+   if out==browser_pr::Outcome::Uncertain{return Err(bad())}
+  }
+  if !self.alive(){return Err(bad())}Ok(())
  }
 }
 impl Drop for BrowserLife{fn drop(&mut self){let _=self.life.shutdown(std::net::Shutdown::Both);let stop=Instant::now()+Duration::from_secs(3);while matches!(self.child.try_wait(),Ok(None))&&Instant::now()<stop{std::thread::sleep(Duration::from_millis(5));}if matches!(self.child.try_wait(),Ok(None)){let _=self.child.kill();let _=self.child.wait();}}}

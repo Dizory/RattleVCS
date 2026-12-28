@@ -22,7 +22,7 @@ VIEWS = (
     "search-results", "search-stale", "search-path", "code-dense",
     "commit-diff", "commit-binary", "commit-root", "commit-empty",
     "branch-compare", "branch-single", "branch-moved", "branch-tips", "branch-long",
-    "branch-binary", "branch-unrelated", "branch-equal",
+    "branch-binary", "branch-unrelated", "branch-equal", "branch-new", "branch-draft", "branch-existing", "branch-restored",
     "file-history", "file-version", "file-version-binary", "file-history-empty",
     "file-blame", "file-blame-long", "file-blame-limit",
     "file-compare", "file-compare-binary", "file-compare-same", "file-compare-reverse",
@@ -47,6 +47,10 @@ def render_pages(target):
 # In the bundled two-face sans, even 510 selects Bold. Check the cascade
 # at each breakpoint, including inherited weights and font shorthands.
 UI_WEIGHTS = {
+    "branch-new": {
+        "400": [".compare-heading h1", "#pr-title", "#pr-body"],
+        "500": [".compare-new label", ".compare-new button"],
+    },
     "branch-compare": {
         "400": [".compare-heading h1", ".compare-select select", ".compare-log summary", ".review-row code"],
         "500": [".compare-options a[aria-current]"],
@@ -588,7 +592,40 @@ def check_comment(page, view):
 def check_branches(page, view):
     main = page.locator("main")
     assert "/pulls" in page.locator(".wb-tab-strip [aria-current]").get_attribute("href")
+    if view in ("branch-new", "branch-restored"):
+        form = main.locator("form.compare-new")
+        assert form.get_attribute("action") == "/r/field-work/pulls/create"
+        assert form.get_attribute("method") == "post"
+        pin = main.locator(".compare-pin").get_attribute("href")
+        assert form.locator(".compare-submit a").get_attribute("href") == pin
+        assert page.locator('input[name=return_to]').input_value() == pin + "&new=1"
+        query = parse_qs(urlsplit(pin).query)
+        for field, query_key in (("source", "head"), ("target", "base"),
+                                 ("expected_source", "expected_head"), ("expected_target", "expected_base")):
+            assert [form.locator(f"input[name={field}]").input_value()] == query[query_key]
+        assert form.locator("input[name=csrf]").count() == 1
+        if view == "branch-restored":
+            assert form.locator("[role=alert]").is_visible()
+            assert form.locator("#pr-title").input_value()
+            assert form.locator("#pr-body").input_value() == "\n<details> & </textarea> review"
+            assert "review" not in pin
+            assert form.evaluate("el => el.checkValidity()")
+        else:
+            assert not form.locator("#pr-body").input_value()
+            assert not form.evaluate("el => el.checkValidity()")
+        form.locator("#pr-title").fill("First review")
+        form.locator("#pr-body").fill("Пример\n- [ ] Сверить размеры")
+        assert form.evaluate("el => el.checkValidity()")
+        assert "#patch" in main.locator(".review-files [aria-current]").get_attribute("href")
+        assert not main.locator(".compare-form,.compare-create").count()
+        return
     assert not main.locator('form[method="post"]').count()
+    if view == "branch-draft":
+        assert main.locator(".compare-draft [role=alert]").is_visible()
+        assert main.locator("#pr-title[readonly]").input_value()
+        assert main.locator("#pr-body[readonly]").input_value() == "<details> & </textarea> review"
+        assert main.locator(".compare-draft a.btn").get_attribute("href").endswith("?base=main&head=feature%2Fwork")
+        return
     if view == "branch-single":
         assert main.locator(".compare-single a.review-open").get_attribute("href").startswith("/r/field-work/commit/")
         summary = main.locator(".compare-single summary")
@@ -616,9 +653,16 @@ def check_branches(page, view):
     assert page.locator(".compare-options [aria-current=page]").count() == 1
     if view in ("branch-equal", "branch-unrelated"):
         assert main.locator(".compare-note").is_visible()
+        assert not main.locator(".compare-create").count()
         assert not main.locator("#patch, .review-files").count()
         assert (view == "branch-equal") == bool(main.locator(".compare-base").count())
         return
+    if view == "branch-existing":
+        assert main.locator(".compare-existing").get_attribute("href") == "/r/field-work/pulls/17"
+        assert not main.locator(".compare-create").count()
+    else:
+        assert main.locator(".compare-create").get_attribute("href") == pin + "&new=1"
+        assert not main.locator(".compare-run.btn-primary").count()
     log = main.locator(".compare-log summary")
     log.focus()
     page.keyboard.press("Enter")
@@ -640,6 +684,12 @@ def check_branches(page, view):
 
 
 def check_branch_layout(page, width):
+    if width < 400:
+        assert page.locator(".compare-heading .compare-create").evaluate("""button => {
+            const a = button.getBoundingClientRect();
+            const b = document.querySelector('.compare-pin').getBoundingClientRect();
+            return a.height >= 44 && b.height >= 44 && Math.abs(a.top - b.top) < 1 && a.left >= b.right;
+        }""")
     assert page.locator(".compare-form").evaluate("""form => {
         const row = form.getBoundingClientRect();
         const fields = [...form.querySelectorAll('select, button')].map(e => e.getBoundingClientRect());

@@ -11,11 +11,21 @@ const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const C: &str = "cccccccccccccccccccccccccccccccccccccccc";
 
 fn page(state: State<'_>, visible: bool, large: bool, locale: Locale) -> Result<String, Denial> {
+    as_role(state, visible, large, locale, Role::Reader)
+}
+
+fn as_role(
+    state: State<'_>,
+    visible: bool,
+    large: bool,
+    locale: Locale,
+    role: Role,
+) -> Result<String, Denial> {
     let slug = Slug::from_catalog("sample").unwrap();
     let slugs = [slug];
     let actor = Account {
-        name: "reader",
-        role: Role::Reader,
+        name: "fixture",
+        role,
     };
     let csrf = Csrf::from_session("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap();
     let chrome = Chrome {
@@ -44,6 +54,84 @@ fn branch(name: &'static str, tip: &'static str) -> Branch<'static> {
         name,
         tip: Oid::from_git(tip).unwrap(),
     }
+}
+
+#[test]
+fn create_is_bound_to_a_visible_pair_and_an_explicit_permission() {
+    use compare::Pull;
+    let commits = [(
+        Commit {
+            oid: Oid::from_git(B).unwrap(),
+            subject: "Improve <code> & output",
+        },
+        true,
+    )];
+    let roles = |role, pull, ahead| {
+        as_role(
+            State::Compared {
+                branches: &["main", "work/one"],
+                review: Review {
+                    pull,
+                    base: branch("main", A),
+                    head: branch("work/one", B),
+                    mode: Mode::Changes,
+                    fork: Fork::Unique(Oid::from_git(A).unwrap()),
+                    ahead,
+                    behind: 0,
+                    commits: &commits,
+                    files: Some(&[]),
+                    selected: 0,
+                    patch: None,
+                },
+            },
+            true,
+            false,
+            Locale::En,
+            role,
+        )
+    };
+    for (role, permission, ahead) in [
+        (Role::Reader, Pull::Compose(None), 1),
+        (Role::Writer, Pull::None, 1),
+        (Role::Owner, Pull::Compose(None), 0),
+    ] {
+        let body = roles(role, permission, ahead).unwrap();
+        assert!(!body.contains("/pulls/create") && !body.contains("compare-create"));
+    }
+    let existing = roles(Role::Reader, Pull::Existing(12), 1).unwrap();
+    assert!(existing.contains("href=\"/r/sample/pulls/12\""));
+    assert!(roles(Role::Writer, Pull::New, 1)
+        .unwrap()
+        .contains("&amp;new=1"));
+    let html = roles(Role::Writer, Pull::Compose(None), 1).unwrap();
+    assert!(html.contains("action=\"/r/sample/pulls/create\" method=\"post\""));
+    assert!(html.contains("value=\"Improve &lt;code&gt; &amp; output\""));
+    for (key, value) in [
+        ("source", "work/one"),
+        ("target", "main"),
+        ("expected_source", B),
+        ("expected_target", A),
+    ] {
+        assert!(html.contains(&format!("name=\"{key}\" value=\"{value}\"")));
+    }
+    let draft = compare::Draft {
+        source: "work/one",
+        target: "main",
+        title: "My draft",
+        body: "</textarea> & text",
+    };
+    let html = roles(Role::Writer, Pull::Compose(Some(draft)), 1).unwrap();
+    assert!(html.contains("role=\"alert\"") && html.contains("&lt;/textarea&gt; &amp; text"));
+    assert!(!html.contains("</textarea> & text") && !html.contains("/pulls/merge"));
+    assert!(roles(
+        Role::Writer,
+        Pull::Compose(Some(compare::Draft {
+            source: "other",
+            ..draft
+        })),
+        1
+    )
+    .is_err());
 }
 
 #[test]
@@ -79,6 +167,7 @@ fn branch_review_escapes_text_and_pins_both_sides_of_every_patch() {
     let render = |mode| State::Compared {
         branches: &["main", "work/one"],
         review: Review {
+            pull: compare::Pull::New,
             base: branch("main", A),
             head: branch("work/one", B),
             mode,

@@ -33,16 +33,18 @@ impl Pin{
  fn live(&self)->bool{(||{let cur=open_dir(&self.root)?;if dir_id(&cur.metadata()?)!=dir_id(&self.dir.metadata()?)||mount(&cur)?!=self.mid||mount(&self.dir)?!=self.mid||stamp(&self.file.metadata()?)!=self.w||Self::read(&self.dir,self.name,self.mid,&self.bytes)?.0!=self.w{return Err(bad())}Ok(())})().is_ok()}
  fn fingerprint(&self)->io::Result<String>{let(a,b)=dir_id(&self.dir.metadata()?);let w=self.w;Ok(format!("{a}:{b}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",self.mid,w.0,w.1,w.2,w.3,w.4,w.5,w.6,w.7,w.8,w.9,w.10))}
 }
-pub struct Evidence{issue:Pin,pr:Pin}
+pub struct Evidence{issue:Pin,pr:Pin,open:bool}
 impl Evidence{
  pub fn open(control:&Path,pr_trust:&Path,slug_value:&str,registration:&[u8],pack_hex:&str,open:bool)->io::Result<Self>{
   if !slug(slug_value)||!hex(pack_hex.as_bytes())||!registration.strip_prefix(format!("{slug_value}:").as_bytes()).is_some_and(hex){return Err(bad())}
   let reg=std::str::from_utf8(registration).map_err(|_|bad())?;
   let issue=format!("RATTLE-RUST-BROWSER-PR-MERGE-ISSUE-V1\n{slug_value}\n{reg}\n").into_bytes();
   let pr=format!("RV-RUST-REGISTERED-PR-V1\n{slug_value}\n{reg}\n{pack_hex}\n{}\n1\n",open as u8).into_bytes();
-  Ok(Self{issue:Pin::new(control,MARK,issue)?,pr:Pin::new(pr_trust,PR,pr)?})
+  Ok(Self{issue:Pin::new(control,MARK,issue)?,pr:Pin::new(pr_trust,PR,pr)?,open})
  }
  pub fn live(&self)->bool{self.issue.live()&&self.pr.live()}
+ // This reflects the independent PR lane's open bit in the pinned PR marker.
+ pub fn permits_open(&self)->bool{self.open&&self.live()}
  pub fn matches_pr(&self,expected:&File)->bool{(||{if stamp(&expected.metadata()?)!=self.pr.w||mount(expected)?!=self.pr.mid||!self.live(){return Err(bad())}Ok(())})().is_ok()}
  pub fn fingerprint(&self)->io::Result<String>{Ok(format!("{};{}",self.issue.fingerprint()?,self.pr.fingerprint()?))}
 }
@@ -62,8 +64,9 @@ mod dirs;
   let write=|p:&Path,b:&str|{std::fs::write(p,b).unwrap();std::fs::set_permissions(p,std::fs::Permissions::from_mode(0o600)).unwrap();};
   let check=||Evidence::open(&control,&pr,"sample",reg.as_bytes(),&pack,true);
   assert!(check().is_err());write(&control.join(MARK),&marker);assert!(check().is_err());write(&pr.join(PR),&pr_bytes.replace("\n1\n1\n","\n1\n0\n"));assert!(check().is_err());write(&pr.join(PR),&pr_bytes);
-  let proof=check().unwrap();assert!(proof.live());let expected=File::open(pr.join(PR)).unwrap();assert!(proof.matches_pr(&expected));assert!(!proof.matches_pr(&File::open(control.join(MARK)).unwrap()));assert!(Evidence::open(&control,&pr,"other",reg.as_bytes(),&pack,true).is_err());
-  let original=proof.fingerprint().unwrap();std::fs::remove_file(pr.join(PR)).unwrap();assert!(!proof.live());write(&pr.join(PR),&pr_bytes);assert!(!proof.live());let replacement=check().unwrap();assert_ne!(replacement.fingerprint().unwrap(),original);assert!(!replacement.matches_pr(&expected));
+  let proof=check().unwrap();assert!(proof.live()&&proof.permits_open());let expected=File::open(pr.join(PR)).unwrap();assert!(proof.matches_pr(&expected));assert!(!proof.matches_pr(&File::open(control.join(MARK)).unwrap()));assert!(Evidence::open(&control,&pr,"other",reg.as_bytes(),&pack,true).is_err());
+  let original=proof.fingerprint().unwrap();std::fs::remove_file(pr.join(PR)).unwrap();assert!(!proof.live()&&!proof.permits_open());write(&pr.join(PR),&pr_bytes.replace("\n1\n1\n","\n0\n1\n"));
+  let off=Evidence::open(&control,&pr,"sample",reg.as_bytes(),&pack,false).unwrap();assert!(off.live()&&!off.permits_open());write(&pr.join(PR),&pr_bytes);assert!(!proof.live());let replacement=check().unwrap();assert_ne!(replacement.fingerprint().unwrap(),original);assert!(!replacement.matches_pr(&expected));
   let fresh=check().unwrap();std::fs::remove_file(control.join(MARK)).unwrap();assert!(!fresh.live());std::os::unix::fs::symlink(pr.join(PR),control.join(MARK)).unwrap();assert!(check().is_err());std::fs::remove_file(control.join(MARK)).unwrap();write(&control.join(MARK),&marker);std::fs::set_permissions(control.join(MARK),std::fs::Permissions::from_mode(0o644)).unwrap();assert!(check().is_err());std::fs::remove_dir_all(&root).unwrap();
  }
 }

@@ -136,7 +136,7 @@ impl<'a> Lane<'a>{
   let merge=match &input{PrCall::Merge{base,from,..}=>Some((*base,*from)),_=>None};
   let answer=owner::call_pr_registered(self.admission,&gate,token.as_bytes(),PrAudience::Mcp,input,self.startup_pack_pin,until);
   match answer{
-   PrReply::Done{body,ref_after}=>{
+   PrReply::Done{body,ref_after,..}=>{
     match (merge,ref_after) {
      (Some((expected_before,from)),Some((branch,new))) if from==new=>{
       let landed=Effect::RefLanded{branch:&branch,expected_before,new};
@@ -155,7 +155,7 @@ impl<'a> Lane<'a>{
     }
    },
    PrReply::Unauthorized=>auth(),
-   PrReply::Denied|PrReply::Bad=>error_tool(id,INVALID),
+   PrReply::Denied|PrReply::Bad|PrReply::Stale|PrReply::Limit|PrReply::Existing(_)=>error_tool(id,INVALID),
    PrReply::Busy|PrReply::Queue=>error_tool(id,BUSY),
    PrReply::Unavailable=>unavailable(),
    PrReply::Uncertain=>self.uncertain(id,&gate),

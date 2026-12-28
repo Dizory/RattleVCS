@@ -2,7 +2,7 @@
 //! A browser read keeps the publication gate from the first session check
 //! through rendering. The cold profile already holds an exclusive copy lease.
 use super::{copy_lease, repo_facts as facts, volume};
-use rv_git::{PreparedRead, ReadError, ReadOp, SearchReport, json::Params, prepare_read};
+use rv_git::{json::Params, prepare_read, PreparedRead, ReadError, ReadOp, SearchReport};
 use rv_ui as ui;
 use std::fs::File;
 use std::time::{Duration, Instant};
@@ -124,6 +124,31 @@ impl<'a> Repository<'a> {
         })
     }
 
+    pub fn pull_action(
+        &self,
+        source: &str,
+        target: &str,
+        draft: bool,
+    ) -> Result<ui::compare::Pull<'static>, ReadError> {
+        use ui::compare::Pull;
+        if let Some(number) =
+            facts::open_pull(self.fence, self.slug, source, target).ok_or(ReadError::Unavailable)?
+        {
+            return Ok(Pull::Existing(number.get()));
+        }
+        let permitted = self.actor.access >= 2
+            && self.actor.role != ui::Role::Reader
+            && self.slug == self.fence.slug
+            && self.fence.maintenance().is_some_and(|h| h.pr_open());
+        Ok(if !permitted {
+            Pull::None
+        } else if draft {
+            Pull::Compose(None)
+        } else {
+            Pull::New
+        })
+    }
+
     pub fn compare(
         &self,
         base: rv_git::BranchPin<'_>,
@@ -132,7 +157,13 @@ impl<'a> Repository<'a> {
         file: Option<usize>,
     ) -> Result<rv_git::BranchComparison, ReadError> {
         let prepared = rv_git::prepare_comparison(
-            self.root()?, &self.registration, base, head, mode, file, self.until,
+            self.root()?,
+            &self.registration,
+            base,
+            head,
+            mode,
+            file,
+            self.until,
         )?;
         prepared.finish(self.root()?, &self.registration, self.until, || {
             self.authorized() == Some(true)
