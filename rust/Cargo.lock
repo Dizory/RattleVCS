@@ -129,6 +129,10 @@ dependencies = [
 [[package]]
 name = "rv-owner-supervisor"
 version = "0.1.0"
+dependencies = [
+ "rv-owner-custody",
+ "rv-owner-lfs",
+]
 
 [[package]]
 name = "rv-rust-collab"

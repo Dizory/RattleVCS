@@ -220,3 +220,4 @@ pub fn wait_full_v2()->io::Result<Vec<String>>{
   std::thread::sleep(Duration::from_millis(250));
  }
 }
+#[path="docker_launch.rs"] pub mod docker;

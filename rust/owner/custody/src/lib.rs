@@ -22,7 +22,7 @@ mod stop_census;
 mod inspect_stop;
 mod stop_full_scope;
 mod stop_pr_history;
-pub use inspect_stop::{inspect_stop_state,with_inspected_stop_state,with_inspected_full_anchor_state,combine_stopped_full_anchor_digests,full_stopped_inspection_stage};
+pub use inspect_stop::{inspect_stop_state,with_inspected_stop_state,with_inspected_full_anchor_state,with_inspected_application_state,combine_stopped_full_anchor_digests,full_stopped_inspection_stage};
 mod copy_push;
 pub use copy_push::{PushLane,Action as PushAction,WakeError};
 mod cold_mcp_acl;

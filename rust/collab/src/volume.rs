@@ -220,7 +220,8 @@ impl Fence{
   let cwd=open(Path::new("."),DIRECTORY).ok()?;let cmid=fdmid(&cwd)?;dir_ok(&cwd,cmid)?;
   let trust=std::fs::canonicalize(".").ok()?;if !path_ok(trust.to_str()?){return None}
   let manifest=at(&cwd,".rv-collab-rw-enrollment",0).ok()?;let manifest_raw=stable_bytes(&manifest,8192)?;
-  let plan=Plan::take(&manifest_raw,slug)?;
+  let bound=docker_enrollment::resolve(&manifest_raw,&trust)?;
+  let plan=Plan::take(&bound,slug)?;
   if !no_overlap(&plan.ro,&plan.rw)||!no_overlap(&trust,&plan.ro)||!no_overlap(&trust,&plan.rw){return None}
   if fdmid(&manifest)?!=cmid{return None}
   mounts(&plan,&trust,cmid)?;
@@ -309,3 +310,6 @@ impl Fence{
   supplied.len()==64&&unsafe{CRYPTO_memcmp(self.key_raw.as_ptr(),supplied.as_ptr(),64)}==0
  }
 }
+
+#[path="../../docker_enrollment.rs"]
+mod docker_enrollment;

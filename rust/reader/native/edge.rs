@@ -192,7 +192,8 @@ impl Fence{
   let cwd=open(".",DIR).ok()?;let mid=mount(&cwd)?;directory(&cwd,mid)?;
   let manifest_file=at(&cwd,".rv-cutover-enrollment",0).ok()?;
   let manifest_bytes=bytes(&manifest_file,mid,4096)?;
-  let plan=Plan::parse(&manifest_bytes,slug)?;
+  let bound=docker_enrollment::resolve(&manifest_bytes,&std::fs::canonicalize(".").ok()?)?;
+  let plan=Plan::parse(&bound,slug)?;
   // The operator control directory and mounted data must be disjoint trees.
   let trust=std::fs::canonicalize(".").ok()?;
   let data=std::path::Path::new(&plan.root);
@@ -253,3 +254,6 @@ impl Fence{
   supplied.len()==self.secret.len()&&unsafe{CRYPTO_memcmp(self.secret.as_ptr(),supplied.as_ptr(),self.secret.len())}==0
  }
 }
+
+#[path="../../docker_enrollment.rs"]
+mod docker_enrollment;

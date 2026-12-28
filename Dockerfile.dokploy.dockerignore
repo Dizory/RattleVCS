@@ -1,0 +1,7 @@
+**
+!rust/
+!rust/**
+rust/**/target
+rust/**/.git
+rust/**/.git-local
+rust/**/.env

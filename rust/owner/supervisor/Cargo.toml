@@ -6,6 +6,10 @@ license = "MIT"
 rust-version = "1.85"
 publish = false
 
+[dependencies]
+rv-owner-custody = { path = "../custody" }
+rv-owner-lfs = { path = "../lfs" }
+
 [profile.release]
 panic = "abort"
 strip = true

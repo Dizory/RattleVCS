@@ -147,3 +147,4 @@ pub fn verify(base:&Matched,base_plan:&[u8],base_permit:&[u8],base_enrollment:&[
   assert_eq!(RECORDS[4].0,13);assert_eq!(RECORDS[5].0,13);assert_eq!(RECORDS[6].0,3);
  }
 }
+#[path="docker_contract.rs"] pub mod docker;

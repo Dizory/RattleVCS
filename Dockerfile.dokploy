@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: MIT
+# GitHub's native ARM64 runner builds just the allowlisted Rust executables.
+FROM debian:trixie-slim AS build
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        cargo rustc gcc libc6-dev libssl-dev libsqlite3-dev zlib1g-dev \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY rust/ ./
+RUN cargo build --release --workspace --bins --frozen -j2 && \
+    mkdir /out && while IFS= read -r name; do \
+        test -n "$name" && install -m 0755 "/src/target/release/$name" "/out/$name" || exit 1; \
+    done < /src/production-binaries.txt
+
+FROM debian:trixie-slim
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        libssl3t64 libsqlite3-0 zlib1g ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && install -d -m 0755 /etc/rattlevcs /srv/rattlevcs
+COPY --from=build /out/ /usr/local/bin/
+COPY --from=build /src/NOTICE/ /usr/share/doc/rattlevcs/
+USER 65532:65532
+WORKDIR /srv/rattlevcs
+EXPOSE 18081
+STOPSIGNAL SIGTERM
+HEALTHCHECK --interval=15s --timeout=6s --start-period=60s --start-interval=4s --retries=3 \
+    CMD ["/usr/local/bin/rv-owner-supervisor", "--compose-health"]
+ENTRYPOINT ["/usr/local/bin/rv-owner-supervisor"]
+CMD ["--docker-application"]

@@ -103,13 +103,14 @@ pub fn full_stopped_inspection_stage(error:&io::Error)->Option<&'static str>{
  error.get_ref()?.downcast_ref::<StopStage>().map(|stage|stage.label())
 }
 fn classified<T>(profile:Profile,stage:StopStage,result:io::Result<T>)->io::Result<T>{
- result.map_err(|e|if matches!(profile,Profile::FullAnchor)&&full_stopped_inspection_stage(&e).is_none(){io::Error::other(stage)}else{e})
+ result.map_err(|e|if matches!(profile,Profile::FullAnchor|Profile::Application)&&full_stopped_inspection_stage(&e).is_none(){io::Error::other(stage)}else{e})
 }
 #[derive(Clone,Copy)]
-enum Profile{Minimal,FullAnchor}
+enum Profile{Minimal,FullAnchor,Application}
 impl Profile{
  fn scope(self,control:&Path)->io::Result<()>{
-  match self{Self::Minimal=>scope(control),Self::FullAnchor=>{control_scope(control)?;crate::stop_full_scope::verify()}}
+  match self{Self::Minimal=>scope(control),Self::FullAnchor=>{control_scope(control)?;crate::stop_full_scope::verify()},
+   Self::Application=>{control_scope(control)?;crate::stop_full_scope::verify_application()}}
  }
 }
 /// Inspect a detached, ordinary single anchor under existing admission, both
@@ -126,6 +127,13 @@ pub fn with_inspected_stop_state<T>(source:&Path,target:&Path,state:&Path,contro
 /// Old ephemeral plan/trust evidence and durable receipt are independent.
 pub fn with_inspected_full_anchor_state<T>(source:&Path,target:&Path,state:&Path,control:&Path,slug:&str,deadline:Instant,consume:impl FnOnce(&Admission,[u8;32])->io::Result<T>)->io::Result<T>{
  with_scoped_inspection(source,target,state,control,slug,deadline,Profile::FullAnchor,consume)
+}
+/// For a quiescent Docker Application only. The caller must retain the
+/// exclusive process lock and validate the sealed grants and mount witnesses
+/// before and after the callback. Never relax the detached operator scope.
+pub fn with_inspected_application_state<T>(slug:&str,deadline:Instant,consume:impl FnOnce(&Admission,[u8;32])->io::Result<T>)->io::Result<T>{
+ let p=crate::stop_full_scope::PATHS.map(Path::new);
+ with_scoped_inspection(p[0],p[1],p[2],p[3],slug,deadline,Profile::Application,consume)
 }
 /// Versioned, fixed-width composition; this function alone proves nothing.
 pub fn combine_stopped_full_anchor_digests(forge:[u8;32],lfs:[u8;32])->io::Result<[u8;32]>{
@@ -153,7 +161,7 @@ fn with_scoped_inspection<T>(source:&Path,target:&Path,state:&Path,control:&Path
  let inspect=||->io::Result<_>{
   match profile{
    Profile::Minimal=>Ok((ledger.inspect_ordinary_complete(&old)?,crate::stop_pr_history::History::default())),
-   Profile::FullAnchor=>classified(profile,Database,with_database(target,until,|db|classified(profile,ReceiptPrRow,ledger.inspect_full_ordinary_complete(&old,db,slug)))),
+   Profile::FullAnchor|Profile::Application=>classified(profile,Database,with_database(target,until,|db|classified(profile,ReceiptPrRow,ledger.inspect_full_ordinary_complete(&old,db,slug)))),
   }
  };
  let (snap,history)=inspect()?;
@@ -163,7 +171,7 @@ fn with_scoped_inspection<T>(source:&Path,target:&Path,state:&Path,control:&Path
  let proof=classified(profile,BaselineGraph,graph::check(fixture.objects(),fixture.mid,snap.refs.values().map(|r|r.value),[0;20],tip,&guest,&packs,until))?;
  match profile{
   Profile::Minimal=>{database(source,until)?;database(target,until)?;}
-  Profile::FullAnchor=>classified(profile,Database,with_database(source,until,|db|{
+  Profile::FullAnchor|Profile::Application=>classified(profile,Database,with_database(source,until,|db|{
    // Legacy merged history needs a separate immutable baseline proof.
    if db.integer(b"SELECT count(*) FROM main.pull_requests WHERE status='merged'\0")!=Some(0){return Err(bad());}Ok(())
   }))?,
@@ -175,7 +183,7 @@ fn with_scoped_inspection<T>(source:&Path,target:&Path,state:&Path,control:&Path
  classified(profile,BaselineGraph,proof.recheck(fixture.objects(),fixture.mid,[0;20],tip,&packs,until))?;
  classified(profile,MountScope,profile.scope(control))?;classified(profile,Admission,claim.verify())?;classified(profile,Admission,gate.verify())?;classified(profile,Deadline,core::time(until))?;
  let result=classified(profile,Lfs,consume(claim,digest))?;
- if matches!(profile,Profile::FullAnchor){
+ if matches!(profile,Profile::FullAnchor|Profile::Application){
   classified(profile,MountScope,profile.scope(control))?;classified(profile,Admission,claim.verify())?;classified(profile,Admission,gate.verify())?;classified(profile,Admission,fixture.verify())?;
   if classified(profile,Census,census(paths,packs.pin(),until))?!=digest{return refuse(Census);}
   let (again,again_history)=inspect()?;if again!=snap||again_history!=history{return refuse(ReceiptPrRow);}

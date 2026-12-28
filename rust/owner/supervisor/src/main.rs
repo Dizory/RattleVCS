@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #![cfg(all(target_os="linux",any(target_arch="x86_64",target_arch="aarch64")))]
 mod linux;mod pin;mod edge;
+#[path = "../../../docker_enrollment.rs"]
+mod docker_enrollment;
 mod launch_contract;mod operator_launch;mod compose;
 #[path = "../../../owner_watchdog.rs"]
 mod owner_watchdog;
@@ -202,8 +204,12 @@ fn managed() -> io::Result<()> {
     compose::seal()
 }
 fn main(){let a=std::env::args().skip(1).collect::<Vec<_>>();
- if a.as_slice()==["--help"]{println!("rv-owner-supervisor --service ABSOLUTE_ELF --service-sha SHA256 --port PORT [--max-epochs N] [--verified-stop] -- OWNER_OPTIONS\nrv-owner-supervisor --operator-launch-v1\nrv-owner-supervisor --operator-launch-full-v1\nrv-owner-supervisor --operator-launch-full-v2\nrv-owner-supervisor --operator-compose-v2\nrv-owner-supervisor --compose-health\nExplicit opt-in. Operator launch is minimal PID1 profile and requires a fresh protected namespace-bound permit and verified stop. No automatic enrollment or retry after uncertainty.");return}
+ if a.as_slice()==["--help"]{println!("rv-owner-supervisor --service ABSOLUTE_ELF --service-sha SHA256 --port PORT [--max-epochs N] [--verified-stop] -- OWNER_OPTIONS\nrv-owner-supervisor --operator-launch-v1\nrv-owner-supervisor --operator-launch-full-v1\nrv-owner-supervisor --operator-launch-full-v2\nrv-owner-supervisor --operator-compose-v2\nrv-owner-supervisor --docker-application\nrv-owner-supervisor --compose-health\nExplicit opt-in. Operator launch is minimal PID1 profile and requires a fresh protected namespace-bound permit and verified stop. No automatic enrollment or retry after uncertainty.");return}
  if a.as_slice()==["--compose-health"]{if compose::probe().is_err(){std::process::exit(1)}return}
+ if a.as_slice()==["--docker-application"]{
+  if operator_launch::docker::run().is_err(){eprintln!("Docker launch or clean handoff refused. Check the last verified stop and mounted stores.");std::process::exit(1)}
+  return
+ }
  if a.as_slice()==[compose::FLAG]{
   if managed().is_err(){eprintln!("Managed launch or verified stop failed; inspect operator and owner status.");std::process::exit(1)}
   return
