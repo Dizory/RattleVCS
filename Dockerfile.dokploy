@@ -1,0 +1,44 @@
+# syntax=docker/dockerfile:1
+# Native guest binaries for the legacy Forge packet protocol. No prebuilt guests.
+FROM alpine:3.23 AS kernel
+RUN apk add --no-cache cargo build-base openssl-dev
+WORKDIR /src/rust/kernel
+COPY rust/ordinary_limits.rs /src/rust/
+COPY rust/kernel/ ./
+RUN --network=none cargo build --frozen --release --bins \
+ && mkdir /out \
+ && for name in rv-core rv-pack rv-indexpack rv-blobstream rv-deltastream; do \
+        install -m 0555 "target/release/$name" /out/; \
+    done \
+ && cd /out && sha256sum rv-* > NATIVE-BUILD.sha256
+
+FROM alpine:3.23
+WORKDIR /opt/rv
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HOME=/tmp
+RUN apk add --no-cache ca-certificates nginx openssl python3 \
+ && python3 -c 'import sqlite3, ssl, hashlib; assert sqlite3.sqlite_version and hashlib.pbkdf2_hmac' \
+ && openssl list -tls-groups -tls1_3 | grep -qw X25519MLKEM768 \
+ && mkdir -p /data /forge /lfs /run/rv-tls \
+ && chown 65532:65532 /data /forge /lfs && chmod 0700 /data /forge /lfs
+COPY *.py *.css *.conf ./
+COPY ui-fonts/ ./ui-fonts/
+COPY ui-locales/en.json ui-locales/ru.json ./ui-locales/
+COPY LICENSE /usr/share/doc/rattlevcs/LICENSE
+COPY THIRD_PARTY/ /usr/share/doc/rattlevcs/third-party/
+COPY --from=kernel /out/ ./
+RUN (cd ui-fonts && sha256sum -c SOURCES.sha256) \
+ && sha256sum -c NATIVE-BUILD.sha256 && test -z "$(command -v git)"
+USER 65532:65532
+RUN --network=none python3 arm-probe.py
+# The normal entry point only opens a previously initialized set of volumes.
+# Set RV_PUBLIC_HOST per application in Dokploy.
+ENV RV_PILOT_BOOTSTRAP=1 RV_EDGE_SCOPE=loopback RV_DOKPLOY_DOMAIN=1 RV_FORGE=1 \
+    RV_LFS=1 RV_LFS_INIT=existing RV_STREAM014=1 RV_DELTA016=1 \
+    RV_BRANCH017=1 RV_THIN018=1 RV_HISTORY020=1 RV_LARGEPR021=1 \
+    RV_LARGETAGS022=1 RV_IMPORT023=1 RV_FETCH024=1 RV_AGENT025=1 \
+    RV_WEBHOOK025=0 RV_SEARCH026=1 RV_RUNNER026=0 RV_FORGE027_INIT=existing \
+    RV_MENTION027=1 RV_MERGE027=0 RV_UI_I18N028=1 RV_UI_LOCALE028=ru
+EXPOSE 8081
+HEALTHCHECK --interval=20s --timeout=7s --start-period=45s --retries=3 \
+ CMD ["python3","-B","-c","from pilot import probe_origin; raise SystemExit(0 if probe_origin('/login')[0] == 200 and probe_origin('/git/readiness.git/info/refs?service=git-upload-pack')[0] == 401 else 1)"]
+ENTRYPOINT ["python3","/opt/rv/pilot.py"]

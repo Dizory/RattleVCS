@@ -1,0 +1,60 @@
+name: Forge Docker
+
+on:
+  push:
+    branches: [production, dev]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: forge-docker-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'Dizory/RattleVCS'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    environment: ${{ github.ref_name }}
+    env:
+      IMAGE: ghcr.io/dizory/rattlevcs
+      TAG: ${{ github.ref_name == 'production' && 'latest' || 'dev' }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Check sources and the native packet protocol
+        run: |
+          set -euo pipefail
+          python3 -B scripts/verify_source.py
+          cargo build --manifest-path rust/kernel/Cargo.toml --release --bins --frozen
+          for name in rv-core rv-pack rv-indexpack rv-blobstream rv-deltastream; do
+            cp "rust/kernel/target/release/$name" .
+            sha256sum "$name" > "$name.sha256"
+          done
+          python3 -B -m unittest -q test_forge_git test_blobstream test_deltastream test_forge_branches test_forge_compare test_forge_file_versions test_forge_issues test_forge_issue_edits test_forge_comment_markdown test_forge_large_browse test_forge_large_delta test_forge_large_objects test_forge_pr test_source_lines
+      - name: Build a native ARM64 image and exercise two clean starts
+        run: |
+          set -euo pipefail
+          docker build --pull -f Dockerfile.dokploy \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.licenses=MIT" \
+            -t "$IMAGE:sha-$GITHUB_SHA" .
+          bash scripts/test-docker-forge.sh "$IMAGE:sha-$GITHUB_SHA"
+      - name: Publish the tested image to GHCR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Never roll a moving tag back when an older job is re-run.
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$GITHUB_REF_NAME" --jq .object.sha)" = "$GITHUB_SHA"
+          trap 'docker logout ghcr.io >/dev/null' EXIT
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE:sha-$GITHUB_SHA"
+          docker tag "$IMAGE:sha-$GITHUB_SHA" "$IMAGE:$TAG"
+          docker push "$IMAGE:$TAG"
