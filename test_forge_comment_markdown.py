@@ -4,7 +4,7 @@ from html.parser import HTMLParser
 import random
 import unittest
 
-from forge_comment_markdown import render_comment, task_progress
+from forge_comment_markdown import render_comment, task_progress, toggle_task
 from forge_readme import MAX_LINES, MAX_SOURCE_BYTES, render_markdown
 
 
@@ -176,6 +176,68 @@ class CommentMarkdownTests(unittest.TestCase):
         readme = render_markdown("https://example.test/a <https://example.test/b>\n\n| a |\n| --- |\n| b |")
         self.assertNotIn("<a ", readme)
         self.assertNotIn("<table>", readme)
+
+    def test_alert_titles_are_fixed_and_readme_keeps_an_ordinary_quote(self):
+        for title in ("Note", "Tip", "Important", "Warning", "Caution"):
+            source = f"  > [!{title.upper()}] \t\n> Use **care** #8\n>\n> <script>x</script>"
+            with self.subTest(title=title):
+                for kind in ("issues", "pulls", "discussions"):
+                    html = render_comment(source, "project-one", kind)
+                    self.assertTrue(html.startswith(
+                        f'<div class="markdown-alert markdown-alert-{title.lower()}">'
+                        f'<p class="markdown-alert-title">{title}</p>'))
+                    self.assertIn("<p>Use <strong>care</strong> ", html)
+                    self.assertTrue(html.endswith("<p>&lt;script&gt;x&lt;/script&gt;</p></div>"))
+                    self.assertEqual(Fragment(html).links(), [f"/r/project-one/{kind}/8"])
+                    self.assertNotIn("<blockquote>", html)
+                readme = render_markdown(source)
+                self.assertIn(f"<blockquote><p>[!{title.upper()}]", readme)
+                self.assertNotIn("markdown-alert", readme)
+
+    def test_alerts_are_top_level_standalone_first_lines_and_leave_code_opaque(self):
+        non_alerts = (
+            "> [!NOTE]", "> [!NOTE]\n>  \n>", "> [!TIP] trailing\n> body",
+            "> ordinary\n>\n> [!NOTE]\n> body", ">\n> [!NOTE]\n> body",
+            "> > [!IMPORTANT]\n> > body", "- parent\n  > [!TIP]\n  > body",
+            "> [!danger]\n> body", "> [!note]\n> body", ">     [!CAUTION]\n>     body",
+        )
+        for source in non_alerts:
+            with self.subTest(source=source):
+                html = render_comment(source, "project-one", "issues")
+                self.assertNotIn("markdown-alert", html)
+                self.assertIn("<blockquote>", html)
+                self.assertIn("[!", html)
+
+        source = ("```md\n> [!CAUTION]\n> literal\n```\n\n"
+                  "> [!WARNING]\n> ```md\n> > [!TIP]\n> ```\n>\n> First\n>\n> Second\n>\n"
+                  "> > [!IMPORTANT]\n> > nested\n\n> ordinary\n>\n> quote")
+        html = render_comment(source, "project-one", "issues")
+        self.assertEqual(html.count('<div class="markdown-alert '), 1)
+        self.assertIn("<code>&gt; [!CAUTION]\n&gt; literal</code>", html)
+        self.assertIn("<code>&gt; [!TIP]</code></pre><p>First</p><p>Second</p>", html)
+        self.assertIn("<blockquote><p>[!IMPORTANT]<br>nested</p></blockquote></div>", html)
+        self.assertTrue(html.endswith("<blockquote><p>ordinary</p><p>quote</p></blockquote>"))
+
+    def test_alert_checklists_keep_click_order_and_change_only_the_source_marker(self):
+        source = ("Начало\r\n\r\n> [!TIP]\r\n>\r\n> - [ ] пример α\r\n>   - [X] дочерний #2\r\n>\r\n"
+                  "> ```\r\n> - [ ] code\r\n> ```\r\n>\r\n> > [!NOTE]\r\n> >\r\n> > - [ ] чужой\r\n\r\n- [ ] после")
+        positions = []
+
+        def button(index, checked, text):
+            positions.append((index, checked, text))
+            return f'<button name="task" value="{index}">task</button>'
+
+        html = render_comment(source, "project-one", "issues", task_button=button)
+        self.assertIn('<div class="markdown-alert markdown-alert-tip">', html)
+        self.assertEqual(html.count('<button name="task"'), 4)
+        self.assertEqual(positions, [(1, False, "пример α"), (2, True, "дочерний #2"),
+                                     (3, False, "чужой"), (4, False, "после")])
+        self.assertEqual(task_progress(source), (1, 4))
+        for index, (old, new) in enumerate((("[ ] пример", "[x] пример"), ("[X] дочерний", "[ ] дочерний"),
+                                            ("[ ] чужой", "[x] чужой"), ("[ ] после", "[x] после")), 1):
+            self.assertEqual(toggle_task(source, "project-one", index), source.replace(old, new))
+        with self.assertRaises(ValueError):
+            toggle_task(source, "project-one", 5)
 
     def test_malformed_text_and_readme_keep_their_allowlists(self):
         rng = random.Random(17)

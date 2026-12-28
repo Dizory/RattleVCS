@@ -99,6 +99,7 @@ def seed(service, work, cert, password):
     service.pull.close(ORDINARY, closed["number"], actor=owner)
     spare = pull(ORDINARY, SPARE, MAIN)
     large = pull(LARGE, FEATURE, MAIN)
+    service.pull.comment(LARGE, large["number"], "Large review comment", actor=owner)
 
     discussions = service.discussions
     qa = discussions.create_category(ORDINARY, actor=owner, name="Synthetic questions", kind="qa")["number"]
@@ -115,11 +116,16 @@ def seed(service, work, cert, password):
     discussions.hide_reply(ORDINARY, answered, withheld, actor=owner)
     unanswered = topic(qa, "Synthetic unanswered question", "Synthetic pending question")
     other_topic = topic(general, "Synthetic general conversation", "Synthetic discussion text")
+    parent = None
+    for depth in range(7):
+        child = discussions.reply(ORDINARY, other_topic, "depth" if depth < 6 else "😀" * 500,
+                                  actor=owner, parent_number=parent)
+        parent = child["number"]
     hidden = topic(qa, "Synthetic hidden heading", "Synthetic hidden body")
     discussions.reply(ORDINARY, hidden, "Synthetic hidden reply", actor=owner)
     discussions.hide_topic(ORDINARY, hidden, actor=owner)
     return {
-        "slug": ORDINARY, "large": LARGE, "feature": FEATURE, "spare": spare["number"],
+        "slug": ORDINARY, "large": LARGE, "feature": FEATURE, "spare": spare["number"], "spareBranch": SPARE,
         "pr": first["number"], "closed": closed["number"], "large_pr": large["number"],
         "qa": qa, "answered": answered, "unanswered": unanswered, "general": other_topic, "hidden": hidden,
     }
@@ -189,6 +195,84 @@ async function exercise(browser) {
   await p.getByLabel('Password', {exact:true}).fill(c.password);
   await p.getByRole('button',{name:'Sign in',exact:true}).click();
 
+  async function publishQuote(path, origin, formId, source, target, text, width) {
+    stage = 'quoting and posting on '+path;
+    await p.setViewportSize({width, height:826});
+    const late = source===22 ? '?after=21' : '';
+    await go(path+late);
+    const msg=p.locator('#'+origin+'-'+source);
+    const action=msg.locator('a.comment-quote');
+    assert.equal(await action.getAttribute('href'),path+'?quote='+source+'#quote-reply');
+    assert.ok(await action.getAttribute('aria-label'));
+    const rect=await action.boundingBox();
+    assert.ok(rect && rect.x>=0 && rect.x+rect.width<=width+1 && rect.height>=(width<780?43:31));
+    const saved=p.locator('#'+formId+' textarea');
+    await saved.fill('Unsent work in the first tab');
+    await action.focus();
+    const [tab]=await Promise.all([ctx.waitForEvent('page',{timeout:7000}),action.press('Enter')]);
+    await tab.waitForLoadState('domcontentloaded');
+    assert.equal(new URL(tab.url()).search,'?quote='+source);
+    assert.equal(await tab.locator('script, draft').count(),0);
+    assert.equal(await tab.locator('#quote-reply:target').count(),1);
+    const draft=tab.locator('#quote-reply');
+    assert.ok(await draft.isVisible());
+    assert.ok(await draft.evaluate(e => e.getBoundingClientRect().top < innerHeight));
+    assert.equal(await draft.inputValue(),'> '+text+'\n\n');
+    const form=draft.locator('xpath=ancestor::form[1]');
+    assert.equal(await form.locator('.quote-source a').getAttribute('href'),'#'+origin+'-'+source);
+    const parent=origin==='discussion-reply';
+    if(parent) {
+      assert.equal(await form.locator('[name=parent]').inputValue(),String(source));
+      const root=tab.locator('#discussion-reply textarea');
+      assert.equal(await root.inputValue(),'');
+      assert.equal(await root.isVisible(),false);
+      await tab.locator('.discussion-other-reply summary').click();
+      assert.equal(await root.isVisible(),true);
+      await tab.locator('.discussion-other-reply summary').click();
+    }
+    const typed=(await draft.inputValue())+'Quoted **reply** <draft>';
+    await draft.press('Control+End');
+    await draft.pressSequentially('Quoted **reply** <draft>');
+    assert.equal(await draft.inputValue(),typed);
+    await form.locator('.quote-source a').click();
+    assert.equal(await tab.locator('#'+origin+'-'+source+':target').count(),1);
+    assert.equal(await draft.inputValue(),typed);
+    const [preview]=await Promise.all([ctx.waitForEvent('page',{timeout:7000}),form.locator('.draft-preview').click()]);
+    await preview.waitForLoadState('domcontentloaded');
+    assert.equal(await preview.locator('.draft-content blockquote').count(),1);
+    assert.equal(await preview.locator('.draft-content strong').innerText(),'reply');
+    assert.equal(await preview.locator('draft').count(),0);
+    await preview.close();
+    assert.equal(await draft.inputValue(),typed);
+    const [done]=await Promise.all([tab.waitForNavigation({waitUntil:'domcontentloaded'}),
+      form.locator('button[type=submit]:not([formaction])').click()]);
+    assert.equal(done.status(),200);
+    const permalink=path+(target>20?'?after='+(target-1):'')+'#'+origin+'-'+target;
+    assert.equal(tab.url(),c.origin+permalink);
+    const row=tab.locator('#'+origin+'-'+target+':target');
+    assert.equal(await row.locator('blockquote').count(),1);
+    assert.equal(await row.locator('.comment-markdown strong').innerText(),'reply');
+    assert.equal(await row.locator('draft').count(),0);
+    if(parent) assert.equal(await row.locator('a[href$="#discussion-reply-1"]').count(),1);
+    await tab.close();
+    assert.equal(await saved.inputValue(),'Unsent work in the first tab');
+  }
+
+  if (c.publish) {
+    await publishQuote('/r/'+c.slug+'/issues/8','issue-comment','issue-comment',22,23,
+      'Проверка сборки <draft> & #1',390);
+    await publishQuote('/r/'+c.slug+'/pulls/'+c.pr,'pull-comment','pull-comment',1,2,
+      'Synthetic review comment',1280);
+    await publishQuote('/r/'+c.large+'/pulls/'+c.large_pr,'pull-comment','pull-comment',1,2,
+      'Large review comment',320);
+    await publishQuote('/r/'+c.slug+'/discussions/'+c.answered,'discussion-reply','discussion-reply',1,3,
+      'Synthetic answer',360);
+    assert.equal(external,0);
+    assert.equal(errors,0);
+    await ctx.close();
+    return;
+  }
+
   stage = 'issues search and server-side cursors';
   const issuePath = '/r/'+c.slug+'/issues';
   await go(issuePath);
@@ -246,10 +330,24 @@ async function exercise(browser) {
   assert.equal(await states('all').getAttribute('aria-current'), 'page');
   await rows(descending(36,17));
 
+  stage = 'excluding comments and resetting status and author';
+  await search('in:comments synthetic -commenter:writer -is:closed',issuePath);
+  await rows([19,12]);
+  assert.equal(await p.locator('.record-states [aria-current]').count(),0);
+  await state('all',issuePath);
+  assert.equal(await field().inputValue(),'in:comments synthetic -commenter:writer');
+  await search('-author:@me comments:>=2', issuePath);
+  await rows([19]);
+  await nav(p.locator('.record-mine'),issuePath);
+  await rows([12,8]);
+  assert.equal(await field().inputValue(),'comments:>=2 author:@me');
+
   stage = 'ordinary and Large PR branch filters';
   const pulls = '/r/'+c.slug+'/pulls';
   await go(pulls);
   await rows([c.spare,c.closed,c.pr]);
+  await search('-base:release -head:'+c.spareBranch,pulls);
+  await rows([c.pr]);
   await search('head:'+c.feature+' base:main', pulls);
   await rows([c.pr]);
   assert.equal(await p.locator('.pull-list .record-tasks').count(), 1);
@@ -313,11 +411,35 @@ async function exercise(browser) {
   await nav(matched,discussion+'/'+c.answered);
   assert.equal(await p.locator('#discussion-reply-1:target').count(),1);
 
+  stage = 'reject hidden, closed, absent or ambiguous quotes';
+  assert.equal(await p.locator('#discussion-reply-2 a.comment-quote').count(),0);
+  for(const [path,code] of [
+    [discussion+'/'+c.answered+'?quote=2',404],
+    [discussion+'/'+c.hidden+'?quote=1',404],
+    [discussion+'/'+c.answered+'?quote=1&after=1',400],
+    [pulls+'/'+c.closed+'?quote=1',404],
+    [issuePath+'/26?quote=1',404],
+    [issuePath+'/8?quote=999',404],
+    [issuePath+'/8?quote=1&quote=2',400],
+    [issuePath+'/8?quote=0',400]
+  ]) {
+    const response=await p.goto(c.origin+path);
+    assert.equal(response.status(),code,path);
+    assert.equal(await p.locator('#quote-reply,.quote-source').count(),0);
+    assert.doesNotMatch(await p.locator('main').innerText(),/withheld|Synthetic hidden/);
+  }
+  await go(discussion+'/'+c.general+'?quote=7#quote-reply');
+  assert.equal(await p.locator('#discussion-reply #quote-reply').count(),1);
+  assert.equal(await p.locator('#discussion-reply [name=parent]').count(),0);
+  assert.equal(await p.locator('.quote-source span').count(),1);
+  assert.ok((await p.locator('#quote-reply').inputValue()).endsWith('…\n\n'));
+
   stage = 'draft preview on all three sections';
   const draft = [
     '**Preview** <unsafe> and #1', '',
     '- [x] included', '- [ ] pending', '',
     '| Platform | Result |', '| :--- | ---: |', '| ARM | done |', '',
+    '> [!IMPORTANT]', '> Alert <unsafe> and details', '',
     'https://example.com/doc_(v1).',
   ].join('\n');
   async function checkDraft(path,id,section,action) {
@@ -343,6 +465,9 @@ async function exercise(browser) {
     assert.ok(await markup.locator('.task-checkbox.checked').evaluate(e =>
       getComputedStyle(e,'::after').borderBottomWidth==='2px' && e.getBoundingClientRect().width>=14));
     assert.equal(await markup.locator('td.align-right').innerText(),'done');
+    assert.equal(await markup.locator('.markdown-alert-important .markdown-alert-title').textContent(),'Important');
+    assert.ok(await markup.locator('.markdown-alert').evaluate(e =>
+      parseFloat(getComputedStyle(e).borderInlineStartWidth)>=3 && e.scrollWidth<=e.clientWidth+1));
     assert.equal(await markup.locator('a.comment-reference').getAttribute('href'),'/r/'+path.split('/')[2]+'/'+section+'/1');
     assert.equal(await markup.locator('a[href^="https:"]').getAttribute('href'),'https://example.com/doc_(v1)');
     assert.equal(await tab.locator('unsafe,script,iframe,main form,.draft-content img').count(),0);
@@ -466,7 +591,13 @@ def main():
             if checked.returncode:
                 raise SystemExit("Chromium worklists fixture failed")
             assert counts(service) == original, "Editing or previewing created another record or event"
-    print("PASS: no-script HTTPS issues, ordinary/Large PRs, discussions, permalinks, previews, task edits and stale drafts")
+            config["publish"] = True
+            checked = subprocess.run(["node", "-e", BROWSER], input=json.dumps(config), text=True, timeout=100)
+            if checked.returncode:
+                raise SystemExit("Chromium quote replies fixture failed")
+            changes = [n - before for n, before in zip(counts(service), original)]
+            assert changes[:6] == [0, 1, 0, 2, 0, 1], changes
+    print("PASS: no-script HTTPS issues, ordinary/Large PRs, discussions, permalinks, previews, quotes, task edits and stale drafts")
 
 
 if __name__ == "__main__":

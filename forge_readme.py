@@ -217,9 +217,17 @@ def _blocks(lines, depth=0, renderer=None, first_line=0):
                 j += 1
             if renderer is not None and depth >= _MAX_DEPTH:
                 raise MarkdownLimit()
-            content = (_blocks(quoted, depth + 1, renderer, first_line + i) if depth < _MAX_DEPTH
-                       else "<p>" + "\n".join(_inline(row) for row in quoted) + "</p>")
-            out.extend(("<blockquote>", content, "</blockquote>"))
+            alert = renderer.alert(quoted[0]) if renderer is not None and depth == 0 else None
+            if alert and any(row.strip() for row in quoted[1:]):
+                kind, title = alert
+                # The marker is part of the source even though the body omits it.
+                content = _blocks(quoted[1:], depth + 1, renderer, first_line + i + 1)
+                out.extend((f'<div class="markdown-alert markdown-alert-{kind}">',
+                            f'<p class="markdown-alert-title">{title}</p>', content, '</div>'))
+            else:
+                content = (_blocks(quoted, depth + 1, renderer, first_line + i) if depth < _MAX_DEPTH
+                           else "<p>" + "\n".join(_inline(row) for row in quoted) + "</p>")
+                out.extend(("<blockquote>", content, "</blockquote>"))
             i = j
             continue
         if _LIST.match(line):

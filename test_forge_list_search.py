@@ -100,6 +100,70 @@ class QueryTests(unittest.TestCase):
                 self.assertEqual(search["comment_hits"], {})
         comment_rows.assert_not_called()
 
+    def test_exclusion_predicates_and_literal_minuses(self):
+        rows = [
+            record(1, author="writer", comments=0, source="Feature/One", target="main"),
+            record(2, author="owner", comments=2, source="feature/two", target="main"),
+            record(3, author="agent:AbCdEfGhIjKlMnOpQrStUv", comments=3,
+                   source="Feature/One", target="release"),
+            record(4, author="reader", comments=1, source="hotfix", target="release",
+                   title="-ordinary -exact phrase -is:answered -in:comments --#4 "
+                         "-#2147483648 -comments:2147483648 -comments:00000000000 "
+                         "-comments: -author: -#4 -head: -commenter:"),
+        ]
+        cases = [
+            ("-author:@me -author:OwNeR", [4, 3]),
+            ("-author:agent:AbCdEfGhIjKlMnOpQrStUv", [4, 2, 1]),
+            ("-head:Feature/One -base:release", [2]),
+            ("-head:feature/One", [4, 3, 2, 1]),
+            ("head:Feature/One -head:Feature/One", []),
+            ("-#2 -#3 -#2", [4, 1]),
+            ("-comments:>=0000000002 -comments:0", [4]),
+            ("-comments:<1 -comments:>2", [4, 2]),
+            ("-comments:<=2", [3]),
+            ("-comments:2147483647", [4, 3, 2, 1]),
+            ('-ordinary -"exact phrase" -is:answered -in:comments --#4', [4]),
+            ('"-#4" -#2147483648 -comments:2147483648 -comments:00000000000', [4]),
+            ("-comments: -author: -head: -commenter:", [4]),
+        ]
+        comment_rows = Mock(side_effect=AssertionError("a non-commenter exclusion requested comments"))
+        for q, expected in cases:
+            with self.subTest(q=q):
+                matches, search = Query("pulls", q).page(rows, "writer", None, comments=comment_rows)
+                self.assertEqual(numbers(matches), expected)
+                self.assertEqual(search["comment_hits"], {})
+        q = "-base:main -head:fix -is:merged"
+        matches, search = Query("issues", q).page([record(1, title=q), record(2)], "writer", None)
+        self.assertEqual(numbers(matches), [1])
+        self.assertEqual(search["state_q"]["all"], q)
+        comment_rows.assert_not_called()
+
+    def test_excluded_states_rewrite_tab_and_mine_queries(self):
+        rows = [
+            record(1, title="marker"),
+            record(2, title="marker", status="closed"),
+            record(3, title="marker", author="owner", status="merged"),
+            record(4, title="marker", author="reader"),
+        ]
+        q = '"marker" -is:open is:closed -author:owner author:@me -#4'
+        matches, search = Query("pulls", q).page(rows, "writer", None)
+        self.assertEqual(numbers(matches), [2])
+        self.assertEqual(search["state"], "")
+        self.assertEqual(search["counts"], {"all": 2, "open": 1, "closed": 1, "merged": 0})
+        base = '"marker" -author:owner author:@me -#4'
+        self.assertEqual(search["state_q"], {
+            "all": base, "open": base + " is:open", "closed": base + " is:closed",
+            "merged": base + " is:merged",
+        })
+        self.assertFalse(search["mine"])
+        self.assertEqual(search["mine_q"], '"marker" -is:open is:closed -#4 author:@me')
+        for q, expected in (("-is:open -is:closed", [3]), ("-is:open is:open", [])):
+            with self.subTest(q=q):
+                matches, search = Query("pulls", q).page(rows, "writer", None)
+                self.assertEqual(numbers(matches), expected)
+                self.assertEqual(search["state"], "")
+                self.assertEqual(search["counts"], {"all": 4, "open": 2, "closed": 1, "merged": 1})
+
     def test_query_and_rewrite_budgets(self):
         for q in ("я" * 257, " ".join(["x"] * 25), "line\nbreak", "tab\tseparator", "bad\u202eformat"):
             with self.subTest(q=q), self.assertRaises(ValueError):
@@ -112,6 +176,12 @@ class QueryTests(unittest.TestCase):
                 self.assertEqual(state["state_q"]["all"], q)
                 self.assertIsNone(state["state_q"]["open"])
                 self.assertIsNone(state["mine_q"])
+        q = " ".join(["-is:open", "-author:writer"] + ["x"] * 22)
+        _, state = Query("issues", q).page([], "writer", None)
+        self.assertEqual(len(state["state_q"]["closed"].split()), 24)
+        self.assertEqual(len(state["mine_q"].split()), 24)
+        with self.assertRaises(ValueError):
+            Query("issues", q + " -#2")
 
     def test_sort_cursor_backward_pages_and_missing_cursors(self):
         rows = [record(i, comments=i % 3) for i in range(1, 48) if i != 25]
@@ -259,6 +329,11 @@ class HTTPListTests(unittest.TestCase):
         a, b = ctx["list_search"]["comment_marks"][1]
         self.assertEqual(ctx["list_search"]["comment_hits"][1][2][a:b].lower(), "alpha")
         self.assertEqual(issues.detail("paper", 1, self.writer[0], after=20)["comments"][0]["number"], 21)
+        url_query = urlencode({"q": "-comments:>=2 -#21"})
+        self.assertIn("%3E%3D2", url_query)
+        _, ctx = self.get(issue_routes, endpoint, list_arguments(url_query, 3))
+        self.assertEqual(numbers(ctx["issues"]), list(range(20, 1, -1)))
+        self.assertEqual(ctx["list_search"]["comment_hits"], {})
         # Quoted operators stay literal text, even when in:comments is active.
         _, ctx = self.get(issue_routes, endpoint, {"q": 'in:comments "commenter:@me"'})
         self.assertEqual(ctx["issues"], [])
@@ -278,6 +353,13 @@ class HTTPListTests(unittest.TestCase):
             ("in:comments commenter:owner alpha beta", [number], {number: (2, "owner", "ALPHA BETA")}),
             ("in:comments", [number], {number: (1, "writer", "Alpha only")}),
             ("comments:2", [number], {}),
+            ("-commenter:absent", [number], {}),
+            ("-commenter:@me -commenter:absent", [], {}),
+            ("-commenter:OWNER", [], {}),
+            ("in:comments commenter:@me -commenter:owner alpha", [], {}),
+            ("in:comments commenter:owner -commenter:@me alpha beta", [], {}),
+            ("in:comments commenter:owner -commenter:absent alpha beta",
+             [number], {number: (2, "owner", "ALPHA BETA")}),
         ]:
             with self.subTest(q=q):
                 _, ctx = self.get(pull_routes, endpoint, {"q": q})
@@ -312,9 +394,21 @@ class HTTPListTests(unittest.TestCase):
                 self.assertEqual(ctx["list_search"]["comment_hits"], hit)
                 if matches:
                     self.assertEqual(ctx["items"][0]["reply_count"], 3)
+        discussions.hide_reply("paper", topic, 3, actor=self.owner)
+        for q, matches, hit in [
+            ("-commenter:@me -comments:>3", [topic], {}),
+            ("in:comments alpha -commenter:@me", [topic], {topic: (2, "owner", "alpha beta visible")}),
+            ("-commenter:@me -commenter:owner", [], {}),
+            ("-commenter:@me -comments:3", [], {}),
+        ]:
+            with self.subTest(q=q):
+                _, ctx = self.get(discussion_routes, endpoint, {"q": q})
+                self.assertEqual(numbers(ctx["items"]), matches)
+                self.assertEqual(ctx["list_search"]["comment_hits"], hit)
+                self.assertEqual(bool(ctx["list_search"]["comment_marks"]), bool(hit))
         self.svc.store.grant("paper", "writer", "none")
         with self.assertRaises(FileNotFoundError):
-            discussions.browser_list("paper", self.writer[0], q="in:comments alpha")
+            discussions.browser_list("paper", self.writer[0], q="-commenter:@me")
 
     def test_discussion_facets_and_hidden_content_under_browser_acl(self):
         discussions = self.svc.discussions
@@ -348,6 +442,15 @@ class HTTPListTests(unittest.TestCase):
         self.assertEqual(ctx["selected_category"], qa)
         self.assertEqual(ctx["items"][0]["body"], "private fixture words")
         self.assertEqual(ctx["list_search"]["counts"], {"all": 2, "answered": 1, "unanswered": 1, "locked": 1})
+        for q, expected in (("-is:answered -is:unanswered", [normal]),
+                            ("is:answered -is:locked", []), ("-is:locked", [normal, unanswered])):
+            with self.subTest(q=q):
+                _, ctx = self.get(discussion_routes, endpoint, {"q": q})
+                self.assertEqual(numbers(ctx["items"]), expected)
+                self.assertEqual(ctx["list_search"]["state"], "")
+                self.assertEqual(ctx["list_search"]["counts"], {
+                    "all": 3, "answered": 1, "unanswered": 1, "locked": 1,
+                })
         for q in (f"#{hidden}", "secret", "author:@me"):
             _, ctx = self.get(discussion_routes, endpoint, {"q": q, "sort": "fewest"})
             self.assertNotIn(hidden, numbers(ctx["items"]))

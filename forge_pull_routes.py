@@ -2,6 +2,7 @@
 import re
 from contextlib import contextmanager, nullcontext
 import forge_auth as auth
+import forge_thread
 import forge_compare as cmp
 import forge_merge3 as three
 import forge_git as git
@@ -44,10 +45,12 @@ def recover(server):
 def get(handler,match,query,session,token):
     svc=handler.server;slug,number=match.groups()
     if not auth.good_slug(slug):raise FileNotFoundError()
-    cursor="after" if number else "before"
-    allowed={cursor} if number else {cursor,"q","sort"}
-    if set(query)-allowed:raise ValueError("Invalid page")
-    offset=positive(query[cursor]) if cursor in query else None
+    if number:
+        offset, quoted = forge_thread.page_cursor(query, positive)
+    else:
+        if set(query) - {"before", "q", "sort"}:
+            raise ValueError("Invalid page")
+        offset = positive(query["before"]) if "before" in query else None
     with svc.transaction(slug,session[0],session_token=token):
         import forge_large_mode
         repo_path=git.repo_path(svc.root,slug)
@@ -103,13 +106,16 @@ def get(handler,match,query,session,token):
                 out.update(flags(svc,repo_path))
         if number:
             from forge_agent_mentions import context as mention_context
+            can_reply = db["status"] == "open" and db["merge_state"] == "none"
+            out["quote"] = forge_thread.from_thread(db["comments"], quoted, enabled=can_reply)
             out.update(mention_context(svc,slug,"pr",db["number"],token,db["comments"],
-                                       open_for_replies=db["status"]=="open" and db["merge_state"]=="none"))
+                                       open_for_replies=can_reply))
     return handler.page(view,session,**out)
 def post(handler,path,data,session,token):
     svc=handler.server;slug=data.get("slug","")
     if not auth.good_slug(slug):raise FileNotFoundError()
     actor=(token,session[2]);observable=observe(svc.root,slug)
+    suffix = ""
     number=None if path=="/pulls/create" else positive(data.get("id",""))
     with svc.transaction(slug,session[0],write=path!="/pulls/comment",session_token=token):
         import forge_large_mode
@@ -133,8 +139,9 @@ def post(handler,path,data,session,token):
             number=result["number"]
         elif path=="/pulls/comment":
             from forge_agent_mentions import form_target
-            svc.pull.comment(slug,number,data.get("body",""),actor=actor,
-                             mention_agent=form_target(svc,data.get("mention_agent")))
+            comment = svc.pull.comment(slug, number, data.get("body", ""), actor=actor,
+                                        mention_agent=form_target(svc, data.get("mention_agent")))
+            suffix = forge_thread.comment_suffix("pulls", comment["number"])
         elif path=="/pulls/close":svc.pull.close(slug,number,actor=actor)
         elif path=="/pulls/merge":
             record=svc.pull.detail(slug,number,token)
@@ -161,4 +168,4 @@ def post(handler,path,data,session,token):
                 raise cmp.Conflict("No supported merge")
             with _slot(svc) if large else nullcontext():
                 svc.pull.merge(slug,number,actor=actor,observe=observable,publish=publish)
-    return handler.redirect("/r/"+slug+"/pulls/"+str(number))
+    return handler.redirect(f"/r/{slug}/pulls/{number}{suffix}")

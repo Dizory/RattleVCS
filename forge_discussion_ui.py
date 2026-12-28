@@ -5,7 +5,7 @@ from urllib.parse import urlencode
 from forge_discussion_routes import base_url, reply_url
 from forge_discussions import MAX_REPLY_BYTES, MAX_REPLY_DEPTH, MAX_TITLE_BYTES, MAX_TOPIC_BYTES
 from forge_i18n import translate as _t
-from forge_list_ui import comment_hit, earlier_comments, list_url, record_list
+from forge_list_ui import comment_hit, earlier_comments, list_url, quote_fields, quote_link, record_list
 from forge_ui import (
     _comment_markup, _csrf, _draft_actions, _e, _empty, _icon, _record_time, _task_summary, _tr, repo_document, repo_header,
 )
@@ -177,8 +177,9 @@ def _answer(ctx, topic, reply, *, detail=False):
     </form>'''
 
 
-def _reply_form(ctx, topic, parent=None):
+def _reply_form(ctx, topic, parent=None, *, quote=None):
     from forge_agent_mention_ui import picker
+    note, attrs, value = quote_fields("discussions", quote)
     controls = {"id": topic["number"]}
     form_id = "discussion-reply"
     if parent is not None:
@@ -186,14 +187,14 @@ def _reply_form(ctx, topic, parent=None):
         form_id += "-to-" + str(parent)
     return f'''<form class="pr-comment-form" id="{form_id}" method="post" action="/discussions/reply">
       {_hidden_fields(ctx, **controls)}
-      <label>{_tr("discussion.reply.body")}<textarea name="body" rows="3" maxlength="1000" required></textarea>
+      {note}<label>{_tr("discussion.reply.body")}<textarea name="body" rows="3" maxlength="1000" required{attrs}>{value}</textarea>
         <small>{_tr("discussion.field.limit", characters=1000, bytes=MAX_REPLY_BYTES)}</small></label>
       {picker(ctx, form_id, localized=True)}
       {_draft_actions("/discussions/reply", "discussion.reply.post")}
     </form>'''
 
 
-def _reply_row(ctx, topic, row):
+def _reply_row(ctx, topic, row, quote=None):
     from forge_agent_mention_ui import badge
     number = row["number"]
     depth = min(row["depth"], 3)
@@ -203,18 +204,23 @@ def _reply_row(ctx, topic, row):
                    f'{_tr("discussion.reply.parent", number=parent)}</a>') if parent is not None else ""
     accepted = not row["hidden"] and topic["accepted_reply"] == number
     accepted_badge = _chip(_t("discussion.answer.marker")) if accepted else ""
+    action = ""
+    if not row["hidden"] and _respond(ctx, topic):
+        action = quote_link(base_url(ctx["slug"]) + "/" + str(topic["number"]), number)
     metadata = (
         f'<div class="comment-meta"><a class="record-meta" href="{_e(url)}" aria-label="{_tr("discussion.reply.id", number=number)}">#{number}</a>'
         + (f'<strong dir="auto">{_e(row["author"])}</strong>' if row["author"] else "")
-        + _record_time(row["created_at"]) + parent_link + accepted_badge + badge(ctx, number, localized=True) + "</div>"
+        + _record_time(row["created_at"]) + parent_link + accepted_badge + badge(ctx, number, localized=True) + action + "</div>"
     )
     if row["hidden"]:
         content = f'<p class="record-meta">{_tr("discussion.reply.hidden")}</p>'
     else:
         nested = ""
         if _respond(ctx, topic) and row["depth"] < MAX_REPLY_DEPTH:
-            nested = (f'<details class="discussion-action"><summary class="button button-neutral">'
-                      f'{_tr("discussion.reply.nested", number=number)}</summary>{_reply_form(ctx, topic, number)}</details>')
+            opened = " open" if quote else ""
+            nested = (f'<details class="discussion-action"{opened}><summary class="button button-neutral">'
+                      f'{_tr("discussion.reply.nested", number=number)}</summary>'
+                      f'{_reply_form(ctx, topic, number, quote=quote)}</details>')
         answer = "" if accepted else _answer(ctx, topic, number)
         hide = _moderation(ctx, topic, "hide-reply", "discussion.reply.hide", reply=number)
         actions = f'<div class="discussion-actions">{nested}{answer}{hide}</div>' if nested or answer or hide else ""
@@ -241,10 +247,20 @@ def _detail(ctx):
                     f'{_tr("discussion.answer.link", number=ident)}</a>')
         accepted += _answer(ctx, topic, ident, detail=True)
     ops = f'<div class="pull-actions discussion-actions">{accepted}{lock}{hide}</div>' if accepted or lock or hide else ""
-    comments = "".join(_reply_row(ctx, topic, row) for row in topic["replies"])
+    quote = ctx.get("quote")
+    target = quote["number"] if quote else None
+    nested = any(r["number"] == target and r["depth"] < MAX_REPLY_DEPTH for r in topic["replies"])
+    comments = "".join(_reply_row(ctx, topic, row, quote if row["number"] == target else None)
+                       for row in topic["replies"])
     replies = ('<ol class="comment-list">' + comments + '</ol>') if comments else (
         _empty("comment", _t("discussion.empty.replies"), _t("discussion.empty.reply_hint")))
-    form = _reply_form(ctx, topic) if _respond(ctx, topic) else ""
+    # Replies at the nesting limit may still be quoted in the main editor.
+    form = ""
+    if _respond(ctx, topic):
+        form = _reply_form(ctx, topic, quote=None if nested else quote)
+        if nested:
+            form = (f'<details class="discussion-other-reply"><summary>{_tr("wb.quote.topic")}</summary>'
+                    f'{form}</details>')
     return header + f'''<section class="panel pull-section" aria-labelledby="discussion-body-title">
       <header class="panel-header"><h2 id="discussion-body-title">{_tr("discussion.topic.heading")}</h2>{_chip(_kind(topic["kind"]))}</header>
       <div class="pull-description">

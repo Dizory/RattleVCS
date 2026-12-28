@@ -1,6 +1,7 @@
 """Private per-repository Issue endpoints, with bounded query and post payloads."""
 import re
 import forge_auth as auth
+import forge_thread
 import forge_issues
 from forge_pull_routes import positive
 
@@ -10,10 +11,12 @@ MUTATIONS={"/issues/create","/issues/comment","/issues/close","/issues/reopen","
 def get(handler,match,query,session,token):
     svc=handler.server;slug,number=match.groups()
     if not auth.good_slug(slug):raise FileNotFoundError()
-    cursor="after" if number else "before"
-    allowed={cursor} if number else {cursor,"q","sort"}
-    if set(query)-allowed:raise ValueError("Invalid page")
-    offset=positive(query[cursor]) if cursor in query else None
+    if number:
+        offset, quoted = forge_thread.page_cursor(query, positive)
+    else:
+        if set(query) - {"before", "q", "sort"}:
+            raise ValueError("Invalid page")
+        offset = positive(query["before"]) if "before" in query else None
     with svc.transaction(slug,session[0],session_token=token):
         import forge_git,forge_large_mode
         out=dict(slug=slug,permission=svc.store.access(session[0],slug),large_mode_enabled=forge_large_mode.mode(forge_git.repo_path(svc.root,slug)))
@@ -29,8 +32,10 @@ def get(handler,match,query,session,token):
             if issue["status"] == "open" and forge_issues.can_edit(issue, session[0], out["permission"]):
                 out["issue_revision"] = forge_issues.revision(issue)
             from forge_agent_mentions import context as mention_context
+            can_reply = issue["status"] == "open"
+            out["quote"] = forge_thread.from_thread(issue["comments"], quoted, enabled=can_reply)
             out.update(mention_context(svc,slug,"issue",issue["number"],token,issue["comments"],
-                                       open_for_replies=issue["status"]=="open"))
+                                       open_for_replies=can_reply))
         else:
             page=svc.issues.browser_list(slug,token,before=offset,q=query.get("q",""),sort=query.get("sort",""))
             out.update(issues=page["items"],next_before=page["next_before"],counts=page["counts"],
@@ -48,8 +53,9 @@ def post(handler,path,data,session,token):
         if path=="/issues/create":number=svc.issues.create(slug,actor=actor,title=data.get("title",""),body=data.get("description",""))["number"]
         elif path=="/issues/comment":
             from forge_agent_mentions import form_target
-            svc.issues.comment(slug,number,data.get("body",""),actor=actor,
-                               mention_agent=form_target(svc,data.get("mention_agent")))
+            comment = svc.issues.comment(slug, number, data.get("body", ""), actor=actor,
+                                        mention_agent=form_target(svc, data.get("mention_agent")))
+            suffix = forge_thread.comment_suffix("issues", comment["number"])
         elif path in ("/issues/edit", "/issues/task"):
             editing = path == "/issues/edit"
             required = {"slug", "id", "csrf", "revision"} | ({"title", "description"} if editing else {"task"})

@@ -47,27 +47,37 @@ def _words(query):
         yield query[start:pos], "".join(value), quoted
 
 
+def _operator(family, value):
+    if _NUMBER.fullmatch(value) and int(value[1:]) <= (1 << 31) - 1:
+        return "number", int(value[1:])
+    key, sep, word = value.partition(":")
+    if not sep:
+        return None
+    if key == "is" and word in _STATES[family]:
+        return key, word
+    if key in ("author", "commenter"):
+        if word == "@me" or _AGENT.fullmatch(word):
+            return key, word
+        if word.isascii() and good_username(word.lower()):
+            return key, word.lower()
+    if key == "in" and word in _FIELDS:
+        return key, word
+    if key == "comments":
+        match = _COUNT.fullmatch(word)
+        if match and int(match[2]) <= (1 << 31) - 1:
+            return key, (_COUNT_OPERATIONS[match[1]], int(match[2]))
+    if family == "pulls" and key in ("head", "base") and good_branch(word):
+        return ("source" if key == "head" else "target"), word
+    return None
+
+
 def _term(family, value, quoted):
     if not quoted:
-        if _NUMBER.fullmatch(value) and int(value[1:]) <= (1 << 31) - 1:
-            return "number", int(value[1:])
-        key, sep, word = value.partition(":")
-        if sep and key == "is" and word in _STATES[family]:
-            return "is", word
-        if sep and key in ("author", "commenter"):
-            if word == "@me" or _AGENT.fullmatch(word):
-                return key, word
-            if word.isascii() and good_username(word.lower()):
-                return key, word.lower()
-        if sep and key == "in" and word in _FIELDS:
-            return key, word
-        if sep and key == "comments":
-            match = _COUNT.fullmatch(word)
-            if match and int(match[2]) <= (1 << 31) - 1:
-                return key, (_COUNT_OPERATIONS[match[1]], int(match[2]))
-        if sep and family == "pulls" and key in ("head", "base") and good_branch(word):
-            return ("source" if key == "head" else "target"), word
-    return "text", value.lower()
+        negative = value.startswith("-")
+        operator = _operator(family, value[1:] if negative else value)
+        if operator is not None and not (negative and operator[0] == "in"):
+            return (*operator, negative)
+    return "text", value.lower(), False
 
 
 def _record_states(family, row):
@@ -128,6 +138,9 @@ class Query:
         self.author = None
         self.commenter = None
         self.field = None
+        self.excluded_states = set()
+        self.excluded_authors = set()
+        self.excluded_commenters = set()
         self.count_key = "reply_count" if family == "discussions" else "comment_count"
         self.tokens = []
         self.filters = []
@@ -135,24 +148,34 @@ class Query:
         for raw, word, quoted in _words(self.q):
             if len(self.tokens) >= MAX_TOKENS:
                 raise ValueError("Too many list search terms")
-            key, value = _term(family, word, quoted)
+            key, value, negative = _term(family, word, quoted)
             self.tokens.append((raw, key))
             if key == "is":
-                self.state = value
+                if negative:
+                    self.excluded_states.add(value)
+                else:
+                    self.state = value
             elif key == "author":
-                self.author = value
+                if negative:
+                    self.excluded_authors.add(value)
+                else:
+                    self.author = value
             elif key == "commenter":
-                self.commenter = value
+                if negative:
+                    self.excluded_commenters.add(value)
+                else:
+                    self.commenter = value
             elif key == "in":
                 self.field = value
             elif key == "text":
                 self.terms.append(value)
             else:
-                self.filters.append((key, value))
+                self.filters.append((key, value, negative))
+        self.wants_comment_hit = self.field == "comments" or self.commenter is not None
 
     @property
     def needs_comments(self):
-        return self.field == "comments" or self.commenter is not None
+        return self.wants_comment_hit or bool(self.excluded_commenters)
 
     def _rewrite(self, key, extra):
         words = [raw for raw, kind in self.tokens if kind != key]
@@ -170,12 +193,16 @@ class Query:
             author = username if self.author == "@me" else self.author
             if row["author"] != author:
                 return False
-        for key, value in self.filters:
+        if (row["author"] in self.excluded_authors
+                or ("@me" in self.excluded_authors and row["author"] == username)):
+            return False
+        for key, value, negative in self.filters:
             if key == "comments":
                 compare, limit = value
-                if not compare(row[self.count_key], limit):
-                    return False
-            elif row[key] != value:
+                matched = compare(row[self.count_key], limit)
+            else:
+                matched = row[key] == value
+            if matched == negative:
                 return False
         if self.field == "comments" or not self.terms:
             return True
@@ -186,16 +213,21 @@ class Query:
         text = text.lower()
         return all(term in text for term in self.terms)
 
-    def _first_comment(self, rows, username):
+    def _match_comments(self, rows, username):
         author = username if self.commenter == "@me" else self.commenter
         terms = self.terms if self.field == "comments" else ()
+        hit = None
         for number, by, body in rows:
-            if author is not None and author != by:
+            if by in self.excluded_commenters or ("@me" in self.excluded_commenters and by == username):
+                return False, None
+            if not self.wants_comment_hit or hit is not None or (author is not None and author != by):
                 continue
             text = body.lower() if terms else ""
             if all(term in text for term in terms):
-                return number
-        return None
+                hit = number
+                if not self.excluded_commenters:
+                    break
+        return not self.wants_comment_hit or hit is not None, hit
 
     def page(self, rows, username, before, *, comments=None):
         """Return one page plus controls derived from the full filtered set."""
@@ -207,14 +239,15 @@ class Query:
                 continue
             match = None
             if self.needs_comments:
-                match = self._first_comment(comments(row["number"]), username)
-                if match is None:
+                accepted, match = self._match_comments(comments(row["number"]), username)
+                if not accepted:
                     continue
+            # Status tabs reset both kinds of status filters.
             counts["all"] += 1
             states = _record_states(self.family, row)
             for state in states:
                 counts[state] += 1
-            if self.state == "all" or self.state in states:
+            if (self.state == "all" or self.state in states) and self.excluded_states.isdisjoint(states):
                 result.append(row)
                 if match is not None:
                     hits[row["number"]] = match
@@ -250,11 +283,11 @@ class Query:
                 comment, author, body = next(iter(comments(number, hits[number])))
                 snippet, comment_marks[number] = excerpt(body, word)
                 comment_hits[number] = (comment, author, snippet)
-        mine = self.author == "@me"
+        mine = self.author == "@me" and not self.excluded_authors
         return items, {
             "q": self.q,
             "sort": self.sort,
-            "state": self.state,
+            "state": "" if self.excluded_states else self.state,
             "counts": counts,
             "has_previous": has_previous,
             "prev_before": prev_before,

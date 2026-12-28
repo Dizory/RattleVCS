@@ -18,6 +18,13 @@ _URL_BEFORE = frozenset("([{,;:\"'")
 _URL_TRAILING = ".,:;!?"
 _URL_PAIRS = {"(": ")", "[": "]", "{": "}"}
 _SEPARATOR = re.compile(r"(:)?-{3,}(:)?")
+_ALERTS = {
+    "[!NOTE]": ("note", "Note"),
+    "[!TIP]": ("tip", "Tip"),
+    "[!IMPORTANT]": ("important", "Important"),
+    "[!WARNING]": ("warning", "Warning"),
+    "[!CAUTION]": ("caution", "Caution"),
+}
 _MAX_URL_CHARS = 2048
 _MAX_WORK = 512 * 1024
 _MAX_INLINE_DEPTH = 6
@@ -58,9 +65,10 @@ def _url_stop(char):
 
 
 class _Renderer:
-    def __init__(self, prefix, task_button=None):
+    def __init__(self, prefix, task_button=None, alert_title=None):
         self.prefix = prefix
         self.task_button = task_button
+        self.alert_title = alert_title
         self.positions = []
         self.done = 0
         self.total = 0
@@ -70,6 +78,12 @@ class _Renderer:
         self.remaining -= amount
         if self.remaining < 0:
             raise MarkdownLimit()
+
+    def alert(self, marker):
+        item = _ALERTS.get(marker.rstrip(" \t"))
+        if item and self.alert_title is not None:
+            return item[0], escape(self.alert_title(item[0]))
+        return item
 
     def task(self, text, line):
         item = _TASK.match(text)
@@ -337,14 +351,14 @@ def _fallback(text):
     return "<p>" + escape(text).replace("\n", "<br>") + "</p>"
 
 
-def render_comment(text, slug, kind, *, task_button=None):
+def render_comment(text, slug, kind, *, task_button=None, alert_title=None):
     """Render a safe fragment for an issue, pull request or discussion."""
     if not isinstance(text, str):
         return ""
     valid = (isinstance(slug, str) and _SLUG.fullmatch(slug)
              and isinstance(kind, str) and kind in _KINDS)
     prefix = f"/r/{slug}/{kind}/" if valid else None
-    rendered = render_with(text, _Renderer(prefix, task_button))
+    rendered = render_with(text, _Renderer(prefix, task_button, alert_title))
     return _fallback(text) if rendered is None else rendered
 
 

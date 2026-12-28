@@ -160,6 +160,7 @@ const remember = async (...args) => {const s=await login(...args);sessions.push(
         const writer=await remember(browser,'writer',desktop);
         await toDiscussion(writer.page);
         assert.equal(await writer.page.locator('#discussion-category-create').count(),0);
+        await writer.page.locator('details.discussion-create > summary').click();
         const create=writer.page.locator('#discussion-create');
         await create.getByLabel('Заголовок').fill(title);
         await create.getByLabel('Текст темы').fill(note);

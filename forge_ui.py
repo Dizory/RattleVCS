@@ -116,6 +116,10 @@ def _icon(name):
         return ('<svg class="icon" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" '
                 'focusable="false" fill="currentColor"><circle cx="3" cy="8" r="1.15"/>'
                 '<circle cx="8" cy="8" r="1.15"/><circle cx="13" cy="8" r="1.15"/></svg>')
+    if name == "quote":
+        return ('<svg class="icon" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" focusable="false">'
+                '<path d="M2 4h9M2 8h6M2 12h4M10 11h4V7m-2 2-2 2 2 2" fill="none" stroke="currentColor" '
+                'stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>')
     if name == "close":
         return ('<svg class="icon" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" focusable="false">'
                 '<path d="m4 4 8 8m0-8-8 8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>')
@@ -1414,9 +1418,20 @@ def _task_summary(body):
             f' aria-label="{label}"></progress><span aria-hidden="true">{done}/{total}</span></span>')
 
 
+_ALERT_TITLES = {
+    "caution": "wb.alert.caution",
+    "important": "wb.alert.important",
+    "note": "wb.alert.note",
+    "tip": "wb.alert.tip",
+    "warning": "wb.alert.warning",
+}
+
+
 def _comment_markup(body, slug, kind, *, description=False, task_button=None):
     style = "pr-text comment-markdown" + (" pull-description" if description else "")
-    return f'<div class="{style}" dir="auto">{render_comment(body or "", slug, kind, task_button=task_button)}</div>'
+    html = render_comment(body or "", slug, kind, task_button=task_button,
+                          alert_title=lambda level: i18n.translate(_ALERT_TITLES[level]))
+    return f'<div class="{style}" dir="auto">{html}</div>'
 
 
 def _draft_actions(action, key, *, primary=True):
@@ -1702,15 +1717,18 @@ def _pull_compare(ctx, pull, slug):
 
 def _pull_comments(ctx, pull, slug):
     from forge_agent_mention_ui import picker, badge
-    from forge_list_ui import comment_link, earlier_comments
+    from forge_list_ui import comment_link, earlier_comments, quote_fields, quote_link
     rows = []
     base = _pull_url(slug, pull.get("id"))
     comments = ctx.get("comments") or []
+    can_reply = (_pull_enabled(ctx) and pull.get("state") == "open" and pull.get("merge_state", "none") == "none"
+                 and ctx.get("permission") in ("owner", "contributor", "viewer"))
     for comment in comments:
         when = _record_time(comment.get("created_at"))
         attrs, link = comment_link("pulls", base, comment.get("number"))
+        action = quote_link(base, comment.get("number")) if can_reply else ""
         rows.append(f'''<li{attrs}>
-          <div class="comment-meta">{link}<strong>{_e(comment.get('author') or i18n.translate('pull.no_author'))}</strong>{when}{badge(ctx, comment.get('number'), localized=True)}</div>
+          <div class="comment-meta">{link}<strong>{_e(comment.get('author') or i18n.translate('pull.no_author'))}</strong>{when}{badge(ctx, comment.get('number'), localized=True)}{action}</div>
           {_comment_markup(comment.get("body"), slug, "pulls")}
         </li>''')
     listing = earlier_comments("pulls", base, comments)
@@ -1720,13 +1738,13 @@ def _pull_comments(ctx, pull, slug):
     clipped = (f"""<p class="panel-note">{_tr('pull.comments_truncated')}</p>"""
                if ctx.get("comments_truncated") and not pager else "")
     comment_form = ""
-    if (_pull_enabled(ctx) and pull.get("state") == "open" and pull.get("merge_state", "none") == "none"
-            and ctx.get("permission") in ("owner", "contributor", "viewer")):
+    if can_reply:
+        note, attrs, value = quote_fields("pulls", ctx.get("quote"))
         comment_form = f'''<form id="pull-comment" class="pr-comment-form" action="/pulls/comment" method="post">
           {_csrf(ctx)}
           <input type="hidden" name="slug" value="{_e(slug)}">
           <input type="hidden" name="id" value="{_e(pull.get('id', ''))}">
-          <label>{_tr('pull.comment')}<textarea name="body" rows="3" maxlength="{_PR_COMMENT_LIMIT}" aria-describedby="pr-comment-limit" required></textarea>
+          {note}<label>{_tr('pull.comment')}<textarea name="body" rows="3" maxlength="{_PR_COMMENT_LIMIT}" aria-describedby="pr-comment-limit" required{attrs}>{value}</textarea>
             <small id="pr-comment-limit">{_tr('pull.comment_limit')}</small></label>
           {picker(ctx, localized=True)}
           {_draft_actions("/pulls/comment", "pull.add_comment", primary=False)}

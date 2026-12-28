@@ -2,6 +2,7 @@
 from urllib.parse import urlencode
 
 from forge_i18n import translate
+from forge_thread import comment_suffix
 from forge_ui import _e, _empty, _icon, _tr
 
 _LABELS = {
@@ -35,11 +36,8 @@ def list_url(base, q="", sort="newest", category=None, before=None):
 
 
 def _comment_target(kind, base, n):
-    """Match the 20-entry detail cursor used by all three sections."""
-    prefix = {"issues": "issue-comment", "pulls": "pull-comment", "discussions": "discussion-reply"}[kind]
-    anchor = f"{prefix}-{n}"
-    url = base + (f"?after={n - 1}" if n > 20 else "") + "#" + anchor
-    return anchor, _e(url)
+    suffix = comment_suffix(kind, n)
+    return suffix.partition("#")[2], _e(base + suffix)
 
 
 def comment_link(kind, base, n):
@@ -49,6 +47,29 @@ def comment_link(kind, base, n):
     label = _tr("wb.filter.comment", number=n)
     return (f' id="{anchor}" tabindex="-1"',
             f'<a class="record-meta comment-link" href="{href}" title="{label}" aria-label="{label}">#{n}</a>')
+
+
+def quote_link(base, n):
+    if type(n) is not int or n <= 0:
+        return ""
+    label = _tr("wb.quote.action", number=n)
+    return (f'<a class="comment-quote" href="{_e(base)}?quote={n}#quote-reply" target="_blank" '
+            f'rel="noopener" title="{label}" aria-label="{label}">{_icon("quote")}'
+            f'<span>{_tr("wb.quote.button")}</span></a>')
+
+
+def quote_fields(kind, quote):
+    """Note, textarea attributes and escaped contents for just the selected form."""
+    if not quote:
+        return "", "", ""
+    number = quote["number"]
+    # Stay on the draft page so going back to the source preserves typed text.
+    anchor, _ = _comment_target(kind, "", number)
+    text = _tr("wb.quote.source", number=number)
+    note = f'<p class="quote-source">{_icon("quote")}<a href="#{anchor}">{text}</a>'
+    if quote["clipped"]:
+        note += f'<span>{_tr("wb.quote.clipped")}</span>'
+    return note + "</p>", ' id="quote-reply"', _e(quote["body"])
 
 
 def earlier_comments(kind, base, rows):
@@ -82,6 +103,7 @@ def _tips(kind):
         ("wb.filter.number", "#42"), ("wb.filter.author", "author:@me"),
         ("wb.filter.scope", "in:title · in:body · in:comments"),
         ("wb.filter.commenter", "commenter:@me"), ("wb.filter.amount", "comments:0 · comments:>=3"),
+        ("wb.filter.exclude", "-author:@me · -commenter:alex"),
     ]
     if kind == "discussions":
         examples.extend((("wb.filter.qa", "is:answered · is:unanswered"), ("wb.filter.status", "is:locked")))

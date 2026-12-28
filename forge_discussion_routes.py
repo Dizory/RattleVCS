@@ -9,6 +9,7 @@ import re
 from urllib.parse import urlencode
 
 import forge_auth as auth
+import forge_thread
 import forge_discussions as discussion
 
 
@@ -45,10 +46,7 @@ def base_url(slug):
 
 
 def reply_url(slug, topic, number):
-    base = base_url(slug) + "/" + str(topic)
-    if number > 20:
-        base += "?" + urlencode({"after": number - 1})
-    return base + "#discussion-reply-" + str(number)
+    return base_url(slug) + "/" + str(topic) + forge_thread.comment_suffix("discussions", number)
 
 
 def _repo_context(service, slug, name):
@@ -72,20 +70,24 @@ def get(handler, match, query, session, token):
     slug, item = match.groups()
     if not available(service) or not session or not auth.good_slug(slug):
         raise FileNotFoundError()
-    allowed = {"before"} if item == "audit" else {"after"} if item else {"before", "category", "q", "sort"}
+    allowed = {"before"} if item == "audit" else {"after", "quote"} if item else {"before", "category", "q", "sort"}
     if set(query) - allowed:
         raise ValueError("invalid discussion page")
-    parsed = {k: positive(v) for k, v in query.items() if k in {"before", "after", "category"}}
+    parsed = {k: positive(v) for k, v in query.items() if k in {"before", "category"}}
+    if item and item != "audit":
+        offset, quoted = forge_thread.page_cursor(query, positive)
     with service.transaction(slug, session[0], session_token=token):
         if item == "audit":
             options = service.discussions.audit(slug, token, before=parsed.get("before"))
             view = "discussion_audit"
         elif item:
-            topic = service.discussions.detail(slug, positive(item), token, after=parsed.get("after"))
-            options, view = {"topic": topic}, "discussion"
+            topic = service.discussions.detail(slug, positive(item), token, after=offset)
+            can_reply = not (topic["locked"] or topic["hidden"])
+            quote = forge_thread.from_thread(topic["replies"], quoted, enabled=can_reply)
+            options, view = {"topic": topic, "quote": quote}, "discussion"
             from forge_agent_mentions import context as mention_context
             options.update(mention_context(service, slug, "discussion", topic["number"], token, topic["replies"],
-                                           open_for_replies=not (topic["locked"] or topic["hidden"])))
+                                           open_for_replies=can_reply))
         else:
             options = service.discussions.browser_list(slug, token, category_number=parsed.get("category"),
                                                        before=parsed.get("before"), q=query.get("q", ""),

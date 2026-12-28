@@ -5,7 +5,7 @@ from forge_i18n import translate
 from forge_issues import (
     MAX_BODY_BYTES, MAX_COMMENT_BYTES, MAX_DISCUSSION_CHARS, MAX_TITLE_BYTES, MAX_TITLE_CHARS,
 )
-from forge_list_ui import comment_hit, comment_link, earlier_comments, record_list
+from forge_list_ui import comment_hit, comment_link, earlier_comments, quote_fields, quote_link, record_list
 from forge_ui import (
     _comment_markup, _csrf, _draft_actions, _e, _empty, _icon, _page_links, _record_time, _task_summary, _tr, repo_header,
 )
@@ -127,20 +127,23 @@ def _comments(ctx, slug, issue, number):
     comments = ctx.get("comments", issue.get("comments")) or []
     rows = []
     base = _url(slug, number)
+    can_reply = _status(issue) == "open" and ctx.get("permission") in ("owner", "contributor", "viewer")
     for item in comments:
         attrs, link = comment_link("issues", base, item.get("number"))
+        action = quote_link(base, item.get("number")) if can_reply else ""
         rows.append(f'''<li{attrs}><div class="comment-meta">{link}<strong>{_e(item.get("author") or translate("issue.author.unknown"))}</strong>
-          {_record_time(item.get("created_at"))}{badge(ctx,item.get("number"), localized=True)}</div>{_comment_markup(item.get("body"), slug, "issues")}</li>''')
+          {_record_time(item.get("created_at"))}{badge(ctx,item.get("number"), localized=True)}{action}</div>{_comment_markup(item.get("body"), slug, "issues")}</li>''')
     listing = earlier_comments("issues", base, comments)
     listing += '<ol class="comment-list">' + "".join(rows) + "</ol>" if rows else (
         _empty("comment", translate("issue.comments.empty"), translate("issue.comments.empty_hint")))
     form = ""
-    if _status(issue) == "open" and ctx.get("permission") in ("owner", "contributor", "viewer"):
+    if can_reply:
+        note, attrs, value = quote_fields("issues", ctx.get("quote"))
         form = f'''<form id="issue-comment" class="pr-comment-form" action="/issues/comment" method="post">
           {_csrf(ctx)}
           <input type="hidden" name="slug" value="{_e(slug)}">
           <input type="hidden" name="id" value="{_e(number)}">
-          <label>{_tr("issue.comments.label")}<textarea name="body" rows="3" maxlength="{MAX_DISCUSSION_CHARS}" aria-describedby="issue-comment-limit" required></textarea>
+          {note}<label>{_tr("issue.comments.label")}<textarea name="body" rows="3" maxlength="{MAX_DISCUSSION_CHARS}" aria-describedby="issue-comment-limit" required{attrs}>{value}</textarea>
             <small id="issue-comment-limit">{_limit(MAX_DISCUSSION_CHARS, MAX_COMMENT_BYTES)}</small></label>
           {picker(ctx, localized=True)}
           {_draft_actions("/issues/comment", "issue.comments.submit")}

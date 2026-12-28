@@ -21,10 +21,12 @@ file from **Code**. See [optional ARM64 readers](docs/build.md#optional-arm64-br
 In **Issues**, **Pull requests** or **Discussions**, try `author:@me` or
 `in:comments "ready for review"`. Select a matching excerpt to open the
 comment, even in a long thread. Filters and sorting stay in the URL.
+Add `-commenter:@me` to find threads you have not commented on.
 Use Markdown lists such as `- [ ] Review the change` in the description
 to track progress. See [search examples and task lists (Russian)](docs/worklists.ru.md).
 
-In the pilot, open **Preview** before publishing a post or comment.
+In the pilot, use **Quote reply** to open an editable quote in a new tab.
+Open **Preview** before publishing a post or comment.
 Owners and authors with write access can edit an open issue and tick items
 in its description. A stale form keeps the draft on a conflict page.
 
