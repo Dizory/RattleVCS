@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: MIT
 use super::{
     graph::{Entry, Graph},
-    line_diff, text, Conflict, Id, Instant, Output, Reason, Refusal, Result, Unsupported,
-    MAX_CONFLICTS,
+    line_diff,
+    resolution::Pending,
+    text, Conflict, Id, Instant, Output, Reason, Refusal, Result, Unsupported, MAX_CONFLICTS,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
-type Files = BTreeMap<String, Entry>;
+pub(super) type Files = BTreeMap<String, Entry>;
 const MAX_COMPONENTS: usize = 64;
 const MAX_PATH: usize = 4094;
 const MAX_ENTRIES: usize = 4096;
 const MAX_CONFLICT_BYTES: usize = 16 * 1024;
 
-fn limited(path: &str, reason: Reason) -> Refusal {
+pub(super) fn limited(path: &str, reason: Reason) -> Refusal {
     Refusal::Limited(Conflict {
         path: path.to_owned(),
         reason,
@@ -262,6 +263,7 @@ fn custom_attributes(graph: &Graph, views: [&Files; 3]) -> Option<String> {
 enum Resolution {
     Keep(Entry),
     Omit,
+    Edit(u8, text::Manual),
     Conflict(Reason),
     Limited(Reason),
 }
@@ -273,6 +275,7 @@ fn merge_file(
     right: Option<Entry>,
     budget: &mut usize,
     attributes: Option<&str>,
+    manual: bool,
 ) -> Result<Resolution> {
     use Resolution::*;
     if let Some(choice) = pick(base, left, right) {
@@ -285,7 +288,20 @@ fn merge_file(
         }
         return Ok(Omit); // children determine the merged directory
     }
+    let body = |e: Entry| output.graph.objects[&e.id].body.as_slice();
     let Some(base) = base else {
+        if let (true, Some(left), Some(right)) = (manual, left, right) {
+            if left.mode != right.mode {
+                return Ok(Conflict(Reason::Mode));
+            }
+            if let Some(path) = attributes {
+                return Err(limited(path, Reason::Attributes));
+            }
+            return Ok(match text::added(body(left), body(right)) {
+                Ok(edit) => Edit(left.mode, edit),
+                Err(reason) => Conflict(reason),
+            });
+        }
         return Ok(Conflict(Reason::AddAdd));
     };
     let (Some(left), Some(right)) = (left, right) else {
@@ -300,9 +316,19 @@ fn merge_file(
         if let Some(path) = attributes {
             return Err(limited(path, Reason::Attributes));
         }
-        let body = |e: Entry| output.graph.objects[&e.id].body.as_slice();
-        match text::combine(body(base), body(left), body(right), budget) {
-            Ok(raw) => output.object(b'B', &raw)?,
+        let merged = if manual {
+            text::manual(body(base), body(left), body(right), budget)
+        } else {
+            text::combine(body(base), body(left), body(right), budget).map(text::Merged::Automatic)
+        };
+        match merged {
+            Ok(text::Merged::Automatic(raw)) => output.object(b'B', &raw)?,
+            Ok(text::Merged::Manual(edit)) => {
+                if base.mode != left.mode || base.mode != right.mode {
+                    return Ok(Conflict(Reason::Mode));
+                }
+                return Ok(Edit(mode, edit));
+            }
             Err(reason @ (Reason::Ambiguous | Reason::TooLarge)) => return Ok(Limited(reason)),
             Err(reason) => return Ok(Conflict(reason)),
         }
@@ -312,7 +338,7 @@ fn merge_file(
 
 // Non-empty directories sort after their own parent. Emit children first,
 // sorting entries as if tree names ended in '/' (Git base_name_compare).
-fn build(output: &mut Output<'_>, files: &Files) -> Result<Id> {
+pub(super) fn build(output: &mut Output<'_>, files: &Files) -> Result<Id> {
     let mut pending = BTreeMap::<&str, Vec<(&str, Entry)>>::new();
     pending.insert("", vec![]);
     for (path, &entry) in files {
@@ -361,6 +387,16 @@ pub(super) fn resolve(
     [ancestor, target, source]: [Id; 3],
     until: Instant,
 ) -> Result<Id> {
+    let files = leaves(output, [ancestor, target, source], until, None)?;
+    build(output, &files)
+}
+
+pub(super) fn leaves(
+    output: &mut Output<'_>,
+    [ancestor, target, source]: [Id; 3],
+    until: Instant,
+    mut pending: Option<&mut Pending>,
+) -> Result<Files> {
     let mut base = snapshot(output.graph, ancestor, until)?;
     let mut left = snapshot(output.graph, target, until)?;
     let mut right = snapshot(output.graph, source, until)?;
@@ -369,6 +405,10 @@ pub(super) fn resolve(
     let mut budget = line_diff::COMPARISON_BUDGET;
     let attributes = custom_attributes(output.graph, [&base, &left, &right]);
     align_moves(&mut base, &mut left, &mut right)?;
+    let maybe_rename = pending.is_some()
+        && base.iter().any(|(path, entry)| {
+            entry.mode != 0 && (!left.contains_key(path) || !right.contains_key(path))
+        });
     for path in base
         .keys()
         .chain(left.keys())
@@ -386,15 +426,36 @@ pub(super) fn resolve(
             get(&right),
             &mut budget,
             attributes.as_deref(),
+            pending.is_some(),
         )? {
             Resolution::Keep(e) if e.mode != 0 => {
                 files.insert(path.clone(), e);
             }
             Resolution::Keep(_) | Resolution::Omit => {}
+            Resolution::Edit(mode, edit) => {
+                if path
+                    .rsplit('/')
+                    .next()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(".gitattributes"))
+                {
+                    return Err(limited(path, Reason::Attributes));
+                }
+                if maybe_rename && !base.contains_key(path) {
+                    return Err(limited(path, Reason::Rename));
+                }
+                let source = get(&right).ok_or(Unsupported)?;
+                pending
+                    .as_deref_mut()
+                    .ok_or(Unsupported)?
+                    .add(path, mode, edit)?;
+                // Use the source entry for tree shape verification. The
+                // resolved object replaces it before building the real tree.
+                files.insert(path.clone(), source);
+            }
             Resolution::Conflict(reason) => problems.add(path, reason),
             Resolution::Limited(reason) => return Err(limited(path, reason)),
         }
     }
     problems.check()?;
-    build(output, &files)
+    Ok(files)
 }

@@ -1,22 +1,39 @@
 // SPDX-License-Identifier: MIT
 //! A historical terminal PR is not inferred from tip equality. Require a
 //! unique exact RPP1/RPP2 report plus matching finalized SQL row and source/target
-//! tips from chronological replay of all receipts. No recovery or writes.
-use crate::{files::bad,pr_sql::Row,Oid};
+//! tips from chronological replay. A prior RPR1 can advance the source tip
+//! used for the fast-forward without changing that row.
+use crate::{files::bad,ledger::ResolutionReceipt,pr_sql::Row,Oid};
 use std::{collections::{BTreeMap,BTreeSet},io};
 #[derive(Clone,Debug,PartialEq,Eq)]
 struct Verified {
  attempt:String,source:String,target:String,from:Oid,base:Oid,result:Oid,merged_by:String,
 }
 #[derive(Default,Debug,PartialEq,Eq)]
-pub(crate) struct History{numbers:BTreeMap<u32,Verified>,attempts:BTreeSet<String>}
+pub(crate) struct History{numbers:BTreeMap<u32,Verified>,attempts:BTreeSet<String>,resolutions:BTreeMap<u32,ResolutionReceipt>}
 impl History{
  pub(crate) fn len(&self)->usize{self.numbers.len()}
- // Only a proved RPP2 cancellation can reach here. The inspector already
+ pub(crate) fn is_resolved(&self,number:u32)->bool{self.resolutions.contains_key(&number)}
+ pub(crate) fn resolution(&mut self,receipt:ResolutionReceipt,terminal:Option<u8>,row:&Row,prior:&BTreeMap<String,Oid>)->io::Result<()>{
+  let number=receipt.txn.number;
+  if !receipt.matches(row)||prior.get(&row.source)!=Some(&row.from)||prior.get(&row.target)!=Some(&row.base)||
+     !matches!(row.status.as_str(),"open"|"closed"|"merged")||self.numbers.contains_key(&number)||
+     self.resolutions.contains_key(&number)||![Some(b'p'),Some(b'a')].contains(&terminal){return Err(bad());}
+  if terminal==Some(b'p'){self.resolutions.insert(number,receipt);}
+  Ok(())
+ }
+ fn reviewed_source(&self,number:u32,row:&Row)->io::Result<Oid>{
+  match self.resolutions.get(&number){
+   Some(receipt) if receipt.matches(row)=>Ok(receipt.value),
+   Some(_)=>Err(bad()),
+   None=>Ok(row.from),
+  }
+ }
+ // Only a proved reviewed publication cancellation can reach here. The inspector already
  // requires zero pending/blocked intents and event gates in the whole DB.
  // The PR may since have been retried, with a different attempt id.
  pub(crate) fn cancelled(&mut self,txn:&crate::ledger::PrTxn,branch:&str,old:Oid,source:Oid,row:&Row,prior:&BTreeMap<String,Oid>)->io::Result<()>{
-  if !txn.three_way||row.source==row.target||row.target!=branch||row.base!=old||row.from!=source||
+  if txn.three_way==self.is_resolved(txn.number)||row.source==row.target||row.target!=branch||row.base!=old||self.reviewed_source(txn.number,row)?!=source||
     prior.get(&row.source)!=Some(&source)||prior.get(branch)!=Some(&old)||
     self.numbers.contains_key(&txn.number)||!self.attempts.insert(txn.attempt.clone()){return Err(bad());}
   Ok(())
@@ -24,8 +41,8 @@ impl History{
  pub(crate) fn published(&mut self,number:u32,attempt:&str,branch:&str,old:Option<Oid>,source:Oid,new:Oid,terminal:Option<u8>,row:&Row,prior:&BTreeMap<String,Oid>)->io::Result<()>{
   let author=row.merged_by.as_ref().filter(|s|!s.is_empty()).ok_or_else(bad)?;
   if terminal!=Some(b'p')||number==0||attempt.len()!=22||!attempt.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'-'|b'_'))||
-    row.source==row.target||row.target!=branch||row.from!=source||Some(row.base)!=old||row.status!="merged"||row.merged!=Some(new)||
-    old==Some(new)||old==Some(source)||source==[0;20]||new==[0;20]||old==Some([0;20])||
+    row.source==row.target||row.target!=branch||self.reviewed_source(number,row)?!=source||Some(row.base)!=old||row.status!="merged"||row.merged!=Some(new)||
+    (self.is_resolved(number)&&new!=source)||old==Some(new)||old==Some(source)||source==[0;20]||new==[0;20]||old==Some([0;20])||
     prior.get(&row.source).copied()!=Some(source)||prior.get(branch).copied()!=old||
     self.numbers.contains_key(&number)||self.attempts.contains(attempt){return Err(bad());}
   self.numbers.insert(number,Verified{attempt:attempt.to_owned(),source:row.source.clone(),target:row.target.clone(),from:row.from,base:row.base,result:new,merged_by:author.clone()});
@@ -69,5 +86,24 @@ mod tests{
   let mut target=row();target.target="other".into();
   for r in [wrong,stale,base,status,merged,author,target]{assert!(record(&mut History::default(),1,ATTEMPT,&r,Some(b'p'),&prior()).is_err());}
   let mut p=prior();p.insert("topic".into(),[3;20]);assert!(record(&mut History::default(),1,ATTEMPT,&row(),Some(b'p'),&p).is_err());
+ }
+ #[test]fn resolution_requires_chronological_receipt_and_keeps_the_reviewed_pair(){
+  let mut h=History::default();
+  let mut r=row();r.merged=Some([3;20]);
+  let receipt=ResolutionReceipt{txn:crate::ledger::ResolutionTxn{number:1,base:[1;20]},branch:"topic".into(),from:[2;20],value:[3;20]};
+  let mut advanced=prior();
+  advanced.insert("topic".into(),[3;20]);
+  assert!(h.published(1,ATTEMPT,"main",Some([1;20]),[3;20],[3;20],Some(b'p'),&r,&advanced).is_err());
+  assert!(h.resolution(receipt.clone(),Some(b'p'),&r,&advanced).is_err());
+  h.resolution(receipt.clone(),Some(b'a'),&r,&prior()).unwrap();
+  assert!(!h.is_resolved(1));
+  h.resolution(receipt.clone(),Some(b'p'),&r,&prior()).unwrap();
+  assert!(h.resolution(receipt,Some(b'p'),&r,&prior()).is_err());
+  assert_eq!(h.len(),0);
+  assert!(h.published(1,ATTEMPT,"main",Some([1;20]),[3;20],[3;20],Some(b'p'),&r,&prior()).is_err());
+  let cancelled=crate::ledger::PrTxn{number:1,attempt:"bcdefghijklmnopqrstuvw".into(),three_way:false};
+  h.cancelled(&cancelled,"main",[1;20],[3;20],&r,&advanced).unwrap();
+  h.published(1,ATTEMPT,"main",Some([1;20]),[3;20],[3;20],Some(b'p'),&r,&advanced).unwrap();
+  assert_eq!(h.len(),1);
  }
 }

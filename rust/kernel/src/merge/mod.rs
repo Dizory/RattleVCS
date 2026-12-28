@@ -6,6 +6,10 @@ mod alignment;
 mod graph;
 mod packed_cache;
 pub use packed_cache::PackedCache;
+mod resolution;
+pub use resolution::{
+    check_replacements, resolution, Chunk, ConflictFile, ReplacementError, ResolutionPlan,
+};
 #[allow(dead_code)]
 #[path = "../../../line_diff.rs"]
 mod line_diff;
@@ -57,8 +61,7 @@ use Refusal::Unsupported;
 pub struct Plan {
     pub ancestor: Id,
     pub tree: Id,
-    target: Id,
-    source: Id,
+    parents: [Id; 2],
     additions: BTreeMap<Id, Vec<u8>>,
 }
 
@@ -79,6 +82,19 @@ pub fn prepare(
     read: impl FnMut(Id, &[u8]) -> Option<Vec<u8>>,
     until: Instant,
 ) -> Result<Plan> {
+    let (graph, ancestor) = load(roots, target, source, read, until)?;
+    let mut output = Output::new(&graph);
+    let tree = trees::resolve(&mut output, [ancestor, target, source], until)?;
+    output.plan(ancestor, tree, [target, source], until)
+}
+
+fn load(
+    roots: impl Iterator<Item = Id>,
+    target: Id,
+    source: Id,
+    read: impl FnMut(Id, &[u8]) -> Option<Vec<u8>>,
+    until: Instant,
+) -> Result<(graph::Graph, Id)> {
     let (mut have_target, mut have_source) = (false, false);
     let roots = roots.inspect(|id| {
         have_target |= *id == target;
@@ -89,25 +105,7 @@ pub fn prepare(
         return Err(Unsupported);
     }
     let ancestor = graph.ancestor(target, source)?;
-    let mut output = Output {
-        graph: &graph,
-        additions: BTreeMap::new(),
-        bytes: graph.bytes,
-    };
-    let tree = trees::resolve(&mut output, [ancestor, target, source], until)?;
-    if Instant::now() >= until
-        || output.bytes + 4 + COMMIT_ROOM > MAX_BYTES
-        || graph.objects.len() + output.additions.len() >= MAX_OBJECTS
-    {
-        return Err(Unsupported);
-    }
-    Ok(Plan {
-        ancestor,
-        tree,
-        target,
-        source,
-        additions: output.additions,
-    })
+    Ok((graph, ancestor))
 }
 
 struct Output<'a> {
@@ -116,7 +114,35 @@ struct Output<'a> {
     bytes: usize,
 }
 
-impl Output<'_> {
+impl<'a> Output<'a> {
+    fn new(graph: &'a graph::Graph) -> Self {
+        Self {
+            graph,
+            additions: BTreeMap::new(),
+            bytes: graph.bytes,
+        }
+    }
+
+    fn check_commit_room(&self, until: Instant) -> Result<()> {
+        if Instant::now() >= until
+            || self.bytes + 4 + COMMIT_ROOM > MAX_BYTES
+            || self.graph.objects.len() + self.additions.len() >= MAX_OBJECTS
+        {
+            return Err(Unsupported);
+        }
+        Ok(())
+    }
+
+    fn plan(self, ancestor: Id, tree: Id, parents: [Id; 2], until: Instant) -> Result<Plan> {
+        self.check_commit_room(until)?;
+        Ok(Plan {
+            ancestor,
+            tree,
+            parents,
+            additions: self.additions,
+        })
+    }
+
     fn object(&mut self, kind: u8, body: &[u8]) -> Result<Id> {
         let raw = canonical(kind, body).ok_or(Unsupported)?;
         if kind == b'T' && raw.len() > METADATA_BYTES {
@@ -185,8 +211,8 @@ impl Plan {
         let mut body = format!(
             "tree {}\nparent {}\nparent {}\nauthor {identity}\ncommitter {identity}\n\n",
             hex(self.tree),
-            hex(self.target),
-            hex(self.source)
+            hex(self.parents[0]),
+            hex(self.parents[1])
         );
         body.push_str(&commit_message(subject, description));
         let raw = canonical(b'C', body.as_bytes())?;
@@ -194,7 +220,8 @@ impl Plan {
             return None;
         }
         let commit = oid::digest_bytes(&raw);
-        if [self.target, self.source, [0; 20]].contains(&commit)
+        if commit == [0; 20]
+            || self.parents.contains(&commit)
             || self.additions.insert(commit, raw).is_some()
         {
             return None;

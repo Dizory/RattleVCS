@@ -11,6 +11,7 @@ mod repo_compare;
 mod repo_pull_open;
 mod repo_pull_merge;
 mod repo_pull_review;
+mod repo_pull_resolve;
 mod repo_pull_revisions;
 mod repo_pull_activity;
 #[path="../../browser_pr.rs"]
@@ -337,8 +338,11 @@ fn packet(stream:&mut TcpStream)->Option<(Vec<u8>,Vec<u8>)>{
   if raw.len()>40960{return None}
  }
 }
-fn input_body(stream:&mut TcpStream,mut initial:Vec<u8>,size:usize)->Option<Vec<u8>>{
- if size>16384||initial.len()>size{return None}
+fn input_body(stream:&mut TcpStream,initial:Vec<u8>,size:usize)->Option<Vec<u8>>{
+ input_body_bounded(stream,initial,size,16384)
+}
+fn input_body_bounded(stream:&mut TcpStream,mut initial:Vec<u8>,size:usize,limit:usize)->Option<Vec<u8>>{
+ if size>limit||initial.len()>size{return None}
  let start=Instant::now();let mut buf=[0u8;512];
  while initial.len()<size{
   let left=Duration::from_secs(3).checked_sub(start.elapsed())?;if left.is_zero(){return None}
@@ -359,7 +363,7 @@ struct Browser<'a> {
 }
 // The route, never an incoming path prefix or request header, selects the
 // delivery budget after its own authorization and rendering checks.
-enum Delivery { Standard, Asset(frontend::Asset), Code, Search }
+enum Delivery { Standard, Asset(frontend::Asset), Code, Search, Resolution }
 fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie:i64,state:&mut Browser,cookie_head:&mut Option<human_auth::Header>,receipt:&mut Option<pat::Receipt>,delivery:&mut Delivery)->Reply{
  if !head.is_ascii(){return bad_head()}
  let s=match str::from_utf8(head){Ok(v)=>v,Err(_)=>return bad_head()};
@@ -451,12 +455,18 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
    if result.0==200{*delivery=Delivery::Code}
    return result
   }
-  if matches!(op,"pulls/create"|"pulls/merge"|"pulls/merge-commit"|"pulls/comment"|"pulls/close"){
+  if matches!(op,"pulls/create"|"pulls/merge"|"pulls/merge-commit"|"pulls/resolve"|"pulls/comment"|"pulls/close"){
    let Some(socket)=state.owner else{return not_found()};
    if method!="POST"||peer_read||repo!=route||slug!=f.slug{return not_found()}
    if origin!=Some(f.origin.as_str())||site!=Some("same-origin")||mode!=Some("navigate")||dest!=Some("document"){return untrusted()}
    if ct!=Some("application/x-www-form-urlencoded"){return bad_head()}
    let Some(size)=len.and_then(copy_lease::decimal).and_then(|n|usize::try_from(n).ok())else{return bad_head()};
+   if op=="pulls/resolve"{
+    if size>65536{return answer(413,"Form too large")}
+    let Some(raw)=input_body_bounded(stream,initial,size,65536)else{return bad_head()};
+    *delivery=Delivery::Resolution;
+    return repo_pull_resolve::post(socket,f,slug,&raw,&cookies)
+   }
    let limit=match op{"pulls/create"=>16384,"pulls/comment"|"pulls/merge-commit"=>7168,_=>512};
    if size>limit{return answer(413,"Form too large")}
    let Some(raw)=input_body(stream,initial,size)else{return bad_head()};
@@ -470,6 +480,11 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
    if method!="GET"{return method_denied()}
    if mode!=Some("navigate")||dest!=Some("document")||!matches!(site,Some("none")|Some("same-origin")){return untrusted()}
    if !initial.is_empty()||ct.is_some()||len.is_some_and(|s|s!="0"){return bad_head()}
+   if let Some(number)=owned_fd::conflict_number(op){
+    if state.owner.is_none()||peer_read||repo!=route||slug!=f.slug{return not_found()}
+    *delivery=Delivery::Resolution;
+    return repo_pull_resolve::page(f,slug,number,&cookies)
+   }
    if owned_fd::pull_review(op){
     if peer_read||slug!=f.slug{return not_found()}
     let result=repo_pull_revisions::page(f,path,&cookies,state.owner.is_some());
@@ -530,6 +545,7 @@ fn send(stream:&mut TcpStream,mut code:u16,mut body:&str,auth_head:Option<human_
  let search=matches!(delivery,Delivery::Search);
  let limit=match delivery{
   Delivery::Asset(a)=>return frontend::send_asset(stream,a),
+  Delivery::Resolution if matches!(code,200|400|409)&&body.starts_with("<!doctype html>")&&auth_head.is_none()&&pat_page.is_none()=>repo_pull_resolve::MAX_PAGE,
   Delivery::Code|Delivery::Search if code==200&&body.starts_with("<!doctype html>")&&auth_head.is_none()&&pat_page.is_none()=>repo_pages::MAX_CODE_PAGE,
   _=>browser_issue::MAX_PAGE,
  };

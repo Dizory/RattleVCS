@@ -48,6 +48,11 @@ pub fn recv_stream(channel:&UnixDatagram)->io::Result<TcpStream>{
 pub fn pull_review(op:&str)->bool{
  op.strip_prefix("pulls/").and_then(|s|s.split_once('/')).is_some_and(|(_,part)|matches!(part,"commits"|"files"))
 }
+pub fn conflict_number(op:&str)->Option<u32>{
+ let raw=op.strip_prefix("pulls/")?.strip_suffix("/conflicts")?;
+ if raw.len()>10||raw.starts_with('0')||!raw.bytes().all(|b|b.is_ascii_digit()){return None}
+ raw.parse::<u32>().ok().filter(|n|(1..=2147483647).contains(n))
+}
 fn slug(s:&str)->bool{!s.is_empty()&&s.len()<=63&&!s.starts_with('-')&&!s.ends_with('-')&&s.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||b==b'-')}
 pub fn lane<'a>(path:&'a str,method:&str)->Option<(Lane,Option<&'a str>)>{
  if path.len()>4096||!path.is_ascii()||path.bytes().any(|b|!(33..127).contains(&b))||path.contains('#'){return None}
@@ -62,7 +67,8 @@ pub fn lane<'a>(path:&'a str,method:&str)->Option<(Lane,Option<&'a str>)>{
  let (name,op)=rest.split_once('/').unwrap_or((rest,""));if !slug(name)||p.ends_with('/'){return None}
  if op=="search" && (method=="GET" || (method=="POST" && !q)){return Some((Lane::Nested,Some(name)))}
  if op=="history" && method=="GET" && q{return Some((Lane::Nested,Some(name)))}
- if matches!(op,"pulls/create"|"pulls/merge"|"pulls/merge-commit"|"pulls/comment"|"pulls/close"){return (method=="POST"&&!q).then_some((Lane::Nested,Some(name)))}
+ if matches!(op,"pulls/create"|"pulls/merge"|"pulls/merge-commit"|"pulls/resolve"|"pulls/comment"|"pulls/close"){return (method=="POST"&&!q).then_some((Lane::Nested,Some(name)))}
+ if op.starts_with("pulls/")&&op.ends_with("/conflicts"){return (method=="GET"&&!q&&conflict_number(op).is_some()).then_some((Lane::Nested,Some(name)))}
  if pull_review(op){return (method=="GET").then_some((Lane::Nested,Some(name)))}
  if op=="compare" && method=="GET"{return Some((Lane::Nested,Some(name)))}
  if q && method=="GET" && op.strip_prefix("commit/").is_some_and(|id|
@@ -82,7 +88,7 @@ pub fn peer_read(path:&str,method:&str,name:&str)->bool{
  if member!=name{return false}
  let bare=path.split('?').next().unwrap_or("");
  let Some(after)=bare.strip_prefix("/r/").and_then(|p|p.strip_prefix(name))else{return false};
- if after.strip_prefix('/').is_some_and(pull_review){return false}
+ if after.strip_prefix('/').is_some_and(|op|pull_review(op)||conflict_number(op).is_some()){return false}
  after.is_empty()||matches!(after.strip_prefix('/').and_then(|p|p.split('/').next()),Some("issues"|"discussions"|"pulls"))
 }
 #[cfg(test)]mod tests{

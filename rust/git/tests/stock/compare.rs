@@ -468,6 +468,23 @@ fn three_way_conflicts_have_paths_and_never_promote_history_only_reads() {
         panic!("missing conflicts")
     };
     assert_eq!(count, 5);
+    // One binary or structural conflict rules out an editor for the whole PR.
+    assert!(matches!(
+        rv_git::prepare_resolution(
+            File::open(&f.repo).unwrap(),
+            MARKER,
+            BranchPin {
+                name: "main",
+                tip: &f.id("main")
+            },
+            BranchPin {
+                name: "topic",
+                tip: &f.id("topic")
+            },
+            Instant::now() + Duration::from_secs(5),
+        ),
+        Err(ReadError::Invalid)
+    ));
     assert_eq!(
         paths
             .iter()
@@ -489,6 +506,80 @@ fn three_way_conflicts_have_paths_and_never_promote_history_only_reads() {
         .compare("archive", "main", CompareMode::MergePreview)
         .merge
         .is_none());
+}
+
+#[test]
+fn resolution_matches_the_git_index_for_packed_and_loose_tips_and_honors_the_read_gate() {
+    let f = Fixture::new();
+    let w = f.dir.join("source");
+    fs::write(w.join("spec"), "A\r\nold\r\nC\r\nD").unwrap();
+    f.work(&["add", "spec"]);
+    f.work(&["commit", "-qm", "Shared file"]);
+    let base = f.work(&["rev-parse", "HEAD"]);
+    f.work(&["branch", "topic"]);
+    fs::write(w.join("spec"), "A\r\nleft\r\nC\r\nnew").unwrap();
+    fs::write(w.join("from-main"), "target\n").unwrap();
+    f.work(&["add", "-A"]);
+    f.work(&["commit", "-qm", "Target"]);
+    f.push("main", "main");
+    f.work(&["switch", "-q", "topic"]);
+    fs::write(w.join("spec"), "A\r\nright\r\nC\r\nD").unwrap();
+    f.work(&["commit", "-qam", "Source"]);
+    f.push("topic", "topic");
+    let source = f.id("topic");
+    let target = f.id("main");
+    fs::write(w.join("spec"), "A\r\nours & theirs\r\nC\r\nnew").unwrap();
+    f.work(&["checkout", "main", "--", "from-main"]);
+    f.work(&["add", "spec"]);
+    let tree = f.work(&["write-tree"]);
+    let deadline = || Instant::now() + Duration::from_secs(5);
+    let prepare = |head: &str| {
+        rv_git::prepare_resolution(
+            File::open(&f.repo).unwrap(),
+            MARKER,
+            BranchPin {
+                name: "main",
+                tip: &target,
+            },
+            BranchPin {
+                name: "topic",
+                tip: head,
+            },
+            deadline(),
+        )
+    };
+    let finish = |plan: rv_git::PreparedResolution, allowed| {
+        plan.finish(File::open(&f.repo).unwrap(), MARKER, deadline(), || allowed)
+    };
+    for packed in [false, true] {
+        if packed {
+            git(&f.repo, &["-c", "gc.packRefs=false", "gc", "--prune=now"]);
+        }
+        let count = git(&f.repo, &["count-objects", "-v"]);
+        let refs = git(&f.repo, &["show-ref"]);
+        assert!(matches!(
+            finish(prepare(&source).unwrap(), false),
+            Err(ReadError::Denied)
+        ));
+        let (plan, current) = finish(prepare(&source).unwrap(), true).unwrap();
+        assert!(current);
+        assert_eq!(rv_git::merge_hex(plan.ancestor), base);
+        assert_eq!(plan.files.len(), 1);
+        assert_eq!(plan.files[0].path, "spec");
+        let edits = ["ours & theirs\n"];
+        assert_eq!(plan.results(&edits).unwrap(), ["A\nours & theirs\nC\nnew"]);
+        assert_eq!(rv_git::merge_hex(plan.resolve(&edits).unwrap().tree), tree);
+        assert_eq!(git(&f.repo, &["count-objects", "-v"]), count);
+        assert_eq!(git(&f.repo, &["show-ref"]), refs);
+    }
+    let pending = prepare(&source).unwrap();
+    f.work(&["commit", "-qm", "Later push"]);
+    f.push("topic", "topic");
+    assert!(finish(pending, true).is_err());
+    let (unchanged, current) = finish(prepare(&source).unwrap(), true).unwrap();
+    assert!(!current);
+    assert_eq!(rv_git::merge_hex(unchanged.ancestor), base);
+    assert!(prepare(&f.id("archive")).is_err());
 }
 
 #[test]

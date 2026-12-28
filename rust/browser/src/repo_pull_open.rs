@@ -205,7 +205,7 @@ pub(super) fn create(
         Outcome::Limit=>answer(409,l.t("Достигнут лимит запросов на слияние.","The pull request limit has been reached.")),
         Outcome::Busy=>answer(503,l.t("Сервер занят. Вернитесь к форме и попробуйте ещё раз.","Server busy. Go back to the form and try again.")),
         Outcome::Unavailable=>unavailable(),
-        Outcome::Uncertain | Outcome::Merged(_)=>answer(503,l.t(
+        Outcome::Uncertain | Outcome::Merged(_) | Outcome::Resolved(_)=>answer(503,l.t(
             "Сервер не подтвердил создание запроса. Проверьте список запросов перед повторной отправкой.",
             "The server could not confirm creation. Check the pull request list before submitting again.")),
     }

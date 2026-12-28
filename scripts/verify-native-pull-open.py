@@ -197,7 +197,7 @@ def compose(client, source, target, number):
     page = client.page(html.unescape(start[1]))
     form = re.search(r'<form class="panel compare-new".*?</form>', page, re.S)
     check(form, "divergent PR form")
-    status = "blocked" if source == "feature/conflict" else "ready"
+    status = "blocked" if source in ("feature/conflict", "feature/resolve") else "ready"
     for content in (comparison, form[0]):
         check(f'class="compare-merge {status}"' in content and "fast-forward" not in content,
               "pre-PR merge check agrees with the live PR")
@@ -307,7 +307,9 @@ def divergent(client, git, folder):
     print("Two-parent browser merge matches stock Git. Verified the message, parents, tree, history and exact retry.")
 
     git("switch", "-q", "-c", "feature/conflict", base)
-    (folder / "spec.txt").write_text("different dimensions\n")
+    (folder / "spec.txt").write_bytes("different dimensions\r\n# размеры\r\nheight = 6".encode())
+    (folder / "source-only.txt").write_text("selected\n")
+    git("add", "source-only.txt")
     git("commit", "-qam", "Competing width")
     git("push", "-q", "origin", "HEAD:refs/heads/feature/conflict")
     location, card = compose(client, "feature/conflict", "integration", 4)
@@ -339,6 +341,146 @@ def divergent(client, git, folder):
     print("Conflict and changed tips refused. Both refs remained unchanged.")
 
 
+def editor_form(client, location):
+    card = client.page(location)
+    link = location + "/conflicts"
+    check('pr-open-resolver"' in card and f'href="{link}"' in card, "conflict editor entry")
+    page = client.page(link)
+    check('data-stage="edit"' in page and 'name="expected_tree"' not in page and
+          page.count('class="resolve-conflict"') == 3 and page.count('class="resolve-file"') == 2,
+          "three conflict regions across two files")
+    check('name="return_to" value="' + link + '"' in page, "locale returns to editor")
+    fields = {k: value(page, k) for k in ("csrf", "slug", "id", "expected_source", "expected_target",
+                                         "expected_ancestor")}
+    fields.update(step="preview", choice_1="both", text_1="", choice_2="manual",
+                  text_2="width = 5  <&>", choice_3="source", text_3="", done_1="1", done_2="1")
+    return fields
+
+
+def editor_history(client, location):
+    tab = location + "/files?file=2&line=R1"
+    old = client.page(tab)
+    check("different dimensions" in old and "width = 5" not in old and "Discuss original width" in old,
+          "resolution preserves the original review and line thread")
+    check("Resolve conflicts in pull request" not in client.page(location + "/commits"),
+          "original commits remain distinct from the generated resolution")
+
+
+def verify_resolution(git, commit, source, target, tree):
+    git("fetch", "-q", "origin", "feature/resolve")
+    check(git("rev-parse", "FETCH_HEAD") == commit, "fetch resolution commit")
+    check(git("show", "-s", "--format=%P", commit) == source + " " + target, "resolution parent order")
+    check(git("show", "-s", "--format=%T", commit) == tree, "resolved tree matches preview")
+    check(git("show", "-s", "--format=%an %cn", commit) == "owner owner" and
+          git("show", "-s", "--format=%s", commit) == "Resolve conflicts in pull request #6",
+          "authenticated resolution identity")
+    for path, content in [("spec.txt", "width = 5  <&>\r\n# размеры\r\nheight = 6"),
+                          ("source-only.txt", "selected\nsource\n"), ("target-only.txt", "target\n")]:
+        obj = commit + ":" + path
+        check(git("show", obj) == content.strip() and
+              git("cat-file", "-s", obj) == str(len(content.encode())), "exact resolved bytes " + path)
+    git("fsck", "--strict", "--full")
+
+
+def resolution_journey(client, git):
+    originals = heads(git)
+    source, target = originals["feature/conflict"], originals["integration"]
+    git("push", "-q", "origin", source + ":refs/heads/feature/resolve")
+    git("push", "-q", "origin", target + ":refs/heads/reviewed")
+    location, _ = compose(client, "feature/resolve", "reviewed", 6)
+    other, _ = compose(client, "feature/resolve", "integration", 7)
+    before = heads(git)
+    endpoint = REPO + "/pulls/resolve"
+    draft = editor_form(client, location)
+    old_tab = editor_form(client, other)
+    check(draft["expected_source"] == source and draft["expected_target"] == target,
+          "resolution pins the original pair")
+    note_page = client.page(location + "/files?file=2&line=R1")
+    form = re.search(r'<form [^>]*id="pr-line-comment"[^>]*>.*?</form>', note_page, re.S)
+    check(form, "conflicting line can be discussed")
+    note = {k: value(form[0], k) for k in ("slug", "csrf", "id", "seen", "review")}
+    client.page(REPO + "/pulls/comment", dict(note, body="Discuss original width"), 303)
+    client.page(endpoint, dict(draft, csrf="q"*43), 403)
+    client.page(endpoint, draft, 400, origin="https://invalid.example.org")
+    Client(client.ip).page(endpoint, draft, 404)
+    for extra in [{"choice_1": "ours"}, {"done_1": "0"}, {"path": "spec.txt"},
+                  {"step": "commit"}, {"text_4": ""}, {"force": "1"}]:
+        client.page(endpoint, dict(draft, **extra), 400)
+    client.page(endpoint, {k: v for k, v in draft.items() if k != "done_2"}, 400)
+    unmarked = "<<<<<<< mine\r\n</textarea><b>другой</b>\r\n=======\r\n>>>>>>> theirs"
+    refused = client.page(endpoint, dict(draft, text_2=unmarked), 400)
+    check('data-stage="invalid"' in refused and "&lt;/textarea&gt;&lt;b&gt;" in refused and
+          'href="#resolve-conflict-2"' in refused and 'value="commit"' not in refused,
+          "conflict markers point to exact block, draft preserved")
+    blank = dict(draft, choice_1="manual", text_1="\r\n"*8192, text_2="", choice_3="manual")
+    check('data-stage="preview"' in client.page(endpoint, blank), "8 KiB even with form CRLF expansion")
+    overflow = client.page(endpoint, dict(blank, text_2="x"), 400)
+    check('data-stage="invalid"' in overflow and "8194" in overflow and 'value="commit"' not in overflow,
+          "aggregate limit returns to the editor")
+    alt = client.page(endpoint, dict(draft, choice_1="target", choice_2="source", choice_3="target"))
+    check("height = 4" in alt and "different dimensions" in alt, "side choices")
+    deleted = client.page(endpoint, dict(draft, choice_3="manual", text_3=""))
+    check('data-stage="preview"' in deleted and "height = 4" not in deleted and "height = 6" not in deleted,
+          "manual empty region deletes the selected lines")
+    preview = client.page(endpoint, draft)
+    check('data-stage="preview"' in preview and "width = 5  &lt;&amp;&gt;" in preview and
+          "height = 6" in preview and "selected\nsource\n" in preview, "preview full file contents")
+    fields = dict(draft, step="commit", expected_tree=value(preview, "expected_tree"))
+    restored = client.page(endpoint, dict(fields, step="edit"))
+    check('data-stage="edit"' in restored and "width = 5  &lt;&amp;&gt;" in restored, "return to editor")
+    for key in ["expected_source", "expected_target", "expected_ancestor", "expected_tree"]:
+        stale = client.page(endpoint, dict(fields, **{key: "9"*40}), 409)
+        check('data-stage="stale"' in stale and 'id="pr-resolve-form"' not in stale, "changed pin")
+    client.page(endpoint, dict(fields, text_2="unreviewed"), 409)
+    check(heads(git) == before, "all previews and refusals read-only")
+    check(client.page(endpoint, fields, 303) == location, "resolve to the source branch")
+    after = heads(git)
+    result = after["feature/resolve"]
+    check(result not in (source, target) and after == {**before, "feature/resolve": result},
+          "only the source branch moved")
+    verify_resolution(git, result, source, target, fields["expected_tree"])
+    check(client.page(endpoint, fields, 303) == location, "repeat exact resolution")
+    client.page(endpoint, dict(fields, text_2="changed after submission"), 409)
+    stale = client.page(endpoint, old_tab, 409)
+    check('data-stage="stale"' in stale and "width = 5  &lt;&amp;&gt;" in stale and
+          'id="pr-resolve-form"' not in stale, "concurrent push preserves a read-only draft")
+    client.page(location + "/conflicts", status=409)
+    card = client.page(location)
+    check('class="pr-resolution"' in card and 'pr-open-resolver' not in card and
+          'id="pull-state">Open' in card, "request stays open after resolving")
+    merge, final = activity(card, "merge", 6)
+    check(final["expected_source"] == result and final["expected_target"] == target, "separate FF confirmation")
+    other_card = client.page(other)
+    check('id="pull-merge"' not in other_card and 'pr-open-resolver' not in other_card,
+          "same pair on another PR has no resolution")
+    client.page(merge, dict(final, id="7"), 409)
+    client.page(merge, dict(final, expected_source=source), 409)
+    check(heads(git) == after, "no implicit target update")
+    editor_history(client, location)
+    print("Web editor resolved three regions across two files. Git verified the source commit and untouched target.")
+
+
+def finish_resolution(client, git):
+    location = REPO + "/pulls/6"
+    before = heads(git)
+    result, target = before["feature/resolve"], before["reviewed"]
+    source = before["feature/conflict"]
+    tree = git("rev-parse", result + "^{tree}")
+    verify_resolution(git, result, source, target, tree)
+    card = client.page(location)
+    path, fields = activity(card, "merge", 6)
+    check(fields["expected_source"] == result and fields["expected_target"] == target,
+          "exact resolution survived replacement")
+    check(client.page(path, fields, 303) == location, "separate merge after resolution")
+    check(client.page(path, fields, 303) == location, "idempotent final merge")
+    check(heads(git) == dict(before, reviewed=result), "only target advances to the resolution")
+    card = client.page(location)
+    check('id="pull-state">Merged' in card and 'id="pull-merge"' not in card and result in card,
+          "resolved and merged")
+    editor_history(client, location)
+    print("Verified the independent final merge after restart, original review and immutable line thread.")
+
+
 def reopened_commit(client, git, folder):
     location = REPO + "/pulls/3"
     result = git("rev-parse", "origin/integration")
@@ -361,12 +503,22 @@ def reopened_commit(client, git, folder):
     files = client.page(location + "/files")
     check("source-only.txt" in files and "follow-up" not in files and
           "Later source push" not in client.page(location + "/commits"), "review after source advance")
+    old_pr = REPO + "/pulls/4"
+    resolve = REPO + "/pulls/resolve"
+    draft = editor_form(client, old_pr)
+    preview = client.page(resolve, draft)
+    commit = dict(draft, step="commit", expected_tree=value(preview, "expected_tree"))
     git("switch", "-q", "-c", "later-integration", result)
     (folder / "target-only.txt").write_text("New integration work\n")
     git("commit", "-qam", "Later target push")
     latest = git("rev-parse", "HEAD")
     git("push", "-q", "origin", "HEAD:refs/heads/integration")
     refs = heads(git)
+    for submitted in (draft, commit):
+        stale = client.page(resolve, submitted, 409)
+        check('data-stage="stale"' in stale and "width = 5  &lt;&amp;&gt;" in stale and
+              'id="pr-resolve-form"' not in stale, "changed target preserves a read-only draft")
+    check('pr-open-resolver' not in client.page(old_pr) and heads(git) == refs, "changed target blocks writes")
     card = client.page(location)
     link = f"{REPO}/commit/{result}?branch=integration&expected_tip={latest}"
     check(html.escape(link) in card and "Слияние чертежей" in client.page(link), "older result remains navigable")
@@ -493,6 +645,7 @@ def run(ip, password, folder):
     print("Line comment returned to the reviewed patch. Its permalink survived the merge.")
     print("Confirmed a browser fast-forward. Stock Git fetched the reviewed commit and the source branch stayed intact.")
     divergent(client, git, folder)
+    resolution_journey(client, git)
 
 
 def after_restart(ip, password):
@@ -505,6 +658,7 @@ def after_restart(ip, password):
         folder = Path(directory)
         git = git_client(ip, pat(client), folder)
         verify_refs(git, confirmation["expected_target"], confirmation["expected_source"])
+        finish_resolution(client, git)
         reopened_commit(client, git, folder)
         # A later push must neither rewrite the historical review nor
         # allow a repeat of the original confirmation to rewind the branch.

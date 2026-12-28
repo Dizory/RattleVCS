@@ -208,6 +208,25 @@ impl<'a> Repository<'a> {
         })
     }
 
+    pub fn resolution(
+        &self,
+        row: &facts::Pull,
+    ) -> Result<(rv_git::ResolutionPlan, bool), ReadError> {
+        if !self.previews_merges() || self.actor.access < 2 || self.actor.role == ui::Role::Reader {
+            return Err(ReadError::Denied);
+        }
+        let plan = rv_git::prepare_resolution(
+            self.root()?,
+            &self.registration,
+            rv_git::BranchPin { name: &row.target, tip: &row.dst },
+            rv_git::BranchPin { name: &row.source, tip: &row.src },
+            self.until,
+        )?;
+        plan.finish(self.root()?, &self.registration, self.until, || {
+            self.previews_merges() && self.authorized() == Some(true)
+        })
+    }
+
     pub fn pull_review(
         &self,
         base: rv_git::BranchPin<'_>,

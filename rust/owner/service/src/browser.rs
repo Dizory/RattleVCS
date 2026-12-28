@@ -15,7 +15,7 @@ fn bad()->io::Error{io::Error::new(io::ErrorKind::InvalidData,"owner browser una
 pub fn route(path:&str,post:bool)->bool{fd::lane(path,if post{"POST"}else{"GET"}).is_some()}
 pub struct MergePolicy<'a>{pub trust:&'a Path,pub pack_pin:[u8;32],pub open:bool,pub merge_commit:bool,pub expected:&'a File,pub cache:Arc<RefCache>}
 struct RegisteredPr{proof:grant::Evidence,merge_commit:bool,pin:[u8;32],cache:Arc<RefCache>}
-enum Operation{Open,Merge,MergeCommit}
+enum Operation{Open,Merge,MergeCommit,Resolve}
 pub struct BrowserLife{child:Child,life:UnixStream,channel:UnixDatagram,_old:File,_copy:File,claim:Arc<Admission>,pr:Option<RegisteredPr>}
 impl BrowserLife{
  pub fn start_with_merge(claim:&Arc<Admission>,members:&[Arc<Admission>],trust:&Path,program:Program,host:&str,mcp_mask:u16,api_mask:u16,merge:Option<MergePolicy<'_>>,until:Instant)->io::Result<Self>{
@@ -85,7 +85,7 @@ impl BrowserLife{
   use browser_pr::Outcome;
   let Some(RegisteredPr{proof,merge_commit,pin,cache})=&self.pr else{return Outcome::Denied};
   let live=||match op{Operation::Open=>proof.permits_open(),Operation::Merge=>proof.permits_merge(),
-   Operation::MergeCommit=>*merge_commit&&proof.permits_open()&&proof.permits_merge()};
+   Operation::MergeCommit|Operation::Resolve=>*merge_commit&&proof.permits_open()&&proof.permits_merge()};
   if !live(){return Outcome::Denied}
   let Ok(gate)=self.claim.enter() else{return Outcome::Busy};
   let until=Instant::now()+Duration::from_secs(8);
@@ -93,7 +93,9 @@ impl BrowserLife{
    Operation::Open=>rv_owner_custody::open_browser_pr(&self.claim,&gate,bytes,*pin,&live,until),
    Operation::MergeCommit=>rv_owner_custody::merge_commit_browser_pr(&self.claim,&gate,bytes,*pin,&live,until,
      |branch,expected_before,new|cache.under_gate(Effect::RefLanded{branch,expected_before,new},&gate)),
-   Operation::Merge=>rv_owner_custody::merge_browser_pr(&self.claim,&gate,bytes,*pin,&live,until,
+   Operation::Resolve=>rv_owner_custody::resolve_browser_pr(&self.claim,&gate,bytes,*pin,&live,until,
+     |branch,expected_before,new|cache.under_gate(Effect::RefLanded{branch,expected_before,new},&gate)),
+   Operation::Merge=>rv_owner_custody::merge_browser_pr(&self.claim,&gate,bytes,*pin,&||*merge_commit&&proof.permits_open(),&live,until,
      |branch,expected_before,new|cache.under_gate(Effect::RefLanded{branch,expected_before,new},&gate)),
   };
   if result==Outcome::Uncertain{cache.under_gate(Effect::PublicationUncertain,&gate);}
@@ -105,18 +107,20 @@ impl BrowserLife{
   // already have committed a POST or sent a partial one-time credential.
   self.channel.set_read_timeout(Some(Duration::from_secs(20)))?;
   fd::send_stream(&self.channel,&stream)?;drop(stream);
-  let mut ack=[0;browser_pr::LIMIT+1];
+  let mut ack=[0;browser_pr::RESOLVE_LIMIT+1];
   let n=self.channel.recv(&mut ack)?;
   if &ack[..n]!=b"D"{
    // Only the exact primary-repo POST may ask for one PR transaction.
    // A parser/CSRF rejection returns the ordinary completion ACK directly.
-   if !post||n>browser_pr::LIMIT||!self.alive(){return Err(bad())}
+   if !post||n>browser_pr::RESOLVE_LIMIT||!self.alive(){return Err(bad())}
    let op=match path.strip_prefix(&format!("/r/{}/pulls/",self.claim.slug())){
     Some("create")=>Operation::Open,
     Some("merge")=>Operation::Merge,
     Some("merge-commit")=>Operation::MergeCommit,
+    Some("resolve")=>Operation::Resolve,
     _=>return Err(bad()),
    };
+   if n>browser_pr::LIMIT&&!matches!(op,Operation::Resolve){return Err(bad())}
    let out=self.transaction(op,&ack[..n]);
    ack.fill(0);
    let reply=out.encode();

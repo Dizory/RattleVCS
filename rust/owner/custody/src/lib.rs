@@ -35,7 +35,7 @@ mod pr_sql;
 #[path="../../../browser_pr.rs"]
 pub mod browser_pr;
 mod pr_registered;
-pub use pr_registered::{PrCall,PrReply,PrAudience,PrPrincipal,transport_pr_principal,pending_pr_guard,reconcile_pr_registered,call_pr_registered,open_browser_pr,merge_browser_pr,merge_commit_browser_pr};
+pub use pr_registered::{PrCall,PrReply,PrAudience,PrPrincipal,transport_pr_principal,pending_pr_guard,reconcile_pr_registered,call_pr_registered,open_browser_pr,merge_browser_pr,merge_commit_browser_pr,resolve_browser_pr};
 pub use ledger::NamedRecovery;
 use guest::{PolicyInput,Worker};
 use std::{ptr,slice};

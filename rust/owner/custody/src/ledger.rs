@@ -27,8 +27,24 @@ impl PrTxn{
   if p.encode()?.as_slice()!=raw{return Err(bad());}Ok(p)
  }
 }
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub(crate) struct ResolutionTxn{pub number:u32,pub base:Oid}
+impl ResolutionTxn{
+ fn encode(self)->io::Result<Vec<u8>>{
+  if !(1..=2147483647).contains(&self.number)||self.base==[0;20]{return Err(bad());}
+  let mut raw=self.number.to_be_bytes().to_vec();
+  raw.extend_from_slice(&self.base);
+  Ok(raw)
+ }
+ fn from_bytes(raw:&[u8])->io::Result<Self>{
+  if raw.len()!=24{return Err(bad());}
+  let txn=Self{number:u32::from_be_bytes(raw[..4].try_into().unwrap()),base:raw[4..].try_into().unwrap()};
+  txn.encode()?;
+  Ok(txn)
+ }
+}
 #[derive(Clone)]
-enum Actor{Git(Vec<u8>),Pr(PrTxn)}
+enum Actor{Git(Vec<u8>),Pr(PrTxn),Resolution(ResolutionTxn)}
 #[derive(Clone)]
 struct Intent{n:u32,root:Id,db:Id,parent:Id,branch:String,old:Option<Ref>,new:Ref,actor:Actor,packs:[u8;32]}
 impl Intent{
@@ -36,6 +52,7 @@ impl Intent{
   let (tag,actor)=match &self.actor{
    Actor::Git(name)=>(b"RPB1",name.clone()),
    Actor::Pr(p)=>(if p.three_way{b"RPP2"}else{b"RPP1"},p.encode().expect("validated durable PR identity")),
+   Actor::Resolution(r)=>(b"RPR1",r.encode().expect("validated durable resolution identity")),
   };
   let mut body=tag.to_vec();
   body.extend_from_slice(&self.n.to_be_bytes());
@@ -49,7 +66,7 @@ impl Intent{
   body
  }
  fn read(bytes:&[u8])->io::Result<Self>{
-  if bytes.len()!=RECORD||!matches!(&bytes[..4],b"RPB1"|b"RPP1"|b"RPP2"){return Err(bad());}
+  if bytes.len()!=RECORD||!matches!(&bytes[..4],b"RPB1"|b"RPP1"|b"RPP2"|b"RPR1"){return Err(bad());}
   let pr=bytes.starts_with(b"RPP");
   let n=u32::from_be_bytes(bytes[4..8].try_into().unwrap());
   let root=id(&bytes[8..24]);let db=id(&bytes[24..40]);let parent=id(&bytes[40..56]);
@@ -67,6 +84,10 @@ impl Intent{
   let actor=if pr{
    if old.is_none(){return Err(bad());}
    Actor::Pr(PrTxn::from_bytes(actor,bytes.starts_with(b"RPP2"))?)
+  }else if bytes.starts_with(b"RPR1"){
+   let txn=ResolutionTxn::from_bytes(actor)?;
+   if old.map_or(true,|r|r.value==txn.base)||new.value==txn.base{return Err(bad());}
+   Actor::Resolution(txn)
   }else{
    if !safe_user(actor){return Err(bad());}Actor::Git(actor.to_vec())
   };
@@ -136,8 +157,9 @@ fn entry(name:&str)->io::Result<u32>{
  if b.len()!=6||b[4]!=b'.'||!b[..4].iter().all(u8::is_ascii_digit)||!matches!(b[5],b'i'|b'p'|b'a'){return Err(bad());}
  name[..4].parse::<u32>().ok().filter(|n|(1..=LIMIT).contains(n)).ok_or_else(bad)
 }
-pub struct Current{pub snap:Snapshot,pub consumed:u32,pub stock_witness:bool,last:BTreeMap<String,Intent>}
+pub struct Current{pub snap:Snapshot,pub consumed:u32,pub stock_witness:bool,last:BTreeMap<String,Intent>,resolutions:BTreeMap<u32,ResolutionReceipt>}
 impl Current{
+ pub(crate) fn resolution(&self,number:u32)->Option<&ResolutionReceipt>{self.resolutions.get(&number)}
  pub fn replay(&self,branch:&str,old:Option<Oid>,new:Oid,actor:&[u8])->bool{
   self.last.get(branch).is_some_and(|r|r.old.map(|old|old.value)==old&&r.new.value==new&&
       self.snap.tip(branch)==Some(r.new)&&matches!(&r.actor,Actor::Git(name) if name==actor))
@@ -148,6 +170,16 @@ pub struct Journal<'a>{
 }
 pub(crate) struct PrLatest{
  pub txn:PrTxn,pub branch:String,pub old:Oid,pub source:Oid,pub value:Oid,pub witness:Id,pub phase:PrPhase,
+ pub resolved:Option<ResolutionReceipt>,
+}
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub(crate) struct ResolutionReceipt{
+ pub txn:ResolutionTxn,pub branch:String,pub from:Oid,pub value:Oid,
+}
+impl ResolutionReceipt{
+ pub(crate) fn matches(&self,row:&crate::pr_sql::Row)->bool{
+  row.source!=row.target&&row.source==self.branch&&row.from==self.from&&row.base==self.txn.base
+ }
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub(crate) enum PrPhase{Staged,Landed,Aborted}
@@ -157,26 +189,56 @@ impl Journal<'_>{
  fn reviewed_source(&self,txn:&PrTxn,old:Oid,result:Oid)->io::Result<Oid>{
   if txn.three_way {Ok(crate::graph::merge_record(self,old,result)?.source)}else{Ok(result)}
  }
- pub(crate) fn latest_pr(&self)->io::Result<Option<PrLatest>>{
-  // The normal journal scanner still validates the whole lineage. This
-  // method classifies exactly the final identified attempt for recovery.
+ fn last_intent(&self)->io::Result<Option<(Intent,Option<u8>)>>{
   let names=files::list(&self.f.ledger,2*LIMIT as usize)?;
-  let Some(high)=names.iter().map(|n|entry(n)).collect::<io::Result<Vec<u32>>>()?.into_iter().max() else{return Ok(None);};
-  let (row,terminal)=self.select(high)?;
-  let Actor::Pr(txn)=row.actor else{return Ok(None);};
+  names.iter().map(|n|entry(n)).collect::<io::Result<Vec<u32>>>()?
+   .into_iter().max().map(|n|self.select(n)).transpose()
+ }
+ fn resolution_receipt(&self,r:&Intent,txn:ResolutionTxn)->io::Result<ResolutionReceipt>{
+  let from=r.old.ok_or_else(bad)?.value;
+  let record=crate::graph::resolution_record(self,from,r.new.value)?;
+  if record.source!=txn.base||
+     record.message!=rv_kernel::merge::commit_message(&crate::browser_pr::resolution_subject(txn.number),"").as_bytes()||
+     record.browser_actor().is_none(){return Err(bad());}
+  Ok(ResolutionReceipt{txn,branch:r.branch.clone(),from,value:r.new.value})
+ }
+ fn phase(&self,row:&Intent,terminal:Option<u8>)->io::Result<PrPhase>{
   let snap=self.snapshot()?;
   let staged=snap.locks.len()==1&&snap.locks.get(&row.branch).copied()==Some(row.new)&&snap.tip(&row.branch)==row.old;
   let landed=snap.locks.is_empty()&&snap.tip(&row.branch)==Some(row.new);
   let aborted=snap.locks.is_empty()&&snap.tip(&row.branch)==row.old;
-  let phase=match terminal{
-   None if staged=>PrPhase::Staged,
-   None|Some(b'p') if landed=>PrPhase::Landed,
-   Some(b'a') if aborted||staged=>PrPhase::Aborted,
-   _=>return Err(bad()),
-  };
+  match terminal{
+   None if staged=>Ok(PrPhase::Staged),
+   None|Some(b'p') if landed=>Ok(PrPhase::Landed),
+   Some(b'a') if aborted||staged=>Ok(PrPhase::Aborted),
+   _=>Err(bad()),
+  }
+ }
+ pub(crate) fn latest_resolution(&self)->io::Result<Option<(ResolutionReceipt,PrPhase)>>{
+  let Some((r,terminal))=self.last_intent()? else{return Ok(None);};
+  let Actor::Resolution(txn)=r.actor else{return Ok(None);};
+  Ok(Some((self.resolution_receipt(&r,txn)?,self.phase(&r,terminal)?)))
+ }
+ pub(crate) fn latest_pr(&self)->io::Result<Option<PrLatest>>{
+  let Some((row,terminal))=self.last_intent()? else{return Ok(None);};
+  let Actor::Pr(ref txn)=row.actor else{return Ok(None);};
+  let phase=self.phase(&row,terminal)?;
   let old=row.old.ok_or_else(bad)?.value;
-  let source=self.reviewed_source(&txn,old,row.new.value)?;
-  Ok(Some(PrLatest{txn,branch:row.branch,old,source,value:row.new.value,witness:row.new.inode,phase}))
+  let source=self.reviewed_source(txn,old,row.new.value)?;
+  let mut resolved=None;
+  // RPP1 uses a resolution only if an earlier durable receipt identifies it.
+  if !txn.three_way{
+   for n in 1..row.n{
+    let (prior,state)=self.select(n)?;
+    if let Actor::Resolution(r)=prior.actor{
+     if r.number==txn.number&&state==Some(b'p'){
+      if resolved.is_some(){return Err(bad());}
+      resolved=Some(self.resolution_receipt(&prior,r)?);
+     }
+    }
+   }
+  }
+  Ok(Some(PrLatest{txn:txn.clone(),branch:row.branch,old,source,value:row.new.value,witness:row.new.inode,phase,resolved}))
  }
  pub fn snapshot(&self)->io::Result<Snapshot>{
   self.f.verify()?;
@@ -243,13 +305,19 @@ impl Journal<'_>{
    core::time(self.until)?;
    let (r,state)=self.select_mode(n,false)?;
    if expected.get(&r.branch).copied()!=r.old.map(|v|v.value){return Err(bad())}
+   if let Actor::Resolution(txn)=r.actor{
+    let (db,slug)=pr.ok_or_else(bad)?;
+    let row=crate::pr_sql::row(db,slug,txn.number).flatten().ok_or_else(bad)?;
+    if !self.policy.good(&row.target,self.until)?{return Err(bad())}
+    history.resolution(self.resolution_receipt(&r,txn)?,state,&row,&expected)?;
+   }
    if let Actor::Pr(txn)=&r.actor{
     let (db,slug)=pr.ok_or_else(bad)?;
     let row=crate::pr_sql::row(db,slug,txn.number).flatten().ok_or_else(bad)?;
     if !self.policy.good(&row.source,self.until)?{return Err(bad())}
     let old=r.old.ok_or_else(bad)?.value;
     let source=self.reviewed_source(txn,old,r.new.value)?;
-    if state==Some(b'a')&&txn.three_way{
+    if state==Some(b'a')&&(txn.three_way||history.is_resolved(txn.number)){
      history.cancelled(txn,&r.branch,old,source,&row,&expected)?;
     }else{
      history.published(txn.number,&txn.attempt,&r.branch,Some(old),source,r.new.value,state,&row,&expected)?;
@@ -285,6 +353,7 @@ impl Journal<'_>{
   }else if self.f.initial_main()&&(high>1||(high==0&&!snap.refs.is_empty())){return Err(bad());}
   let mut tips=BTreeMap::<String,(Option<Ref>,Id)>::new();
   let mut last=BTreeMap::new();
+  let mut resolutions=BTreeMap::new();
   let mut records=0;let mut stock_witness=false;
   let mut plan=None;
   for n in 1..=high{
@@ -293,6 +362,12 @@ impl Journal<'_>{
    if self.f.followup_main()&&n==1&&state!=Some(b'p'){return Err(bad());}
    if self.f.named_dynamic()&&!tips.contains_key(&r.branch)&&r.old.is_some(){return Err(bad());}
    if tips.get(&r.branch).is_some_and(|(old,parent)|*old!=r.old||*parent!=r.parent){return Err(bad());}
+   if let Actor::Resolution(txn)=r.actor{
+    if resolutions.contains_key(&txn.number){return Err(bad());}
+    let receipt=self.resolution_receipt(&r,txn)?;
+    let landed=state.is_none()&&n==high&&snap.tip(&r.branch)==Some(r.new)&&snap.locks.is_empty()&&!offline_abort;
+    if state==Some(b'p')||landed{resolutions.insert(txn.number,receipt);}
+   }
    let known=r.branch.clone();
    tips.insert(known.clone(),(r.old,r.parent));
    records+=1;
@@ -341,7 +416,7 @@ impl Journal<'_>{
   }
   self.f.ledger.sync_all()?;
   if self.snapshot()?!=snap{return Err(bad());}
-  Ok(Ok(Current{snap,consumed:high,stock_witness,last}))
+  Ok(Ok(Current{snap,consumed:high,stock_witness,last,resolutions}))
  }
  pub fn prepare(&self,cur:&Current,branch:&str,new:Oid,actor:&[u8])->io::Result<Stage<'_>>{
   if !safe_user(actor){return Err(bad());}
@@ -351,6 +426,12 @@ impl Journal<'_>{
   txn.encode()?;
   if cur.snap.tip(branch).is_none(){return Err(bad());}
   self.prepare_actor(cur,branch,new,Actor::Pr(txn.clone()))
+ }
+ pub(crate) fn prepare_resolution(&self,cur:&Current,branch:&str,new:Oid,txn:ResolutionTxn)->io::Result<Stage<'_>>{
+  txn.encode()?;
+  if cur.resolution(txn.number).is_some()||new==txn.base||
+     cur.snap.tip(branch).map_or(true,|r|r.value==txn.base||r.value==new){return Err(bad());}
+  self.prepare_actor(cur,branch,new,Actor::Resolution(txn))
  }
  fn prepare_actor(&self,cur:&Current,branch:&str,new:Oid,actor:Actor)->io::Result<Stage<'_>>{
   if cur.consumed>=LIMIT||self.snapshot()?!=cur.snap{return Err(bad());}
@@ -453,5 +534,46 @@ impl Journal<'_>{
    }
   }
   Ok((current.consumed,rows))
+ }
+}
+
+#[cfg(test)]
+mod resolution_tests{
+ use super::*;
+ fn resolution()->Intent{
+  let reference=|value,inode|Ref{value:[value;20],inode:Id(1,inode),mtime:(8,0),loose:true};
+  Intent{n:2,root:Id(1,2),db:Id(3,4),parent:Id(1,5),branch:"topic".into(),
+   old:Some(reference(2,6)),new:reference(3,7),
+   actor:Actor::Resolution(ResolutionTxn{number:42,base:[1;20]}),packs:[9;32]}
+ }
+ #[test]
+ fn receipt_binds_the_original_pair_and_result_without_changing_record_size(){
+  let raw=resolution().bytes();
+  assert_eq!(raw.len(),RECORD);
+  assert_eq!(&raw[..4],b"RPR1");
+  assert_eq!(&raw[57..77],&[2;20]);
+  assert_eq!(&raw[110..130],&[3;20]);
+  assert_eq!(raw[162],24);
+  assert_eq!(&raw[163..167],&42u32.to_be_bytes());
+  assert_eq!(&raw[167..187],&[1;20]);
+  assert_eq!(Intent::read(&raw).unwrap().bytes(),raw);
+  for malformed in [0u32,2147483648]{
+   let mut changed=raw.clone();
+   changed[163..167].copy_from_slice(&malformed.to_be_bytes());
+   assert!(Intent::read(&changed).is_err());
+  }
+  for base in [0,2,3]{
+   let mut changed=raw.clone();
+   changed[167..187].fill(base);
+   assert!(Intent::read(&changed).is_err());
+  }
+ }
+ #[test]
+ fn resolution_receipt_is_never_an_acknowledged_stock_push(){
+  let r=resolution();
+  let mut snap=Snapshot::default();
+  snap.refs.insert(r.branch.clone(),r.new);
+  let current=Current{snap,last:BTreeMap::from([(r.branch.clone(),r)]),resolutions:BTreeMap::new(),consumed:2,stock_witness:true};
+  assert!(!current.replay("topic",Some([2;20]),[3;20],b"alice"));
  }
 }

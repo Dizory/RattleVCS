@@ -78,16 +78,29 @@ merge base. Owners and writers with a contributor grant can confirm a merge.
   shows the message and the changes relative to the first parent.
 - **Fast-forward.** Choose **Merge changes**, check the target and choose
   **Confirm merge** to advance the target directly to the reviewed source.
-- **Conflicts.** Check the listed paths and reasons. Expand **Resolve conflicts
-  locally** for commands. You can still discuss the PR. Use Git locally
-  when limits, ambiguous line matches, renames or custom merge rules prevent
-  an automatic check.
+- **Text conflicts.** Choose **Resolve conflicts**. For each block, keep the
+  source, the target, both (source first), or enter your own text. An empty
+  manual edit deletes the block. Mark each file as resolved and choose
+  **Review result**. Check each complete file or return to edit it.
 
-The source branch stays intact. An exact repeat opens the merged PR.
-If either branch moves before confirmation, the server stops the merge
-and shows the current request (HTTP 409). Choose **Review updated branches**.
-After updating the branches, including a local conflict resolution, close
-the old PR and open a new one for the revised pair.
+**Save to …** creates a commit on the source branch. Its first parent is the
+previous source tip and its second parent is the target tip. The PR stays
+open. Follow the link on the PR to review the resolution commit. The original
+review tabs and inline comments retain their pinned revisions. Confirm the
+merge separately on the same PR to advance the target.
+
+The editor handles up to 8 UTF-8 files and 24 conflict blocks. File contents
+including both alternatives are limited to 20 KiB, and the selected blocks
+including manual edits to 8 KiB in total. If line alignment is ambiguous,
+a single block can cover the entire file. Expand **Resolve conflicts locally**
+for Git commands when binary files, modify/delete conflicts, complex renames,
+custom merge rules or size limits prevent editing in the browser.
+
+Repeating a confirmed operation opens its result. If a branch moves before
+saving, the server refuses a stale draft (HTTP 409). Copy your edits from
+the page and review the current tips. After an external update to either
+branch, including a local resolution, close the old PR and open a new one
+for the revised pair.
 
 The ordinary Dokploy Docker profile enables browser merge commits where
 the existing merge grants are live. See the [startup and compatibility

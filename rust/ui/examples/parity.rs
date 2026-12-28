@@ -302,6 +302,43 @@ fn main() {
         }).unwrap(),
         "pull-list"|"pull-filtered"=>pr::list(c,pr::PullList{repo,search,permission:code::Permission::Owner,branches:&branches,pulls:&pulls,
             before:filtered.then(||42.try_into().unwrap()),truncated:filtered,actions:all_actions}).unwrap(),
+        "resolve-edit"|"resolve-invalid"|"resolve-preview"|"resolve-stale"=>{
+            use pr::resolve::{Choice,Chunk,Editor,File,Stage};
+            let ancestor=code::Oid::from_git("3333333333333333333333333333333333333333").unwrap();
+            let tree=code::Oid::from_git("4444444444444444444444444444444444444444").unwrap();
+            let title="тесты/длинное-имя-файла-с-разными-вариантами-содержимого-<03>&04.md";
+            let chunks=[Chunk::Common("# Размеры\n"),Chunk::Conflict{source:"width = 4\n",target:"width = 3\n"},
+                Chunk::Common("# Длина\n"),Chunk::Conflict{source:"",target:"length = 1"}];
+            let line="line".repeat(90);
+            let extra=[Chunk::Conflict{source:&line,target:"base\n"}];
+            let files=[File{path:"spec.txt",chunks:&chunks},File{path:title,chunks:&extra}];
+            let text="\nvalue = \"</textarea> & 5\"\n";
+            let choices=[Choice{mode:"manual",text},Choice{mode:"target",text:""},Choice{mode:"both",text:""}];
+            let results=[format!("# Размеры\n{text}# Длина\nlength = 1"),format!("{line}\nbase\n")];
+            let stage=match args[1].as_str(){
+                "resolve-preview"=>Stage::Preview{tree,results:&results},
+                "resolve-stale"=>Stage::Stale,"resolve-invalid"=>Stage::Invalid(pr::resolve::Problem::Block(1)),_=>Stage::Edit,
+            };
+            let pull=pr::Pull{source:"feature/really-long-branch-name-that-needs-more-space-on-narrow-screens",..pulls[0]};
+            pr::resolve::render(c,repo,pull,Editor{source:src,target:dst,ancestor,files:&files,
+                choices:if args[1]=="resolve-edit"{&[]}else{&choices},stage}).unwrap()
+        },
+        "pull-resolvable"|"pull-resolved"=>{
+            let ready=args[1]=="pull-resolved";
+            let base=code::Oid::from_git("3333333333333333333333333333333333333333").unwrap();
+            let result=code::Oid::from_git("5555555555555555555555555555555555555555").unwrap();
+            let paths=[pr::Conflict{path:"spec.txt",reason:Some(pr::ConflictReason::Overlap),comparison_file:Some(0)}];
+            let comparison=pr::Compare{
+                status:if ready{pr::Merge::FastForward}else{pr::Merge::Conflicted},
+                current_source:Some(if ready{result}else{src}),current_target:Some(dst),merge_base:Some(if ready{dst}else{base}),
+                ahead:Some(2),behind:Some(if ready{0}else{1}),resolution:ready.then_some(result),
+                can_resolve:!ready,conflicts:if ready{&[]}else{&paths},..Default::default()
+            };
+            pr::review(c,pr::PullDetail{repo,permission:code::Permission::Owner,
+                pull:pr::Pull{comment_count:0,..pulls[0]},source_oid:Some(src),target_oid:Some(dst),
+                merged_oid:None,merged_by:None,description,publication:pr::Publication::None,comparison,
+                comments:&[],comments_truncated:false,after:None,actions:pr::Actions{comment:true,close:true,merge:true,..Default::default()}}).unwrap()
+        },
         "pull-three-way"|"pull-conflicts"|"pull-merge-limited"|"pull-commit-result"=>{
             let done=args[1]=="pull-commit-result";
             let conflict=args[1]=="pull-conflicts";

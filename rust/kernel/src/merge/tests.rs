@@ -60,6 +60,351 @@ impl Store {
         let source = self.commit(right, &[root], "source");
         self.run(target, source)
     }
+
+    fn editor_fork(&mut self, base: Id, target: Id, source: Id) -> (Id, Id, Id) {
+        let ancestor = self.commit(base, &[], "base");
+        let target = self.commit(target, &[ancestor], "target");
+        let source = self.commit(source, &[ancestor], "source");
+        (ancestor, target, source)
+    }
+
+    fn editor(&self, target: Id, source: Id) -> Result<ResolutionPlan> {
+        resolution(
+            [target, source].into_iter(),
+            target,
+            source,
+            |id, _| self.0.get(&id).cloned(),
+            stop(),
+        )
+    }
+
+    fn file_tree(&mut self, name: &str, data: &[u8]) -> Id {
+        let id = self.blob(data);
+        self.files(&[(name, id)])
+    }
+}
+
+#[test]
+fn editor_keeps_independent_changes_and_uses_source_as_first_parent() {
+    let mut store = Store::default();
+    let base_a = store.blob(b"head\nfirst gap\nbeta\nsecond gap\nmid\nthird gap\ntail\n");
+    let target_a = store.blob(b"head\nfirst gap\nTARGET\nsecond gap\nMID\nthird gap\nTHEIRS\n");
+    let source_a = store.blob(b"HEAD\nfirst gap\nSOURCE\nsecond gap\nmid\nthird gap\nOURS\n");
+    let target_b = store.blob("один\r\nдва".as_bytes());
+    let source_b = store.blob("три\r\nчетыре".as_bytes());
+    let unchanged = store.blob(b"\0an untouched binary object");
+    let target_only = store.blob(b"keep this addition");
+    let base = store.files(&[("a", base_a), ("binary", unchanged)]);
+    let target = store.files(&[
+        ("a", target_a),
+        ("b", target_b),
+        ("binary", unchanged),
+        ("z", target_only),
+    ]);
+    let source = store.files(&[("a", source_a), ("b", source_b), ("binary", unchanged)]);
+    let (ancestor, target, source) = store.editor_fork(base, target, source);
+    assert!(matches!(
+        store.run(target, source),
+        Err(Refusal::Conflicts { .. })
+    ));
+    let editor = store.editor(target, source).unwrap();
+    assert_eq!(editor.ancestor, ancestor);
+    assert_eq!(
+        editor.files,
+        [
+            ConflictFile {
+                path: "a".into(),
+                chunks: vec![
+                    Chunk::Common("HEAD\nfirst gap\n".into()),
+                    Chunk::Conflict {
+                        source: "SOURCE\n".into(),
+                        target: "TARGET\n".into()
+                    },
+                    Chunk::Common("second gap\nMID\nthird gap\n".into()),
+                    Chunk::Conflict {
+                        source: "OURS\n".into(),
+                        target: "THEIRS\n".into()
+                    },
+                ],
+            },
+            ConflictFile {
+                path: "b".into(),
+                chunks: vec![Chunk::Conflict {
+                    source: "три\nчетыре".into(),
+                    target: "один\nдва".into(),
+                }],
+            },
+        ]
+    );
+    let replacements = ["both\n", "", "новая\nстрока"];
+    let results = editor.results(&replacements).unwrap();
+    assert_eq!(
+        results,
+        [
+            "HEAD\nfirst gap\nboth\nsecond gap\nMID\nthird gap\n",
+            "новая\nстрока"
+        ]
+    );
+    let expected_a = store.blob(results[0].as_bytes());
+    let expected_b = store.blob("новая\r\nстрока".as_bytes());
+    let expected_tree = store.files(&[
+        ("a", expected_a),
+        ("b", expected_b),
+        ("binary", unchanged),
+        ("z", target_only),
+    ]);
+    let plan = editor.resolve(&replacements).unwrap();
+    assert_eq!(plan.tree, expected_tree);
+    let published = plan
+        .commit("dev.name", 42, "Resolve conflicts", "")
+        .unwrap();
+    let (_, body) = crate::canonical_parts(&published.additions[&published.commit]).unwrap();
+    assert!(body.starts_with(
+        format!(
+            "tree {}\nparent {}\nparent {}\n",
+            hex(expected_tree),
+            hex(source),
+            hex(target)
+        )
+        .as_bytes()
+    ));
+}
+
+#[test]
+fn editor_keeps_insertions_at_touching_boundaries_and_true_deletions() {
+    let mut store = Store::default();
+    let base = store.file_tree("f", b"a\nb\ngap\nc\nd\nend");
+    let target = store.file_tree("f", b"a\ninserted\nb\ngap\nD\nend");
+    let source = store.file_tree("f", b"a\nB\ngap\nc\nd\nfinished");
+    let (_, target, source) = store.editor_fork(base, target, source);
+    let editor = store.editor(target, source).unwrap();
+    assert_eq!(
+        editor.files[0].chunks,
+        [
+            Chunk::Common("a\n".into()),
+            Chunk::Conflict {
+                source: "B\n".into(),
+                target: "inserted\nb\n".into()
+            },
+            Chunk::Common("gap\n".into()),
+            Chunk::Conflict {
+                source: "c\nd\nfinished".into(),
+                target: "D\nend".into()
+            },
+        ]
+    );
+    assert_eq!(
+        editor.results(&["inserted\nB\n", "D\nfinished"]).unwrap(),
+        ["a\ninserted\nB\ngap\nD\nfinished"]
+    );
+    assert_eq!(editor.results(&["", ""]).unwrap(), ["a\ngap\n"]);
+    assert!(editor.results(&["bad boundary", "final"]).is_err());
+}
+
+#[test]
+fn editor_keeps_shared_insertions_once_and_untouched_unterminated_last_line() {
+    let mut store = Store::default();
+    let base = store.file_tree("f", b"a\nb\ngap\nc\nd\nuntouched");
+    let target = store.file_tree("f", b"a\nT\nb\ngap\nc\nshared\nd\nuntouched");
+    let source = store.file_tree("f", b"a\nS\nb\ngap\nc\nshared\nd\nuntouched");
+    let (_, target, source) = store.editor_fork(base, target, source);
+    let editor = store.editor(target, source).unwrap();
+    assert_eq!(
+        editor.files[0].chunks,
+        [
+            Chunk::Common("a\n".into()),
+            Chunk::Conflict {
+                source: "S\n".into(),
+                target: "T\n".into()
+            },
+            Chunk::Common("b\ngap\nc\nshared\nd\nuntouched".into()),
+        ]
+    );
+    assert_eq!(
+        editor.results(&["S\nT\n"]).unwrap(),
+        ["a\nS\nT\nb\ngap\nc\nshared\nd\nuntouched"]
+    );
+}
+
+#[test]
+fn editor_gives_whole_file_when_alignment_is_ambiguous() {
+    let mut store = Store::default();
+    let base = store.file_tree("f", b"c\nb\na\na\n");
+    let target = store.file_tree("f", b"b\na\na\na\n");
+    let source = store.file_tree("f", b"c\nb\na\na\na\n");
+    let (_, target, source) = store.editor_fork(base, target, source);
+    let editor = store.editor(target, source).unwrap();
+    assert_eq!(
+        editor.files[0].chunks,
+        [Chunk::Conflict {
+            source: "c\nb\na\na\na\n".into(),
+            target: "b\na\na\na\n".into()
+        }]
+    );
+}
+
+#[test]
+fn editor_refuses_non_text_modes_deletion_and_custom_attributes() {
+    let mut store = Store::default();
+    for data in [
+        b"\xff\n".as_slice(),
+        b"plain\0\n",
+        b"plain\x07\n",
+        b"version https://git-lfs.github.com/spec/v1\n",
+        b"mixed\r\neols\n",
+        b"lone\r",
+        b"different style\r\n",
+    ] {
+        let base = store.file_tree("f", b"base\n");
+        let target = store.file_tree("f", b"target\n");
+        let source = store.file_tree("f", data);
+        let (_, target, source) = store.editor_fork(base, target, source);
+        assert!(
+            matches!(store.editor(target, source), Err(Refusal::Conflicts { paths, .. }) if paths[0].reason == Reason::Binary)
+        );
+    }
+    let base = store.file_tree("f", b"base\n");
+    let target = store.file_tree("f", b"target\n");
+    let source = store.files(&[]);
+    let (_, target, source) = store.editor_fork(base, target, source);
+    assert!(
+        matches!(store.editor(target, source), Err(Refusal::Conflicts { paths, .. }) if paths[0].reason == Reason::ModifyDelete)
+    );
+
+    let a = store.blob(b"target\n");
+    let b = store.blob(b"source\n");
+    let plain = store.files(&[("f", a)]);
+    let execute = store.tree(&[("f", "100755", b)]);
+    let empty = store.files(&[]);
+    let (_, target, source) = store.editor_fork(empty, plain, execute);
+    assert!(
+        matches!(store.editor(target, source), Err(Refusal::Conflicts { paths, .. }) if paths[0].reason == Reason::Mode)
+    );
+
+    let attr = store.blob(b"* merge=custom\n");
+    let base = store.files(&[(".gitattributes", attr)]);
+    let target = store.files(&[(".gitattributes", attr), ("f", a)]);
+    let source = store.files(&[(".gitattributes", attr), ("f", b)]);
+    let (_, target, source) = store.editor_fork(base, target, source);
+    assert!(matches!(
+        store.editor(target, source),
+        Err(Refusal::Limited(Conflict {
+            reason: Reason::Attributes,
+            ..
+        }))
+    ));
+}
+
+#[test]
+fn editor_preserves_markdown_underlines_but_refuses_a_new_separator() {
+    let mut store = Store::default();
+    let base = store.file_tree("doc.md", b"Heading\n=======\n\nbase\n");
+    let target = store.file_tree("doc.md", b"Heading\n=======\n\ntarget\n");
+    let source = store.file_tree("doc.md", b"Heading\n=======\n\nsource\n");
+    let (_, target, source) = store.editor_fork(base, target, source);
+    let editor = store.editor(target, source).unwrap();
+    assert!(editor.results(&["=======\n"]).is_err());
+    let expected = store.file_tree("doc.md", b"Heading\n=======\n\nedited\n");
+    assert_eq!(editor.resolve(&["edited\n"]).unwrap().tree, expected);
+}
+
+#[test]
+fn editor_validates_exact_replacements_and_ignores_mutated_public_metadata() {
+    let mut store = Store::default();
+    let base = store.file_tree("f", b"base");
+    let target = store.file_tree("f", b"target");
+    let source = store.file_tree("f", b"source");
+    let (ancestor, target, source) = store.editor_fork(base, target, source);
+    let mut editor = store.editor(target, source).unwrap();
+    for bad in [
+        "<<<<<<< HEAD\n",
+        "  ||||||| base\n",
+        "=======\n",
+        ">>>>>>> feature\n",
+        "NUL\0here",
+        "escape\x1b",
+        "a\r\nb",
+        "\u{0085}",
+        "version https://git-lfs.github.com/spec/v1\n",
+    ] {
+        assert!(editor.results(&[bad]).is_err(), "{bad:?}");
+    }
+    assert!(editor.results(&[]).is_err());
+    assert!(editor.results(&["a", "b"]).is_err());
+    assert!(editor.results(&[&"x".repeat(8193)]).is_err());
+    assert_eq!(editor.results(&[&"x".repeat(8192)]).unwrap()[0].len(), 8192);
+    editor.ancestor = [0; 20];
+    editor.files[0].path = "unverified".into();
+    editor.files[0].chunks.clear();
+    let expected = store.file_tree("f", b"");
+    let plan = editor.resolve(&[""]).unwrap();
+    assert_eq!(plan.ancestor, ancestor);
+    assert_eq!(plan.tree, expected);
+}
+
+#[test]
+fn editor_bounds_files_blocks_and_display_bytes() {
+    let mut store = Store::default();
+    let empty = store.files(&[]);
+    let target_blob = store.blob(b"target");
+    let source_blob = store.blob(b"source");
+    let paths = ["a", "b", "c", "d", "e", "f", "g", "h", "i"];
+    let target = store.files(&paths.map(|path| (path, target_blob)));
+    let source = store.files(&paths.map(|path| (path, source_blob)));
+    let (_, target, source) = store.editor_fork(empty, target, source);
+    assert!(
+        matches!(store.editor(target, source), Err(Refusal::Limited(Conflict { path, reason: Reason::TooLarge })) if path == "i")
+    );
+
+    let lines = |prefix| {
+        (0..25)
+            .map(|i| format!("{prefix}-{i}\ngap-{i}\n"))
+            .collect::<String>()
+    };
+    let base = store.file_tree("f", lines("base").as_bytes());
+    let target = store.file_tree("f", lines("target").as_bytes());
+    let source = store.file_tree("f", lines("source").as_bytes());
+    let (_, target, source) = store.editor_fork(base, target, source);
+    assert!(
+        matches!(store.editor(target, source), Err(Refusal::Limited(Conflict { path, reason: Reason::TooLarge })) if path == "f")
+    );
+
+    let target = store.file_tree("f", "y".repeat(10 * 1024).as_bytes());
+    let source = store.file_tree("f", "x".repeat(10 * 1024 + 1).as_bytes());
+    let (_, target, source) = store.editor_fork(empty, target, source);
+    assert!(
+        matches!(store.editor(target, source), Err(Refusal::Limited(Conflict { path, reason: Reason::TooLarge })) if path == "f")
+    );
+}
+
+#[test]
+fn editor_refuses_rename_conflicts_and_unadvertised_tips() {
+    let mut store = Store::default();
+    let old = store.blob(b"old");
+    let a = store.blob(b"target");
+    let b = store.blob(b"source");
+    let base = store.files(&[("old", old)]);
+    let target = store.files(&[("new", a)]);
+    let source = store.files(&[("new", b), ("old", old)]);
+    let (_, target, source) = store.editor_fork(base, target, source);
+    assert!(matches!(
+        store.editor(target, source),
+        Err(Refusal::Limited(Conflict {
+            reason: Reason::Rename,
+            ..
+        }))
+    ));
+    assert_eq!(
+        resolution(
+            [target].into_iter(),
+            target,
+            source,
+            |id, _| store.0.get(&id).cloned(),
+            stop()
+        )
+        .unwrap_err(),
+        Unsupported
+    );
 }
 
 #[test]

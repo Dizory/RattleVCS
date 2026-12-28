@@ -226,7 +226,7 @@ pub fn release(db:&Db,slug:&str,p:&Pending,event:&str,published:bool)->Option<()
  }
  Some(())
 }
-/// Only after a durable RPP2 abort, removed lock and exact outbox rollback.
+/// Only after a durable reviewed publication abort, removed lock and exact outbox rollback.
 /// The immutable PR can then be attempted again with a fresh transaction.
 pub fn cancel_reviewed(db:&Db,slug:&str,p:&Pending)->Option<()>{
  let result=core::hex(&p.result?);

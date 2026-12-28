@@ -84,7 +84,10 @@ fn read_request<R:BufRead>(r:&mut R,host:&str)->io::Result<Request>{
  let length=singleton(&fields,"content-length").map(|v|{if v.is_empty()||v.len()>10||!v.bytes().all(|b|b.is_ascii_digit()){Err(fail())}else{v.parse::<u64>().map_err(|_|fail())}}).transpose()?;
  let chunked=match singleton(&fields,"transfer-encoding"){None=>false,Some(v) if v.eq_ignore_ascii_case("chunked")=>true,_=>return Err(fail())};
  let expect=match singleton(&fields,"expect"){None=>false,Some(v) if v.eq_ignore_ascii_case("100-continue")=>true,_=>return Err(fail())};
- let limit=match lane{Lane::Git=>GIT_LIMIT,Lane::Lfs=>LFS_LIMIT,Lane::Mcp|Lane::Browser=>32768};
+ // A browser normalizes LF to CRLF and percent-encodes each byte. In the
+ // worst case 8 KiB of manual edits need 48 KiB plus form metadata.
+ let resolving=method=="POST"&&path.strip_prefix("/r/").and_then(|s|s.strip_suffix("/pulls/resolve")).is_some_and(slug);
+ let limit=match lane{Lane::Git=>GIT_LIMIT,Lane::Lfs=>LFS_LIMIT,Lane::Browser if resolving=>65536,Lane::Mcp|Lane::Browser=>32768};
  if length.is_some_and(|n|n>limit)||chunked&&length.is_some()||((chunked||length.unwrap_or(0)>0)&&matches!(method,"GET"|"HEAD"|"DELETE"))||expect&&length.unwrap_or(0)==0&&!chunked{return Err(fail())}
  if matches!(lane,Lane::Mcp|Lane::Browser)&&chunked{return Err(fail())}
  Ok(Request{method:method.into(),path:path.into(),lane,fields,length,chunked,expect})
@@ -177,6 +180,16 @@ fn main(){
  }
  }
  fn parse(s:&str)->io::Result<Request>{read_request(&mut Cursor::new(s),"git.example.invalid")}
+ #[test]
+ fn expanded_editor_form_limit_is_scoped_to_its_post_route(){
+  let req=|path:&str,n:usize|parse(&format!("POST {path} HTTP/1.1\r\nHost: git.example.invalid\r\nX-Forwarded-Proto: https\r\nContent-Length: {n}\r\n\r\n"));
+  let editor="/r/test-project/pulls/resolve";
+  assert_eq!(req(editor,65536).unwrap().lane,Lane::Browser);
+  assert!(req(editor,65537).is_err());
+  for path in ["/r/demo/pulls/create","/r/demo/pulls/merge","/r/demo/pulls/resolve?a=b","/r/demo/pulls/resolve/","/r/a/b/pulls/resolve","/pulls/resolve","/repos/demo/mcp"]{
+   assert!(req(path,32769).is_err(),"{path}");
+  }
+ }
  #[test]fn framing(){for h in ["Content-Length: 4\r\nTransfer-Encoding: chunked\r\n","Content-Length: 4\r\nContent-Length: 4\r\n","Host: duplicate\r\n","X-Rattle-Edge-Key: fake\r\n","Connection: X-Forwarded-Proto\r\n","Upgrade: x\r\n","Origin: https://bad.invalid\r\n","Content-Length: +4\r\n"]{assert!(parse(&format!("POST /git/test.git/git-receive-pack HTTP/1.1\r\nHost: git.example.invalid\r\nX-Forwarded-Proto: https\r\n{h}\r\n")).is_err(),"{h}")}
  assert!(parse("GET / HTTP/1.1\r\nHost: git.example.invalid\r\n\r\n").is_err());
  assert!(parse("GET /__rv_repository_maintenance_ready HTTP/1.1\r\nHost: git.example.invalid\r\nX-Forwarded-Proto: https\r\n\r\n").is_err());}

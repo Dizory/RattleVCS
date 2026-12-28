@@ -175,6 +175,7 @@ fn fill(parts:&[&str],v:&[&str])->String {
 }
 fn icon(name:&str)->String {
     let lines=match name{
+        "check"=>Some("M2.5 8.5 6 12 13.5 4"),
         "compare"=>Some("M3 3.5v7m0 0-2-2m2 2 2-2M13 12.5v-7m0 0-2 2m2-2 2 2M4.5 2a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0M14.5 14a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0"),
         "swap"=>Some("M2 5h12l-3-3m3 9H2l3 3"),
         "link"=>Some("M6 10l4-4M7.5 4.5l2-2a3 3 0 1 1 4.2 4.2l-2 2M8.5 11.5l-2 2a3 3 0 1 1-4.2-4.2l2-2"),

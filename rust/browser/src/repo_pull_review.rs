@@ -66,6 +66,9 @@ pub(super) fn page(
     let conflicts;
     let merge_commit = repo.previews_merges();
     if let (pr::State::Merged, Some(result)) = (row.state, row.merged.as_deref()) {
+        if merge_commit && f.maintenance().and_then(|h|h.resolution_published(f,row,result))==Some(true) {
+            preview.resolution=Oid::from_git(result);
+        }
         // Only link through a current first-parent witness. An ordinary
         // later push does not make the reviewed merge commit disappear.
         refs = match repo.branches() {
@@ -100,11 +103,20 @@ pub(super) fn page(
         };
         preview.current_source = current(&row.source);
         preview.current_target = current(&row.target);
-        if preview.current_source.map(|o| o.as_str()) != Some(row.src.as_str())
-            || preview.current_target.map(|o| o.as_str()) != Some(row.dst.as_str())
-        {
+        let original = preview.current_source.map(|o| o.as_str()) == Some(row.src.as_str());
+        let target_unchanged = preview.current_target.map(|o| o.as_str()) == Some(row.dst.as_str());
+        // SQL intentionally preserves the first pair and its line discussions.
+        // Only a published receipt for *this* pair can admit the source commit
+        // produced by the editor. An ordinary Git push always goes stale.
+        if !original && target_unchanged && merge_commit {
+            preview.resolution = preview.current_source.filter(|tip| {
+                f.maintenance().and_then(|h|h.resolution_published(f,row,tip.as_str()))==Some(true)
+            });
+        }
+        if !target_unchanged || (!original && preview.resolution.is_none()) {
             preview.status = Merge::Stale;
         } else {
+            let source = preview.resolution.map(|id|id.as_str()).unwrap_or(&row.src);
             let compare = |mode| {
                 repo.compare(
                     BranchPin {
@@ -113,13 +125,13 @@ pub(super) fn page(
                     },
                     BranchPin {
                         name: &row.source,
-                        tip: &row.src,
+                        tip: source,
                     },
                     mode,
                     None,
                 )
             };
-            history = compare(if merge_commit {
+            history = compare(if merge_commit && original {
                 CompareMode::MergePreview
             } else {
                 CompareMode::History
@@ -172,8 +184,28 @@ pub(super) fn page(
             }
         }
     }
+    if preview.resolution.is_some() && row.state == pr::State::Open &&
+        (preview.status != Merge::FastForward || preview.merge_base != preview.current_target) {
+        preview.status = Merge::Stale;
+        preview.resolution = None;
+    }
+    let text_candidate = preview.status==Merge::Conflicted ||
+        preview.limitation.is_some_and(|p|matches!(p.reason,Some(pr::ConflictReason::Ambiguous)));
+    if text_candidate && merge_commit && features.pr_actions.merge && repo.actor.access>=2
+        && repo.actor.role != rv_ui::Role::Reader {
+        // The entire set must be resolvable. A mixed text/binary change, an
+        // unsupported attribute or a size limit must never offer a partial editor.
+        match repo.resolution(row) {
+            Ok((plan,true)) if Some(rv_git::merge_hex(plan.ancestor).as_str()) ==
+                preview.merge_base.map(|id|id.as_str()) => {
+                preview.can_resolve = true;
+            }
+            Err(ReadError::Denied) => return not_found(),
+            _ => (),
+        }
+    }
     features.pr_actions.merge &= f.maintenance().is_some_and(|h| {
-        if preview.status == Merge::ThreeWay {
+        if preview.status == Merge::ThreeWay || preview.resolution.is_some() || preview.can_resolve {
             h.pr_merge_commit()
         } else {
             h.pr_merge()

@@ -5,6 +5,7 @@ use crate::*;
 use crate::{approved_code::*, approved_pr::*, code::{self,Commit,Oid,Permission}};
 mod line;
 mod merge;
+pub mod resolve;
 pub use line::{Line,ReviewLines};
 pub(crate) use line::Annotations;
 mod tabs;
@@ -79,6 +80,9 @@ pub struct Compare<'a>{
     pub status:Merge,pub current_source:Option<Oid<'a>>,pub current_target:Option<Oid<'a>>,
     pub merge_conflict:bool,
     pub merge_tree:Option<Oid<'a>>,
+    /// The owner's durable source update for this exact review, never a later push.
+    pub resolution:Option<Oid<'a>>,
+    pub can_resolve:bool,
     pub limitation:Option<Conflict<'a>>,
     pub result_tip:Option<Oid<'a>>,
     pub merge_base:Option<Oid<'a>>,pub conflicts:&'a [Conflict<'a>],pub conflict_count:Option<u32>,
@@ -267,17 +271,28 @@ fn comparison(c:Chrome<'_>,s:PullDetail<'_>,native:Option<bool>)->String{
     if !on&&(m.ready()||m==Merge::FastForward){m=Merge::Unavailable}
     // Fail closed on absent current tips; never manufacture a "reviewed" OID.
     let still_reviewed=s.source_oid.is_some()&&s.target_oid.is_some()&&s.source_oid==x.current_source&&s.target_oid==x.current_target;
-    if (m.ready()||m==Merge::FastForward)&&!still_reviewed{m=Merge::Stale}
-    let (title,mut copy,variant)=m.css_copy();
+    let resolved=x.resolution.filter(|&o|native.is_some()&&!large&&s.repo.features.compare&&
+        m==Merge::FastForward&&Some(o)==x.current_source&&s.source_oid.is_some()&&s.source_oid!=Some(o)&&
+        s.target_oid.is_some()&&s.target_oid==x.current_target&&Some(o)!=s.target_oid&&
+        x.merge_base==s.target_oid&&x.behind==Some(0)&&x.ahead.is_some_and(|n|n>0));
+    if (m.ready()||m==Merge::FastForward)&&!still_reviewed&&resolved.is_none(){m=Merge::Stale}
+    let (mut title,mut copy,variant)=m.css_copy();
     if large{copy=match m{Merge::Ready=>"pull.ff_large",Merge::Diverged=>"pull.large_diverged",Merge::Stale=>"pull.stale_large",
         Merge::Merged if s.merged_oid.is_some()&&s.merged_oid==s.source_oid=>"pull.ff_large_finished",_=>copy}}
+    else if resolved.is_some(){title="resolve.ready";copy="resolve.ready_detail"}
+    else if m==Merge::Merged&&s.merged_oid.is_some()&&s.merged_oid==x.resolution{copy="resolve.finished"}
     else if m==Merge::Merged&&s.merged_oid.is_some()&&s.source_oid.is_some()&&s.merged_oid!=s.source_oid{copy="pull.three_way_finished"}
     let open=on&&p.state==State::Open&&writable(c,s.permission);
     if m==Merge::Stale&&open&&s.repo.features.compare&&!large&&native_merge{copy="pull.stale_reopen"}
     let id=p.id.to_string();let slug=s.repo.slug.0;let token=csrf(c.session.csrf);
-    let merge=match (s.source_oid,s.target_oid) {
+    let editable=native_merge&&!large&&open&&s.repo.features.compare&&s.publication==Publication::None&&
+        matches!(m,Merge::Conflicted|Merge::Unsupported)&&still_reviewed&&!x.merge_conflict&&
+        x.can_resolve&&x.merge_base.is_some()&&x.ahead.is_some_and(|n|n>0)&&x.behind.is_some_and(|n|n>0);
+    if editable{title="pull.conflicted";copy="resolve.editable"}
+    else if m==Merge::Conflicted&&native_merge&&open&&still_reviewed{copy="resolve.local_only"}
+    let merge=match (resolved.or(s.source_oid),s.target_oid) {
         (Some(src),Some(dst)) if native_merge && !large && open && s.repo.features.compare &&
-            s.publication==Publication::None && !x.merge_conflict && m==Merge::FastForward && still_reviewed &&
+            s.publication==Publication::None && !x.merge_conflict && m==Merge::FastForward && (still_reviewed || resolved.is_some()) &&
             src!=dst && p.source!=p.target && x.merge_base==Some(dst) && x.behind==Some(0) && x.ahead.is_some_and(|n|n>0) =>
             confirm_fast_forward(c,s,src,dst),
         (Some(src),Some(dst)) if native_merge && !large && open && s.repo.features.compare &&
@@ -297,7 +312,7 @@ fn comparison(c:Chrome<'_>,s:PullDetail<'_>,native:Option<bool>)->String{
         }else if m==Merge::Merged{
             let url=code::repo_url(s.repo.slug,p.target,"");
             let _=write!(review,r#"<a class="btn compare-open" href="{}">{} {}</a>"#,escape(&url),icon("branch"),l.tr("pull.open_target"));
-        }else if let (Some(base),Some(head))=(s.target_oid,s.source_oid){
+        }else if let (Some(base),Some(head))=(s.target_oid,resolved.or(s.source_oid)){
             let link=|base,head|compare::pinned(s.repo.slug,compare::Branch{name:p.target,tip:base},
                 compare::Branch{name:p.source,tip:head},compare::Mode::Changes);
             let (url,label)=if m==Merge::Stale{
@@ -336,6 +351,16 @@ fn comparison(c:Chrome<'_>,s:PullDetail<'_>,native:Option<bool>)->String{
             };
             let _=write!(evidence,r#"<p class="pr-limitation"><code dir="auto">{}</code> · {}</p>"#,escape(detail.path),l.tr(reason));
         }
+    }
+    if let Some(result)=resolved {
+        let href=commit::url(s.repo.slug,p.source,result,result);
+        let _=write!(evidence,r#"<p class="pr-resolution"><a href="{}">{} <code>{}</code></a></p>"#,
+            escape(&href),l.tr("resolve.view_commit"),result.short(10));
+    }
+    if editable {
+        let url=link(s.repo.slug,p.id);
+        let _=write!(evidence,r#"<a class="btn btn-primary pr-open-resolver" href="{url}/conflicts">{} {}</a>"#,
+            icon("file"),l.tr("resolve.open"));
     }
     if native_merge && !large && open && matches!(m,Merge::Conflicted|Merge::Unsupported) && still_reviewed && !x.merge_conflict {
         evidence.push_str(&merge::instructions(l,s));

@@ -18,6 +18,7 @@ VIEWS = (
     "tokens", "tokens-issued", "tokens-scoped", "code-tree", "code-file",
     "code-markdown", "pull-list", "pull-detail", "pull-stale", "pull-review", "pull-moved", "pull-merged",
     "pull-three-way", "pull-conflicts", "pull-merge-limited", "pull-commit-result",
+    "pull-resolvable", "pull-resolved", "resolve-edit", "resolve-invalid", "resolve-preview", "resolve-stale",
     "pull-commits", "pull-files", "pull-files-old", "pull-line", "pull-line-merged", "pull-lost", "issue-list",
     "issue-detail", "discussion-list", "discussion-detail", "discussion-hidden",
     "issue-filtered", "issue-no-results", "pull-filtered", "discussion-filtered",
@@ -718,6 +719,57 @@ def check_branch_layout(page, width):
     assert head.input_value() == before
 
 
+def check_resolution(page, view):
+    editor = page.locator("#pr-resolve")
+    stage = view.removeprefix("resolve-")
+    assert editor.get_attribute("data-stage") == stage
+    assert editor.locator(".resolve-back").get_attribute("href") == "/r/field-work/pulls/42"
+    assert editor.locator(".resolve-files a").evaluate_all(
+        "aa => aa.map(a => a.hash)") == ["#resolve-file-1", "#resolve-file-2"]
+    assert editor.locator(".resolve-file").count() == 2
+    assert editor.locator('[role="alert"]').count() == int(stage in ("invalid", "stale"))
+    draft = '\nvalue = "</textarea> & 5"\n'
+    if stage == "stale":
+        assert draft in editor.text_content()
+        assert editor.locator("form, input, textarea, button").count() == 0
+        return
+    form = editor.locator("#pr-resolve-form")
+    assert form.get_attribute("method") == "post"
+    for name, digit in (("source", "1"), ("target", "2"), ("ancestor", "3")):
+        assert form.locator(f"[name=expected_{name}]").input_value() == digit*40
+    if stage == "preview":
+        assert draft in form.locator(".resolve-result").first.text_content()
+        assert form.locator(".resolve-no-newline").count() == 1
+        assert form.locator("[name=text_1]").input_value() == draft
+        assert form.locator("[name=expected_tree]").input_value() == "4"*40
+        assert form.locator("button").evaluate_all("bs => bs.map(b => b.value)") == ["edit", "commit"]
+        assert not form.locator("textarea").count()
+        return
+    assert form.locator("button").get_attribute("value") == "preview"
+    assert form.locator("input[type=radio]").count() == 12
+    assert not form.evaluate("e => e.checkValidity()")
+    first = form.locator("#resolve-text-1")
+    if stage == "invalid":
+        assert first.is_visible() and first.input_value() == draft
+        assert page.locator("#resolve-error a").get_attribute("href") == "#resolve-conflict-1"
+        assert form.locator('[aria-invalid=true]').get_attribute("id") == "resolve-conflict-1"
+        return
+    assert not first.is_visible()
+    for i, choice in enumerate(("manual", "target", "both"), 1):
+        field = form.locator(f'input[name=choice_{i}][value={choice}]')
+        field.focus()
+        field.press("Space")
+        assert field.is_checked()
+    assert first.is_visible()
+    first.fill(draft)
+    for i in (1, 2):
+        form.locator(f"input[name=done_{i}]").press("Space")
+        assert form.locator(".resolve-file-check svg:visible").count() == i
+    assert form.evaluate("e => e.checkValidity()")
+    assert form.locator(".resolve-progress .resolve-complete").is_visible()
+    assert not form.locator(".resolve-pending:visible").count()
+
+
 def check_view(page, lang, view):
     assert page.locator("html").get_attribute("lang") == lang
     icon = page.locator('head link[rel="icon"][type="image/svg+xml"]')
@@ -736,8 +788,18 @@ def check_view(page, lang, view):
     assert page.locator("select[name=locale]").input_value() == lang
     assert page.locator(".token-secret").count() == int(view == "tokens-issued")
     assert page.locator('form[action="/pulls/merge"]').count() == int(view == "pull-detail")
-    assert page.locator('form[action="/r/field-work/pulls/merge"]').count() == int(view == "pull-review")
+    assert page.locator('form[action="/r/field-work/pulls/merge"]').count() == int(view in ("pull-review", "pull-resolved"))
     assert page.locator('form[action="/r/field-work/pulls/merge-commit"]').count() == int(view == "pull-three-way")
+    assert page.locator('form[action="/r/field-work/pulls/resolve"]').count() == int(
+        view in ("resolve-edit", "resolve-invalid", "resolve-preview"))
+    assert page.locator(".pr-open-resolver").count() == int(view == "pull-resolvable")
+    if view.startswith("resolve-"):
+        check_resolution(page, view)
+    if view == "pull-resolvable":
+        assert page.locator(".pr-open-resolver").get_attribute("href") == "/r/field-work/pulls/42/conflicts"
+    if view == "pull-resolved":
+        assert "5"*40 in page.locator(".pr-resolution a").get_attribute("href")
+        assert page.locator("#pull-merge input[name=expected_source]").input_value() == "5"*40
     content = page.locator("main").text_content()
     assert "must not leak" not in content
     if view in WORKLISTS:
@@ -1078,6 +1140,12 @@ def main():
                     page.emulate_media(color_scheme="dark" if width in (390, 1024) else "light")
                     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), width
                     check_typography(page, view)
+                    if view.startswith("resolve-"):
+                        assert page.locator(".resolve-workspace, .resolve-file, .resolve-side, .resolve-actions").evaluate_all(
+                            "es => es.every(e => e.scrollWidth <= e.clientWidth+1)")
+                        if view == "resolve-edit":
+                            assert page.locator(".resolve-choices label").evaluate_all(
+                                "es => es.every(e => e.getBoundingClientRect().height >= (innerWidth <= 390 ? 43 : 35))")
                     if page.locator(".wb-tab-strip").count():
                         check_tabs(page, width)
                     if page.locator(".pr-tabs").count():

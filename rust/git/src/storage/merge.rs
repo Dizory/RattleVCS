@@ -24,6 +24,19 @@ fn id(value: &str) -> Option<Id> {
     Some(result)
 }
 
+fn plain_info(repo: &Repo) -> bool {
+    let info = super::anchored(&repo.root, "info");
+    match std::fs::symlink_metadata(&info) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+        Ok(_) => {
+            super::dir_at(&repo.root, "info", repo.mid)
+                .and_then(|dir| super::optional(&dir, "attributes", 0, repo.mid))
+                == Some(None)
+        }
+        _ => false,
+    }
+}
+
 pub(crate) fn preview(
     repo: &Repo,
     pack: &Catalogue,
@@ -32,22 +45,11 @@ pub(crate) fn preview(
     ancestor: &str,
     until: Instant,
 ) -> MergePreview {
-    let info = super::anchored(&repo.root, "info");
-    match std::fs::symlink_metadata(&info) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-        Ok(_)
-            if super::dir_at(&repo.root, "info", repo.mid)
-                .and_then(|dir| super::optional(&dir, "attributes", 0, repo.mid))
-                == Some(None) =>
-        {
-            ()
-        }
-        _ => {
-            return MergePreview::Limited(Conflict {
-                path: "info/attributes".into(),
-                reason: merge::Reason::Attributes,
-            })
-        }
+    if !plain_info(repo) {
+        return MergePreview::Limited(Conflict {
+            path: "info/attributes".into(),
+            reason: merge::Reason::Attributes,
+        });
     }
     let ids = refs
         .iter()
@@ -66,4 +68,33 @@ pub(crate) fn preview(
         Err(Refusal::Conflicts { paths, count }) => MergePreview::Conflicts { paths, count },
         _ => MergePreview::Unsupported,
     }
+}
+
+pub(crate) fn editor(
+    repo: &Repo,
+    pack: &Catalogue,
+    refs: &Rows,
+    (base, head): (&str, &str),
+    ancestor: &str,
+    until: Instant,
+) -> Option<merge::ResolutionPlan> {
+    if !plain_info(repo) {
+        return None;
+    }
+    let (target, source) = (id(base)?, id(head)?);
+    let mut roots = refs
+        .iter()
+        .map(|(_, value)| id(value))
+        .collect::<Option<Vec<_>>>()?;
+    // The branch reader has already proved membership in each advertised
+    // history. A changed pin is useful solely for stale drafts or exact replay.
+    for pin in [target, source] {
+        if !roots.contains(&pin) {
+            roots.push(pin);
+        }
+    }
+    let mut total = 0;
+    let read = |id: Id, kind: &[u8]| repo.object(&hex(&id), kind, &mut total, until, Some(pack));
+    let plan = merge::resolution(roots.into_iter(), target, source, read, until).ok()?;
+    (hex(&plan.ancestor) == ancestor).then_some(plan)
 }

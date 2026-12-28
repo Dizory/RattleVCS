@@ -2,6 +2,7 @@
 //! Exclusive OFFLINE maintenance owner; no active native holder is reused.
 #[path="../../owner/host_layout.rs"]
 mod host_layout;
+mod resolution;
 use super::*;
 use std::fs::{File,Metadata,OpenOptions};
 use std::io::{Read,Write};
@@ -92,8 +93,11 @@ pub fn dir(d:&File,name:&str)->Option<File>{
  dir_check(&f,mount(d)?)?;Some(f)
 }
 pub fn read(d:&File,name:&str,cap:usize)->Option<Vec<u8>>{
+ read_mode(d,name,cap,0o600)
+}
+fn read_mode(d:&File,name:&str,cap:usize,mode:u32)->Option<Vec<u8>>{
  let f=open(d,name,0)?;
- let m=f.metadata().ok()?;meta(&m,KIND_FILE,0o600)?;
+ let m=f.metadata().ok()?;meta(&m,KIND_FILE,mode)?;
  if m.len()>cap as u64{return None}
  let mut out=Vec::new();(&f).take((cap+1) as u64).read_to_end(&mut out).ok()?;
  let fresh=f.metadata().ok()?;

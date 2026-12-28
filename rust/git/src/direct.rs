@@ -397,6 +397,72 @@ impl PreparedComparison {
     }
 }
 
+/// A resolution plan is private until the same snapshot, packs, permissions
+/// and repository have been verified again by the caller.
+pub struct PreparedResolution {
+    snapshot: PreparedRead,
+    plan: crate::ResolutionPlan,
+    current: bool,
+}
+
+/// Reconstruct the original comparison even after a later push, so a POST
+/// can redisplay a stale draft without applying it to different files.
+/// Only recorded, independently reachable PR pins may be supplied here.
+pub fn prepare_resolution(
+    root: File,
+    registration: &[u8],
+    base: BranchPin<'_>,
+    head: BranchPin<'_>,
+    until: Instant,
+) -> Result<PreparedResolution, ReadError> {
+    use storage::commit::branches::Point;
+    if base.name == head.name || base.tip == head.tip
+        || [base, head].iter().any(|pin| {
+            !crate::valid_branch(pin.name.as_bytes()) || !crate::hex_id(pin.tip.as_bytes())
+        })
+    {
+        return Err(ReadError::Invalid);
+    }
+    let snapshot = prepare_read(root, registration, ReadOp::Branches, &vec![], until)?;
+    let advertised = |name: &str| {
+        snapshot.refs.iter().find(|(n, _)| n == name)
+            .map(|(_, oid)| oid.as_str()).ok_or(ReadError::Stale)
+    };
+    let base = Point { advertised: advertised(base.name)?, recorded: base.tip };
+    let head = Point { advertised: advertised(head.name)?, recorded: head.tip };
+    let current = base.recorded == base.advertised && head.recorded == head.advertised;
+    let pins = (base.recorded, head.recorded);
+    let mut pack = storage::Catalogue::load(&snapshot.repo, snapshot.until)
+        .ok_or(ReadError::Unavailable)?;
+    pack.retain_merge_reads();
+    let history = storage::commit::branches::read(
+        &snapshot.repo, &pack, base, head, crate::CompareMode::History, None, snapshot.until,
+    )?;
+    let crate::MergeBase::Unique(ancestor) = history.merge_base else {
+        return Err(ReadError::Invalid);
+    };
+    if history.ahead == 0 || history.behind == 0 {
+        return Err(ReadError::Invalid);
+    }
+    let plan = storage::merge::editor(
+        &snapshot.repo, &pack, &snapshot.refs, pins, &ancestor, snapshot.until,
+    ).ok_or(ReadError::Invalid)?;
+    Ok(PreparedResolution { snapshot: snapshot.with_pack(pack), plan, current })
+}
+
+impl PreparedResolution {
+    pub fn finish(
+        self,
+        fresh_root: File,
+        registration: &[u8],
+        until: Instant,
+        authorize: impl FnOnce() -> bool,
+    ) -> Result<(crate::ResolutionPlan, bool), ReadError> {
+        self.snapshot.validate(fresh_root, registration, until, authorize)?;
+        Ok((self.plan, self.current))
+    }
+}
+
 /// Prepared private file history under the caller's shared repository lock.
 pub struct PreparedFileHistory {
     snapshot: PreparedRead,

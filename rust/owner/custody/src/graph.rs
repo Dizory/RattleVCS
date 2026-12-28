@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use rv_kernel::merge::{MAX_OBJECTS as COUNT,MAX_BYTES as GRAPH};
 mod merge;
-pub(crate) use merge::{prepare_merge,install_merge,merge_record};
+pub(crate) use merge::{prepare_merge,prepare_resolution,install_merge,merge_record,resolution_record};
 use rv_kernel::ordinary_limits::{canonical_limit,LOOSE_BYTES as COMPRESSED,METADATA_BYTES as OBJECT};
 const STORED_COUNT:usize=512;
 const STORED_BYTES:u64=8*1024*1024;

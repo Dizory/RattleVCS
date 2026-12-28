@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! One optional, bounded exchange on the private owner/browser descriptor
-//! channel. Opening and merging have disjoint frames. Neither can specify
+//! channel. Opening, merging and resolving have disjoint frames. Neither can specify
 //! a repository, agent bearer, arbitrary ref update or general SQL.
 //! The admitted owner supplies the repository and checks the session again.
 
@@ -262,11 +262,96 @@ impl<'a> MergeCommit<'a> {
     }
 }
 
+/// A resolution updates the PR's source only. The client cannot choose a path,
+/// mode, ref name, parent order, author, message or an arbitrary blob for
+/// publication. The owner derives all of those from its original snapshot.
+pub const RESOLVE_LIMIT: usize = 9 * 1024;
+const RESOLVE: &[u8] = b"RVPR1";
+
+pub fn resolution_subject(number: u32) -> String {
+    format!("Resolve conflicts in pull request #{number}")
+}
+
+pub struct Resolve<'a> {
+    pub pair: Merge<'a>,
+    pub ancestor: &'a str,
+    pub tree: &'a str,
+    pub replacements: Vec<&'a str>,
+}
+
+impl<'a> Resolve<'a> {
+    fn valid(&self) -> bool {
+        let header = Approval {
+            ancestor: self.ancestor,
+            tree: self.tree,
+            subject: &resolution_subject(self.pair.number),
+            description: "",
+        };
+        self.pair.valid()
+            && header.valid(&self.pair)
+            && (1..=24).contains(&self.replacements.len())
+            && self.replacements.iter().map(|s| s.len()).sum::<usize>() <= 8192
+            && self.replacements.iter().all(|s| {
+                !s.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+            })
+    }
+
+    pub fn encode(&self) -> Option<Vec<u8>> {
+        if !self.valid() {
+            return None;
+        }
+        let pair = self.pair.encode()?;
+        let mut bytes = RESOLVE.to_vec();
+        bytes.extend_from_slice(&(pair.len() as u16).to_be_bytes());
+        bytes.extend_from_slice(&pair);
+        bytes.extend_from_slice(self.ancestor.as_bytes());
+        bytes.extend_from_slice(self.tree.as_bytes());
+        bytes.push(self.replacements.len() as u8);
+        for text in &self.replacements {
+            bytes.extend_from_slice(&(text.len() as u16).to_be_bytes());
+            bytes.extend_from_slice(text.as_bytes());
+        }
+        (bytes.len() <= RESOLVE_LIMIT).then_some(bytes)
+    }
+
+    pub fn decode(bytes: &'a [u8]) -> Option<Self> {
+        fn part(input: &[u8]) -> Option<(&[u8], &[u8])> {
+            let (n, raw) = input.split_first_chunk::<2>()?;
+            raw.split_at_checked(u16::from_be_bytes(*n) as usize)
+        }
+        if bytes.len() > RESOLVE_LIMIT {
+            return None;
+        }
+        let (pair, raw) = part(bytes.strip_prefix(RESOLVE)?)?;
+        let pair = Merge::decode(pair)?;
+        let (ancestor, raw) = raw.split_first_chunk::<40>()?;
+        let (tree, raw) = raw.split_first_chunk::<40>()?;
+        let (&count, mut rest) = raw.split_first()?;
+        if !(1..=24).contains(&count) {
+            return None;
+        }
+        let mut replacements = Vec::with_capacity(usize::from(count));
+        for _ in 0..count {
+            let (value, tail) = part(rest)?;
+            replacements.push(std::str::from_utf8(value).ok()?);
+            rest = tail;
+        }
+        let request = Self {
+            pair,
+            ancestor: std::str::from_utf8(ancestor).ok()?,
+            tree: std::str::from_utf8(tree).ok()?,
+            replacements,
+        };
+        (rest.is_empty() && request.valid()).then_some(request)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Outcome {
     Opened(u32),
     Existing(u32),
     Merged(u32),
+    Resolved(u32),
     Stale,
     Denied,
     Busy,
@@ -286,6 +371,7 @@ impl Outcome {
             Self::Uncertain => (7, 0),
             Self::Limit => (8, 0),
             Self::Merged(n) => (9, n),
+            Self::Resolved(n) => (10, n),
         };
         let [a, b, c, d] = n.to_be_bytes();
         [kind, a, b, c, d]
@@ -303,6 +389,7 @@ impl Outcome {
             (7, 0) => Self::Uncertain,
             (8, 0) => Self::Limit,
             (9, 1..=2147483647) => Self::Merged(n),
+            (10, 1..=2147483647) => Self::Resolved(n),
             _ => return None,
         })
     }
@@ -430,12 +517,53 @@ mod tests {
     }
 
     #[test]
+    fn resolution_frames_are_distinct_exact_and_byte_bounded() {
+        let (csrf, source, target, ancestor, tree) = (
+            "x".repeat(43), "1".repeat(40), "2".repeat(40), "3".repeat(40), "4".repeat(40),
+        );
+        let mut request = Resolve {
+            pair: Merge {
+                session: Session { digest: &[0;32], username: "user", csrf: &csrf },
+                number: 2,
+                expected_source: &source,
+                expected_target: &target,
+            },
+            ancestor: &ancestor,
+            tree: &tree,
+            replacements: vec!["\tПривет\n", "", "  sum();  "],
+        };
+        let mut bytes = request.encode().unwrap();
+        assert_eq!(Resolve::decode(&bytes).unwrap().replacements, request.replacements);
+        assert!(Open::decode(&bytes).is_none());
+        assert!(Merge::decode(&bytes).is_none());
+        assert!(MergeCommit::decode(&bytes).is_none());
+        assert!(Resolve::decode(&request.pair.encode().unwrap()).is_none());
+        for len in 0..bytes.len() {
+            assert!(Resolve::decode(&bytes[..len]).is_none());
+        }
+        bytes.push(0);
+        assert!(Resolve::decode(&bytes).is_none());
+        let long = "я".repeat(4096);
+        request.replacements = vec![&long];
+        assert_eq!(Resolve::decode(&request.encode().unwrap()).unwrap().replacements, [&long]);
+        for bad in [vec![], vec![""; 25], vec![&long, "x"], vec!["\r\n"], vec!["a\0b"]] {
+            request.replacements = bad;
+            assert!(request.encode().is_none());
+        }
+        request.replacements = vec![""; 24];
+        assert!(request.encode().is_some());
+        request.tree = &ancestor;
+        assert!(request.encode().is_none());
+    }
+
+    #[test]
     fn only_numbered_success_frames_can_redirect() {
         use Outcome::*;
         for out in [
             Opened(1),
             Existing(2147483647),
             Merged(7),
+            Resolved(7),
             Stale,
             Denied,
             Busy,
@@ -450,6 +578,8 @@ mod tests {
             &[2, 128, 0, 0, 0],
             &[4, 0, 0, 0, 1],
             &[9, 0, 0, 0, 0],
+            &[10, 0, 0, 0, 0],
+            &[10, 128, 0, 0, 0],
             b"D",
             b"RVB1",
             &[0; 6],
