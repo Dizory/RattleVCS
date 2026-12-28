@@ -12,6 +12,8 @@ const MAX_GRAPH: usize = 512;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CompareMode {
+    /// Pull request metadata needs ancestry only, never a tree or a blob.
+    History,
     /// The changes introduced on the head branch (base...head).
     Changes,
     /// Compare the two trees directly (base..head).
@@ -37,7 +39,7 @@ pub struct BranchComparison {
     pub ahead: usize,
     pub behind: usize,
     pub commits: Vec<BranchCommit>,
-    /// None means no unique base for a three-dot comparison, not zero changes.
+    /// None for a history-only read or no unique base for a three-dot comparison.
     pub files: Option<Vec<ChangedFile>>,
     pub patch: Option<FilePatch>,
 }
@@ -151,6 +153,7 @@ pub(crate) fn read(
         .collect();
 
     let from = match (mode, &merge_base) {
+        (CompareMode::History, _) => None,
         (CompareMode::Tips, _) => Some(base),
         (CompareMode::Changes, MergeBase::Unique(id)) => Some(id.as_str()),
         _ => None,

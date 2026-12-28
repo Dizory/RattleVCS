@@ -638,6 +638,7 @@ pub(crate) static CATALOG: &[(&str, &str, &str)] = &[
     ("compare.empty", "The selected versions have identical files.", "Файлы в выбранных версиях совпадают."),
     ("compare.empty_repo", "Push a commit to the repository to start comparing branches.", "Отправьте первый коммит в репозиторий, чтобы сравнить ветки."),
     ("compare.existing", "Pull request", "Запрос"),
+    ("compare.ff", "Fast-forward possible", "Возможен fast-forward"),
     ("compare.head", "Compare", "Исходная ветка"),
     ("compare.heading", "Compare branches", "Сравнение веток"),
     ("compare.how", "How to push a second branch", "Как опубликовать вторую ветку"),

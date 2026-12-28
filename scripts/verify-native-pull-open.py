@@ -151,6 +151,8 @@ def run(ip, password, folder):
     check(location == REPO + "/pulls/1", "first PR redirect")
     check(client.page(post, data, 303) == location, "double submission opens existing PR")
     card = client.page(location)
+    check("Fast-forward possible" in card and "Merge base:" in card and 'action="/pulls/merge"' not in card,
+          "fast-forward ancestry without a browser merge action")
     check("Размер детали &lt;test&gt;" in card and "Результат" in card and "owner" in card and
           "expected_head=" + second in card and "expected_base=" + base in card, "rendered PR card")
     listing = client.page(REPO + "/pulls")
@@ -169,6 +171,7 @@ def after_restart(ip, password):
     card = client.page(REPO + "/pulls/1")
     comparison = client.page(REPO + "/compare?base=main&head=feature%2Freview")
     check("Размер детали &lt;test&gt;" in card and "Результат" in card, "persisted PR")
+    check("Fast-forward possible" in card, "live PR ancestry after restart")
     check('class="btn compare-existing"' in comparison and "compare-create" not in comparison,
           "existing PR after restart")
     for key in ("expected_base", "expected_head"):

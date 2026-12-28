@@ -42,6 +42,12 @@ and submit again. The page keeps the draft text even if comparison is no
 longer possible. An existing open request for that pair takes you to its
 card. Creating a request leaves both branches unchanged.
 
+The open request checks both branches against the reviewed commits. When
+they match, the card shows the commits unique to each branch and whether
+a fast-forward is possible. If a tip has changed, **Review updated branches**
+opens the updated comparison. The original commits stay on the card.
+The history check grants no merge permission.
+
 In **Issues**, **Pull requests** or **Discussions**, try `author:@me` or
 `in:comments "ready for review"`. Select a matching excerpt to open the
 comment, even in a long thread. Filters and sorting stay in the URL.
@@ -109,7 +115,7 @@ through and finishes with `git fsck --strict`.
 
 With the Python `playwright` package and its Chromium installed, run
 `python3 -IB scripts/verify-native-ui.py` for an offline browser check.
-It renders 55 fixtures in two languages at five viewport widths. Chromium
+It renders 56 fixtures in two languages at five viewport widths. Chromium
 receives the native HTML, CSS and bundled fonts through request interception.
 The checks cover keyboard navigation, the branch menu, clone URL, scoped
 tokens, hidden discussions, merge visibility, search links, a 128 KiB

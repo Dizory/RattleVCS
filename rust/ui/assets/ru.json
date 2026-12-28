@@ -237,6 +237,7 @@
   "compare.empty": "Файлы в выбранных версиях совпадают.",
   "compare.empty_repo": "Отправьте первый коммит в репозиторий, чтобы сравнить ветки.",
   "compare.existing": "Запрос",
+  "compare.ff": "Возможен fast-forward",
   "compare.head": "Исходная ветка",
   "compare.heading": "Сравнение веток",
   "compare.how": "Как опубликовать вторую ветку",

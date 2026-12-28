@@ -127,6 +127,10 @@ fn repo<'a>(s:Slug<'a>)->RepoChrome<'a>{RepoChrome{slug:s,active:RepoTab::Code,f
     assert!(!page.contains("<script>")&&page.contains("&lt;script&gt;bad&lt;/script&gt;"));
     let stale=detail(c(Role::Owner,&repos),PullDetail{comparison:Compare{current_source:None,..v.comparison},..v}).unwrap();
     assert!(!stale.contains(r#"action="/pulls/merge""#));
+    let preview=detail(c(Role::Owner,&repos),PullDetail{comparison:Compare{status:Merge::FastForward,..v.comparison},..v}).unwrap();
+    assert!(preview.contains("Fast-forward possible")&&!preview.contains(r#"action="/pulls/merge""#));
+    let moved=detail(c(Role::Owner,&repos),PullDetail{comparison:Compare{status:Merge::FastForward,current_target:Some(a),..v.comparison},..v}).unwrap();
+    assert!(moved.contains("Comparison out of date")&&!moved.contains("Fast-forward possible"));
     let pending=detail(c(Role::Owner,&repos),PullDetail{publication:Publication::Pending,..v}).unwrap();
     assert!(!pending.contains(r#"action="/pulls/merge""#)&&!pending.contains(r#"action="/pulls/close""#)&&!pending.contains(r#"action="/pulls/comment""#));
     let read_only=detail(c(Role::Reader,&repos),v).unwrap();

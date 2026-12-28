@@ -24,14 +24,41 @@ impl<'a> Repository<'a> {
         session: &'a [u8; 32],
         timeout: Duration,
     ) -> Result<Self, ReadError> {
+        Self::open_with(fence, slug, session, timeout, || {
+            facts::code_actor(fence, slug, session).map(|p| p.map(|actor| (actor, ())))
+        })
+        .map(|(repo, ())| repo)
+    }
+
+    /// Keep a PR row and its corresponding refs under the same owner gate.
+    pub fn pull_page(
+        fence: &'a volume::Fence,
+        slug: &'a str,
+        session: &'a [u8; 32],
+        page: facts::Page,
+    ) -> Result<(Self, facts::Data), ReadError> {
+        Self::open_with(fence, slug, session, Duration::from_secs(4), || {
+            facts::read(fence, slug, page, session)
+        })
+    }
+
+    fn open_with<T>(
+        fence: &'a volume::Fence,
+        slug: &'a str,
+        session: &'a [u8; 32],
+        timeout: Duration,
+        read: impl FnOnce() -> Option<Option<(facts::Actor, T)>>,
+    ) -> Result<(Self, T), ReadError> {
         let h = fence.maintenance().ok_or(ReadError::Unavailable)?;
         let gate = h.hot_gate().ok_or(ReadError::Unavailable)?;
         if h.is_hot() && h.agent_grants(slug).is_none() && !h.browser_peer(slug) {
             return Err(ReadError::Denied);
         }
-        let actor = facts::code_actor(fence, slug, session)
+        let (actor, data) = read()
             .ok_or(ReadError::Unavailable)?
-            .filter(|a| (1..=3).contains(&a.access) && a.visible.iter().any(|name| name == slug))
+            .filter(|(a, _)| {
+                (1..=3).contains(&a.access) && a.visible.iter().any(|name| name == slug)
+            })
             .ok_or(ReadError::Denied)?;
         let root =
             copy_lease::dir(&h.repos, &format!("{slug}.git")).ok_or(ReadError::Unavailable)?;
@@ -43,15 +70,18 @@ impl<'a> Repository<'a> {
         {
             return Err(ReadError::Unavailable);
         }
-        Ok(Self {
-            fence,
-            slug,
-            session,
-            actor,
-            _gate: gate,
-            registration,
-            until: Instant::now() + timeout,
-        })
+        Ok((
+            Self {
+                fence,
+                slug,
+                session,
+                actor,
+                _gate: gate,
+                registration,
+                until: Instant::now() + timeout,
+            },
+            data,
+        ))
     }
 
     fn root(&self) -> Result<File, ReadError> {

@@ -237,6 +237,7 @@
   "compare.empty": "The selected versions have identical files.",
   "compare.empty_repo": "Push a commit to the repository to start comparing branches.",
   "compare.existing": "Pull request",
+  "compare.ff": "Fast-forward possible",
   "compare.head": "Compare",
   "compare.heading": "Compare branches",
   "compare.how": "How to push a second branch",

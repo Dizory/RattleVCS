@@ -9,6 +9,7 @@ mod repo_search;
 mod repo_commit;
 mod repo_compare;
 mod repo_pull_open;
+mod repo_pull_review;
 #[path="../../browser_pr.rs"]
 mod browser_pr;
 mod frontend;

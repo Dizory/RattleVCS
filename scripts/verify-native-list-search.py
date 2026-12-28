@@ -71,7 +71,7 @@ def branch_fixture(repo):
     base = commit({"report.txt": b"initial\n"}, "Initial version")
     target = commit({"report.txt": b"initial\n", "target.txt": b"base only\n"}, "Only in base", base)
     source = commit({"report.txt": b"head <script>\n", "sample.bin": b"\x00\x01"}, "Review <tag>", base)
-    for name, oid in (("main", target), ("Feature/R2", source), ("same", target)):
+    for name, oid in (("main", target), ("Feature/R2", source), ("Feature/R3", target), ("same", target)):
         git("update-ref", f"refs/heads/{name}", oid)
     return source, target
 
@@ -349,10 +349,21 @@ def check_comparison(client):
     _, listing = client.fetch("pulls")
     assert f'href="/r/{SLUG}/compare"' in listing
     _, pull = client.fetch("pulls/2")
+    assert "Branches have diverged" in pull and 'class="merge-evidence"' in pull
+    assert "Fast-forward possible" not in pull and 'action="/pulls/merge"' not in pull
     url = re.search(r'class="btn compare-open" href="([^"]+)"', pull)[1].replace("&amp;", "&")
     assert url.startswith(f"/r/{SLUG}/compare?")
     pins = dict(parse_qsl(urlsplit(url).query, strict_parsing=True))
     assert pins["base"] == "main" and pins["head"] == "Feature/R2" and pins["mode"] == "changes"
+    _, moved = client.fetch("pulls/3")
+    assert "Comparison out of date" in moved and "Current:" in moved
+    new_url = re.search(r'class="btn compare-open" href="([^"]+)"', moved)[1].replace("&amp;", "&")
+    new_pair = dict(parse_qsl(urlsplit(new_url).query, strict_parsing=True))
+    assert new_pair["head"] == "Feature/R3" and new_pair["expected_head"] == pins["expected_base"]
+    assert "same commit" in client.fetch("compare", **new_pair)[1]
+    _, missing = client.fetch("pulls/6")
+    assert "Comparison out of date" in missing and f'class="btn compare-open" href="/r/{SLUG}/compare"' in missing
+    assert "Fast-forward possible" not in missing and 'action="/pulls/merge"' not in missing
     _, page = client.fetch("compare", **pins)
     assert 'class="branch-compare"' in page and "Review &lt;tag&gt;" in page
     assert "report.txt" in page and "sample.bin" in page and "target.txt" not in page

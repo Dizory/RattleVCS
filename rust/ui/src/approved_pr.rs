@@ -261,7 +261,8 @@ pub(crate) const PULL_COMPARE_7: &[&str] = &[
 ];
 pub(crate) const PULL_COMPARE_8: &[&str] = &[
     "<section class=\"panel pull-section\" aria-labelledby=\"pull-comparison-title\">\n      <header class=\"panel-header\"><h2 id=\"pull-comparison-title\">",
-    "</h2></header>\n      <div class=\"comparison-note ",
+    "</h2>",
+    "</header>\n      <div class=\"comparison-note ",
     "\">\n        <strong id=\"pull-comparison-state\">",
     "</strong><p>",
     "</p>\n      </div>\n      ",

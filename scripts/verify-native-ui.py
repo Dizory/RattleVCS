@@ -16,7 +16,7 @@ ORIGIN = "https://rv.invalid"
 VIEWS = (
     "login", "login-error", "repos", "repos-search", "accounts", "repo-settings",
     "tokens", "tokens-issued", "tokens-scoped", "code-tree", "code-file",
-    "code-markdown", "pull-list", "pull-detail", "pull-stale", "issue-list",
+    "code-markdown", "pull-list", "pull-detail", "pull-stale", "pull-review", "issue-list",
     "issue-detail", "discussion-list", "discussion-detail", "discussion-hidden",
     "issue-filtered", "issue-no-results", "pull-filtered", "discussion-filtered",
     "search-results", "search-stale", "search-path", "code-dense",
@@ -749,9 +749,30 @@ def check_view(page, lang, view):
     elif view == "tokens-scoped":
         options = page.locator('form:has(input[value=write]) select[name=slug] option:enabled')
         assert options.evaluate_all("os => os.map(o => o.value)") == ["field-work"]
-    elif view == "pull-detail":
-        for branch, digit in (("source", "1"), ("target", "2")):
-            assert page.locator(f"#pull-merge input[name=expected_{branch}]").input_value() == digit * 40
+    elif view in ("pull-detail", "pull-stale", "pull-review"):
+        link = page.locator('.pull-section .panel-header .compare-open')
+        assert link.count() == 1 and link.is_visible()
+        url = urlsplit(link.get_attribute("href"))
+        assert url.path == "/r/field-work/compare"
+        assert parse_qs(url.query) == {
+            "base": ["main"], "head": ["feature/work"], "mode": ["changes"],
+            "expected_base": ["2" * 40], "expected_head": [("2" if view == "pull-stale" else "1") * 40],
+        }
+        assert "1" * 40 in page.locator(".pull-refs").inner_text()
+        assert link.evaluate("""el => {
+            const box = el.getBoundingClientRect(), header = el.parentElement.getBoundingClientRect();
+            return box.left >= header.left && box.right <= header.right &&
+                box.height >= (innerWidth <= 784 ? 44 : 32);
+        }""")
+        if view == "pull-detail":
+            for branch, digit in (("source", "1"), ("target", "2")):
+                assert page.locator(f"#pull-merge input[name=expected_{branch}]").input_value() == digit * 40
+        elif view == "pull-review":
+            message = "Возможен fast-forward" if lang == "ru" else "Fast-forward possible"
+            assert page.locator("#pull-comparison-state").inner_text() == message
+            assert page.locator(".pull-metrics dd").all_inner_texts() == ["1", "0"]
+        else:
+            assert page.locator(".comparison-note.blocked").count() == 1
     elif view == "discussion-hidden":
         assert "Use <parts> & tags" not in content and "<unsafe>" not in content
         assert not page.locator("main form").count()

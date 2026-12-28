@@ -13,6 +13,8 @@ impl State {
 pub enum Publication{#[default] None,Pending,Blocked}
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Default)]
 pub enum Merge{
+    /// Ancestry only. This never contributes to ready() or enables a form.
+    FastForward,
     Ready, ThreeWay, Conflicted, Ambiguous, Unrelated, Unsupported, Stale, Diverged,
     AlreadyMerged, Closed, Merged, #[default] Unavailable, Pending, Blocked,
 }
@@ -20,6 +22,7 @@ impl Merge{
  fn css_copy(self)->(&'static str,&'static str,&'static str){
    use Merge::*;
    match self{
+    FastForward=>("compare.ff","pull.ff_detail","ready"),
     Ready=>("pull.ready","pull.ff_detail","ready"),ThreeWay=>("pull.three_way","pull.three_way_detail","ready"),
     Conflicted=>("pull.conflicted","pull.conflict_instructions","blocked"),
     Ambiguous=>("pull.ambiguous","pull.ambiguous_detail","blocked"),Unrelated=>("pull.unrelated","pull.unrelated_detail","blocked"),
@@ -224,10 +227,10 @@ fn comparison(c:Chrome<'_>,s:PullDetail<'_>)->String{
         (_,Publication::Pending)=>Merge::Pending,(_,Publication::Blocked)=>Merge::Blocked,_=>x.status,
     };
     if large&&matches!(m,Merge::ThreeWay|Merge::Conflicted|Merge::Ambiguous|Merge::Unrelated){m=Merge::Diverged}
-    if !on&&m.ready(){m=Merge::Unavailable}
+    if !on&&(m.ready()||m==Merge::FastForward){m=Merge::Unavailable}
     // Fail closed on absent current tips; never manufacture a "reviewed" OID.
     let still_reviewed=s.source_oid.is_some()&&s.target_oid.is_some()&&s.source_oid==x.current_source&&s.target_oid==x.current_target;
-    if m.ready()&&!still_reviewed{m=Merge::Stale}
+    if (m.ready()||m==Merge::FastForward)&&!still_reviewed{m=Merge::Stale}
     let (title,mut copy,variant)=m.css_copy();
     if large{copy=match m{Merge::Ready=>"pull.ff_large",Merge::Diverged=>"pull.large_diverged",Merge::Stale=>"pull.stale_large",
         Merge::Merged if s.merged_oid.is_some()&&s.merged_oid==s.source_oid=>"pull.ff_large_finished",_=>copy}}
@@ -240,12 +243,19 @@ fn comparison(c:Chrome<'_>,s:PullDetail<'_>)->String{
         _=>String::new(),
     };
     let close=if open&&s.publication!=Publication::Pending&&s.actions.close{fill(PULL_COMPARE_1,&[&token,slug,&id,&l.tr("pull.close")])}else{String::new()};
-    let mut actions=if merge.is_empty()&&close.is_empty(){String::new()}else{fill(PULL_COMPARE_2,&[&merge,&close])};
+    let actions=if merge.is_empty()&&close.is_empty(){String::new()}else{fill(PULL_COMPARE_2,&[&merge,&close])};
+    let mut review=String::new();
     if s.repo.features.compare&&!large{
         if let (Some(base),Some(head))=(s.target_oid,s.source_oid){
-            let url=compare::pinned(s.repo.slug,compare::Branch{name:p.target,tip:base},
+            let link=|base,head|compare::pinned(s.repo.slug,compare::Branch{name:p.target,tip:base},
                 compare::Branch{name:p.source,tip:head},compare::Mode::Changes);
-            let _=write!(actions,r#"<a class="btn compare-open" href="{}">{} {}</a>"#,escape(&url),icon("compare"),l.tr("compare.open"));
+            let (url,label)=if m==Merge::Stale{
+                match (x.current_target,x.current_source){
+                    (Some(dst),Some(src))=>(link(dst,src),"compare.review"),
+                    _=>(s.repo.slug.url()+"/compare","compare.link"),
+                }
+            }else{(link(base,head),"compare.open")};
+            let _=write!(review,r#"<a class="btn compare-open" href="{}">{} {}</a>"#,escape(&url),icon("compare"),l.tr(label));
         }
     }
     let note=if x.commits_truncated{fill(PULL_COMPARE_3,&[&l.tr("pull.commits_truncated")])}else{String::new()};
@@ -260,7 +270,7 @@ fn comparison(c:Chrome<'_>,s:PullDetail<'_>)->String{
     };
     let patch=if x.patches_truncated{fill(PULL_COMPARE_7,&[&l.tr("pull.diff_truncated")])}else{String::new()};
     let evidence=if large{String::new()}else{evidence(l,x)};
-    fill(PULL_COMPARE_8,&[&l.tr("pull.compare"),variant,&l.tr(title),&l.tr(copy),&evidence,&metrics(l,x),&summary,&files,&patch,&actions,&commit_panel])
+    fill(PULL_COMPARE_8,&[&l.tr("pull.compare"),&review,variant,&l.tr(title),&l.tr(copy),&evidence,&metrics(l,x),&summary,&files,&patch,&actions,&commit_panel])
 }
 fn comments(c:Chrome<'_>,s:PullDetail<'_>)->String{
     let l=c.locale;let p=s.pull;

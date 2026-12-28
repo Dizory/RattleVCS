@@ -28,6 +28,9 @@ fn list_search(v:&facts::ListSearch)->ui::list_search::Search<'_>{
  }
 }
 pub(super) fn render(a:&facts::Actor,slug:&str,loc:ui::Locale,data:&facts::Data,features:Features)->Option<String>{
+ render_with_review(a,slug,loc,data,features,pr::Compare::default())
+}
+pub(super) fn render_with_review(a:&facts::Actor,slug:&str,loc:ui::Locale,data:&facts::Data,features:Features,comparison:pr::Compare<'_>)->Option<String>{
  use facts::Data::*;
  let permitted=permission(a.access)?;
  let visible:Vec<_>=a.visible.iter().map(|s|ui::Slug::from_catalog(s)).collect::<Option<_>>()?;
@@ -66,11 +69,10 @@ pub(super) fn render(a:&facts::Actor,slug:&str,loc:ui::Locale,data:&facts::Data,
  let v:Vec<_>=comments.iter().map(|x|pr::Comment{number:x.id,author:&x.author,created:x.created,body:&x.body}).collect();
  let src=code::Oid::from_git(&row.src)?;let dst=code::Oid::from_git(&row.dst)?;
  let merged=match &row.merged{Some(s)=>Some(code::Oid::from_git(s)?),None=>None};
- // Real current Git refs and diff are not read by this SQL lane.
- // The presenter must not infer readiness or offer merge without them.
+ // An ancestry preview never authorizes or publishes a merge.
  let actions=pr::Actions{merge:false,..features.pr_actions};
  pr::detail(c,pr::PullDetail{repo:r,permission:permitted,pull:pull(row),source_oid:Some(src),target_oid:Some(dst),merged_oid:merged,description:&row.body,
- publication:row.publication,comparison:pr::Compare::default(),comments:&v,comments_truncated:false,after:after.map(|id|u64::from(id.get()).try_into().expect("nonzero")),actions}).ok()
+ publication:row.publication,comparison,comments:&v,comments_truncated:false,after:after.map(|id|u64::from(id.get()).try_into().expect("nonzero")),actions}).ok()
  },_=>None}
 }
 
@@ -80,6 +82,9 @@ pub fn page(f:&volume::Fence,path:&str,cookies:&[&str],features:Features)->Reply
  let l=browser_discussion::locale(cookies);
  let loc=if l.ru{ui::Locale::Ru}else{ui::Locale::En};
  let d=match human_auth::cookie(cookies){Some(Some(v))=>v,Some(None)=>return not_found(),None=>return bad_head()};
+ if !features.peer_read&&!features.large&&slug==f.slug&&matches!(selection,facts::Page::Pulls(Some(_),..)){
+  return repo_pull_review::page(f,slug,&d,selection,loc,features)
+ }
  // This only runs with the existing approved enclosure. In hot profiles
  // hold the owner's real gate until after final authorization.
  let Some(h)=f.maintenance()else{return unavailable()};

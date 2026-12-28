@@ -163,6 +163,19 @@ fn branch_review_uses_the_fork_point_and_only_the_selected_blobs() {
         f.prepare("main", "review/cam", Changes, Some(2)),
         Err(ReadError::Unavailable)
     ));
+    // The PR status reads commit ancestry even if a changed tree is unavailable.
+    let tree = f.id("review/cam^{tree}");
+    fs::remove_file(f.repo.join("objects").join(&tree[..2]).join(&tree[2..])).unwrap();
+    let p = f
+        .prepare("main", "review/cam", CompareMode::History, None)
+        .unwrap();
+    let summary = f.finish(p, true).unwrap();
+    assert!(summary.ahead > 0 && summary.behind > 0);
+    assert!(summary.files.is_none() && summary.patch.is_none());
+    assert!(matches!(
+        f.prepare("main", "review/cam", CompareMode::History, Some(0)),
+        Err(ReadError::Invalid)
+    ));
 }
 
 #[test]

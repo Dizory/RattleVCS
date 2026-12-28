@@ -1978,7 +1978,36 @@ textarea:hover { border-color: var(--muted); }
 .compare-single > p, .compare-single > details { margin: .95rem 1rem; }
 .compare-single summary { cursor: pointer; color: var(--gh-link); font-weight: 400; }
 .compare-single pre { background: var(--wb-raised); color: var(--wb-text); padding: .8rem; overflow-x: auto; font-size: .84rem; }
-.gh-app .compare-refresh, .gh-app .compare-open { margin-block: .65rem; }
+.gh-app .compare-refresh { margin-block: .65rem; }
+.gh-app .pull-section .panel-header:has(.compare-open) {
+  flex-wrap: wrap; gap: .45rem; padding-block: .38rem;
+}
+.gh-app .pull-section .compare-open {
+  font-size: .85rem; gap: .38rem; min-height: 2rem; padding-inline: .55rem;
+}
+.gh-app .pull-section .pull-description { max-width: none; }
+.gh-app .pull-section .pull-description > * { max-width: 84ch; }
+.gh-app .pull-section .pull-metrics:last-child { padding-bottom: .85rem; }
+.gh-app .pull-section .comparison-note {
+  background: var(--wb-surface); color: var(--wb-muted); border-inline-start: 0;
+}
+.gh-app .pull-section .comparison-note strong { color: var(--wb-text); font-weight: 500; }
+.gh-app .pull-section .comparison-note:is(.ready,.blocked) strong::before {
+  content: ""; display: inline-block; vertical-align: .05em; width: .62rem; height: .62rem;
+  margin-inline-end: .48rem; border-radius: 50%; background: #1a7f37;
+}
+.gh-app .pull-section .comparison-note.blocked strong::before { background: #9a6700; }
+.gh-app #pull-state.open {
+  background: var(--wb-primary); color: var(--wb-primary-on); border: 0;
+  border-radius: 2rem; padding: .36rem .7rem; font-size: .82rem;
+}
+@media (prefers-color-scheme: dark) {
+  .gh-app .pull-section .comparison-note.ready strong::before { background: #3fb950; }
+  .gh-app .pull-section .comparison-note.blocked strong::before { background: #d29922; }
+}
+@media (max-width: 49rem) {
+  .gh-app .pull-section .compare-open { min-height: 2.75rem; }
+}
 @media (max-width: 54rem) {
   .compare-form { gap: .55rem; padding: .7rem; }
   .gh-app .compare-select { grid-template-columns: minmax(0,1fr); gap: 0; padding: 0; }
