@@ -46,6 +46,7 @@ def _repo_url(origin):
 def _site(page, origin, expect, slug):
     assert page.goto(origin + "/").status == 200
     form = page.locator('form[action="/repos"]')
+    page.locator(".create-repo > summary").click()
     form.locator('[name="slug"]').fill(slug)
     post(page, origin, "/repos", form.locator('button[type="submit"]'))
     expect(page.get_by_role("heading", name=slug, exact=True)).to_be_visible()
@@ -99,7 +100,7 @@ def _check_theme(page, *, dark):
         const [sansFaces, monoFaces] = await Promise.all([
             document.fonts.load(sans, "Код"), document.fonts.load(mono, "G00 Z25"),
         ]);
-        const body = getComputedStyle(document.body);
+        const body = getComputedStyle(document.querySelector(".gh-app"));
         const box = getComputedStyle(document.querySelector(".global-search input"));
         const rgb = value => value.match(/[0-9.]+/g).slice(0, 3).map(Number);
         const lum = value => rgb(value).map(v => {
@@ -123,10 +124,10 @@ def _check_theme(page, *, dark):
         };
     }""")
     assert all(metrics[key] for key in ("sans", "mono", "applied")), "Local Forge UI fonts did not load"
-    assert abs(metrics["radius"] - 10.4) < 0.1, "Search input reverted to a square or oval radius"
+    assert abs(metrics["radius"] - 7.2) < 0.1, "Expected the Forge search field radius"
     assert metrics["dark"] is dark
     backdrop = metrics["background"]
-    assert len(set(backdrop)) == 1 and (backdrop[0] < 64 if dark else backdrop[0] > 192)
+    assert backdrop == ([13, 17, 23] if dark else [255, 255, 255]), "Expected the Forge surface color"
     assert metrics["pageContrast"] >= 4.5 and metrics["inputContrast"] >= 4.5
     assert metrics["borderContrast"] >= 3, "Search input outline is too faint"
     return metrics
@@ -197,8 +198,13 @@ def _profile(browser, tls, cert, work, name, options, expect, shots, flat):
             assert viewer.goto(code_url).status == 200
             assert SLUG in viewer.title()
             expect(viewer.get_by_role("link", name="rules.nc", exact=True)).to_be_visible()
-            branch = viewer.locator('select[name="branch"]')
-            expect(branch).to_have_value(branches["clean"])
+            trigger = viewer.locator("#branch > summary")
+            expect(trigger.locator("code")).to_have_text(branches["clean"])
+            trigger.click()
+            branch = viewer.locator('#branch a[aria-current="location"]')
+            expect(branch).to_be_visible()
+            expect(branch.locator("code")).to_have_text(branches["clean"])
+            trigger.click()
             theme = _check_theme(viewer, dark=options["color_scheme"] == "dark")
             _safe_capture(viewer, name, shots, "repo-nested" if not flat else "repo-code")
 
@@ -210,7 +216,7 @@ def _profile(browser, tls, cert, work, name, options, expect, shots, flat):
             assert not viewer.locator("#pull-merge").count(), "A read-only account was offered merge"
             viewer_comment = viewer.locator("#pull-comment")
             viewer_comment.locator('[name="body"]').fill("Проверено на локальном синтетическом примере.")
-            post(viewer, origin, "/pulls/comment", viewer_comment.locator('button[type="submit"]'))
+            post(viewer, origin, "/pulls/comment", viewer_comment.locator('button[type="submit"]:not([formaction])'))
             expect(viewer.get_by_text("Проверено на локальном синтетическом примере.", exact=True)).to_be_visible()
             assert outsider.goto(origin + f"/r/{OTHER}/pulls").status == 200
             assert outsider.goto(address).status == 404

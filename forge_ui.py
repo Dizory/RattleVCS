@@ -11,6 +11,7 @@ from forge_ui_i18n_notes import message_copy, section_copy
 from forge_auth import good_slug
 from forge_readme import MAX_SOURCE_BYTES as _README_LIMIT, render_markdown
 from forge_octicons import PATHS as _ICONS
+from forge_comment_markdown import render_comment, task_progress
 
 _ROLES = {"owner": "Владелец", "writer": "Запись", "reader": "Чтение"}
 _ACCESS = {"viewer": "Просмотр", "contributor": "Участник"}
@@ -1393,7 +1394,7 @@ def _pull_create(ctx, slug, has_items):
           <small id="pr-title-limit">{_tr('pull.title_limit')}</small></label>
         <label class="pr-wide">{_tr('pull.description')}<textarea name="description" rows="4" maxlength="{_PR_DESCRIPTION_LIMIT}" aria-describedby="pr-body-limit"></textarea>
           <small id="pr-body-limit">{_tr('pull.body_limit')}</small></label>
-        <button type="submit" class="button button-primary">{_tr('pull.open')}</button>
+        {_draft_actions("/pulls/create", "pull.open")}
       </form>
     </details>'''
 
@@ -1404,17 +1405,41 @@ def _large_pr_policy(ctx):
     return (f"""<p class="lede" id="large-pr-policy">{_tr('pull.large_policy')} <code>fast-forward</code>{_tr('pull.large_policy_cont')}</p>""")
 
 
-def _state_filter(rows, states, identifier):
-    if not rows:
+def _task_summary(body):
+    done, total = task_progress(body or "")
+    if not total:
         return ""
-    options = []
-    for state in ("all", *states):
-        checked = " checked" if state == "all" else ""
-        options.append(f'<label><input type="radio" name="{identifier}" value="{state}"{checked}>'
-                       f'<span>{_tr("wb.filter." + state)}</span></label>')
-    return (f'<fieldset class="wb-list-filter"><legend>{_tr("wb.filter.page")}</legend>'
-            f'<div class="wb-filter-bar">{"".join(options)}</div>'
-            f'<ul class="pull-list">{"".join(rows)}</ul><p class="wb-filter-empty" role="status">{_tr("wb.filter.none")}</p></fieldset>')
+    label = _tr("wb.filter.tasks", done=done, total=total)
+    return (f'<span class="record-tasks" title="{label}"><progress max="{total}" value="{done}"'
+            f' aria-label="{label}"></progress><span aria-hidden="true">{done}/{total}</span></span>')
+
+
+def _comment_markup(body, slug, kind, *, description=False, task_button=None):
+    style = "pr-text comment-markdown" + (" pull-description" if description else "")
+    return f'<div class="{style}" dir="auto">{render_comment(body or "", slug, kind, task_button=task_button)}</div>'
+
+
+def _draft_actions(action, key, *, primary=True):
+    style = "button-primary" if primary else "button-neutral"
+    return (f'<div class="pr-wide draft-actions"><button type="submit" class="button {style}">{_tr(key)}</button>'
+            f'<button type="submit" class="button button-neutral draft-preview" formaction="/preview{action}"'
+            f' formtarget="_blank" formnovalidate title="{_tr("wb.preview.tab")}">'
+            f'{_icon("readme")}{_tr("wb.preview.open")}<span class="sr-only"> {_tr("wb.preview.tab")}</span></button>'
+            f'<span class="draft-format">Markdown</span></div>')
+
+
+def _draft_preview(ctx):
+    section = ctx["draft_section"]
+    text = ctx["draft_body"]
+    label = i18n.translate("wb.preview.title")
+    title = _e(ctx["draft_title"]) if ctx.get("draft_title") else _tr("wb.preview.draft")
+    markup = (_comment_markup(text, ctx["slug"], section) if text.strip() else
+              f'<p class="record-meta">{_tr("wb.preview.empty")}</p>')
+    heading = repo_header(ctx, section, label, subtitle=i18n.translate("wb.preview.note"))
+    panel = (f'<section class="panel draft-panel" aria-labelledby="draft-title">'
+             f'<header class="panel-header"><h2 dir="auto" id="draft-title">{title}</h2>{_task_summary(text)}</header>'
+             f'<div class="draft-content">{markup}</div></section>')
+    return repo_document({**ctx, "_ui_localized": True}, label, label, heading + panel, tab=section)
 
 
 def _page_links(items, label="wb.detail.sections"):
@@ -1425,6 +1450,7 @@ def _page_links(items, label="wb.detail.sections"):
 
 
 def _pull_list(ctx):
+    from forge_list_ui import comment_hit, record_list
     slug = ctx.get("slug", "")
     rows = []
     for item in ctx.get("pulls") or []:
@@ -1434,30 +1460,29 @@ def _pull_list(ctx):
         when = _record_time(item.get("created_at"))
         if when:
             when = f'<span class="record-meta">{when}</span>'
+        count = item.get("comment_count")
+        comments = (f'<span class="record-meta" aria-label="{_tr("issue.list.comment_count", count=count)}">'
+                    f'{_icon("comment")}{count}</span>') if type(count) is int and count > 0 else ""
+        tasks = _task_summary(item.get("description"))
         state = item.get("state")
         state = state if state in ("open", "closed", "merged") else "unknown"
         rows.append(f'''<li data-state="{state}"><a class="pull-row forge-record-row" href="{_e(_pull_url(slug, pr_id))}">
           <span class="record-glyph">{_icon('merged' if item.get('state') == 'merged' else 'pull')}</span>
           <span class="record"><span class="pull-title" dir="auto">{_e(item.get("title", ""))}</span>
-            <span class="pull-row-meta"><span class="pull-id">#{_e(pr_id)}</span>{_branches_line(item.get("source", ""), item.get("target", ""))}{who}{when}</span></span>
+            <span class="pull-row-meta"><span class="pull-id">#{_e(pr_id)}</span>{_branches_line(item.get("source", ""), item.get("target", ""))}{who}{when}{comments}{tasks}</span></span>
           {_pull_state(item.get("state"))}
           <span class="row-arrow">{_icon("chevron")}</span>
-        </a></li>''')
-    listing = _state_filter(rows, ("open", "closed", "merged"), "pull-page-filter") if rows else (
-        _empty("pull", i18n.translate('pull.none'), i18n.translate('pull.list_empty')))
-    pager = _pull_pager(_pull_url(slug), "before", ctx.get("next_before"))
+        </a>{comment_hit(ctx, "pulls", _pull_url(slug, pr_id), pr_id)}</li>''')
+    empty = _empty("pull", i18n.translate('pull.none'), i18n.translate('pull.list_empty'))
     truncated = (f"""<p class="panel-note">{_tr('pull.pulls_truncated')}</p>"""
-                 if ctx.get("pulls_truncated") and not pager else "")
+                 if ctx.get("pulls_truncated") and not ctx.get("next_before") else "")
     create = _pull_create(ctx, slug, True)
     in_toolbar = create if create.startswith("<details") else ""
-    heading = repo_header(ctx, "pulls", i18n.translate('pull.list_title'),
-                          subtitle=i18n.translate('pull.list_hint'), heading_extra=in_toolbar,
-                          after_heading=_large_pr_policy(ctx))
-    return heading + f'''    <section class="panel wb-list-frame" aria-labelledby="pulls-title">
-      <header class="panel-header"><h2 id="pulls-title">{_tr('pull.list')}</h2></header>
-      {truncated}{listing}{pager}
-    </section>
-    {create if not in_toolbar else ''}'''
+    hint = "" if ctx.get("list_search") else i18n.translate("pull.list_hint")
+    heading = repo_header(ctx, "pulls", i18n.translate('pull.list_title'), subtitle=hint,
+                          heading_extra=in_toolbar, after_heading=_large_pr_policy(ctx))
+    listing = record_list(ctx, "pulls", _pull_url(slug), "pulls-title", "pull.list", rows, empty, extra=truncated)
+    return heading + listing + (create if not in_toolbar else "")
 
 
 def _pull_ref(label, branch, oid, key, current=None):
@@ -1677,15 +1702,20 @@ def _pull_compare(ctx, pull, slug):
 
 def _pull_comments(ctx, pull, slug):
     from forge_agent_mention_ui import picker, badge
+    from forge_list_ui import comment_link, earlier_comments
     rows = []
-    for comment in ctx.get("comments") or []:
+    base = _pull_url(slug, pull.get("id"))
+    comments = ctx.get("comments") or []
+    for comment in comments:
         when = _record_time(comment.get("created_at"))
-        rows.append(f'''<li>
-          <div class="comment-meta"><strong>{_e(comment.get('author') or i18n.translate('pull.no_author'))}</strong>{when}{badge(ctx, comment.get('number'), localized=True)}</div>
-          <p class="pr-text" dir="auto">{_e(comment.get('body', ''))}</p>
+        attrs, link = comment_link("pulls", base, comment.get("number"))
+        rows.append(f'''<li{attrs}>
+          <div class="comment-meta">{link}<strong>{_e(comment.get('author') or i18n.translate('pull.no_author'))}</strong>{when}{badge(ctx, comment.get('number'), localized=True)}</div>
+          {_comment_markup(comment.get("body"), slug, "pulls")}
         </li>''')
-    listing = ('<ol class="comment-list">' + "".join(rows) + "</ol>" if rows else
-               _empty("comment", i18n.translate('pull.comments_empty'), i18n.translate('pull.comments_empty_hint')))
+    listing = earlier_comments("pulls", base, comments)
+    listing += ('<ol class="comment-list">' + "".join(rows) + "</ol>" if rows else
+                _empty("comment", i18n.translate('pull.comments_empty'), i18n.translate('pull.comments_empty_hint')))
     pager = _pull_pager(_pull_url(slug, pull.get("id")), "after", ctx.get("next_after"), comments=True)
     clipped = (f"""<p class="panel-note">{_tr('pull.comments_truncated')}</p>"""
                if ctx.get("comments_truncated") and not pager else "")
@@ -1699,7 +1729,7 @@ def _pull_comments(ctx, pull, slug):
           <label>{_tr('pull.comment')}<textarea name="body" rows="3" maxlength="{_PR_COMMENT_LIMIT}" aria-describedby="pr-comment-limit" required></textarea>
             <small id="pr-comment-limit">{_tr('pull.comment_limit')}</small></label>
           {picker(ctx, localized=True)}
-          <button type="submit" class="button button-neutral">{_tr('pull.add_comment')}</button>
+          {_draft_actions("/pulls/comment", "pull.add_comment", primary=False)}
         </form>'''
     return f'''<section class="panel pull-section" aria-labelledby="pull-comments-title">
       <header class="panel-header"><h2 id="pull-comments-title">{_tr('pull.comments')}</h2></header>
@@ -1715,7 +1745,7 @@ def _pull_detail(ctx):
     who = f"<span>{_tr('pull.author')} {_e(author)}</span>" if author else ""
     when = _record_time(pull.get("created_at"))
     description = pull.get("description")
-    body = f'<p class="pr-text pull-description" dir="auto">{_e(description)}</p>' if description else ""
+    body = _comment_markup(description, slug, "pulls", description=True) if description else ""
     refs = (
         _pull_ref(_tr('code.source_branch'), pull.get("source", ""), pull.get("source_oid"), "source",
                   ctx.get("current_source_oid"))
@@ -1961,6 +1991,12 @@ def render(page, context):
         index = _page_links(sections, "wb.settings.sections") if len(sections) > 1 else ""
         settings = _repo_settings(ctx, index=index, extra=agent_panel+advanced)
         return repo_document({**ctx, "_ui_localized": True}, title, title, settings, tab="settings")
+    if page == "issue_changed":
+        from forge_issue_ui import issue_changed
+        title = i18n.translate("wb.edit.conflict")
+        return repo_document({**ctx, "_ui_localized": True}, title, title, issue_changed(ctx), tab="issues")
+    if page == "markdown_preview":
+        return _draft_preview(ctx)
     if page == "pulls":
         title = i18n.translate("repo.pulls")
         return repo_document({**ctx, "_ui_localized": True}, title, title, _pull_list(ctx), tab="pulls")

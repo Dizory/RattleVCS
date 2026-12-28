@@ -142,7 +142,7 @@ const stale=async (s,action,fields,status)=>{
   await writer.p.waitForURL(root+'/1');await text(writer.p,'No replies yet').waitFor();
   assert.equal(await writer.p.locator('h1').innerText(),title);
   assert.equal(await writer.p.title(),title+' | RattleVCS Forge');
-  assert.equal(await writer.p.locator('.pull-description p.pr-text').innerText(),note);
+  assert.equal(await writer.p.locator('.pull-description .pr-text.comment-markdown').innerText(),note);
   assert.equal(await writer.p.locator('[data-test=opaque],.pull-description mark').count(),0);
   await fit(writer);
 
@@ -170,7 +170,7 @@ const stale=async (s,action,fields,status)=>{
   await choose(viewer,'en','ru');
   assert.equal(new URL(viewer.p.url()).pathname,path+'/1');
   assert.match(await viewer.p.locator('#discussion-reply-1 .state-chip').innerText(),/^Signal queued for @agent-/);
-  assert.equal(await viewer.p.locator('#discussion-reply-1 p.pr-text').innerText(),one);
+  assert.equal(await viewer.p.locator('#discussion-reply-1 .pr-text.comment-markdown').innerText(),one);
   assert.equal(await viewer.p.locator('#discussion-reply-1 em').count(),0);
   assert.equal(await viewer.p.getByRole('button',{name:'Accept answer',exact:true}).count(),0);
   await stale(viewer,'answer',{id:'1',reply:'1'},403);

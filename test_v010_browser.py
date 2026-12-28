@@ -68,7 +68,7 @@ def pull_url(page, expect, origin, source, title):
     set_field(form, "target", "main")
     set_field(form, "title", title)
     set_field(form, "description", "Синтетическое изменение для проверки Forge.")
-    post(page, origin, "/pulls/create", form.locator('button[type="submit"]'))
+    post(page, origin, "/pulls/create", form.locator('button[type="submit"]:not([formaction])'))
     expect(page).to_have_url(re.compile(re.escape(origin + index) + r"/[1-9][0-9]*$"))
     expect(page.get_by_role("heading", name=title, exact=True)).to_be_visible()
     return page.url
@@ -94,12 +94,14 @@ def run_profile(browser, tls, work, name, options, expect, shots):
             owner, viewer, contributor, outsider = (pages[label] for label in labels)
             login(owner, origin, "owner", owner_password, expect)
             create = owner.locator('form[action="/repos"]')
+            owner.locator(".create-repo > summary").click()
             create.locator('input[name="slug"]').fill(SLUG)
             post(owner, origin, "/repos", create.locator("button"))
             expect(owner.get_by_role("heading", name=SLUG, exact=True)).to_be_visible()
             grant(owner, origin, VIEWER, "viewer")
             grant(owner, origin, CONTRIBUTOR, "contributor")
             assert owner.goto(origin + "/").status == 200
+            owner.locator(".create-repo > summary").click()
             create.locator('input[name="slug"]').fill(OTHER)
             post(owner, origin, "/repos", create.locator("button"))
             expect(owner.get_by_role("heading", name=OTHER, exact=True)).to_be_visible()
@@ -126,7 +128,7 @@ def run_profile(browser, tls, work, name, options, expect, shots):
             assert not viewer.locator('#pull-merge').count(), "Viewer was offered merge"
             comment = viewer.locator('#pull-comment')
             comment.locator('[name="body"]').fill("Проверено на синтетическом примере.")
-            post(viewer, origin, "/pulls/comment", comment.locator('button[type="submit"]'))
+            post(viewer, origin, "/pulls/comment", comment.locator('button[type="submit"]:not([formaction])'))
             expect(viewer.get_by_text("Проверено на синтетическом примере.", exact=True)).to_be_visible()
             assert outsider.goto(origin + f"/r/{OTHER}/pulls").status == 200
             assert outsider.goto(origin + f"/r/{SLUG}/pulls").status == 404

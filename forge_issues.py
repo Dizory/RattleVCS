@@ -1,5 +1,12 @@
 """Private repo tasks, with scoped ACLs and live browser authorization."""
+import hashlib
+import json
 import time
+
+import forge_auth as auth
+from forge_comment_markdown import toggle_task
+
+from forge_list_search import PAGE_SIZE, Query, comment_reader
 
 from forge_pr import (
     MAX_BODY_BYTES, MAX_COMMENT_BYTES, MAX_DISCUSSION_CHARS, MAX_TITLE_BYTES, MAX_TITLE_CHARS,
@@ -45,6 +52,21 @@ class IssueConflict(ValueError):
     """The issue state or the configured capacity prevents this operation."""
 
 
+class IssueChanged(IssueConflict):
+    """The user's editing form no longer corresponds to the current text."""
+
+
+def can_edit(issue, name, permission):
+    return permission == "owner" or (permission == "contributor" and issue["author"] == name)
+
+
+def revision(issue):
+    # Content identity is independent of the second-granularity update clock.
+    # Posting a comment does not invalidate a draft. This is not authorization.
+    data = [issue[key] for key in ("slug", "number", "author", "created_at", "title", "body", "status")]
+    return hashlib.sha256(json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+
+
 def _field(value, name, maximum, *, multiline, required=True):
     try:
         return _text(value, name, maximum, multiline=multiline, required=required)
@@ -87,6 +109,28 @@ class IssueStore:
             ).fetchall()
         items = [dict(zip(_FIELDS, row)) for row in rows[:limit]]
         return {"items": items, "next_before": items[-1]["number"] if len(rows) > limit else None}
+
+    def browser_list(self, slug, session_token, *, before=None, q="", sort=""):
+        _args(slug)
+        _page(before, PAGE_SIZE)
+        selection = Query("issues", q, sort)
+        with _db(self.store, snapshot=True) as conn:
+            name = _read_access(conn, slug, session_token)
+            rows = conn.execute(_ROWS + " WHERE i.slug=? LIMIT ?", (slug, MAX_ISSUES_PER_REPO + 1)).fetchall()
+            if len(rows) > MAX_ISSUES_PER_REPO:
+                raise ValueError("Issue list exceeds capacity")
+            candidates = [dict(zip(_FIELDS, row)) for row in rows]
+            comments = None
+            if selection.needs_comments:
+                comments = comment_reader(
+                    conn, "SELECT number,author,body FROM issue_comments WHERE slug=? AND issue_number=?",
+                    slug, MAX_COMMENTS_PER_ISSUE,
+                )
+            items, search = selection.page(candidates, name, before, comments=comments)
+        counts = {"open": 0, "closed": 0}
+        for row in candidates:
+            counts[row["status"]] += 1
+        return {"items": items, "next_before": search["next_before"], "counts": counts, "list_search": search}
 
     def detail(self, slug, number, session_token, *, after=None, limit=20):
         _args(slug)
@@ -133,6 +177,34 @@ class IssueStore:
                 (slug, number, title, body, author, now, now),
             )
             collab.emit(conn,slug,actor,author,"issue.opened",number)
+            return _record(conn, slug, number)
+
+    def revise(self, slug, number, *, actor, expected, title=None, body=None, task=None):
+        """Human browser edit. Recheck authorship and content under the write lock."""
+        _args(slug)
+        _number(number)
+        if not isinstance(expected, str) or len(expected) != 64:
+            raise ValueError("Invalid issue revision")
+        if task is None:
+            title = _field(title, "title", MAX_TITLE_BYTES, multiline=False)
+            body = _field(body, "description", MAX_BODY_BYTES, multiline=True, required=False)
+        elif title is not None or body is not None:
+            raise ValueError("Ambiguous issue edit")
+        with _db(self.store, write=True) as conn:
+            name = _mutation_actor(conn, slug, actor, write=True)
+            issue = _record(conn, slug, number)
+            if not can_edit(issue, name, auth._access(conn, name, slug)):
+                raise auth.ActorDenied("Only the author or owner may edit an issue")
+            if issue["status"] != "open" or expected != revision(issue):
+                raise IssueChanged("The issue changed since the form was opened")
+            if task is not None:
+                title = issue["title"]
+                body = toggle_task(issue["body"], slug, task)
+            if (title, body) != (issue["title"], issue["body"]):
+                conn.execute(
+                    "UPDATE issues SET title=?,body=?,updated_at=max(updated_at,?) WHERE slug=? AND number=?",
+                    (title, body, int(time.time()), slug, number),
+                )
             return _record(conn, slug, number)
 
     def comment(self, slug, number, body, *, actor, mention_agent=None):

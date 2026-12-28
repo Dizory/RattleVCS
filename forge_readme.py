@@ -14,6 +14,10 @@ MAX_LINES = 2048
 MAX_HTML_CHARS = 512 * 1024
 _MAX_DEPTH = 4
 
+
+class MarkdownLimit(Exception):
+    """The extended Markdown render exceeded a resource limit."""
+
 _HEADING = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.+)$")
 _QUOTE = re.compile(r"^ {0,3}>[ \t]?(.*)$")
 _LIST = re.compile(r"^( {0,24})([-+*]|[0-9]{1,9}[.)])[ \t]+(\S.*)$")
@@ -62,21 +66,65 @@ def _ordered(marker):
     return marker[0].isdigit()
 
 
-def _list(lines, begin, depth):
+def _comment_continuation(lines, begin, indent, column):
+    rows = []
+    i = begin
+    while i < len(lines):
+        line = lines[i]
+        if not line.strip():
+            next_line = i + 1
+            while next_line < len(lines) and not lines[next_line].strip():
+                next_line += 1
+            if next_line == len(lines) or len(lines[next_line]) - len(lines[next_line].lstrip(" ")) <= indent:
+                break
+            rows.extend([""] * (next_line - i))
+            i = next_line
+            continue
+        spaces = len(line) - len(line.lstrip(" "))
+        if spaces <= indent:
+            break
+        rows.append(line[min(column, spaces):])
+        i += 1
+    return rows, i
+
+
+def _list(lines, begin, depth, renderer, first_line):
     first = _LIST.match(lines[begin])
     indent = len(first[1])
     marker = first[2]
     ordered = _ordered(marker)
     tag = "ol" if ordered else "ul"
     start = int(marker[:-1]) if ordered else 1
-    out = [f'<ol start="{start}">' if ordered and start != 1 else f"<{tag}>"]
+    inline = _inline if renderer is None else renderer.inline
+    out = []
+    task_list = False
     i = begin
     while i < len(lines):
         item = _LIST.match(lines[i])
         if not item or len(item[1]) != indent or _ordered(item[2]) != ordered:
             break
-        out.extend(("<li>", _inline(item[3])))
+        text = item[3]
+        task = None if renderer is None else renderer.task(text, first_line + i)
+        if task is None:
+            out.append("<li>")
+        else:
+            checkbox, text = task
+            task_list = True
+            out.append('<li class="task-list-item">')
+            out.append(checkbox + " ")
+        out.append(inline(text))
         i += 1
+        if renderer is not None:
+            # Dedenting strips prefixes, never rows. Keep original line numbers
+            # so the form can address exactly the markers rendered here.
+            child_line = first_line + i
+            nested, i = _comment_continuation(lines, i, indent, item.start(3))
+            if nested:
+                if depth >= _MAX_DEPTH:
+                    raise MarkdownLimit()
+                out.append(_blocks(nested, depth + 1, renderer, child_line))
+            out.append("</li>")
+            continue
         while i < len(lines):
             line = lines[i]
             spaces = len(line) - len(line.lstrip(" "))
@@ -84,12 +132,15 @@ def _list(lines, begin, depth):
                 break
             nested = _LIST.match(line)
             if nested and depth < _MAX_DEPTH:
-                child, i = _list(lines, i, depth + 1)
+                child, i = _list(lines, i, depth + 1, renderer, first_line)
                 out.append(child)
             else:
                 out.extend((" ", _inline(line.lstrip(" "))))
                 i += 1
         out.append("</li>")
+    start_attr = f' start="{start}"' if ordered and start != 1 else ""
+    task_attr = ' class="task-list"' if task_list else ""
+    out.insert(0, f"<{tag}{start_attr}{task_attr}>")
     out.append(f"</{tag}>")
     return "".join(out), i
 
@@ -106,7 +157,17 @@ def _starts_block(line):
     )
 
 
-def _blocks(lines, depth=0):
+def _code_indent(line):
+    if line.startswith("    "):
+        return 4
+    if line.startswith("\t"):
+        return 1
+    return 0
+
+
+def _blocks(lines, depth=0, renderer=None, first_line=0):
+    inline = _inline if renderer is None else renderer.inline
+    separator = "\n" if renderer is None else "<br>"
     out = []
     i = 0
     count = len(lines)
@@ -114,6 +175,16 @@ def _blocks(lines, depth=0):
         line = lines[i]
         if not line.strip() or _REFERENCE.match(line):
             i += 1
+            continue
+        if renderer is not None and _code_indent(line):
+            code = []
+            while i < count and (_code_indent(lines[i]) or not lines[i].strip()):
+                code.append(lines[i][_code_indent(lines[i]):])
+                i += 1
+            while code and not code[-1].strip():
+                code.pop()
+            snippet = escape("\n".join(code))
+            out.append(f'<pre tabindex="0"><code>{snippet}</code></pre>')
             continue
         fence = _FENCE.match(line)
         if fence:
@@ -127,7 +198,7 @@ def _blocks(lines, depth=0):
         heading = _HEADING.match(line)
         if heading:
             level = min(6, len(heading[1]) + 2)
-            out.append(f"<h{level}>{_inline(heading[2])}</h{level}>")
+            out.append(f"<h{level}>{inline(heading[2])}</h{level}>")
             i += 1
             continue
         if _RULE.match(line):
@@ -144,26 +215,38 @@ def _blocks(lines, depth=0):
                     break
                 quoted.append(row[1])
                 j += 1
-            content = (_blocks(quoted, depth + 1) if depth < _MAX_DEPTH
+            if renderer is not None and depth >= _MAX_DEPTH:
+                raise MarkdownLimit()
+            content = (_blocks(quoted, depth + 1, renderer, first_line + i) if depth < _MAX_DEPTH
                        else "<p>" + "\n".join(_inline(row) for row in quoted) + "</p>")
             out.extend(("<blockquote>", content, "</blockquote>"))
             i = j
             continue
         if _LIST.match(line):
-            part, i = _list(lines, i, depth)
+            part, i = _list(lines, i, depth, renderer, first_line)
             out.append(part)
             continue
-        paragraph = [_inline(line)]
+        if renderer is not None:
+            table = renderer.table(lines, i)
+            if table is not None:
+                part, i = table
+                out.append(part)
+                continue
+        paragraph = [inline(line)]
         i += 1
-        while i < count and not _starts_block(lines[i]):
-            paragraph.append(_inline(lines[i]))
+        while i < count and not _starts_block(lines[i]) and not (renderer is not None and _code_indent(lines[i])):
+            paragraph.append(inline(lines[i]))
             i += 1
-        out.extend(("<p>", "\n".join(paragraph), "</p>"))
+        out.extend(("<p>", separator.join(paragraph), "</p>"))
     return "".join(out)
 
 
 def render_markdown(text):
     """Return a safe HTML fragment, or None if the resource caps are exceeded."""
+    return render_with(text, None)
+
+
+def render_with(text, renderer):
     if not isinstance(text, str) or len(text) > MAX_SOURCE_BYTES:
         return None
     try:
@@ -174,5 +257,8 @@ def render_markdown(text):
     lines = text.splitlines()
     if len(lines) > MAX_LINES:
         return None
-    html = _blocks(lines)
+    try:
+        html = _blocks(lines, renderer=renderer)
+    except MarkdownLimit:
+        return None
     return html if len(html) <= MAX_HTML_CHARS else None

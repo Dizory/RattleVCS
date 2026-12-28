@@ -36,7 +36,8 @@ class I18n(unittest.TestCase):
         expected |= {"repo." + name for name in ui._REPO_SECTIONS}
         expected |= {"wb.filter." + state for state in ("all", "open", "closed", "merged")}
         expected |= set(search_ui._REASONS.values()) | set(search_ui._SKIPPED.values())
-        for name in ("forge_ui.py", "forge_repo_search_ui.py", "forge_large_ui.py", "forge_issue_ui.py", "forge_agent_mention_ui.py", "forge_discussion_ui.py"):
+        for name in ("forge_ui.py", "forge_repo_search_ui.py", "forge_large_ui.py", "forge_issue_ui.py",
+                     "forge_agent_mention_ui.py", "forge_discussion_ui.py", "forge_list_ui.py"):
             module = ast.parse((HERE / name).read_text())
             for node in ast.walk(module):
                 # Also covers explicit membership choices such as roles instead

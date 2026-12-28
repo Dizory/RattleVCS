@@ -20,6 +20,7 @@ import forge_large_tag_profile as tag_profile
 import forge_git as git
 import forge_pull_routes as pulls
 import forge_issue_routes as issues
+import forge_preview as preview
 import forge_catalogue as catalogue
 import forge_ui as ui
 import private_boot
@@ -41,6 +42,12 @@ REPO_CAP = 256
 CSP = "default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
 READ_SERVICES = {("GET","/info/refs?service=git-upload-pack"),("POST","/git-upload-pack")}
 WRITE_SERVICES = {("GET","/info/refs?service=git-receive-pack"),("POST","/git-receive-pack")}
+
+def list_arguments(raw, fields):
+    if len(raw) > 2048 or not raw.isascii() or re.search(r"%(?![0-9a-fA-F]{2})", raw):
+        raise ValueError("Invalid list query")
+    return arguments(raw, fields)
+
 
 def arguments(raw, max_fields=8):
     pairs=parse_qsl(raw, keep_blank_values=True, strict_parsing=True, errors="strict", max_num_fields=max_fields)
@@ -503,9 +510,12 @@ class Handler(BaseHTTPRequestHandler):
             if discussion_routes.available(svc):
                 discussion_match=discussion_routes.ROUTE.fullmatch(path)
                 if discussion_match:
-                    return discussion_routes.get(self,discussion_match,arguments(query,2),session,token)
+                    options = arguments(query, 2) if discussion_match[2] else list_arguments(query, 4)
+                    return discussion_routes.get(self, discussion_match, options, session, token)
             iss=issues.ROUTE.fullmatch(path)
-            if iss:return issues.get(self,iss,arguments(query,1),session,token)
+            if iss:
+                options = arguments(query, 1) if iss[2] else list_arguments(query, 3)
+                return issues.get(self, iss, options, session, token)
             sm=REPO_SETTINGS.fullmatch(path)
             if sm and not query:
                 slug=sm[1]
@@ -520,7 +530,9 @@ class Handler(BaseHTTPRequestHandler):
                 if active:kw.update(tag_routes.flags(svc,path))
                 return self.page("repo_settings",session,**kw)
             pr=pulls.ROUTE.fullmatch(path)
-            if pr:return pulls.get(self,pr,arguments(query,1),session,token)
+            if pr:
+                options = arguments(query, 1) if pr[2] else list_arguments(query, 3)
+                return pulls.get(self, pr, options, session, token)
             m=REPO_ROUTE.fullmatch(path)
             if m:
                 slug=m[1]; query=arguments(query,3)
@@ -554,9 +566,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.page("settings",session,users=store.users())
             raise FileNotFoundError()
         discussion_actions=discussion_routes.MUTATIONS if discussion_routes.available(svc) else frozenset()
-        if self.command!="POST" or query or path not in ({"/login","/logout","/users","/roles","/repos","/access","/stream/enable","/tokens/issue","/tokens/revoke","/branches","/large/branches","/large/history/enable","/large/tags/enable"}|pulls.MUTATIONS|issues.MUTATIONS|discussion_actions):raise FileNotFoundError()
+        if self.command!="POST" or query or path not in ({"/login","/logout","/users","/roles","/repos","/access","/stream/enable","/tokens/issue","/tokens/revoke","/branches","/large/branches","/large/history/enable","/large/tags/enable"}|pulls.MUTATIONS|issues.MUTATIONS|discussion_actions|preview.ACTIONS):raise FileNotFoundError()
         # PR fields may be percent-encoded UTF-8 (up to 3 wire octets per byte).
-        data=self.form(16384 if path in (pulls.MUTATIONS|issues.MUTATIONS|discussion_actions) else 8192)
+        data=self.form(16384 if path in (pulls.MUTATIONS|issues.MUTATIONS|discussion_actions|preview.ACTIONS) else 8192)
         if path=="/login":
             result=svc.brake.run(data.get("username",""),lambda:store.login(data.get("username",""),data.get("password","")))
             if not result:return self.page("login",status=401,message="Не удалось войти. Проверьте имя и пароль.")
@@ -566,6 +578,7 @@ class Handler(BaseHTTPRequestHandler):
         if not session or not hmac.compare_digest(session[2].encode(),data.get("csrf","").encode()):raise PermissionError()
         if path=="/logout":store.logout(token);return self.redirect("/","")
         name=session[0]
+        if path in preview.ACTIONS:return preview.post(self,path,data,session,token)
         if path in discussion_actions:return discussion_routes.post(self,path,data,session,token)
         if path in issues.MUTATIONS:return issues.post(self,path,data,session,token)
         if path in pulls.MUTATIONS:return pulls.post(self,path,data,session,token)

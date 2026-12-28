@@ -44,9 +44,10 @@ def recover(server):
 def get(handler,match,query,session,token):
     svc=handler.server;slug,number=match.groups()
     if not auth.good_slug(slug):raise FileNotFoundError()
-    allowed={"after"} if number else {"before"}
+    cursor="after" if number else "before"
+    allowed={cursor} if number else {cursor,"q","sort"}
     if set(query)-allowed:raise ValueError("Invalid page")
-    offset=positive(next(iter(query.values()))) if query else None
+    offset=positive(query[cursor]) if cursor in query else None
     with svc.transaction(slug,session[0],session_token=token):
         import forge_large_mode
         repo_path=git.repo_path(svc.root,slug)
@@ -58,10 +59,10 @@ def get(handler,match,query,session,token):
         else:comparison_api=cmp
         permission=svc.store.access(session[0],slug)
         if not number:
-            page=svc.pull.list(slug,token,before=offset)
+            page=svc.pull.browser_list(slug,token,before=offset,q=query.get("q",""),sort=query.get("sort",""))
             refs=sorted(comparison_api.heads(svc.root,slug) if large else git._ReadRepository(repo_path).refs)
             view="pulls";out=dict(slug=slug,permission=permission,branches=refs,pulls=[card(r) for r in page["items"]],
-                pulls_truncated=page["next_before"] is not None,next_before=page["next_before"])
+                pulls_truncated=page["next_before"] is not None,next_before=page["next_before"],list_search=page["list_search"])
         else:
             db=svc.pull.detail(slug,positive(number),token,after=offset)
             view="pull";out=dict(slug=slug,permission=permission,pull=card(db),comments=db["comments"],

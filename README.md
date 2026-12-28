@@ -18,6 +18,16 @@ to view the file at that revision. Both profiles cover the last 20
 first-parent commits at that exact path. If the branch moves, reopen the
 file from **Code**. See [optional ARM64 readers](docs/build.md#optional-arm64-browser-readers).
 
+In **Issues**, **Pull requests** or **Discussions**, try `author:@me` or
+`in:comments "ready for review"`. Select a matching excerpt to open the
+comment, even in a long thread. Filters and sorting stay in the URL.
+Use Markdown lists such as `- [ ] Review the change` in the description
+to track progress. See [search examples and task lists (Russian)](docs/worklists.ru.md).
+
+In the pilot, open **Preview** before publishing a post or comment.
+Owners and authors with write access can edit an open issue and tick items
+in its description. A stale form keeps the draft on a conflict page.
+
 ### First steps from source
 
 Use a disposable Linux checkout and Python 3.11+ with SQLite for the source smoke suite. No provider key, real repository or deployment is needed:

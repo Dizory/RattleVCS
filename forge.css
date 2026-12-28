@@ -981,26 +981,6 @@ textarea:hover { border-color: var(--muted); }
 .large-code-tools .repo-actions { min-width: 0; max-width: 100%; margin-top: 0; }
 .large-code-tools .repo-actions:has(details[open]) { flex: 1 1 100%; }
 
-.wb-list-filter { border: 0; padding: 0; min-inline-size: 0; margin: 0; display: block; }
-.wb-list-filter legend { color: var(--wb-muted); font-size: .74rem; padding: .32rem .6rem .14rem; }
-.wb-filter-bar { display: flex; align-items: stretch; gap: .25rem; padding: .25rem .6rem .55rem; flex-wrap: wrap; }
-.wb-filter-bar label { display: inline-flex; align-items: center; min-height: 2.25rem; gap: .35rem; font-size: .81rem; }
-.wb-filter-bar label span { min-height: inherit; display: grid; align-items: center; padding: .22rem .67rem; border: 1px solid var(--wb-rule); border-radius: .48rem; color: var(--wb-muted); cursor: pointer; }
-.wb-filter-bar input { position: absolute; opacity: 0; width: 0; min-width: 0; height: 0; min-height: 0 !important; }
-.wb-filter-bar input:checked + span { background: var(--wb-selected); color: var(--wb-selected-ink); border-color: var(--wb-active); }
-.wb-filter-bar input:focus-visible + span { outline: 2px solid var(--wb-ring); outline-offset: 2px; }
-.wb-filter-bar label span:hover { border-color: var(--wb-active); }
-.wb-filter-empty { display: none; margin: 0; padding: .7rem .7rem 1rem; color: var(--wb-muted); }
-@supports selector(:has(input:checked)) {
-  .wb-list-filter:has(input[value="open"]:checked) li[data-state]:not([data-state="open"]),
-  .wb-list-filter:has(input[value="closed"]:checked) li[data-state]:not([data-state="closed"]),
-  .wb-list-filter:has(input[value="merged"]:checked) li[data-state]:not([data-state="merged"]) { display: none; }
-  .wb-list-filter:has(input[value="open"]:checked):not(:has(li[data-state="open"])) .wb-filter-empty,
-  .wb-list-filter:has(input[value="closed"]:checked):not(:has(li[data-state="closed"])) .wb-filter-empty,
-  .wb-list-filter:has(input[value="merged"]:checked):not(:has(li[data-state="merged"])) .wb-filter-empty { display: block; }
-}
-@supports not selector(:has(input:checked)) { .wb-filter-bar, .wb-list-filter legend { display: none; } }
-
 /* Repository application. Reference: Primer UnderlineNav and GitHub Code.
    Paired semantic colors independently assembled from pinned Primer primitives. */
 .gh-app {
@@ -1247,7 +1227,7 @@ textarea:hover { border-color: var(--muted); }
   .gh-app .revision-strip .revision-subject { flex: 1 1 50%; }
   .gh-app .revision-strip .short-oid { margin-left: auto; }
   .gh-app .gh-history-link { min-height: 2.75rem; }
-  .gh-app .gh-repo-resources a,.gh-app .gh-zip-action a,.gh-app .wb-anchor-nav a,.gh-app .wb-filter-bar label,
+  .gh-app .gh-repo-resources a,.gh-app .gh-zip-action a,.gh-app .wb-anchor-nav a,
   .gh-app .branch-options a,.gh-app .repo-crumb a { min-height: 2.75rem; }
   .gh-app .wb-file-head { flex-wrap: wrap; }
   .gh-app .wb-file-head h2 { flex: 1 1 44%; }
@@ -1282,6 +1262,15 @@ textarea:hover { border-color: var(--muted); }
 @media (max-width: 49rem) {
   .gh-app .wb-tab-strip { scrollbar-color: var(--wb-control) transparent; }
   .gh-app .revision-strip .gh-history-link { min-width: 2.75rem; justify-content: center; }
+}
+/* Keep all standard sections on one line on narrow screens. */
+@media (max-width: 29rem) {
+  .gh-app .wb-tab-strip { width: 100%; gap: 0; padding-inline: 0; }
+  .gh-app .wb-tab-strip a { flex: 1 0 auto; min-width: 2.75rem; padding-inline: .35rem; }
+  .gh-app .wb-tab-strip a:not(:first-child)[href$="/settings"] .wb-tab-short { display: none; }
+}
+@media (max-width: 23rem) {
+  .gh-app .wb-tab-strip a:is(:first-child, :not([href$="/settings"])) .icon { display: none; }
 }
 
 /* Centered Final2 sign-in. Isolated from the authenticated Forge shell. */
@@ -1646,4 +1635,286 @@ a.version-change:hover, .version-source a:hover, .versions a:hover { color: var(
 @media (max-width: 760px) {
   #large-file .panel-header:has(.file-actions) { flex-wrap: wrap; row-gap: 0; padding-block: .3rem; }
   #large-file .file-actions { order: 1; flex: 1 0 100%; justify-content: space-between; }
+}
+
+/* Repository lists share the same GET controls and saved search URLs. */
+.gh-app .record-tools, .gh-app .record-query, .gh-app .record-field, .gh-app .record-bar,
+.gh-app .record-states, .gh-app .record-pages { display: flex; align-items: center; min-width: 0; gap: .5rem; }
+.gh-app .record-tools { margin: 0 0 .85rem; flex-wrap: wrap; }
+.gh-app .record-query { flex: 1 1 21rem; margin: 0; gap: 0; }
+.gh-app .record-field {
+  position: relative; flex: 1; background: var(--wb-surface); border: 1px solid var(--wb-control);
+  border-radius: .4rem 0 0 .4rem; gap: 0; padding-inline-start: .65rem; color: var(--wb-muted);
+}
+.gh-app .record-field .icon { flex: none; }
+.gh-app .record-field input[type="search"] {
+  flex: 1; min-width: 0; width: auto; height: 2.125rem; min-height: 0; padding: 0 .6rem;
+  font: inherit; font-size: .875rem; border: 0; background: transparent; box-shadow: none; color: var(--wb-text);
+}
+.gh-app .record-field input[type="search"]:focus { outline: none; }
+.gh-app .record-field input::placeholder { opacity: 1; color: var(--wb-muted); }
+.gh-app .record-field:focus-within { outline: 2px solid var(--wb-ring); outline-offset: -1px; z-index: 1; }
+.gh-app .record-field:has(.record-reset) input::-webkit-search-cancel-button { display: none; }
+.gh-app .record-query .button, .gh-app .record-tips summary, .gh-app .record-mine {
+  font-size: .875rem; font-weight: 400; min-height: 2.25rem; padding: .3rem .75rem; white-space: nowrap;
+  color: var(--wb-text); border-color: var(--wb-rule); border-radius: .4rem; background: var(--wb-raised);
+}
+.gh-app .record-query .button { border-radius: 0 .4rem .4rem 0; border-color: var(--wb-control); margin-inline-start: -1px; }
+.gh-app .record-tools .button:hover, .gh-app .record-tools details[open] summary { background: var(--wb-hover); border-color: var(--wb-control); }
+.gh-app .record-mine[aria-current] { color: var(--gh-selection-ink); background: var(--gh-selection); border-color: var(--gh-link); }
+.gh-app .record-reset { display: inline-grid; flex: none; place-items: center; width: 2.125rem; height: 2.125rem; color: var(--wb-muted); }
+.gh-app .record-reset:hover { color: var(--gh-link); }
+.gh-app .record-bar {
+  justify-content: space-between; flex-wrap: wrap; gap: .15rem .5rem; padding: .4rem .6rem;
+  border-bottom: 1px solid var(--wb-rule); background: var(--wb-raised); border-radius: .375rem .375rem 0 0;
+}
+.gh-app .wb-discussion-toolbar + .record-bar { border-radius: 0; border-top: 1px solid var(--wb-rule); }
+.gh-app .record-states { flex-wrap: wrap; gap: .125rem; }
+.gh-app .record-states a, .gh-app .record-sort summary, .gh-app .record-pages a {
+  display: inline-flex; align-items: center; justify-content: center; gap: .375rem; padding: .25rem .55rem;
+  min-height: 2rem; border-radius: .375rem; color: var(--wb-muted); font-weight: 400; font-size: .875rem;
+  line-height: 1.25; text-decoration: none; white-space: nowrap;
+}
+.gh-app .record-states a:hover, .gh-app .record-sort summary:hover, .gh-app .record-sort[open] summary,
+.gh-app .record-popover a:hover, .gh-app .record-pages a:hover { background: var(--wb-hover); color: var(--wb-text); }
+.gh-app .record-states a[aria-current] { background: var(--gh-selection); color: var(--gh-selection-ink); }
+.gh-app .record-count {
+  min-width: 1.3rem; padding: .075rem .34rem; background: color-mix(in srgb, currentColor 11%, transparent);
+  font-size: .75rem; font-variant-numeric: tabular-nums; border-radius: 1rem; text-align: center;
+}
+.gh-app .record-tips, .gh-app .record-sort { position: relative; }
+.gh-app .record-sort { margin-inline-start: auto; }
+.gh-app .record-sort summary { color: var(--wb-text); }
+.gh-app .record-sort summary svg { color: var(--wb-muted); width: .875rem; }
+.gh-app .record-popover {
+  position: absolute; z-index: 12; inset: calc(100% + .35rem) 0 auto auto; background: var(--wb-surface); color: var(--wb-text);
+  border: 1px solid var(--wb-rule); border-radius: .65rem; box-shadow: 0 8px 26px rgb(1 4 9 / .16);
+  max-width: calc(100vw - 3.75rem); width: max-content; padding: .3rem; font-size: .875rem; overflow-wrap: anywhere;
+}
+.gh-app .record-tips .record-popover { width: 21rem; padding: .85rem 1rem; }
+.gh-app .record-tips dl { display: grid; gap: .4rem; margin: .65rem 0 0; }
+.gh-app .record-tips dt { color: var(--wb-muted); font-size: .8125rem; }
+.gh-app .record-tips dd, .gh-app .record-tips p { margin: 0; }
+.gh-app .record-tips code { font: .78rem/1.5 var(--mono); white-space: normal; }
+.gh-app .record-sort .record-popover a {
+  display: flex; align-items: center; gap: .5rem; min-height: 2.125rem; padding: .35rem .7rem;
+  color: var(--wb-text); border-radius: .35rem; text-decoration: none;
+}
+.gh-app .record-sort a .icon { visibility: hidden; color: var(--gh-link); }
+.gh-app .record-sort a[aria-current] .icon { visibility: visible; }
+.gh-app .record-pages { justify-content: center; flex-wrap: wrap; padding: .55rem; }
+.gh-app .record-pages a { color: var(--gh-link); }
+.gh-app .record-tasks {
+  display: inline-flex; align-items: center; gap: .4rem; color: var(--wb-muted);
+  font-size: .8rem; font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.gh-app .record-tasks progress {
+  appearance: none; width: 3.2rem; height: .375rem; border: 0; border-radius: 1rem;
+  background: var(--wb-rule); accent-color: var(--wb-primary); overflow: hidden;
+}
+.gh-app .record-tasks progress::-webkit-progress-bar { background: var(--wb-rule); }
+.gh-app .record-tasks progress::-webkit-progress-value { background: var(--wb-primary); }
+.gh-app .record-tasks progress::-moz-progress-bar { background: var(--wb-primary); }
+.gh-app .comment-markdown {
+  min-width: 0; white-space: normal; line-height: 1.55; color: var(--wb-text);
+  font-size: .9rem; font-weight: 400; overflow-wrap: anywhere;
+}
+.gh-app .comment-markdown :is(p, pre, blockquote, ul, ol, table) { margin: 0 0 .7rem; }
+.gh-app .comment-markdown :is(h1,h2,h3,h4,h5,h6) { font-size: 1rem; line-height: 1.4; font-weight: 500; margin: 1rem 0 .45rem; }
+.gh-app .comment-markdown strong { font-weight: 500; }
+.gh-app .comment-markdown a { color: var(--gh-link); text-decoration: underline; text-underline-offset: .15em; }
+.gh-app .comment-markdown blockquote { color: var(--wb-muted); border-inline-start: .22rem solid var(--wb-rule); padding-inline-start: .8rem; }
+.gh-app .comment-markdown :is(ul,ol) { padding-inline-start: 1.5rem; }
+.gh-app .comment-markdown li { border: 0; padding: 0; margin: .12rem 0; }
+.gh-app .comment-markdown .task-list-item { list-style: none; position: relative; }
+.gh-app .comment-markdown .task-checkbox { position: absolute; inset-inline-start: -1.42rem; }
+.gh-app .comment-markdown code { font: .9em/1.5 var(--mono); background: var(--wb-raised); padding: .13em .35em; border-radius: .3rem; }
+.gh-app .comment-markdown pre { padding: .8rem 1rem; overflow-x: auto; background: var(--wb-raised); border-radius: .4rem; white-space: pre; }
+.gh-app .comment-markdown pre code { padding: 0; font-size: .825rem; white-space: inherit; }
+.gh-app .comment-markdown > :first-child { margin-block-start: 0; }
+.gh-app .comment-markdown > :last-child { margin-block-end: 0; }
+.gh-app .record-query button svg { display: none; }
+.gh-app .record-list .pull-row time { color: var(--wb-muted); font-weight: 400; }
+.gh-app .record-list .record-glyph { align-self: start; padding-top: .18rem; }
+.gh-app .record-list li[data-state="open"] .record-glyph { color: #1a7f37; }
+.gh-app .record-list li[data-state="merged"] .record-glyph,
+.gh-app .record-list li[data-state="closed"] .issue-row .record-glyph { color: #8250df; }
+@media (prefers-color-scheme: dark) {
+  .gh-app .record-list li[data-state="open"] .record-glyph { color: #3fb950; }
+  .gh-app .record-list li[data-state="merged"] .record-glyph,
+  .gh-app .record-list li[data-state="closed"] .issue-row .record-glyph { color: #ab7df8; }
+  .gh-app .record-tasks progress::-webkit-progress-value { background: #3fb950; }
+  .gh-app .record-tasks progress::-moz-progress-bar { background: #3fb950; }
+}
+.gh-app .record-list li[data-state="closed"] .pull-row:not(.issue-row) .record-glyph { color: var(--wb-muted); }
+.gh-app .record-list .pull-row-meta { align-items: center; }
+.gh-app .record-list .record-meta .icon { vertical-align: middle; }
+.gh-app .repo-heading-row:has(.collab-create) h1 { flex-basis: auto; }
+.gh-app .wb-details-workspace .panel-header + .pull-description { border-top: 0; }
+/* Draw the box and tick even if the system font has no ballot glyphs.
+   The text remains available when styles are disabled. */
+.gh-app .comment-markdown .task-checkbox {
+  width: 1.15rem; height: 1.4rem; top: 0; font-size: 0; line-height: 0;
+}
+.gh-app .comment-markdown .task-checkbox::before,
+.gh-app .comment-markdown .task-checkbox.checked::after {
+  content: ""; position: absolute; left: 50%; top: 50%; pointer-events: none;
+}
+.gh-app .comment-markdown .task-checkbox::before {
+  box-sizing: border-box; transform: translate(-50%, -50%); width: .94rem; height: .94rem;
+  border: 1.5px solid var(--wb-control); border-radius: .24rem; background: var(--wb-surface);
+}
+.gh-app .comment-markdown .task-checkbox.checked::before { border-color: var(--gh-link); background: var(--gh-link); }
+.gh-app .comment-markdown .task-checkbox.checked::after {
+  width: .55rem; height: .3rem; transform: translate(-50%,-68%) rotate(-45deg);
+  border-left: 2px solid var(--wb-surface); border-bottom: 2px solid var(--wb-surface);
+}
+.gh-app .record-hit mark { background: #fff3b4; color: #24292f; border-radius: .14rem; }
+@media (prefers-color-scheme: dark) {
+  .gh-app .record-hit mark { background: #5d4514; color: #ffdf97; }
+}
+@media (forced-colors: active) {
+  .gh-app .comment-markdown .task-checkbox.checked::after { border-color: CanvasText; }
+}
+@media (max-width: 49rem) {
+  .gh-app .record-tools { gap: .45rem; margin-bottom: .65rem; flex-wrap: nowrap; }
+  .gh-app .record-tools .button, .gh-app .record-states a, .gh-app .record-sort summary,
+  .gh-app .record-sort .record-popover a, .gh-app .record-pages a { min-height: 2.75rem; }
+  .gh-app .record-field input[type="search"], .gh-app .record-reset { height: 2.625rem; font-size: 1rem; }
+  .gh-app .record-reset { width: 2.625rem; }
+  .gh-app .record-tips { margin-inline-start: auto; }
+  .gh-app .record-states a { padding-inline: .5rem; font-size: .8125rem; }
+  .gh-app .record-bar { padding: .2rem .35rem; }
+  .gh-app .record-states a[aria-current] { background: none; position: relative; isolation: isolate; }
+  .gh-app .record-states a[aria-current]::before {
+    content: ""; position: absolute; z-index: -1; inset: .28rem 0; background: var(--gh-selection); border-radius: .375rem;
+  }
+}
+@media (max-width: 42rem) {
+  .gh-app .record-bar { flex-wrap: nowrap; gap: .25rem; }
+  .gh-app .record-states { flex: 1; }
+  .gh-app .record-states a { flex: 1 1 auto; gap: .25rem; padding: .35rem .25rem; }
+  .gh-app .record-states:has(> a:nth-child(4)) a { flex-basis: 44%; min-width: 0; white-space: normal; }
+  .gh-app .record-query { flex: 1; }
+  .gh-app .record-tools .button { padding-inline: .6rem; }
+  .gh-app .record-tools .record-tips summary, .gh-app .record-tools .record-query button,
+  .gh-app .record-sort summary { min-width: 2.75rem; padding-inline: .35rem; gap: .12rem; }
+  .gh-app .record-field { padding-inline-start: .15rem; }
+  .gh-app .record-tips summary span, .gh-app .record-field > svg { display: none; }
+  .gh-app .record-query button svg { display: block; }
+  .gh-app .record-query button span, .gh-app .record-sort .record-order {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap;
+  }
+  .gh-app .record-sort summary::before {
+    content: ""; width: 1rem; height: .75rem; flex: none;
+    background: linear-gradient(currentColor 0 0) 0 0/100% 1.5px,
+                linear-gradient(currentColor 0 0) 0 50%/75% 1.5px,
+                linear-gradient(currentColor 0 0) 0 100%/50% 1.5px;
+    background-repeat: no-repeat;
+  }
+  .gh-app .record-sort summary { color: var(--wb-muted); }
+  .gh-app .record-sort:has(a:not([data-sort=newest])[aria-current]) summary { color: var(--gh-link); }
+  .gh-app .record-list .pull-row-meta { gap: .25rem .5rem; }
+  .gh-app .repo-page-heading.pulls .collab-create:not([open]) summary span,
+  .gh-app .repo-page-heading.discussions .collab-create:not([open]) summary span {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap;
+  }
+  .gh-app .repo-page-heading:is(.pulls,.discussions) .collab-create:not([open]) summary { padding-inline: .55rem; }
+  .gh-app .wb-discussion-toolbar { padding: .25rem .45rem; gap: .15rem; }
+  .gh-app .wb-discussion-toolbar .discussion-filters { gap: .15rem; }
+  .gh-app .wb-discussion-toolbar .button { border: 0; padding-inline: .45rem; font-size: .8125rem; }
+}
+@media (max-width: 29rem) {
+  .gh-app .record-mine svg { display: none; }
+  .gh-app .record-tools { gap: .25rem; }
+}
+@media (max-width: 24rem) {
+  .gh-app .record-states { gap: .25rem; }
+  .gh-app .record-states a { font-size: .78rem; padding-inline: .16rem; }
+  .gh-app .record-bar { padding-inline: .2rem; gap: 0; }
+  .gh-app .record-states:has(> a:nth-child(4)) a { overflow-wrap: anywhere; }
+  .gh-app .record-count { font-size: .69rem; min-width: 1.15rem; padding-inline: .22rem; }
+  .gh-app .repo-page-heading.pulls .repo-heading-row:has(.collab-create) h1 { font-size: 1.23rem; }
+}
+.gh-app .record-tips .record-popover { max-height: min(65vh, 30rem); overflow-y: auto; overscroll-behavior: contain; }
+.gh-app .record-tips small {
+  display: block; border-top: 1px solid var(--wb-rule); padding-top: .5rem; margin-top: .7rem;
+  font-size: .79rem; color: var(--wb-muted);
+}
+.gh-app .record-hit {
+  display: flex; align-items: baseline; flex-wrap: wrap; gap: .25rem .6rem;
+  margin: 0 .85rem .75rem 2.75rem; padding: .2rem .65rem; border-inline-start: .2rem solid var(--wb-rule);
+  color: var(--wb-muted); font-size: .83rem; text-decoration: none; overflow-wrap: anywhere;
+}
+.gh-app .record-hit span { display: inline-flex; gap: .35rem; align-items: center; flex-wrap: wrap; color: var(--gh-link); }
+.gh-app .record-hit > bdi { color: var(--wb-text); }
+.gh-app .record-hit:hover { border-color: var(--gh-link); }
+.gh-app .record-hit:hover > bdi { text-decoration: underline; text-underline-offset: .15em; }
+.gh-app .comment-list > li { scroll-margin-block: min(5rem,15vh); }
+.gh-app .comment-list > li:target {
+  background: color-mix(in srgb, var(--wb-ring) 7%, var(--wb-surface)); box-shadow: inset 3px 0 var(--wb-ring);
+}
+.gh-app .comment-list .comment-meta > a.record-meta { color: var(--gh-link); }
+.gh-app .comment-list .comment-meta > a.record-meta:hover { text-decoration: underline; text-underline-offset: .14em; }
+.gh-app .earlier-comments {
+  display: flex; gap: .4rem; align-items: center; padding: .45rem .95rem; min-height: 2.25rem;
+  font-size: .85rem; color: var(--gh-link); border-bottom: 1px solid var(--wb-rule);
+}
+.gh-app .comment-markdown .comment-table { max-width: 100%; overflow-x: auto; margin-block-end: .7rem; }
+.gh-app .comment-markdown .comment-table table { margin: 0; border-collapse: collapse; font-size: .875rem; }
+.gh-app .comment-markdown .comment-table :is(td,th) {
+  padding: .36rem .72rem; color: var(--wb-text); border: 1px solid var(--wb-rule); white-space: nowrap; text-align: start;
+}
+.gh-app .comment-markdown .comment-table th { font-weight: 500; background: var(--wb-raised); }
+.gh-app .comment-markdown .comment-table .align-left { text-align: left; }
+.gh-app .comment-markdown .comment-table .align-center { text-align: center; }
+.gh-app .comment-markdown .comment-table .align-right { text-align: right; }
+@media (max-width: 49rem) {
+  .gh-app .record-hit { margin-inline: 1.65rem .6rem; padding-block: .4rem; min-height: 2.75rem; }
+  .gh-app .earlier-comments { min-height: 2.75rem; }
+}
+.gh-app .draft-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; grid-column: 1 / -1; }
+.gh-app .draft-actions .button { font-size: .85rem; min-height: 2.25rem; }
+.gh-app .draft-actions .draft-preview { font-weight: 400; background: var(--wb-raised); color: var(--wb-text); border-color: var(--wb-rule); }
+.gh-app .draft-actions .draft-preview:hover { border-color: var(--wb-control); background: var(--wb-hover); }
+.gh-app .draft-format { margin-inline-start: auto; font-size: .78rem; color: var(--wb-muted); }
+.gh-app .draft-panel { max-width: 56rem; }
+.gh-app .draft-panel .panel-header { flex-wrap: wrap; gap: .5rem; }
+.gh-app .draft-panel h2 { min-width: 0; overflow-wrap: anywhere; }
+.gh-app .draft-panel .draft-content { padding: .95rem 1.1rem; }
+@media (max-width: 49rem) {
+  .gh-app .draft-actions .button { min-height: 2.75rem; }
+  .gh-app .draft-format { display: none; }
+}
+.gh-app .issue-overview { position: relative; }
+.gh-app .issue-overview .panel-header { padding-inline-end: 6.8rem; }
+.gh-app .issue-overview .pull-description { border-top: 0; }
+.gh-app .issue-editor > summary {
+  position: absolute; top: .32rem; right: .6rem; list-style: none; font-size: .83rem;
+  font-weight: 400; color: var(--wb-text); padding: .2rem .65rem; min-height: 2rem;
+  background: var(--wb-surface); border-color: var(--wb-rule);
+}
+.gh-app .issue-editor > summary:hover { background: var(--wb-hover); border-color: var(--wb-control); }
+.gh-app .issue-editor:not([open]) summary span:last-child, .gh-app .issue-editor[open] summary span:first-child,
+.gh-app .issue-editor[open] ~ :is(.pull-description,.pull-actions) { display: none; }
+.gh-app .issue-editor .pr-create-form { max-width: 54rem; }
+.gh-app .issue-editor textarea { line-height: 1.5; }
+.gh-app .issue-conflict { display: grid; max-width: 52rem; gap: .9rem; padding: 1rem; }
+.gh-app .issue-conflict .button { justify-self: start; }
+.gh-app #issue-checklist { margin: 0; }
+.gh-app #issue-checklist .task-list-item { line-height: 1.75; }
+.gh-app #issue-checklist button.task-checkbox {
+  display: inline-grid; place-items: center; cursor: pointer; margin: 0; padding: 0; inset-inline-start: -1.65rem; top: 0;
+  background: transparent; border: 0; border-radius: .24rem; width: 1.55rem; height: 1.55rem;
+  font-size: 0; line-height: 0; scroll-margin-block: 25vh;
+}
+.gh-app #issue-checklist button.task-checkbox:hover, .gh-app #issue-checklist .task-checkbox:target {
+  background: var(--gh-selection); color: var(--gh-selection-ink);
+}
+@media (max-width: 49rem) {
+  .gh-app .issue-overview:has(.issue-editor) .panel-header { min-height: 3.25rem; }
+  .gh-app .issue-editor > summary { min-height: 2.75rem; top: .24rem; }
+  .gh-app #issue-checklist .task-list-item { min-height: 2.45rem; padding-block: .4rem; }
+  .gh-app #issue-checklist button.task-checkbox { top: .12rem; width: 2.1rem; height: 2.1rem; inset-inline-start: -2.22rem; }
+  .gh-app #issue-checklist .task-list { padding-inline-start: 2.2rem; }
 }

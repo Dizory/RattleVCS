@@ -109,7 +109,7 @@ def form(page, route):
 
 
 def button(form):
-    return form.locator('button[type="submit"]')
+    return form.locator('button[type="submit"]:not([formaction])')
 
 
 def login(page, origin, account, passwd, expect):

@@ -14,6 +14,7 @@ import unicodedata
 
 import forge_auth as auth
 from forge_branches import good_branch
+from forge_list_search import PAGE_SIZE, Query, comment_reader
 
 MAX_TITLE_BYTES = 240
 MAX_TITLE_CHARS = 120
@@ -188,6 +189,7 @@ def _read_access(conn, slug, session_token):
     live = auth._session_row(conn, digest, int(time.time())) if digest is not None else None
     if live is None or auth._access(conn, live[0], slug) == "none":
         raise _Missing("pull requests are not available")
+    return live[0]
 
 
 def _mutation_actor(conn, slug, actor, *, write):
@@ -295,6 +297,24 @@ class PRStore:
             ).fetchall()
         items = [dict(zip(_FIELDS, row)) for row in rows[:limit]]
         return {"items": items, "next_before": items[-1]["number"] if len(rows) > limit else None}
+
+    def browser_list(self, slug, session_token, *, before=None, q="", sort=""):
+        _args(slug)
+        _page(before, PAGE_SIZE)
+        selection = Query("pulls", q, sort)
+        with _db(self.store, snapshot=True) as conn:
+            name = _read_access(conn, slug, session_token)
+            rows = conn.execute(_ROWS + " WHERE p.slug=? LIMIT ?", (slug, MAX_PRS_PER_REPO + 1)).fetchall()
+            if len(rows) > MAX_PRS_PER_REPO:
+                raise ValueError("Pull request list exceeds capacity")
+            comments = None
+            if selection.needs_comments:
+                comments = comment_reader(
+                    conn, "SELECT number,author,body FROM pull_request_comments WHERE slug=? AND pr_number=?",
+                    slug, MAX_COMMENTS_PER_PR,
+                )
+            items, search = selection.page((dict(zip(_FIELDS, row)) for row in rows), name, before, comments=comments)
+        return {"items": items, "next_before": search["next_before"], "list_search": search}
 
     def detail(self, slug, number, session_token, *, after=None, limit=20):
         _args(slug)

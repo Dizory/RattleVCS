@@ -72,10 +72,10 @@ def get(handler, match, query, session, token):
     slug, item = match.groups()
     if not available(service) or not session or not auth.good_slug(slug):
         raise FileNotFoundError()
-    allowed = {"before"} if item == "audit" else {"after"} if item else {"before", "category"}
+    allowed = {"before"} if item == "audit" else {"after"} if item else {"before", "category", "q", "sort"}
     if set(query) - allowed:
         raise ValueError("invalid discussion page")
-    parsed = {k: positive(v) for k, v in query.items()}
+    parsed = {k: positive(v) for k, v in query.items() if k in {"before", "after", "category"}}
     with service.transaction(slug, session[0], session_token=token):
         if item == "audit":
             options = service.discussions.audit(slug, token, before=parsed.get("before"))
@@ -87,8 +87,9 @@ def get(handler, match, query, session, token):
             options.update(mention_context(service, slug, "discussion", topic["number"], token, topic["replies"],
                                            open_for_replies=not (topic["locked"] or topic["hidden"])))
         else:
-            options = service.discussions.list(slug, token, category_number=parsed.get("category"),
-                                               before=parsed.get("before"))
+            options = service.discussions.browser_list(slug, token, category_number=parsed.get("category"),
+                                                       before=parsed.get("before"), q=query.get("q", ""),
+                                                       sort=query.get("sort", ""))
             options["selected_category"] = parsed.get("category")
             view = "discussions"
         options.update(_repo_context(service, slug, session[0]))

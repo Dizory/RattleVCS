@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 import time
 
 import forge_auth as auth
+from forge_list_search import PAGE_SIZE, Query, comment_reader
 from forge_pr import _Missing, _db, _mutation_actor, _read_access, _text
 
 
@@ -150,7 +151,7 @@ def _machine(conn, slug, credentials, scope, *, reading=False):
 
 def _human_read(conn, slug, subject):
     try:
-        _read_access(conn, slug, subject)
+        return _read_access(conn, slug, subject)
     except _Missing:
         raise _Missing("discussions are not available") from None
 
@@ -296,6 +297,37 @@ class DiscussionStore:
             items = [_topic_flags(dict(zip(_TOPIC, row))) for row in rows[:limit]]
             return {"items": items, "categories": _categories(conn, slug),
                     "next_before": items[-1]["number"] if len(rows) > limit else None}
+
+    def browser_list(self, slug, session_token, *, category_number=None, before=None, q="", sort=""):
+        _slug(slug)
+        _page(before, PAGE_SIZE)
+        selection = Query("discussions", q, sort)
+        if category_number is not None:
+            _number(category_number)
+        with _db(self.store, snapshot=True) as conn:
+            name = _human_read(conn, slug, session_token)
+            filters, values = " WHERE t.slug=?", [slug]
+            if category_number is not None:
+                _category(conn, slug, category_number)
+                filters += " AND t.category_number=?"
+                values.append(category_number)
+            if selection.q or category_number is not None:
+                filters += " AND t.hidden=0"
+            rows = conn.execute(_TOPIC_SQL + filters + " LIMIT ?", (*values, MAX_TOPICS_PER_REPO + 1)).fetchall()
+            categories = _categories(conn, slug)
+            if len(rows) > MAX_TOPICS_PER_REPO:
+                raise ValueError("Discussion list exceeds capacity")
+            comments = None
+            if selection.needs_comments:
+                comments = comment_reader(conn, """
+                    SELECT r.number,r.author,r.body FROM discussion_replies r
+                    WHERE r.slug=? AND r.topic_number=? AND r.hidden=0 AND EXISTS (
+                        SELECT 1 FROM discussion_topics t
+                        WHERE t.slug=r.slug AND t.number=r.topic_number AND t.hidden=0
+                    )""", slug, MAX_REPLIES_PER_TOPIC)
+            candidates = (_topic_flags(dict(zip(_TOPIC, row))) for row in rows)
+            items, search = selection.page(candidates, name, before, comments=comments)
+        return {"items": items, "categories": categories, "next_before": search["next_before"], "list_search": search}
 
     def detail(self, slug, number, subject, *, after=None, limit=20):
         _slug(slug)

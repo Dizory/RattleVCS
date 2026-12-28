@@ -5,7 +5,10 @@ from urllib.parse import urlencode
 from forge_discussion_routes import base_url, reply_url
 from forge_discussions import MAX_REPLY_BYTES, MAX_REPLY_DEPTH, MAX_TITLE_BYTES, MAX_TOPIC_BYTES
 from forge_i18n import translate as _t
-from forge_ui import _csrf, _e, _empty, _icon, _record_time, _tr, repo_document, repo_header
+from forge_list_ui import comment_hit, earlier_comments, list_url, record_list
+from forge_ui import (
+    _comment_markup, _csrf, _draft_actions, _e, _empty, _icon, _record_time, _task_summary, _tr, repo_document, repo_header,
+)
 
 _AUDIT = {
     "locked": "discussion.audit.locked",
@@ -66,10 +69,11 @@ def _pager(base, key, cursor, **filters):
 
 def _category_filter(ctx, base):
     current = ctx.get("selected_category")
+    query = ctx.get("list_search") or {}
     links = []
     for value, name in [(None, _t("discussion.category.all")),
                         *((item["number"], item["name"]) for item in ctx["categories"])]:
-        url = base if value is None else base + "?" + urlencode({"category": value})
+        url = list_url(base, query.get("q", ""), query.get("sort", "newest"), value)
         selected = ' aria-current="page"' if current == value else ""
         links.append(f'<a class="button button-neutral" href="{_e(url)}"{selected} dir="auto">{_e(name)}</a>')
     return (f'<nav class="discussion-filters pull-actions" aria-label="{_tr("discussion.category.label")}">'
@@ -110,7 +114,7 @@ def _new_topic(ctx):
           <small>{_tr("discussion.field.limit", characters=120, bytes=MAX_TITLE_BYTES)}</small></label>
         <label class="pr-wide">{_tr("discussion.topic.body")}<textarea name="body" rows="4" required maxlength="1000"></textarea>
           <small>{_tr("discussion.field.limit", characters=1000, bytes=MAX_TOPIC_BYTES)}</small></label>
-        <button class="button button-primary" type="submit">{_tr("discussion.topic.create")}</button>
+        {_draft_actions("/discussions/create", "discussion.topic.create")}
       </form>
     </details>'''
 
@@ -120,6 +124,7 @@ def _list(ctx):
     rows = []
     for item in ctx["items"]:
         ident = item["number"]
+        tasks = "" if item["hidden"] else _task_summary(item.get("body"))
         who = f'<span class="record-meta" dir="auto">{_e(item["author"])}</span>' if item["author"] else ""
         count = (f'<span class="record-meta discussion-reply-count" aria-label="{_tr("discussion.reply.count", count=item["reply_count"])}">'
                  f'{_icon("comment")}{item["reply_count"]}</span>') if not item["hidden"] else ""
@@ -127,29 +132,19 @@ def _list(ctx):
           <span class="pull-id">#{ident}</span><span class="record">
           <span class="pull-title" dir="auto">{_e(_title(item))}</span>
           <span class="pull-row-meta"><span class="record-meta" dir="auto">{_e(item["category_name"])}</span>
-          {who}{_record_time(item["created_at"])}{count}</span></span>
+          {who}{_record_time(item["created_at"])}{count}{tasks}</span></span>
           <span class="discussion-states">{_state(item)}</span><span class="row-arrow">{_icon("chevron")}</span>
-        </a></li>''')
-    if rows:
-        listing = '<ul class="pull-list">' + "".join(rows) + "</ul>"
-    else:
-        copy = _t("discussion.empty.need_category" if not ctx["categories"] else "discussion.empty.category")
-        listing = _empty("comment", _t("discussion.empty.topics"), copy)
+        </a>{"" if item["hidden"] else comment_hit(ctx, "discussions", base + "/" + str(ident), ident)}</li>''')
+    copy = _t("discussion.empty.need_category" if not ctx["categories"] else "discussion.empty.category")
+    empty = _empty("comment", _t("discussion.empty.topics"), copy)
     audit = (f'<a class="button button-neutral" href="{_e(base + "/audit")}">{_tr("discussion.audit.title")}</a>'
              if _admin(ctx) else "")
-    create = _new_topic(ctx)
-    toolbar = create
-    category = ctx.get("selected_category")
-    filters = {"category": category} if type(category) is int else {}
-    return (
-        repo_header(ctx, "discussions", _t("repo.discussions"), subtitle=_t("discussion.list.subtitle"),
-                    heading_extra=toolbar)
-        + f'''<section class="panel wb-list-frame" aria-labelledby="discussion-list-title">
-          <header class="panel-header"><h2 id="discussion-list-title">{_tr("discussion.list.topics")}</h2></header>
-          <div class="wb-discussion-toolbar">{_category_filter(ctx, base)}{audit}</div>{listing}{_pager(base, "before", ctx.get("next_before"), **filters)}
-        </section>'''
-        + _new_category(ctx)
-    )
+    toolbar = f'<div class="wb-discussion-toolbar">{_category_filter(ctx, base)}{audit}</div>'
+    hint = "" if ctx.get("list_search") else _t("discussion.list.subtitle")
+    return (repo_header(ctx, "discussions", _t("repo.discussions"), subtitle=hint, heading_extra=_new_topic(ctx))
+            + record_list(ctx, "discussions", base, "discussion-list-title", "discussion.list.topics",
+                          rows, empty, extra=toolbar)
+            + _new_category(ctx))
 
 
 def _moderation(ctx, topic, operation, key, *, reply=None):
@@ -194,7 +189,7 @@ def _reply_form(ctx, topic, parent=None):
       <label>{_tr("discussion.reply.body")}<textarea name="body" rows="3" maxlength="1000" required></textarea>
         <small>{_tr("discussion.field.limit", characters=1000, bytes=MAX_REPLY_BYTES)}</small></label>
       {picker(ctx, form_id, localized=True)}
-      <button class="button button-primary" type="submit">{_tr("discussion.reply.post")}</button>
+      {_draft_actions("/discussions/reply", "discussion.reply.post")}
     </form>'''
 
 
@@ -223,7 +218,7 @@ def _reply_row(ctx, topic, row):
         answer = "" if accepted else _answer(ctx, topic, number)
         hide = _moderation(ctx, topic, "hide-reply", "discussion.reply.hide", reply=number)
         actions = f'<div class="discussion-actions">{nested}{answer}{hide}</div>' if nested or answer or hide else ""
-        content = f'<p class="pr-text" dir="auto">{_e(row["body"])}</p>{actions}'
+        content = _comment_markup(row["body"], ctx["slug"], "discussions") + actions
     selected = " discussion-accepted" if accepted else ""
     return (f'<li id="discussion-reply-{number}" class="discussion-reply depth-{depth}{selected}" tabindex="-1">'
             f'{metadata}{content}</li>')
@@ -255,12 +250,12 @@ def _detail(ctx):
       <div class="pull-description">
         <div class="comment-meta"><span class="record-meta" dir="auto">{_e(topic["category_name"])}</span>
           <strong dir="auto">{_e(topic["author"])}</strong>{_record_time(topic["created_at"])}
-        </div><p class="pr-text" dir="auto">{_e(topic["body"])}</p>
+        </div>{_comment_markup(topic["body"], slug, "discussions")}
       </div>{ops}
     </section>
     <section class="panel pull-section" aria-labelledby="discussion-replies-title">
       <header class="panel-header"><h2 id="discussion-replies-title">{_tr("discussion.reply.heading")}</h2><span class="count">{topic["reply_count"]}</span></header>
-      {replies}{_pager(base, "after", topic["next_after"])}{form}
+      {earlier_comments("discussions", base, topic["replies"])}{replies}{_pager(base, "after", topic["next_after"])}{form}
     </section>'''
 
 
