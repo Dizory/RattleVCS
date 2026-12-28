@@ -488,7 +488,8 @@ def check_worklist(page, lang, view):
     expected = "comments" if filtered else "newest"
     assert page.locator(".record-sort a[aria-current]").get_attribute("data-sort") == expected
     assert "author:@me" in page.locator(".record-tips").text_content()
-    assert page.locator(".record-tips dd").count() == (6 if section == "issues" else 7)
+    assert page.locator(".record-tips dd").count() == (7 if section == "issues" else 8)
+    assert "-author:@me" in page.locator(".record-tips").text_content()
     if missing:
         assert field.input_value() == '"<missing> & #999"'
         assert not page.locator("missing, .record-list li").count()
@@ -531,11 +532,14 @@ def check_worklist(page, lang, view):
         assert parse_qs(any_category.query) == {"q": [q], "sort": ["comments"]}
 
 
-def check_worklist_layout(page, width):
+def check_tabs(page, width):
     assert page.locator(".wb-tab-strip").evaluate("""el =>
         el.scrollWidth <= el.clientWidth + 1 &&
         [...el.querySelectorAll("a")].every(a => a.getAttribute("aria-label") && a.clientWidth >= 43)
     """), width
+
+
+def check_worklist_layout(page, width):
     assert page.locator(".record-query input[name=q]").bounding_box()["width"] >= 65
     controls = ".record-query button,.record-mine,.record-tips summary,.record-states a,.record-sort summary"
     assert page.locator(controls).evaluate_all("""(nodes,w) => nodes.every(node => {
@@ -562,6 +566,10 @@ def check_comment(page, view):
     assert body.locator("strong").count() == 1
     reply = page.locator(".comment-list .comment-markdown").first
     assert reply.locator("blockquote a").get_attribute("href") == f"/r/field-work/{section}/42"
+    alert = reply.locator(".markdown-alert-tip")
+    assert alert.locator(".markdown-alert-title").inner_text() == (
+        "Совет" if page.locator("html").get_attribute("lang") == "ru" else "Tip")
+    assert alert.evaluate("e => parseFloat(getComputedStyle(e).borderInlineStartWidth) >= 3")
     assert "- [x] #9" in reply.locator("pre code").text_content()
     assert not reply.locator("pre a, unsafe, .task-checkbox").count()
     if section != "discussions":
@@ -764,6 +772,8 @@ def main():
                     page.emulate_media(color_scheme="dark" if width in (390, 1024) else "light")
                     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), width
                     check_typography(page, view)
+                    if page.locator(".wb-tab-strip").count():
+                        check_tabs(page, width)
                     if view == "code-tree":
                         check_code_menu(page, width)
                     elif view == "code-file":

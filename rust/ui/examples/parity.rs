@@ -43,7 +43,11 @@ fn main() {
     } else {
         "Search the **title** and description. See #41.\n\n- [x] Keep filters in links\n- [x] Show the number of matches\n- [ ] Check on mobile"
     };
-    let reply = "<unsafe> & details\n\n> See #42\n\n```text\n- [x] #9\n```";
+    let reply = if ru {
+        "<unsafe> & details\n\n> See #42\n\n> [!TIP]\n> Сохраните ссылку, чтобы повторить поиск.\n\n```text\n- [x] #9\n```"
+    } else {
+        "<unsafe> & details\n\n> See #42\n\n> [!TIP]\n> Bookmark the link to repeat your search.\n\n```text\n- [x] #9\n```"
+    };
     let view = args[1].as_str();
     let filtered = view.ends_with("-filtered");
     let missing = view == "issue-no-results";

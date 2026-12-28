@@ -69,7 +69,7 @@ def fixture(root):
                         "owner" if closed else None, now if closed else None))
         for i in range(1, 26):
             db.executemany("INSERT INTO main.issue_comments VALUES(?,?,?,?,?,?)", [
-                (SLUG, i, 1, "other", "ФРЕЗА только здесь", now),
+                (SLUG, i, 1 if i != 25 else 23, "other", "только здесь", now),
                 (SLUG, i, 22, "owner", "ФРЕЗА " + "Я" * 170 + " unshown tail", now),
             ])
         for i in range(1, 26):
@@ -150,6 +150,9 @@ class Rows(HTMLParser):
         self.fields = {}
         self.pages = {}
         self.statuses = {}
+        self.active_states = []
+        self.mine = None
+        self.mine_active = False
         self.hits = []
         self.query_form = False
         self.feed(body)
@@ -164,13 +167,19 @@ class Rows(HTMLParser):
             return
         href = urlsplit(attrs.get("href", ""))
         path = href.path
-        if "record-hit" in attrs.get("class", "").split():
+        classes = attrs.get("class", "").split()
+        if "record-hit" in classes:
             self.hits.append(href)
         if not href.scheme and not href.netloc and path == self.path:
             if attrs.get("rel") in ("next", "prev"):
                 self.pages[attrs["rel"]] = parse_qs(href.query)
             if "data-state" in attrs:
                 self.statuses[attrs["data-state"]] = parse_qs(href.query)
+                if attrs.get("aria-current") == "page":
+                    self.active_states.append(attrs["data-state"])
+            if "record-mine" in classes:
+                self.mine = parse_qs(href.query)
+                self.mine_active = attrs.get("aria-current") == "page"
         if not href.scheme and not href.netloc and path.startswith(self.path + "/"):
             number = path.removeprefix(self.path + "/")
             if number.isascii() and number.isdigit() and int(number) not in self.ids:
@@ -271,6 +280,41 @@ def check(client):
     assert client.fetch("discussions", q="#3 commenter:@me")[0] == []
     assert client.fetch("discussions", q="#3 comments:1")[0] == [3]
     assert not client.last.hits
+
+    exclusions = "is:open -is:closed author:@me -author:other -#1"
+    assert client.fetch("issues", q=exclusions, sort="oldest")[0] == issues[1:21]
+    assert client.last.active_states == []
+    assert client.last.statuses["all"] == {
+        "q": ["author:@me -author:other -#1"], "sort": ["oldest"],
+    }
+    assert client.last.statuses["closed"] == {
+        "q": ["author:@me -author:other -#1 is:closed"], "sort": ["oldest"],
+    }
+    assert not client.last.mine_active
+    assert client.last.mine == {
+        "q": ["is:open -is:closed -#1 author:@me"], "sort": ["oldest"],
+    }
+    assert client.last.pages == {
+        "next": {"q": [exclusions], "sort": ["oldest"], "before": [str(issues[20])]},
+    }
+    assert client.fetch("issues", q=exclusions, sort="oldest", before=issues[20])[0] == issues[21:]
+    assert client.fetch("issues", q="#25 " + issue_comments + " -commenter:OTHER")[0] == []
+    assert client.fetch("issues", q="-commenter:@me -#26")[0] == list(range(45, 26, -1))
+    assert not client.last.hits
+    assert client.fetch("issues", q="-comments:>=2")[0] == list(range(45, 25, -1))
+    assert not client.last.hits
+
+    assert client.fetch("pulls", q="-head:Feature/R9 -base:Main is:closed")[0] == [21, 17, 13, 5, 1]
+    assert client.last.active_states == ["closed"]
+    assert client.fetch("pulls", q="-head:feature/R9 -base:Main is:closed")[0] == list(range(21, 0, -4))
+    assert client.fetch("pulls", q="is:merged -is:merged")[0] == []
+    assert client.last.active_states == []
+
+    assert client.fetch("discussions", q="#3 -commenter:@me", category=1)[0] == [3]
+    assert not client.last.hits
+    assert client.fetch("discussions", q="-is:locked -is:answered", category=1, before=5)[0] == [4, 2]
+    assert client.last.active_states == []
+    assert client.last.statuses["unanswered"] == {"q": ["is:unanswered"], "category": ["1"]}
 
 
 def serve(binary, lab):

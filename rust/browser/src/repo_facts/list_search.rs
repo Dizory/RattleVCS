@@ -166,12 +166,17 @@ fn tokens(q: &str) -> Option<Vec<Token<'_>>> {
 
 enum Term<'a> {
     Text(String),
+    Field(Field),
+    Include(Predicate<'a>),
+    Exclude(Predicate<'a>),
+}
+
+enum Predicate<'a> {
     Number(Number),
     Author(&'a str),
     Status(Status),
     Head(&'a str),
     Base(&'a str),
-    Field(Field),
     Commenter(&'a str),
     Comments(Count),
 }
@@ -243,57 +248,91 @@ fn username(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
+fn requested_user<'a>(name: &'a str, actor: &'a str) -> &'a str {
+    if name == "@me" { actor } else { name }
+}
+
+impl<'a> Predicate<'a> {
+    fn parse(word: &'a str, kind: Kind) -> Option<Self> {
+        if let Some(n) = word.strip_prefix('#').and_then(parse_number) {
+            return Some(Self::Number(n));
+        }
+        let (key, arg) = word.split_once(':')?;
+        match key {
+            "author" if arg == "@me" || username(arg) => Some(Self::Author(arg)),
+            "commenter" if arg == "@me" || username(arg) => Some(Self::Commenter(arg)),
+            "comments" => Count::parse(arg).map(Self::Comments),
+            "is" => Status::supported(kind)
+                .iter()
+                .copied()
+                .find(|&state| state != Status::All && state.text() == arg)
+                .map(Self::Status),
+            "head" | "base" if kind == Kind::Pull && rv_git::valid_branch(arg.as_bytes()) => {
+                if key == "head" {
+                    Some(Self::Head(arg))
+                } else {
+                    Some(Self::Base(arg))
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn row_match(&self, row: &Row<'_>, actor: &str) -> Option<bool> {
+        Some(match self {
+            Self::Number(n) => row.id == *n,
+            Self::Author(name) => row.author.eq_ignore_ascii_case(requested_user(name, actor)),
+            Self::Head(want) => row.head == Some(*want),
+            Self::Base(want) => row.base == Some(*want),
+            Self::Comments(count) => count.matches(row.count),
+            Self::Status(_) | Self::Commenter(_) => return None,
+        })
+    }
+}
+
 impl<'a> Term<'a> {
     fn parse(value: Cow<'a, str>, kind: Kind) -> Self {
         if let Cow::Borrowed(word) = value {
-            if let Some(n) = word.strip_prefix('#').and_then(parse_number) {
-                return Self::Number(n);
-            }
-            if let Some((key, arg)) = word.split_once(':') {
-                match key {
-                    "author" if arg == "@me" || username(arg) => return Self::Author(arg),
-                    "in" => {
-                        if let Some(field) = Field::parse(arg) {
-                            return Self::Field(field);
-                        }
-                    }
-                    "commenter" if arg == "@me" || username(arg) => return Self::Commenter(arg),
-                    "comments" => {
-                        if let Some(count) = Count::parse(arg) {
-                            return Self::Comments(count);
-                        }
-                    }
-                    "is" => {
-                        if let Some(&state) = Status::supported(kind)
-                            .iter()
-                            .find(|&&state| state != Status::All && state.text() == arg)
-                        {
-                            return Self::Status(state);
-                        }
-                    }
-                    "head" | "base"
-                        if kind == Kind::Pull && rv_git::valid_branch(arg.as_bytes()) =>
-                    {
-                        return if key == "head" {
-                            Self::Head(arg)
-                        } else {
-                            Self::Base(arg)
-                        };
-                    }
-                    _ => {}
+            if let Some(operand) = word.strip_prefix('-') {
+                if let Some(predicate) = Predicate::parse(operand, kind) {
+                    return Self::Exclude(predicate);
+                }
+            } else {
+                if let Some(field) = word.strip_prefix("in:").and_then(Field::parse) {
+                    return Self::Field(field);
+                }
+                if let Some(predicate) = Predicate::parse(word, kind) {
+                    return Self::Include(predicate);
                 }
             }
         }
         Self::Text(value.to_lowercase())
+    }
+
+    fn status(&self) -> bool {
+        matches!(
+            self,
+            Self::Include(Predicate::Status(_)) | Self::Exclude(Predicate::Status(_))
+        )
+    }
+
+    fn author(&self) -> bool {
+        matches!(
+            self,
+            Self::Include(Predicate::Author(_)) | Self::Exclude(Predicate::Author(_))
+        )
     }
 }
 
 struct Filter<'a> {
     terms: Vec<(&'a str, Term<'a>)>,
     state: Status,
+    excluded_states: Vec<Status>,
     author: Option<&'a str>,
+    excludes_author: bool,
     field: Field,
     commenter: Option<&'a str>,
+    excluded_commenters: Vec<&'a str>,
 }
 
 impl<'a> Filter<'a> {
@@ -302,36 +341,34 @@ impl<'a> Filter<'a> {
             .into_iter()
             .map(|token| (token.raw, Term::parse(token.value, kind)))
             .collect();
-        let state = terms
-            .iter()
-            .rev()
-            .find_map(|(_, term)| match term {
-                Term::Status(state) => Some(*state),
-                _ => None,
-            })
-            .unwrap_or(Status::All);
-        let author = terms.iter().rev().find_map(|(_, term)| match term {
-            Term::Author(name) => Some(*name),
-            _ => None,
-        });
-        let field = terms
-            .iter()
-            .rev()
-            .find_map(|(_, term)| match term {
-                Term::Field(field) => Some(*field),
-                _ => None,
-            })
-            .unwrap_or(Field::All);
-        let commenter = terms.iter().rev().find_map(|(_, term)| match term {
-            Term::Commenter(name) => Some(*name),
-            _ => None,
-        });
+        let mut state = Status::All;
+        let mut excluded_states = Vec::new();
+        let mut author = None;
+        let mut excludes_author = false;
+        let mut field = Field::All;
+        let mut commenter = None;
+        let mut excluded_commenters = Vec::new();
+        for (_, term) in &terms {
+            match term {
+                Term::Include(Predicate::Status(value)) => state = *value,
+                Term::Exclude(Predicate::Status(value)) => excluded_states.push(*value),
+                Term::Include(Predicate::Author(value)) => author = Some(*value),
+                Term::Exclude(Predicate::Author(_)) => excludes_author = true,
+                Term::Field(value) => field = *value,
+                Term::Include(Predicate::Commenter(value)) => commenter = Some(*value),
+                Term::Exclude(Predicate::Commenter(value)) => excluded_commenters.push(*value),
+                _ => {}
+            }
+        }
         Some(Self {
             terms,
             state,
+            excluded_states,
             author,
+            excludes_author,
             field,
             commenter,
+            excluded_commenters,
         })
     }
 
@@ -342,22 +379,33 @@ impl<'a> Filter<'a> {
         })
     }
 
-    fn needs_comments(&self) -> bool {
+    fn needs_hit(&self) -> bool {
         self.field == Field::Comments || self.commenter.is_some()
     }
 
+    fn matches_status(&self, row: &Row<'_>) -> bool {
+        (self.state == Status::All || row.states.contains(&Some(self.state)))
+            && !row
+                .states
+                .iter()
+                .flatten()
+                .any(|state| self.excluded_states.contains(state))
+    }
+
     fn matches(&self, row: &Row<'_>, actor: &str) -> bool {
-        let author = self
+        if self
             .author
-            .map(|name| if name == "@me" { actor } else { name });
-        if author.is_some_and(|want| !row.author.eq_ignore_ascii_case(want)) {
+            .is_some_and(|name| !row.author.eq_ignore_ascii_case(requested_user(name, actor)))
+        {
             return false;
         }
         if !self.terms.iter().all(|(_, term)| match term {
-            Term::Number(n) => row.id == *n,
-            Term::Head(want) => row.head == Some(*want),
-            Term::Base(want) => row.base == Some(*want),
-            Term::Comments(count) => count.matches(row.count),
+            // Only the last positive author is applied, above.
+            Term::Include(Predicate::Author(_)) => true,
+            Term::Include(predicate) => predicate.row_match(row, actor).unwrap_or(true),
+            Term::Exclude(predicate) => predicate
+                .row_match(row, actor)
+                .is_none_or(|matched| !matched),
             _ => true,
         }) {
             return false;
@@ -374,7 +422,7 @@ impl<'a> Filter<'a> {
         })
     }
 
-    fn rewrite(&self, drop: impl Fn(&Term<'_>) -> bool, add: Option<&str>) -> Option<String> {
+    fn rewrite(&self, drop: impl Fn(&Term<'a>) -> bool, add: Option<&str>) -> Option<String> {
         let kept: Vec<_> = self
             .terms
             .iter()
@@ -483,6 +531,12 @@ pub(super) struct CommentRows<'a> {
     pub(super) slug: &'a str,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum CommentMatch {
+    Reject,
+    Keep(Option<Number>),
+}
+
 impl CommentRows<'_> {
     fn first<T>(
         &self,
@@ -532,22 +586,34 @@ impl CommentRows<'_> {
         Some(found)
     }
 
-    fn matching_number(
+    fn matching(
         &self,
         kind: Kind,
         parent: Number,
         filter: &Filter<'_>,
         actor: &str,
-    ) -> Option<Option<Number>> {
-        let commenter = filter
-            .commenter
-            .map(|name| if name == "@me" { actor } else { name });
+    ) -> Option<CommentMatch> {
+        let commenter = filter.commenter.map(|name| requested_user(name, actor));
+        let has_exclusions = !filter.excluded_commenters.is_empty();
+        let needs_hit = filter.needs_hit();
         let with_words = filter.field == Field::Comments && filter.words().next().is_some();
-        self.first(kind, parent, Number::MIN, |row| {
-            if let Some(want) = commenter {
-                if !text(row, 1, 64)?.eq_ignore_ascii_case(want) {
+        let mut hit = None;
+        let decided = self.first(kind, parent, Number::MIN, |row| {
+            if has_exclusions || commenter.is_some() {
+                let author = text(row, 1, 64)?;
+                if filter
+                    .excluded_commenters
+                    .iter()
+                    .any(|name| author.eq_ignore_ascii_case(requested_user(name, actor)))
+                {
+                    return Some(Some(CommentMatch::Reject));
+                }
+                if commenter.is_some_and(|want| !author.eq_ignore_ascii_case(want)) {
                     return Some(None);
                 }
+            }
+            if !needs_hit || hit.is_some() {
+                return Some(None);
             }
             if with_words {
                 let body = text(row, 2, 2048)?.to_lowercase();
@@ -555,8 +621,17 @@ impl CommentRows<'_> {
                     return Some(None);
                 }
             }
-            Some(Some(num(row, 0)?))
-        })
+            hit = Some(num(row, 0)?);
+            // A later visible comment can still exclude this parent.
+            Some((!has_exclusions).then_some(CommentMatch::Keep(hit)))
+        })?;
+        Some(decided.unwrap_or_else(|| {
+            if needs_hit && hit.is_none() {
+                CommentMatch::Reject
+            } else {
+                CommentMatch::Keep(hit)
+            }
+        }))
     }
 
     fn hit(&self, kind: Kind, parent: Number, id: Number) -> Option<CommentHit> {
@@ -636,20 +711,20 @@ pub(super) fn select<T: Item>(
         .map(|state| (state.text().to_owned(), 0u32))
         .collect::<BTreeMap<_, _>>();
     let mut matched = Vec::new();
-    let needs_comments = filter.needs_comments();
+    let needs_hit = filter.needs_hit();
+    let scan_comments = needs_hit || !filter.excluded_commenters.is_empty();
     for item in items {
         let row = item.row();
         if (row.hidden && searching) || !filter.matches(&row, actor) {
             continue;
         }
-        let comment = if needs_comments {
-            if row.count == 0 {
-                continue;
+        let comment = if scan_comments && row.count > 0 {
+            match comments.matching(T::KIND, row.id, &filter, actor)? {
+                CommentMatch::Reject => continue,
+                CommentMatch::Keep(hit) => hit,
             }
-            let Some(number) = comments.matching_number(T::KIND, row.id, &filter, actor)? else {
-                continue;
-            };
-            Some(number)
+        } else if needs_hit {
+            continue;
         } else {
             None
         };
@@ -659,7 +734,7 @@ pub(super) fn select<T: Item>(
                 *counts.get_mut(state.text()).expect("supported status") += 1;
             }
         }
-        if filter.state == Status::All || row.states.contains(&Some(filter.state)) {
+        if filter.matches_status(&row) {
             matched.push((item, comment));
         }
     }
@@ -716,16 +791,17 @@ pub(super) fn select<T: Item>(
             let new = format!("is:{}", state.text());
             let add = (state != Status::All).then_some(new.as_str());
             filter
-                .rewrite(|term| matches!(term, Term::Status(_)), add)
+                .rewrite(Term::status, add)
                 .map(|q| (state.text().to_owned(), q))
         })
         .collect();
-    let mine = filter.author == Some("@me");
-    let mine_q = filter.rewrite(
-        |term| matches!(term, Term::Author(_)),
-        (!mine).then_some("author:@me"),
-    );
-    let state = filter.state.text().to_owned();
+    let mine = filter.author == Some("@me") && !filter.excludes_author;
+    let mine_q = filter.rewrite(Term::author, (!mine).then_some("author:@me"));
+    let state = if filter.excluded_states.is_empty() {
+        filter.state.text().to_owned()
+    } else {
+        String::new()
+    };
     let search = ListSearch {
         q: query.q,
         sort: query.order.text().to_owned(),

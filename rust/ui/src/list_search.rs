@@ -158,6 +158,7 @@ impl Section {
             ("wb.filter.scope", "in:title · in:body · in:comments"),
             ("wb.filter.commenter", "commenter:@me"),
             ("wb.filter.amount", "comments:0 · comments:>=3"),
+            ("wb.filter.exclude", "-author:@me · -commenter:alex"),
         ];
         if self == Discussions {
             examples.push(("wb.filter.qa", "is:answered · is:unanswered"));

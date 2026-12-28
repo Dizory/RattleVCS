@@ -157,6 +157,60 @@ fn unicode_phrase_and_literal_tokens_with_last_state_and_author() {
     assert_eq!(search.mine_q.as_deref(), Some("#4 author:@me"));
 }
 
+#[test]
+fn negated_filters_compose_and_toggles_reset_both_polarities() {
+    use issue::State::{Closed, Open};
+    let rows = vec![
+        issue_row(1, "Title", "", "alice", Open, 1),
+        issue_row(2, "Title", "", "alice", Closed, 2),
+        issue_row(3, "Title", "", "alice", Closed, 3),
+        issue_row(4, "Title", "", "alice", Open, 2),
+        issue_row(5, "Title", "", "bob", Open, 0),
+        issue_row(6, "Title", "", "carol", Closed, 0),
+    ];
+    let q = "is:closed is:open -is:open author:bob author:@me -author:BOB -#4 -comments:>=3";
+    let (page, _, search) = select(rows.clone(), query(q, ""), None, "alice", false).unwrap();
+    assert!(page.is_empty());
+    assert_eq!(search.state, "");
+    assert_eq!(search.counts["all"], 2);
+    assert_eq!(search.counts["closed"], 1);
+    assert_eq!(search.counts["open"], 1);
+    let reset = "author:bob author:@me -author:BOB -#4 -comments:>=3";
+    assert_eq!(search.state_q["all"], reset);
+    assert_eq!(search.state_q["closed"], format!("{reset} is:closed"));
+    assert!(!search.mine);
+    assert_eq!(
+        search.mine_q.as_deref(),
+        Some("is:closed is:open -is:open -#4 -comments:>=3 author:@me")
+    );
+    for (q, expected) in [
+        (search.state_q["all"].as_str(), vec![2, 1]),
+        (search.state_q["closed"].as_str(), vec![2]),
+        ("-author:BoB -author:@me", vec![6]),
+        ("-is:closed -is:open", vec![]),
+        ("-#1 -#2 -comments:>=3 -comments:<1", vec![4]),
+        ("-comments:1 -comments:>2 -comments:<=0", vec![4, 2]),
+        ("#2 -#2", vec![]),
+    ] {
+        let (page, _, search) = select(rows.clone(), query(q, ""), None, "alice", false).unwrap();
+        assert_eq!(ids(&page), expected, "{q}");
+        assert!(search.comment_hits.is_empty());
+    }
+}
+
+#[test]
+fn unrecognized_and_quoted_exclusions_remain_literal() {
+    let text = "-needle -two words -in:comments --author:alice -author:alice \
+        -commenter: -comments:2147483648 -#0 -is:merged -is:all -IS:open -head:main";
+    let q = r#"-needle -"two words" -in:comments --author:alice "-author:alice" -commenter: -comments:2147483648 -#0 -is:merged -is:all -IS:open -head:main"#;
+    let rows = vec![issue_row(1, text, "", "alice", issue::State::Open, 1)];
+    let (page, _, search) = select(rows, query(q, ""), None, "alice", false).unwrap();
+    assert_eq!(ids(&page), [1]);
+    assert_eq!(search.state, "all");
+    assert_eq!(search.state_q["all"], q);
+    assert_eq!(search.mine_q, Some(format!("{q} author:@me")));
+}
+
 fn pull(id: u32, source: &str, target: &str, state: pr::State, count: u32) -> Pull {
     Pull {
         id: num(id),
@@ -228,6 +282,18 @@ fn pull_branches_are_case_sensitive_and_closed_excludes_merged() {
     assert_eq!(ids(&page), [2, 1, 4, 3]);
     let (page, _, _) = select(rows(), query("base:main", "fewest"), None, "alice", false).unwrap();
     assert_eq!(ids(&page), [3, 4, 2, 1]);
+    let (page, _, search) = select(
+        rows(),
+        query("-head:feature/Part -base:Main -is:merged -is:closed", ""),
+        None,
+        "alice",
+        false,
+    )
+    .unwrap();
+    assert_eq!(ids(&page), [1]);
+    assert_eq!(search.counts["all"], 3);
+    assert_eq!(search.counts["closed"], 1);
+    assert_eq!(search.counts["merged"], 1);
 }
 
 fn topic(id: u32, kind: discussion::Kind, locked: bool, accepted: bool, hidden: bool) -> Topic {
@@ -278,6 +344,8 @@ fn discussion_statuses_exclude_hidden_and_ignore_non_qa_answer_fields() {
         ("is:answered", vec![1]),
         ("is:unanswered", vec![2]),
         ("is:locked", vec![3, 1]),
+        ("-is:unanswered", vec![3, 1]),
+        ("-is:answered -is:locked", vec![2]),
         ("author:@me", vec![3, 2, 1]),
         ("Question", vec![3, 2, 1]),
     ] {
@@ -490,10 +558,10 @@ fn hidden_discussion_replies_and_topics_are_never_read_as_hits() {
         b"CREATE TABLE main.discussion_replies(slug,topic_number,number,author,body,hidden)\0",
         b"INSERT INTO main.discussion_topics VALUES('sample',1,0),('sample',2,1),('sample',3,0)\0",
         b"INSERT INTO main.discussion_replies VALUES
-            ('sample',1,1,'alice','hidden lookup',1),
+            ('sample',1,1,'bob','hidden lookup',1),
             ('sample',1,2,'alice','visible answer',0),
             ('sample',2,1,'alice','hidden parent lookup',0),
-            ('sample',3,1,'alice','hidden lookup',1),
+            ('sample',3,1,'bob','hidden lookup',1),
             ('other',1,1,'alice','other repo',0)\0",
     ] {
         db.control(sql).unwrap();
@@ -539,6 +607,13 @@ fn hidden_discussion_replies_and_topics_are_never_read_as_hits() {
     let (page, _, search) = choose("comments:>=1");
     assert_eq!(ids(&page), [3, 1]);
     assert!(search.comment_hits.is_empty());
+    let (page, _, search) = choose("-commenter:BOB");
+    assert_eq!(ids(&page), [3, 1]);
+    assert_eq!(search.counts["all"], 2);
+    assert!(search.comment_hits.is_empty());
+    let (page, _, search) = choose("-commenter:@me");
+    assert_eq!(ids(&page), [3]);
+    assert!(search.comment_hits.is_empty());
 
     // Even if a caller bypasses the placeholder filter, SQL excludes both
     // hidden replies and replies attached to a hidden topic.
@@ -549,8 +624,61 @@ fn hidden_discussion_replies_and_topics_are_never_read_as_hits() {
     let query = Filter::new("in:comments", Kind::Discussion).unwrap();
     for parent in [2, 3] {
         assert_eq!(
-            scope.matching_number(Kind::Discussion, num(parent), &query, "alice"),
-            Some(None)
+            scope.matching(Kind::Discussion, num(parent), &query, "alice"),
+            Some(CommentMatch::Reject)
         );
     }
+}
+
+#[test]
+fn excluded_commenters_are_checked_after_the_first_hit_and_without_hits() {
+    let db = test_db();
+    for sql in [
+        b"CREATE TABLE main.issue_comments(slug,issue_number,number,author,body)\0".as_slice(),
+        b"INSERT INTO main.issue_comments VALUES
+            ('sample',1,1,'alice','needle'),
+            ('sample',1,2,'Bob','unrelated'),
+            ('sample',2,1,'Alice','Needle'),
+            ('sample',2,2,'carol','unrelated'),
+            ('elsewhere',2,3,'bob','unrelated')\0",
+    ] {
+        db.control(sql).unwrap();
+    }
+    let choose = |q| {
+        let rows = vec![
+            issue_row(1, "Title", "", "alice", issue::State::Open, 2),
+            issue_row(2, "Title", "", "bob", issue::State::Closed, 2),
+            issue_row(3, "Title", "", "bob", issue::State::Closed, 0),
+        ];
+        super::select(
+            rows,
+            query(q, ""),
+            None,
+            "alice",
+            false,
+            CommentRows {
+                db: &db,
+                slug: "sample",
+            },
+        )
+        .unwrap()
+    };
+    let (page, _, search) = choose("in:comments commenter:@me needle -commenter:BOB");
+    assert_eq!(ids(&page), [2]);
+    assert_eq!(search.counts["all"], 1);
+    assert_eq!(
+        search.comment_hits,
+        BTreeMap::from([(2, (1, "Alice".into(), "Needle".into()))])
+    );
+    for (q, expected) in [
+        ("-commenter:BOB", vec![3, 2]),
+        ("-commenter:BOB -commenter:carol", vec![3]),
+        ("-commenter:@me", vec![3]),
+        ("-commenter:nobody", vec![3, 2, 1]),
+    ] {
+        let (page, _, search) = choose(q);
+        assert_eq!(ids(&page), expected, "{q}");
+        assert!(search.comment_hits.is_empty(), "{q}");
+    }
+    assert!(choose("commenter:alice -commenter:@me").0.is_empty());
 }

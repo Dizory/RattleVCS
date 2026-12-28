@@ -29,6 +29,7 @@ moves, reopen the history to get current links.
 In **Issues**, **Pull requests** or **Discussions**, try `author:@me` or
 `in:comments "ready for review"`. Select a matching excerpt to open the
 comment, even in a long thread. Filters and sorting stay in the URL.
+Add `-commenter:@me` to find threads you have not commented on.
 Use Markdown lists such as `- [ ] Review the change` in the description
 to track progress. See [search examples and task lists (Russian)](docs/worklists.ru.md).
 

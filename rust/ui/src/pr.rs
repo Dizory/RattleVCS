@@ -260,7 +260,7 @@ fn comments(c:Chrome<'_>,s:PullDetail<'_>)->String{
         let (attrs,permalink)=list_search::Section::Pulls.comment_link(l,&base,r.number);
         fill(PULL_COMMENTS_0,&[&attrs,&permalink,
             &escape(if r.author.is_empty(){l.text("pull.no_author")}else{r.author}),&time(r.created),"",
-            &comment_markdown::render(r.body,s.repo.slug,"pulls")])
+            &comment_markdown::render(r.body,s.repo.slug,"pulls",l)])
     }).collect::<String>();
     let previous=list_search::Section::Pulls.earlier(l,&base,s.comments.first().map(|v|v.number));
     let list=if rows.is_empty(){empty(l,"comment","pull.comments_empty","pull.comments_empty_hint")}else{format!(r#"{previous}<ol class="comment-list">{rows}</ol>"#)};
@@ -281,7 +281,7 @@ pub fn detail(c:Chrome<'_>,s:PullDetail<'_>)->Result<String,Denial>{
     let h=code::header(l,slug,"pulls",title,"",&trail(l,slug,p.id),&state(l,p.state,true),&byline);
     let refs=git_ref(l,true,p.source,s.source_oid,s.comparison.current_source)+&git_ref(l,false,p.target,s.target_oid,s.comparison.current_target);
     let merged=s.merged_oid.map_or_else(String::new,|o|fill(PULL_DETAIL_2,&[&l.tr("pull.resulting_commit"),o.as_str()]));
-    let description=if s.description.is_empty(){String::new()}else{fill(PULL_DETAIL_1,&[&comment_markdown::render(s.description,slug,"pulls")])};
+    let description=if s.description.is_empty(){String::new()}else{fill(PULL_DETAIL_1,&[&comment_markdown::render(s.description,slug,"pulls",l)])};
     let body=h+&outline(l)+&fill(PULL_DETAIL_4,&[&l.tr("pull.overview"),&refs,&merged,&description,&comparison(c,s),&comments(c,s)]);
     let t=if p.title.is_empty(){l.text("repo.pull")}else{p.title};
     Ok(document(l,t,&shell_at(c,Active::Repos,Some(RepoChrome{active:RepoTab::Pulls,detail:true,..s.repo}),&body,Some(&link(slug,p.id)))))

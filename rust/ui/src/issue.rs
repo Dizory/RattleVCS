@@ -43,7 +43,7 @@ pub fn detail(c:Chrome<'_>,s:Detail<'_>)->Result<String,Denial>{
  let rows=s.comments.iter().map(|q|{
   let (attrs,link)=list_search::Section::Issues.comment_link(l,&base,q.number);
   fill(TCOMMENTS_0,&[&attrs,&link,&escape(if q.author.is_empty(){l.text("issue.author.unknown")}else{q.author}),
-   &timestamp(q.created),&badge(l,q.mentioned),&comment_markdown::render(q.body,r,"issues")])
+   &timestamp(q.created),&badge(l,q.mentioned),&comment_markdown::render(q.body,r,"issues",l)])
  }).collect::<String>();
  let previous=list_search::Section::Issues.earlier(l,&base,s.comments.first().map(|v|v.number));
  let listing=if rows.is_empty(){empty(l,"comment","issue.comments.empty","issue.comments.empty_hint")}else{format!(r#"{previous}<ol class="comment-list">{rows}</ol>"#)};
@@ -53,7 +53,7 @@ pub fn detail(c:Chrome<'_>,s:Detail<'_>)->Result<String,Denial>{
  let op=if p.status==State::Open{"close"}else{"reopen"};
  fill(TACTION_0,&[op,op,&csrf(c.session.csrf),r.0,&id,&l.tr(&format!("issue.action.{op}"))])}else{String::new()};
  let metadata=fill(TISSUE_DETAIL_0,&[&escape(if p.author.is_empty(){l.text("issue.author.unknown")}else{p.author}),&timestamp(p.created)]);
- let copy=if s.body.is_empty(){fill(TISSUE_DETAIL_2,&[&l.tr("issue.detail.no_description")])}else{fill(TISSUE_DETAIL_1,&[&comment_markdown::render(s.body,r,"issues")])};
+ let copy=if s.body.is_empty(){fill(TISSUE_DETAIL_2,&[&l.tr("issue.detail.no_description")])}else{fill(TISSUE_DETAIL_1,&[&comment_markdown::render(s.body,r,"issues",l)])};
  let done=if p.status==State::Closed{s.closed.map_or_else(String::new,|(name,t)|fill(TISSUE_DETAIL_3,&[&l.named("issue.detail.closed_by","{author}",name),&timestamp(t)]))}else{String::new()};
  let body=code::header(l,r,"issues",title,"",&breadcrumb(l,r,RepoTab::Issues,p.number),&chip(l,p.status,true),"")
  +&anchored(l,&[("issue-description-title","issue.create.description"),("issue-comments-title","issue.comments.heading")])

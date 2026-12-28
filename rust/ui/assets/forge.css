@@ -1236,14 +1236,21 @@ textarea:hover { border-color: var(--muted); }
   .gh-app .wb-tab-strip { scrollbar-color: var(--wb-control) transparent; }
   .gh-app .revision-strip .gh-history-link { min-width: 2.75rem; justify-content: center; }
 }
-/* Keep all standard sections on one line on narrow screens. */
-@media (max-width: 29rem) {
+/* Compact extra repository tabs without hiding destinations or their accessible names. */
+@media (max-width: 42rem) {
   .gh-app .wb-tab-strip { width: 100%; gap: 0; padding-inline: 0; }
   .gh-app .wb-tab-strip a { flex: 1 0 auto; min-width: 2.75rem; padding-inline: .35rem; }
-  .gh-app .wb-tab-strip a:not(:first-child)[href$="/settings"] .wb-tab-short { display: none; }
+  .gh-app .wb-tab-strip a:not(:first-child):is([href$="/settings"], [href$="/search"], [href*="/search?"], [href$="/large-tags"]) .wb-tab-short { display: none; }
 }
-@media (max-width: 23rem) {
-  .gh-app .wb-tab-strip a:is(:first-child, :not([href$="/settings"])) .icon { display: none; }
+@media (max-width: 29rem) {
+  .gh-app .wb-tab-strip:has(> a:nth-child(6)) a[href$="/discussions"]:not(:first-child) .wb-tab-short { display: none; }
+}
+@media (max-width: 24rem) {
+  .gh-app .wb-tab-strip a:is(:first-child, [href$="/issues"], [href$="/pulls"]) .icon { display: none; }
+  .gh-app .wb-tab-strip:not(:has(> a:nth-child(6))) a[href$="/discussions"] .icon { display: none; }
+  .gh-app .wb-tab-strip:has(> a:nth-child(7)) a { min-width: 0; flex: 1; padding-inline: 0; }
+  .gh-app .wb-tab-strip:has(> a:nth-child(7)) a:is(:first-child, [href$="/issues"]) .icon { display: block; }
+  .gh-app .wb-tab-strip:has(> a:nth-child(7)) a:is(:first-child, [href$="/issues"]) .wb-tab-short { display: none; }
 }
 
 /* Centered Final2 sign-in. Isolated from the authenticated Forge shell. */
@@ -1727,6 +1734,22 @@ textarea:hover { border-color: var(--muted); }
 .gh-app .comment-markdown strong { font-weight: 500; }
 .gh-app .comment-markdown a { color: var(--gh-link); text-decoration: underline; text-underline-offset: .15em; }
 .gh-app .comment-markdown blockquote { color: var(--wb-muted); border-inline-start: .22rem solid var(--wb-rule); padding-inline-start: .8rem; }
+.gh-app .comment-markdown .markdown-alert {
+  --alert-color: var(--gh-link);
+  margin-block: .85rem; padding: .3rem .9rem; border-inline-start: .22rem solid var(--alert-color);
+}
+.gh-app .comment-markdown .markdown-alert-title { color: var(--alert-color); font-weight: 400; margin: 0 0 .4rem; }
+.gh-app .comment-markdown .markdown-alert > :last-child { margin-block-end: 0; }
+.gh-app .comment-markdown .markdown-alert-tip { --alert-color: #1a7f37; }
+.gh-app .comment-markdown .markdown-alert-important { --alert-color: #753cc7; }
+.gh-app .comment-markdown .markdown-alert-warning { --alert-color: #865500; }
+.gh-app .comment-markdown .markdown-alert-caution { --alert-color: #cf222e; }
+@media (prefers-color-scheme: dark) {
+  .gh-app .comment-markdown .markdown-alert-tip { --alert-color: #3fb950; }
+  .gh-app .comment-markdown .markdown-alert-important { --alert-color: #bc8cff; }
+  .gh-app .comment-markdown .markdown-alert-warning { --alert-color: #d29922; }
+  .gh-app .comment-markdown .markdown-alert-caution { --alert-color: #f85149; }
+}
 .gh-app .comment-markdown :is(ul,ol) { padding-inline-start: 1.5rem; }
 .gh-app .comment-markdown li { border: 0; padding: 0; margin: .12rem 0; }
 .gh-app .comment-markdown .task-list-item { list-style: none; position: relative; }

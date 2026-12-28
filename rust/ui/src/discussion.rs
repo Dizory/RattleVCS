@@ -84,7 +84,7 @@ fn reply_row(c:Chrome<'_>,s:Detail<'_>,r:Reply<'_>)->String{
  let choose=if accepted{String::new()}else{answer(c,s,Some(r.number))};
  let hide=if s.actions.hide_reply{moderation(c,s,"hide-reply","discussion.reply.hide",Some(r.number))}else{String::new()};
  let actions=if nested.is_empty()&&choose.is_empty()&&hide.is_empty(){String::new()}else{fill(TREPLY_ROW_5,&[&nested,&choose,&hide])};
- fill(TREPLY_ROW_6,&[&comment_markdown::render(r.body,s.repo.slug,"discussions"),&actions])};
+ fill(TREPLY_ROW_6,&[&comment_markdown::render(r.body,s.repo.slug,"discussions",l),&actions])};
  fill(TREPLY_ROW_7,&[&number,&r.depth.min(3).to_string(),if accepted{" discussion-accepted"}else{""},&metadata,&content])
 }
 pub fn detail(c:Chrome<'_>,s:Detail<'_>)->Result<String,Denial>{
@@ -100,7 +100,7 @@ pub fn detail(c:Chrome<'_>,s:Detail<'_>)->Result<String,Denial>{
  let previous=list_search::Section::Discussions.earlier(l,&base,s.replies.first().map(|v|v.number));
  let listing=if rows.is_empty(){empty(l,"comment","discussion.empty.replies","discussion.empty.reply_hint")}else{format!(r#"{previous}<ol class="comment-list">{rows}</ol>"#)};
  let form=if !t.locked&&s.actions.reply{reply_form(c,s,None)}else{String::new()};
- head+&fill(TDETAIL_4,&[&l.tr("discussion.topic.heading"),&chip(&kind(l,t.kind)),&escape(t.category),&escape(t.author),&timestamp(t.created),&comment_markdown::render(s.body,r,"discussions"),&ops,&l.tr("discussion.reply.heading"),&t.count.to_string(),&listing,&pager(l,&base,s.after,true,None),&form])};
+ head+&fill(TDETAIL_4,&[&l.tr("discussion.topic.heading"),&chip(&kind(l,t.kind)),&escape(t.category),&escape(t.author),&timestamp(t.created),&comment_markdown::render(s.body,r,"discussions",l),&ops,&l.tr("discussion.reply.heading"),&t.count.to_string(),&listing,&pager(l,&base,s.after,true,None),&form])};
  Ok(document(l,title,&shell_at(c,Active::Repos,Some(RepoChrome{active:RepoTab::Discussions,detail:true,..s.repo}),&body,Some(&base))))
 }
 pub fn audit(c:Chrome<'_>,r:RepoChrome<'_>,p:code::Permission,entries:&[Audit<'_>],before:Option<Number>)->Result<String,Denial>{

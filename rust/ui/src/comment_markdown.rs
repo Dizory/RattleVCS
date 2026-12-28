@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Bounded, escaped Markdown for repository conversations.
 use crate::{
-    Slug, escape,
+    Locale, Slug, escape,
     readme::{MarkdownRenderer, code_indent, render_with, starts},
 };
 use std::fmt::Write as _;
@@ -108,15 +108,17 @@ fn table_alignment(cell: &str) -> Option<&'static str> {
 
 struct Renderer {
     prefix: Option<String>,
+    locale: Locale,
     done: usize,
     total: usize,
     remaining: usize,
 }
 
 impl Renderer {
-    fn new(prefix: Option<String>) -> Self {
+    fn new(prefix: Option<String>, locale: Locale) -> Self {
         Self {
             prefix,
+            locale,
             done: 0,
             total: 0,
             remaining: MAX_WORK,
@@ -507,6 +509,17 @@ impl MarkdownRenderer for Renderer {
         true
     }
 
+    fn alert(&self, marker: &str) -> Option<(&'static str, &'static str)> {
+        match marker.trim_end_matches([' ', '\t']) {
+            "[!NOTE]" => Some(("note", self.locale.text("wb.alert.note"))),
+            "[!TIP]" => Some(("tip", self.locale.text("wb.alert.tip"))),
+            "[!IMPORTANT]" => Some(("important", self.locale.text("wb.alert.important"))),
+            "[!WARNING]" => Some(("warning", self.locale.text("wb.alert.warning"))),
+            "[!CAUTION]" => Some(("caution", self.locale.text("wb.alert.caution"))),
+            _ => None,
+        }
+    }
+
     fn table(&mut self, lines: &[&str], begin: usize) -> Result<Option<(String, usize)>, ()> {
         let Some(&next) = lines.get(begin + 1).filter(|line| code_indent(line) == 0) else {
             return Ok(None);
@@ -558,10 +571,10 @@ fn fallback(text: &str) -> String {
     format!("<p>{}</p>", escape(&text).replace('\n', "<br>"))
 }
 
-pub(crate) fn render(text: &str, slug: Slug<'_>, kind: &str) -> String {
+pub(crate) fn render(text: &str, slug: Slug<'_>, kind: &str, locale: Locale) -> String {
     let prefix = matches!(kind, "issues" | "pulls" | "discussions")
         .then(|| format!("/r/{}/{kind}/", slug.as_str()));
-    render_with(text, &mut Renderer::new(prefix)).unwrap_or_else(|| fallback(text))
+    render_with(text, &mut Renderer::new(prefix, locale)).unwrap_or_else(|| fallback(text))
 }
 
 pub(crate) fn task_progress(text: &str) -> (usize, usize) {
@@ -573,7 +586,7 @@ pub(crate) fn task_progress(text: &str) -> (usize, usize) {
     }
     // Render against the longest legal reference URL to ensure this count
     // remains valid even when rendering for the largest repository slug.
-    let mut renderer = Renderer::new(Some(format!("/r/{}/discussions/", "x".repeat(63))));
+    let mut renderer = Renderer::new(Some(format!("/r/{}/discussions/", "x".repeat(63))), Locale::Ru);
     if render_with(text, &mut renderer).is_some() {
         (renderer.done, renderer.total)
     } else {
@@ -587,7 +600,7 @@ mod tests {
     use crate::readme::{MAX_SOURCE_BYTES, render as render_readme};
 
     fn comment(text: &str, kind: &str) -> String {
-        render(text, Slug::from_catalog("project-one").unwrap(), kind)
+        render(text, Slug::from_catalog("project-one").unwrap(), kind, Locale::En)
     }
 
     #[test]
@@ -672,7 +685,7 @@ mod tests {
             format!("{prefix}{}", "#1 ".repeat(8000)),
             format!("{prefix}>>>>>> - [x] too deep"),
         ] {
-            let html = render(&raw, Slug::from_catalog(&slug).unwrap(), "discussions");
+            let html = render(&raw, Slug::from_catalog(&slug).unwrap(), "discussions", Locale::En);
             assert!(html.starts_with("<p>- [x] #12<br>"));
             assert!(!html.contains("<a "));
             assert!(!html.contains("<div>"));
@@ -780,6 +793,83 @@ mod tests {
         .unwrap();
         assert!(!readme.contains("<a "));
         assert!(!readme.contains("<table>"));
+    }
+
+    #[test]
+    fn alert_titles_are_fixed_and_readme_keeps_an_ordinary_quote() {
+        for title in ["Note", "Tip", "Important", "Warning", "Caution"] {
+            let marker = format!("[!{}]", title.to_ascii_uppercase());
+            let source = format!("  > {marker} \t\n> Use **care** #8\n>\n> <script>x</script>");
+            let class = title.to_ascii_lowercase();
+            let opening = format!(
+                r#"<div class="markdown-alert markdown-alert-{class}"><p class="markdown-alert-title">{title}</p>"#
+            );
+            for kind in ["issues", "pulls", "discussions"] {
+                let html = comment(&source, kind);
+                assert!(html.starts_with(&opening), "{html}");
+                assert!(html.contains("<p>Use <strong>care</strong> "));
+                assert!(html.contains(&format!(r#"href="/r/project-one/{kind}/8""#)));
+                assert!(html.ends_with("<p>&lt;script&gt;x&lt;/script&gt;</p></div>"));
+                assert!(!html.contains("<blockquote>"));
+            }
+            let readme = render_readme(&source).unwrap();
+            assert!(readme.contains(&format!("<blockquote><p>{marker}")));
+            assert!(!readme.contains("markdown-alert"));
+        }
+    }
+
+    #[test]
+    fn alerts_are_top_level_standalone_first_lines_and_leave_code_opaque() {
+        for source in [
+            "> [!NOTE]",
+            "> [!NOTE]\n>  \n>",
+            "> [!TIP] trailing\n> body",
+            "> ordinary\n>\n> [!NOTE]\n> body",
+            ">\n> [!NOTE]\n> body",
+            "> > [!IMPORTANT]\n> > body",
+            "- parent\n  > [!TIP]\n  > body",
+            "> [!danger]\n> body",
+            "> [!note]\n> body",
+            ">     [!CAUTION]\n>     body",
+        ] {
+            let html = comment(source, "issues");
+            assert!(!html.contains("markdown-alert"), "{source}: {html}");
+            assert!(html.contains("<blockquote>"));
+            assert!(html.contains("[!"));
+        }
+
+        let source = concat!(
+            "\x60\x60\x60md\n> [!CAUTION]\n> literal\n\x60\x60\x60\n\n",
+            "> [!WARNING]\n> \x60\x60\x60md\n> > [!TIP]\n> \x60\x60\x60\n>\n> First\n>\n> Second\n>\n",
+            "> > [!IMPORTANT]\n> > nested\n\n> ordinary\n>\n> quote",
+        );
+        let html = comment(source, "issues");
+        assert_eq!(html.matches(r#"<div class="markdown-alert "#).count(), 1);
+        assert!(html.contains("<code>&gt; [!CAUTION]\n&gt; literal</code>"));
+        assert!(html.contains("<code>&gt; [!TIP]</code></pre><p>First</p><p>Second</p>"));
+        assert!(html.contains("<blockquote><p>[!IMPORTANT]<br>nested</p></blockquote></div>"));
+        assert!(html.ends_with("<blockquote><p>ordinary</p><p>quote</p></blockquote>"));
+    }
+
+    #[test]
+    fn alert_checklists_keep_order_and_exclude_fenced_markers_from_progress() {
+        let source = concat!(
+            "Начало\r\n\r\n> [!TIP]\r\n>\r\n",
+            "> - [ ] пример α\r\n>   - [X] дочерний #2\r\n>\r\n",
+            "> \x60\x60\x60\r\n> - [ ] code\r\n> \x60\x60\x60\r\n>\r\n",
+            "> > [!NOTE]\r\n> >\r\n> > - [ ] чужой\r\n\r\n- [ ] после",
+        );
+        let html = comment(source, "issues");
+        assert_eq!(task_progress(source), (1, 4));
+        assert_eq!(html.matches(r#"class="task-list-item""#).count(), 4);
+        let labels = ["пример α", "дочерний", "чужой", "после"];
+        assert!(
+            labels
+                .windows(2)
+                .all(|pair| html.find(pair[0]) < html.find(pair[1]))
+        );
+        assert!(html.contains("<code>- [ ] code</code>"));
+        assert_eq!(html.matches(r#"<div class="markdown-alert "#).count(), 1);
     }
 
     #[test]

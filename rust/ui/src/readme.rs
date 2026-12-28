@@ -136,6 +136,10 @@ pub(super) trait MarkdownRenderer {
         false
     }
 
+    fn alert(&self, _marker: &str) -> Option<(&'static str, &'static str)> {
+        None
+    }
+
     fn table(&mut self, _lines: &[&str], _begin: usize) -> Result<Option<(String, usize)>, ()> {
         Ok(None)
     }
@@ -252,6 +256,17 @@ fn blocks(lines:&[&str],depth:usize,renderer:&mut impl MarkdownRenderer)->Option
    if quote(line).is_some(){
       let mut quoted=vec![];
       while let Some(q)=lines.get(i).and_then(|r|quote(r)){quoted.push(q);i+=1}
+      if depth == 0 {
+          if let Some((kind, title)) = renderer.alert(quoted[0])
+              .filter(|_| quoted[1..].iter().any(|row| !row.trim_matches(ws).is_empty()))
+          {
+              use std::fmt::Write;
+              let _ = write!(out, r#"<div class="markdown-alert markdown-alert-{kind}"><p class="markdown-alert-title">{}</p>"#, escape(title));
+              out.push_str(&blocks(&quoted[1..], depth + 1, renderer)?);
+              out.push_str("</div>");
+              continue;
+          }
+      }
       out.push_str("<blockquote>");
       if depth<MAX_DEPTH{out.push_str(&blocks(&quoted,depth+1,renderer)?)}
       else if renderer.comments() { return None; }
