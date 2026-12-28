@@ -272,7 +272,7 @@ fn comparison(c:Chrome<'_>,s:PullDetail<'_>)->String{
     let evidence=if large{String::new()}else{evidence(l,x)};
     fill(PULL_COMPARE_8,&[&l.tr("pull.compare"),&review,variant,&l.tr(title),&l.tr(copy),&evidence,&metrics(l,x),&summary,&files,&patch,&actions,&commit_panel])
 }
-fn comments(c:Chrome<'_>,s:PullDetail<'_>)->String{
+fn comments(c:Chrome<'_>,s:PullDetail<'_>,activity:&str)->String{
     let l=c.locale;let p=s.pull;
     let base=link(s.repo.slug,p.id);
     let rows=s.comments.iter().map(|r|{
@@ -282,16 +282,65 @@ fn comments(c:Chrome<'_>,s:PullDetail<'_>)->String{
             &comment_markdown::render(r.body,s.repo.slug,"pulls",l)])
     }).collect::<String>();
     let previous=list_search::Section::Pulls.earlier(l,&base,s.comments.first().map(|v|v.number));
-    let list=if rows.is_empty(){empty(l,"comment","pull.comments_empty","pull.comments_empty_hint")}else{format!(r#"{previous}<ol class="comment-list">{rows}</ol>"#)};
+    let list=if !rows.is_empty(){format!(r#"{previous}<ol class="comment-list">{rows}</ol>"#)}
+        else if activity.is_empty(){empty(l,"comment","pull.comments_empty","pull.comments_empty_hint")}else{String::new()};
     let pager=pager(l,&link(s.repo.slug,p.id),s.after,true);
     let clipped=if s.comments_truncated&&pager.is_empty(){fill(PULL_COMMENTS_1,&[&l.tr("pull.comments_truncated")])}else{String::new()};
     let form=if enabled(s.repo)&&p.state==State::Open&&s.publication==Publication::None&&s.actions.comment{
         fill(PULL_COMMENTS_2,&[&csrf(c.session.csrf),s.repo.slug.0,&p.id.to_string(),&l.tr("pull.comment"),"1000",
             &l.tr("pull.comment_limit"),"",&l.tr("pull.add_comment")])
     }else{String::new()};
-    fill(PULL_COMMENTS_3,&[&l.tr("pull.comments"),&clipped,&list,&pager,&form])
+    fill(PULL_COMMENTS_3,&[&l.tr("pull.comments"),&clipped,&list,&pager,&(form+activity)])
 }
 pub fn detail(c:Chrome<'_>,s:PullDetail<'_>)->Result<String,Denial>{
+    detail_at(c,s,"")
+}
+
+/// The native repository only accepts scoped discussion and close forms.
+/// Its graph preview never enables any of the legacy global mutations.
+pub fn review(c:Chrome<'_>,mut s:PullDetail<'_>)->Result<String,Denial>{
+    let activity=review_actions(c,s);
+    s.actions=Actions::default();
+    detail_at(c,s,&activity)
+}
+
+fn review_actions(c:Chrome<'_>,s:PullDetail<'_>)->String{
+    if s.repo.features.large || !s.repo.features.compare || s.pull.state!=State::Open ||
+        s.publication==Publication::Pending { return String::new() }
+    let can_close=s.actions.close && writable(c,s.permission);
+    let comment=s.actions.comment && s.publication==Publication::None;
+    if !comment && !can_close {return String::new()}
+    let slug=s.repo.slug;
+    let fields=csrf(c.session.csrf)+&hidden("slug",slug.0)+&hidden("id",&s.pull.id.to_string());
+    let url=base(slug);
+    let l=c.locale;
+    let mut html=String::from(r#"<div class="pr-response">"#);
+    let can_post=comment && s.pull.comment_count<128;
+    if can_post {
+        let _=write!(html,r#"<form id="pull-comment" action="{url}/comment" method="post">{fields}{}
+            <label for="pr-response-text">{}</label>
+            <textarea name="body" id="pr-response-text" rows="4" maxlength="1000" required aria-describedby="pr-comment-limit"></textarea>
+            <small id="pr-comment-limit">{}</small></form>"#,
+            hidden("seen",&s.pull.comment_count.to_string()),l.tr("pull.comment"),l.tr("pull.comment_limit"));
+    }else if comment{
+        let _=write!(html,r#"<p class="panel-note">{}</p>"#,l.tr("pull.comments_full"));
+    }
+    if can_close || can_post {
+        html.push_str(r#"<div class="pr-response-actions">"#);
+        // After typing, Tab must lead to the comment action, never to close.
+        if can_post {
+            let _=write!(html,r#"<button class="btn btn-primary" type="submit" form="pull-comment">{}</button>"#,l.tr("pull.add_comment"));
+        }
+        if can_close {
+            let _=write!(html,r#"<form id="pull-close" action="{url}/close" method="post">{fields}
+                <button class="btn" type="submit">{}</button></form>"#,l.tr("pull.close"));
+        }
+        html.push_str("</div>");
+    }
+    html+"</div>"
+}
+
+fn detail_at(c:Chrome<'_>,s:PullDetail<'_>,activity:&str)->Result<String,Denial>{
     let p=s.pull;let slug=s.repo.slug;let l=c.locale;
     if !c.visible_repos.contains(&slug){return Err(Denial::UnknownRepository)}
     let who=if p.author.is_empty(){String::new()}else{fill(PULL_DETAIL_0,&[&l.tr("pull.author"),&escape(p.author)])};
@@ -301,7 +350,7 @@ pub fn detail(c:Chrome<'_>,s:PullDetail<'_>)->Result<String,Denial>{
     let refs=git_ref(l,true,p.source,s.source_oid,s.comparison.current_source)+&git_ref(l,false,p.target,s.target_oid,s.comparison.current_target);
     let merged=s.merged_oid.map_or_else(String::new,|o|fill(PULL_DETAIL_2,&[&l.tr("pull.resulting_commit"),o.as_str()]));
     let description=if s.description.is_empty(){String::new()}else{fill(PULL_DETAIL_1,&[&comment_markdown::render(s.description,slug,"pulls",l)])};
-    let body=h+&outline(l)+&fill(PULL_DETAIL_4,&[&l.tr("pull.overview"),&refs,&merged,&description,&comparison(c,s),&comments(c,s)]);
+    let body=h+&outline(l)+&fill(PULL_DETAIL_4,&[&l.tr("pull.overview"),&refs,&merged,&description,&comparison(c,s),&comments(c,s,activity)]);
     let t=if p.title.is_empty(){l.text("repo.pull")}else{p.title};
     Ok(document(l,t,&shell_at(c,Active::Repos,Some(RepoChrome{active:RepoTab::Pulls,detail:true,..s.repo}),&body,Some(&link(slug,p.id)))))
 }

@@ -1,0 +1,323 @@
+// SPDX-License-Identifier: MIT
+//! Browser discussion and resolution of one registered pull request.
+//! These are schema-6 collaboration writes. They never touch Git refs.
+//! The hot owner gate covers authorization, the row, the event and COMMIT.
+use super::*;
+use Val::{Num as N, Text as T};
+
+const MAX_COMMENTS: i64 = 128;
+const MAX_ALL: i64 = 16_384;
+const MAX_NUMBER: i64 = i32::MAX as i64;
+
+#[derive(Debug, PartialEq, Eq)]
+enum Action {
+    Comment { seen: i64, body: String },
+    Close,
+}
+
+struct Form {
+    number: i64,
+    csrf: String,
+    action: Action,
+}
+
+fn form(slug: &str, op: &str, raw: &[u8]) -> Option<Form> {
+    use browser_issue::unquote;
+    let comment = match op {
+        "pulls/comment" => true,
+        "pulls/close" => false,
+        _ => return None,
+    };
+    let (mut repo, mut id, mut csrf, mut body, mut seen) = (None, None, None, None, None);
+    for pair in raw.split(|b| *b == b'&') {
+        let eq = pair.iter().position(|b| *b == b'=')?;
+        let value = &pair[eq + 1..];
+        match &pair[..eq] {
+            b"csrf" if csrf.is_none() => csrf = Some(unquote(value, 43)?),
+            b"slug" if repo.is_none() => repo = Some(unquote(value, 63)?),
+            b"id" if id.is_none() => {
+                id = Some(i64::try_from(copy_lease::decimal(&unquote(value, 10)?)?).ok()?)
+            }
+            b"seen" if comment && seen.is_none() => {
+                seen = Some(copy_lease::decimal(&unquote(value, 3)?)? as i64)
+            }
+            b"body" if comment && body.is_none() => {
+                // Native form submission expands LF to CRLF. Count the stored text.
+                let clean = unquote(value, 3048)?
+                    .replace("\r\n", "\n")
+                    .replace('\r', "\n");
+                if clean.len() > 2048
+                    || clean
+                        .chars()
+                        .all(|c| separator(c) || matches!(c, '\t' | '\n'))
+                {
+                    return None;
+                }
+                body = Some(field(&clean, true)?);
+            }
+            _ => return None,
+        }
+    }
+    let number = id?;
+    if repo? != slug || !(1..=MAX_NUMBER).contains(&number) {
+        return None;
+    }
+    let action = if comment {
+        let seen = seen?;
+        if seen > MAX_COMMENTS {
+            return None;
+        }
+        Action::Comment { seen, body: body? }
+    } else {
+        Action::Close
+    };
+    Some(Form {
+        number,
+        csrf: csrf?,
+        action,
+    })
+}
+
+#[derive(PartialEq, Eq, Debug)]
+enum Outcome {
+    Commented(i64),
+    Closed,
+    Denied,
+    Resolved,
+    Limit,
+    Queue,
+}
+
+fn apply(f: &volume::Fence, session: &[u8; 32], form: &Form) -> Option<Outcome> {
+    let slug = f.slug.as_str();
+    let lease = f.maintenance()?;
+    let _gate = lease.hot_gate()??;
+    if !lease.pr_open() || lease.agent_grants(slug).is_none() {
+        return Some(Outcome::Denied);
+    }
+    let db = Db::open(f, true)?;
+    db.check_schema(f, true)?;
+    let catalog = repo_create::registered(&db)?;
+    repo_create::census(lease, &catalog, None, false)?;
+    if !catalog.iter().any(|name| name == slug) {
+        return Some(Outcome::Denied);
+    }
+    // As in the original Forge, readers with repository access may comment.
+    // Only owners and writers with a contributor grant may close.
+    let write = matches!(form.action, Action::Close);
+    let authorized = || browser_issue::authorize_write(&db, slug, session, &form.csrf, write);
+    let Some(actor) = authorized()? else {
+        return Some(Outcome::Denied);
+    };
+    let n = form.number;
+    let key = [T(slug), N(n)];
+    let available = db.number(
+        b"SELECT count(*) FROM main.pull_requests p WHERE p.slug=?1 AND p.number=?2 \
+        AND p.status='open' AND NOT EXISTS (SELECT 1 FROM main.pull_request_merges m \
+        WHERE m.slug=p.slug AND m.pr_number=p.number AND (?3=0 OR m.state='pending'))\0",
+        &[T(slug), N(n), N(i64::from(write))],
+    )?;
+    if available != 1 {
+        return Some(Outcome::Resolved);
+    }
+    let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs()).ok()?;
+    let (event, success) = match &form.action {
+        Action::Comment { seen, body } => {
+            let count = db.number(
+                b"SELECT count(*) FROM main.pull_request_comments WHERE slug=?1 AND pr_number=?2\0",
+                &key,
+            )?;
+            if *seen > count {
+                return Some(Outcome::Resolved);
+            }
+            if *seen < count {
+                // Only deduplicate identical replies by this user submitted after
+                // the form was rendered. An intervening reply by a colleague is fine.
+                let repeated=db.number(b"SELECT coalesce(min(number),0) FROM (SELECT number,author,body \
+                    FROM main.pull_request_comments WHERE slug=?1 AND pr_number=?2 ORDER BY number LIMIT -1 OFFSET ?3) \
+                    WHERE author=?4 AND body=?5\0",&[T(slug),N(n),N(*seen),T(&actor),T(body)])?;
+                if repeated > 0 {
+                    if repeated > MAX_NUMBER {
+                        return None;
+                    }
+                    human_auth::finish(f, db)?;
+                    return Some(Outcome::Commented(repeated));
+                }
+            }
+            if count >= MAX_COMMENTS
+                || db.number(b"SELECT count(*) FROM main.pull_request_comments\0", &[])? >= MAX_ALL
+            {
+                return Some(Outcome::Limit);
+            }
+            let number = db
+                .number(
+                    b"SELECT coalesce(max(number),0) FROM main.pull_request_comments \
+                WHERE slug=?1 AND pr_number=?2\0",
+                    &key,
+                )?
+                .checked_add(1)?;
+            if !(1..=MAX_NUMBER).contains(&number) {
+                return Some(Outcome::Limit);
+            }
+            db.exec(b"INSERT INTO main.pull_request_comments(slug,pr_number,number,author,body,created_at) \
+                VALUES(?1,?2,?3,?4,?5,?6)\0",&[T(slug),N(n),N(number),T(&actor),T(body),N(now)])?;
+            db.exec(
+                b"UPDATE main.pull_requests SET updated_at=max(updated_at,?3) \
+                WHERE slug=?1 AND number=?2 AND status='open'\0",
+                &[T(slug), N(n), N(now)],
+            )?;
+            (HumanEvent::PullReply(n, number), Outcome::Commented(number))
+        }
+        Action::Close => {
+            db.exec(b"UPDATE main.pull_requests SET status='closed',closed_by=?3,updated_at=max(updated_at,?4) \
+                WHERE slug=?1 AND number=?2 AND status='open'\0",&[T(slug),N(n),T(&actor),N(now)])?;
+            (HumanEvent::PullClosed(n), Outcome::Closed)
+        }
+    };
+    if db.number(b"SELECT changes()\0", &[])? != 1 {
+        return None;
+    }
+    if !publish(&db, slug, &actor, now, event)? {
+        return Some(Outcome::Queue);
+    }
+    human_auth::check_pages(&db)?;
+    if !lease.pr_open() || authorized()?.as_deref() != Some(actor.as_str()) {
+        return Some(Outcome::Denied);
+    }
+    human_auth::finish(f, db)?;
+    Some(success)
+}
+
+fn location(slug: &str, number: i64, reply: i64) -> String {
+    let mut path = format!("/r/{slug}/pulls/{number}");
+    if reply > repo_facts::PAGE as i64 {
+        // Keep the new comment on screen with the preceding conversation.
+        path.push_str(&format!("?after={}", reply - repo_facts::PAGE as i64));
+    }
+    path + &format!("#pull-comment-{reply}")
+}
+
+pub(super) fn post(f: &volume::Fence, slug: &str, op: &str, raw: &[u8], cookies: &[&str]) -> Reply {
+    if slug != f.slug || !f.maintenance().is_some_and(|h| h.pr_open()) {
+        return not_found();
+    }
+    let session = match human_auth::cookie(cookies) {
+        Some(Some(digest)) => digest,
+        Some(None) => return not_found(),
+        None => return bad_head(),
+    };
+    let l = browser_discussion::locale(cookies);
+    let Some(form) = form(slug, op, raw) else {
+        return answer(400,l.t("Проверьте форму. В комментарии должно быть от 1 до 1000 знаков и не более 2048 байт UTF-8.",
+            "Check the form. A comment must contain 1 to 1000 characters and at most 2048 UTF-8 bytes."));
+    };
+    match apply(f, &session, &form) {
+        Some(Outcome::Commented(reply)) => (303, location(slug, form.number, reply)),
+        Some(Outcome::Closed) => (303, format!("/r/{slug}/pulls/{}", form.number)),
+        Some(Outcome::Denied) => browser_denied_lang(l),
+        Some(Outcome::Resolved) => answer(
+            409,
+            l.t(
+                "Состояние запроса изменилось. Обновите страницу.",
+                "The pull request has changed. Refresh the page.",
+            ),
+        ),
+        Some(Outcome::Limit) => answer(
+            409,
+            l.t(
+                "Достигнут лимит комментариев.",
+                "The comment limit has been reached.",
+            ),
+        ),
+        Some(Outcome::Queue) => answer(
+            503,
+            l.t(
+                "Очередь событий заполнена. Изменения не сохранены.",
+                "The event queue is full. Nothing was saved.",
+            ),
+        ),
+        None => answer(
+            503,
+            l.t(
+                "Не удалось подтвердить сохранение. Проверьте запрос перед повторной отправкой.",
+                "Saving could not be confirmed. Check the pull request before submitting again.",
+            ),
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn comment_and_close_have_exact_different_fields_and_scoped_routes() {
+        let close = b"slug=project&id=14&csrf=c";
+        assert_eq!(
+            form("project", "pulls/close", close).unwrap().action,
+            Action::Close
+        );
+        assert!(form("project", "pulls/comment", close).is_none());
+        assert!(form("another", "pulls/close", close).is_none());
+        let reply = b"body=first%0D%0Asecond&seen=0&slug=project&id=14&csrf=c";
+        assert!(form("project", "pulls/close", reply).is_none());
+        assert_eq!(
+            form("project", "pulls/comment", reply).unwrap().action,
+            Action::Comment {
+                seen: 0,
+                body: "first\nsecond".into()
+            }
+        );
+        for op in ["pulls/close", "pulls/comment"] {
+            let path = format!("/r/project/{op}");
+            assert_eq!(
+                owned_fd::lane(&path, "POST"),
+                Some((owned_fd::Lane::Nested, Some("project")))
+            );
+            assert!(owned_fd::lane(&format!("{path}?id=4"), "POST").is_none());
+            assert!(owned_fd::lane(&path, "GET").is_none());
+            assert!(!owned_fd::peer_read(&path, "POST", "project"));
+        }
+    }
+
+    #[test]
+    fn comment_bounds_and_pagination() {
+        let parse = |tail: &str| {
+            form(
+                "project",
+                "pulls/comment",
+                format!("slug=project&csrf=c&{tail}").as_bytes(),
+            )
+        };
+        for tail in [
+            "id=01&seen=0&body=msg",
+            "id=2147483648&seen=0&body=msg",
+            "id=0&seen=1&body=ok",
+            "id=3&seen=0&body=++%0A",
+            "id=3&seen=129&body=start",
+            "id=3&body=ok",
+            "id=3&seen=0&body=%00",
+            "id=3&seen=0&body=ok&body=ok",
+            "id=3&seen=0&body=ok&actor=writer",
+            "id=3&seen=0&body=ok&id=7",
+        ] {
+            assert!(parse(tail).is_none(), "{tail}");
+        }
+        let body = |v: &str| parse(&format!("id=3&seen=0&body={v}"));
+        assert!(body(&"a".repeat(1000)).is_some());
+        assert!(body(&"a".repeat(1001)).is_none());
+        assert!(body(&"%E2%9C%93".repeat(682)).is_some());
+        assert!(body(&"%E2%9C%93".repeat(683)).is_none());
+        assert_eq!(
+            location("project", 1, 20),
+            "/r/project/pulls/1#pull-comment-20"
+        );
+        assert_eq!(
+            location("project", 1, 21),
+            "/r/project/pulls/1?after=1#pull-comment-21"
+        );
+        assert_eq!(
+            location("project", 1, 128),
+            "/r/project/pulls/1?after=108#pull-comment-128"
+        );
+    }
+}

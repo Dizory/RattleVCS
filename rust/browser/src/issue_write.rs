@@ -10,6 +10,7 @@ mod repo_commit;
 mod repo_compare;
 mod repo_pull_open;
 mod repo_pull_review;
+mod repo_pull_activity;
 #[path="../../browser_pr.rs"]
 mod browser_pr;
 mod frontend;
@@ -241,9 +242,17 @@ fn field(t:&str,multi:bool)->Option<String>{
  for c in t.chars(){if !printable::ok(c)&&!separator(c)&&!(multi&&matches!(c,'\t'|'\r'|'\n')){return None}}
  if multi{Some(t.replace("\r\n","\n").replace('\r',"\n"))}else{let v=t.trim_matches(separator);if v.is_empty(){None}else{Some(v.to_string())}}
 }
-// Fixed enum maps outside this helper determine all SQL literals; no user field selects an event or table.
-fn publish(db:&Db,slug:&str,actor:&str,entity:&str,pay:&str,now:i64,op:u8)->Option<bool>{
- use Val::{Text as T,Num as N};let kind=match op{0=>"issue.opened",1=>"issue.reply.created",_=>return None};
+// All event names and payload shapes come from the operation that was applied.
+enum HumanEvent{IssueOpened(i64),IssueReply(i64,i64),PullClosed(i64),PullReply(i64,i64)}
+fn publish(db:&Db,slug:&str,actor:&str,now:i64,event:HumanEvent)->Option<bool>{
+ use Val::{Text as T,Num as N};
+ let (kind,entity,pay)=match event{
+  HumanEvent::IssueOpened(n)=>("issue.opened",format!("issue:{n}"),format!(r#"{{"issue":{n}}}"#)),
+  HumanEvent::IssueReply(n,r)=>("issue.reply.created",format!("issue:{n}"),format!(r#"{{"issue":{n},"reply":{r}}}"#)),
+  HumanEvent::PullClosed(n)=>("pr.closed",format!("pr:{n}"),format!(r#"{{"pr":{n}}}"#)),
+  HumanEvent::PullReply(n,r)=>("pr.reply.created",format!("pr:{n}"),format!(r#"{{"pr":{n},"reply":{r}}}"#)),
+ };
+ let (entity,pay)=(entity.as_str(),pay.as_str());
  if db.number(b"SELECT count(*) FROM main.forge_events WHERE slug=?1\0",&[T(slug)])?>=8192||db.number(b"SELECT count(*) FROM main.forge_events\0",&[])?>=32768{return Some(false)}
  // Caller owns BEGIN IMMEDIATE throughout: neither subscription nor credential may change before outbox commit.
  let candidates=format!("FROM main.forge_wake_subscriptions s JOIN main.forge_wake_filters f ON f.subscription_id=s.id AND f.kind='{}' ",kind);
@@ -291,9 +300,8 @@ fn apply(fence:&volume::Fence,session:&[u8;32],csrf:&str,op:u8,title:&str,body:&
    db.exec(b"INSERT INTO main.issue_comments(slug,issue_number,number,author,body,created_at) VALUES(?1,?2,?3,?4,?5,?6)\0",&[T(slug),N(n),N(reply),T(&actor),T(&clean),N(now)])?;
    db.exec(b"UPDATE main.issues SET updated_at=max(updated_at,?3) WHERE slug=?1 AND number=?2\0",&[T(slug),N(n),N(now)])?;
  }
- let entity=format!("issue:{}",n);
- let pay=if op==1{format!("{{\"issue\":{},\"reply\":{}}}",n,reply)}else{format!("{{\"issue\":{}}}",n)};
- if !publish(&db,slug,&actor,&entity,&pay,now,op)?{return Some("409".into())}
+ let event=if op==1{HumanEvent::IssueReply(n,reply)}else{HumanEvent::IssueOpened(n)};
+ if !publish(&db,slug,&actor,now,event)?{return Some("409".into())}
  let pages=db.scalar(b"PRAGMA main.page_count\0",None)??;
  let page=db.scalar(b"PRAGMA main.page_size\0",None)??;
  if pages<=0||page<512||page>65536||pages.checked_mul(page)?>64*1024*1024{return None}
@@ -441,21 +449,25 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
    if result.0==200{*delivery=Delivery::Code}
    return result
   }
-  if op=="pulls/create"{
+  if matches!(op,"pulls/create"|"pulls/comment"|"pulls/close"){
    let Some(socket)=state.owner else{return not_found()};
    if method!="POST"||peer_read||repo!=route||slug!=f.slug{return not_found()}
    if origin!=Some(f.origin.as_str())||site!=Some("same-origin")||mode!=Some("navigate")||dest!=Some("document"){return untrusted()}
    if ct!=Some("application/x-www-form-urlencoded"){return bad_head()}
    let Some(size)=len.and_then(copy_lease::decimal).and_then(|n|usize::try_from(n).ok())else{return bad_head()};
-   if size>16384{return answer(413,"Form too large")}
+   let limit=match op{"pulls/create"=>16384,"pulls/comment"=>7168,_=>512};
+   if size>limit{return answer(413,"Form too large")}
    let Some(raw)=input_body(stream,initial,size)else{return bad_head()};
-   return repo_pull_open::create(socket,f,slug,&raw,&cookies);
+   return if op=="pulls/create"{repo_pull_open::create(socket,f,slug,&raw,&cookies)}
+    else{repo_pull_activity::post(f,slug,op,&raw,&cookies)};
   }
   if matches!(op.split('/').next(),Some("issues"|"discussions"|"pulls")){
    if method!="GET"{return method_denied()}
    if mode!=Some("navigate")||dest!=Some("document")||!matches!(site,Some("none")|Some("same-origin")){return untrusted()}
    if !initial.is_empty()||ct.is_some()||len.is_some_and(|s|s!="0"){return bad_head()}
-   return repo_pages::page(f,path,&cookies,repo_pages::Features{discussions:true,peer_read,..Default::default()})
+   let activity=op.starts_with("pulls/")&&state.owner.is_some()&&!peer_read&&slug==f.slug&&f.maintenance().is_some_and(|h|h.pr_open());
+   let pr_actions=rv_ui::pr::Actions{comment:activity,close:activity,..Default::default()};
+   return repo_pages::page(f,path,&cookies,repo_pages::Features{discussions:true,peer_read,pr_actions,..Default::default()})
   }
   if !matches!(op,""|"settings"|"settings/set"|"tokens"|"tokens/issue"|"tokens/revoke"){return not_found();}
   if !op.is_empty()&&repo!=route{return not_found()}

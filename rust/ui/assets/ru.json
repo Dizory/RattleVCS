@@ -611,6 +611,7 @@
   "pull.comments": "Обсуждение",
   "pull.comments_empty": "Комментариев пока нет",
   "pull.comments_empty_hint": "Обсуждение запроса будет видно здесь.",
+  "pull.comments_full": "В этом запросе достигнут лимит в 128 комментариев.",
   "pull.comments_truncated": "Показана только часть комментариев.",
   "pull.commits_truncated": "Показана только часть коммитов.",
   "pull.compare": "Сравнение",

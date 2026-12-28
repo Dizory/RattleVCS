@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Open a PR through the actual native browser on a fresh synthetic store.
+"""Open, discuss and close a PR on a fresh native browser store.
 Run only in the isolated Docker test proxy namespace. The single-use login
 is read from stdin. Never print HTTP content, tokens or Git diagnostics.
 """
@@ -59,6 +59,16 @@ def value(text, key):
     m = re.search(r'name="' + key + r'" value="([^"]*)"', text)
     check(m, "missing " + key)
     return html.unescape(m[1])
+
+
+def activity(card, action):
+    match = re.search(r'<form id="pull-' + action + r'" action="([^"]+)" method="post">.*?</form>', card, re.S)
+    check(match and match[1] == REPO + "/pulls/" + action, "repository action")
+    data = {k: value(match[0], k) for k in ("csrf", "slug", "id")}
+    check(data["slug"] == "sandbox" and data["id"] == "1", "repository and pull number")
+    if action == "comment":
+        data["seen"] = value(match[0], "seen")
+    return match[1], data
 
 
 def pat(client):
@@ -160,6 +170,20 @@ def run(ip, password, folder):
     page = client.page(path)
     check('class="btn compare-existing"' in page and 'href="' + location + '"' in page
           and "compare-create" not in page, "duplicate prevented in comparison")
+    comment, reply = activity(card, "comment")
+    check(reply["seen"] == "0", "empty thread")
+    reply["body"] = "Review <tag>\r\n\r\n- [x] Width\r\n- [ ] Height"
+    client.page(comment, dict(reply, csrf="t" * 43), 403)
+    client.page(comment, reply, 400, origin="https://other.example.org")
+    client.page(comment, dict(reply, slug="other"), 400)
+    client.page(comment, dict(reply, body="  \r\n   "), 400)
+    anchor = client.page(comment, reply, 303)
+    check(anchor == location + "#pull-comment-1", "comment link")
+    check(client.page(comment, reply, 303) == anchor, "duplicate comment submission")
+    thread = client.page(location)
+    check('id="pull-comment-1"' in thread and 'id="pull-comment-2"' not in thread and
+          "Review &lt;tag&gt;" in thread and "task-checkbox" in thread, "one rendered reply with tasks")
+    check(activity(thread, "comment")[1]["seen"] == "1", "one saved reply")
     check(git("ls-remote", "origin", "refs/heads/main").split()[0] == base, "target unchanged")
     check(git("ls-remote", "origin", "refs/heads/feature/review").split()[0] == second, "source unchanged")
     print("Browser opened one human PR, duplicate submission returned the same card and both tips stayed unchanged")
@@ -177,7 +201,24 @@ def after_restart(ip, password):
     for key in ("expected_base", "expected_head"):
         m = re.search(key + r"=[a-f0-9]{40}", card)
         check(m and m[0] in comparison, "same branch tip after restart")
-    print("Both PR revisions persisted across Docker replacement")
+    comment, reply = activity(card, "comment")
+    check('id="pull-comment-1"' in card and reply["seen"] == "1", "reply persisted across restart")
+    close, fields = activity(card, "close")
+    client.page(close, dict(fields, csrf="t" * 43), 403)
+    client.page(close, dict(fields, body="wrong form"), 400)
+    location = client.page(close, fields, 303)
+    check(location == REPO + "/pulls/1", "close redirect")
+    client.page(close, fields, 409)
+    client.page(comment, dict(reply, body="late reply"), 409)
+    closed = client.page(location)
+    check('id="pull-comment-1"' in closed and "Review &lt;tag&gt;" in closed and "Pull request closed" in closed,
+          "history visible after closing")
+    check('id="pull-comment"' not in closed and 'id="pull-close"' not in closed, "closed actions hidden")
+    next_page = client.page(REPO + "/compare?base=main&head=feature%2Freview")
+    check("compare-existing" not in next_page and "compare-create" in next_page, "new review possible after close")
+    for key in ("expected_base", "expected_head"):
+        check(re.search(key + r"=[a-f0-9]{40}", card)[0] in next_page, "closing leaves the Git tips unchanged")
+    print("PR, reply and both tips persisted across replacement. Closing preserved the discussion and both branches.")
 
 
 if __name__ == "__main__":

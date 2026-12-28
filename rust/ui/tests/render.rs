@@ -135,6 +135,23 @@ fn repo<'a>(s:Slug<'a>)->RepoChrome<'a>{RepoChrome{slug:s,active:RepoTab::Code,f
     assert!(!pending.contains(r#"action="/pulls/merge""#)&&!pending.contains(r#"action="/pulls/close""#)&&!pending.contains(r#"action="/pulls/comment""#));
     let read_only=detail(c(Role::Reader,&repos),v).unwrap();
     assert!(!read_only.contains(r#"action="/pulls/merge""#)&&!read_only.contains(r#"action="/pulls/close""#));
+    r.features.compare=true;
+    let active=PullDetail{repo:r,..v};
+    let owner=review(c(Role::Owner,&repos),active).unwrap();
+    assert!(owner.contains(r#"action="/r/field-work/pulls/comment""#)&&owner.contains(r#"action="/r/field-work/pulls/close""#));
+    assert!(!owner.contains(r#"action="/pulls/"#)&&!owner.contains("pulls/merge"));
+    let read_only=review(c(Role::Reader,&repos),PullDetail{permission:Permission::Viewer,..active}).unwrap();
+    assert!(read_only.contains(r#"id="pull-comment""#)&&!read_only.contains(r#"id="pull-close""#));
+    let blocked=review(c(Role::Owner,&repos),PullDetail{publication:Publication::Blocked,..active}).unwrap();
+    assert!(blocked.contains(r#"id="pull-close""#)&&!blocked.contains(r#"id="pull-comment""#));
+    for inactive in [PullDetail{publication:Publication::Pending,..active},
+        PullDetail{pull:Pull{state:State::Closed,..p},..active},PullDetail{pull:Pull{state:State::Merged,..p},..active},
+        PullDetail{actions:Actions::default(),..active}]{
+        let html=review(c(Role::Owner,&repos),inactive).unwrap();
+        assert!(!html.contains(r#"id="pull-comment""#)&&!html.contains(r#"id="pull-close""#));
+    }
+    let full=review(c(Role::Owner,&repos),PullDetail{pull:Pull{comment_count:128,..p},..active}).unwrap();
+    assert!(full.contains("limit of 128 comments")&&!full.contains(r#"id="pull-comment""#)&&full.contains(r#"id="pull-close""#));
     r.features.large=true;r.features.large_pr=true;
     let large=detail(c(Role::Owner,&repos),PullDetail{repo:r,comparison:Compare{status:Merge::ThreeWay,..v.comparison},..v}).unwrap();
     assert!(!large.contains(r#"action="/pulls/merge""#));

@@ -1012,6 +1012,7 @@ pub(crate) static CATALOG: &[(&str, &str, &str)] = &[
     ("pull.comments", "Discussion", "Обсуждение"),
     ("pull.comments_empty", "No comments yet", "Комментариев пока нет"),
     ("pull.comments_empty_hint", "Discussion of this pull request will appear here.", "Обсуждение запроса будет видно здесь."),
+    ("pull.comments_full", "This pull request has reached the limit of 128 comments.", "В этом запросе достигнут лимит в 128 комментариев."),
     ("pull.comments_truncated", "Only some comments are shown.", "Показана только часть комментариев."),
     ("pull.commits_truncated", "Only some commits are shown.", "Показана только часть коммитов."),
     ("pull.compare", "Comparison", "Сравнение"),

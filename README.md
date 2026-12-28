@@ -48,6 +48,13 @@ a fast-forward is possible. If a tip has changed, **Review updated branches**
 opens the updated comparison. The original commits stay on the card.
 The history check grants no merge permission.
 
+Anyone with access to the repository can comment on an open request while
+no merge is in progress or blocked. The browser takes you to the new reply.
+Submitting the same form twice links to the original reply. Each thread
+accepts up to 128 comments. Owners and writers with a contributor grant
+can close a request without merging. Both branches and the discussion stay
+intact, and the same branches can be proposed in a new request.
+
 In **Issues**, **Pull requests** or **Discussions**, try `author:@me` or
 `in:comments "ready for review"`. Select a matching excerpt to open the
 comment, even in a long thread. Filters and sorting stay in the URL.
@@ -127,7 +134,9 @@ links from a search result through history and the patch to an exact line.
 The browser test leaves form submission and server login to integration tests.
 The Docker check runs [a separate HTTP test](scripts/verify-native-pull-open.py)
 in its isolated proxy network. It signs in, pushes a branch with stock Git,
-submits a stale form, creates one PR and checks it after container replacement.
+submits a stale form, opens a PR and posts a comment. After replacing the
+container it verifies that the discussion survived, closes the PR and checks
+that neither Git tip changed.
 
 #### Staging and reviewing a directory
 

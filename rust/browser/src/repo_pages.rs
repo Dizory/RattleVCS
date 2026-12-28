@@ -71,7 +71,7 @@ pub(super) fn render_with_review(a:&facts::Actor,slug:&str,loc:ui::Locale,data:&
  let merged=match &row.merged{Some(s)=>Some(code::Oid::from_git(s)?),None=>None};
  // An ancestry preview never authorizes or publishes a merge.
  let actions=pr::Actions{merge:false,..features.pr_actions};
- pr::detail(c,pr::PullDetail{repo:r,permission:permitted,pull:pull(row),source_oid:Some(src),target_oid:Some(dst),merged_oid:merged,description:&row.body,
+ pr::review(c,pr::PullDetail{repo:r,permission:permitted,pull:pull(row),source_oid:Some(src),target_oid:Some(dst),merged_oid:merged,description:&row.body,
  publication:row.publication,comparison,comments:&v,comments_truncated:false,after:after.map(|id|u64::from(id.get()).try_into().expect("nonzero")),actions}).ok()
  },_=>None}
 }

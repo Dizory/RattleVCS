@@ -1880,6 +1880,7 @@ textarea:hover { border-color: var(--muted); }
 .gh-app .comment-list > li:target {
   background: color-mix(in srgb, var(--wb-ring) 7%, var(--wb-surface)); box-shadow: inset 3px 0 var(--wb-ring);
 }
+.gh-app .comment-list > li:target:focus-visible { outline-offset: -2px; }
 .gh-app .comment-list .comment-meta > a.record-meta { color: var(--gh-link); }
 .gh-app .comment-list .comment-meta > a.record-meta:hover { text-decoration: underline; text-underline-offset: .14em; }
 .gh-app .earlier-comments {
@@ -1988,6 +1989,26 @@ textarea:hover { border-color: var(--muted); }
 .gh-app .pull-section .pull-description { max-width: none; }
 .gh-app .pull-section .pull-description > * { max-width: 84ch; }
 .gh-app .pull-section .pull-metrics:last-child { padding-bottom: .85rem; }
+.gh-app .pr-response { display: grid; gap: .75rem; padding: 1rem; }
+.gh-app .pull-section :not(.panel-header) + .pr-response { border-top: 1px solid var(--wb-rule); }
+.gh-app .pr-response #pull-comment { display: grid; gap: .4rem; margin: 0; min-width: 0; }
+.gh-app .pr-response label { font-size: .9rem; font-weight: 500; }
+.gh-app .pr-response small { color: var(--wb-muted); font-weight: 400; font-size: .8rem; }
+.gh-app .pr-response textarea {
+  font: inherit; background: var(--wb-surface); color: var(--wb-text); min-width: 0;
+  line-height: 1.5; resize: vertical; max-width: 100%; padding: .6rem .75rem; width: 100%;
+}
+.gh-app .pr-response-actions { display: flex; flex-flow: row-reverse wrap; align-items: center; gap: .6rem; }
+.gh-app .pr-response-actions form { margin: 0; }
+.gh-app .pr-response-actions .btn { font-size: .88rem; font-weight: 500; }
+@media (max-width: 49rem) {
+  .gh-app .pr-response { padding: .8rem; }
+  .gh-app .pr-response-actions .btn { min-height: 2.75rem; }
+}
+@media (max-width: 26rem) {
+  .gh-app .pr-response-actions { display: grid; grid-template-columns: minmax(0,1fr); gap: .45rem; }
+  .gh-app .pr-response-actions :is(.btn,form) { width: 100%; }
+}
 .gh-app .pull-section .comparison-note {
   background: var(--wb-surface); color: var(--wb-muted); border-inline-start: 0;
 }

@@ -771,6 +771,25 @@ def check_view(page, lang, view):
             message = "Возможен fast-forward" if lang == "ru" else "Fast-forward possible"
             assert page.locator("#pull-comparison-state").inner_text() == message
             assert page.locator(".pull-metrics dd").all_inner_texts() == ["1", "0"]
+            comment = page.locator("#pull-comment")
+            close = page.locator("#pull-close")
+            for form, action in ((comment, "comment"), (close, "close")):
+                assert form.get_attribute("action") == "/r/field-work/pulls/" + action
+                assert form.get_attribute("method") == "post"
+                assert form.locator("input[name=id]").input_value() == "42"
+                assert form.locator("input[name=slug]").input_value() == "field-work"
+                assert form.locator("input[name=csrf]").input_value()
+            assert comment.locator("input[name=seen]").input_value() == "0"
+            assert not comment.evaluate("f => f.checkValidity()")
+            reply = comment.locator("textarea")
+            reply.fill("Сверить размеры" if lang == "ru" else "Verify dimensions")
+            assert comment.evaluate("f => f.checkValidity()")
+            reply.press("Tab")
+            assert page.locator('button[form="pull-comment"]:focus').count() == 1
+            assert page.locator('button[form="pull-comment"]').evaluate("b => b.form.id === 'pull-comment'")
+            if page.viewport_size["width"] <= 784:
+                assert page.locator(".pr-response button").evaluate_all(
+                    "buttons => buttons.every(b => b.getBoundingClientRect().height >= 44)")
         else:
             assert page.locator(".comparison-note.blocked").count() == 1
     elif view == "discussion-hidden":

@@ -611,6 +611,7 @@
   "pull.comments": "Discussion",
   "pull.comments_empty": "No comments yet",
   "pull.comments_empty_hint": "Discussion of this pull request will appear here.",
+  "pull.comments_full": "This pull request has reached the limit of 128 comments.",
   "pull.comments_truncated": "Only some comments are shown.",
   "pull.commits_truncated": "Only some commits are shown.",
   "pull.compare": "Comparison",
