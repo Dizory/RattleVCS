@@ -56,6 +56,14 @@ pub fn peer_is_self(s:RawFd)->io::Result<()>{let mut c=UCred{pid:0,uid:0,gid:0};
  cvt(unsafe{getsockopt(s,1,17,(&mut c as *mut UCred).cast(),&mut n)})?;
  if n as usize!=std::mem::size_of::<UCred>()||c.pid!=pid()||c.uid!=uid()||c.gid!=unsafe{getegid()}{return Err(invalid())}Ok(())
 }
+/// A host listener opened by the system service manager is outside the
+/// container PID namespace. Never accept another in-namespace process.
+pub fn peer_is_operator(s:RawFd)->io::Result<()>{
+ let mut c=UCred{pid:-1,uid:u32::MAX,gid:u32::MAX};let mut n=std::mem::size_of::<UCred>() as u32;
+ cvt(unsafe{getsockopt(s,1,17,(&mut c as *mut UCred).cast(),&mut n)})?;
+ if n as usize!=std::mem::size_of::<UCred>()||c.pid!=0||c.uid!=0||c.gid!=0{return Err(invalid())}
+ Ok(())
+}
 /// Only async-signal-safe syscalls after fork. Source descriptors are >=200 and CLOEXEC.
 pub fn child_group(parent:i32)->io::Result<()>{unsafe{
  cvt(setpgid(0,0))?;cvt(prctl(PR_SET_PDEATHSIG,SIGTERM as usize,0usize,0usize,0usize))?;

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #![cfg(all(target_os="linux",any(target_arch="x86_64",target_arch="aarch64")))]
 mod linux;mod pin;mod edge;
-mod launch_contract;mod operator_launch;
+mod launch_contract;mod operator_launch;mod compose;
 #[path = "../../../owner_watchdog.rs"]
 mod owner_watchdog;
 #[allow(dead_code)]
@@ -93,7 +93,7 @@ fn stop_ingress(edge:&mut Option<Running>)->io::Result<()>{
   p.terminate()?;
  }Ok(())
 }
-#[derive(PartialEq,Eq)]enum Epoch{Completed,Stopped}
+#[derive(PartialEq,Eq)]enum Epoch{Completed,Stopped,Verified}
 fn epoch(config:&Config,pinned:&pin::Pinned,listener:&TcpListener,port:u16,n:u32,edge:&mut Option<Running>)->io::Result<Epoch>{
  if linux::stopped(){if config.verified_stop{stop_ingress(edge)?;}return Ok(Epoch::Stopped)}
  if listener.local_addr()?!=std::net::SocketAddr::from((Ipv4Addr::LOCALHOST,port)){return Err(invalid())}
@@ -134,23 +134,73 @@ fn epoch(config:&Config,pinned:&pin::Pinned,listener:&TcpListener,port:u16,n:u32
    if config.verified_stop&&(stopping||linux::stopped()){
     // Signal could race a normal, already witnessed clean epoch.
     if !stopping{stop_ingress(edge)?;}
-    log(&format!("EPOCH VERIFIED STOP {n}"))?;return Ok(Epoch::Stopped)
+    log(&format!("EPOCH VERIFIED STOP {n}"))?;return Ok(Epoch::Verified)
    }
-   if linux::stopped(){return Ok(Epoch::Stopped)}
+   if !config.verified_stop&&linux::stopped(){return Ok(Epoch::Stopped)}
    log(&format!("EPOCH DONE {n}"))?;return Ok(Epoch::Completed)
   }
   std::thread::sleep(POLL);
  }
 }
-fn run(config:Config)->io::Result<()>{linux::initialize()?;let pinned=pin::Pinned::new(&config.service,config.digest)?;let listener=TcpListener::bind((Ipv4Addr::LOCALHOST,config.port))?;listener.set_nonblocking(true)?;let port=listener.local_addr()?.port();
- if port==0{return Err(invalid())}log(&format!("LISTEN 127.0.0.1:{port}"))?;
- let mut proxy=config.edge.as_ref().map(|edge|edge.start(port)).transpose()?;
- let mut n=1u32;loop{if epoch(&config,&pinned,&listener,port,n,&mut proxy)?==Epoch::Stopped{return Ok(())}if config.epochs==Some(n){if config.verified_stop{stop_ingress(&mut proxy)?;}return Ok(())}n=n.checked_add(1).ok_or_else(invalid)?;
-  let until=Instant::now()+RETIRE_DELAY;while Instant::now()<until{if linux::stopped(){if config.verified_stop{stop_ingress(&mut proxy)?;}return Ok(())}if proxy.as_ref().is_some_and(|p|linux::exited(p.id()).unwrap_or(true)){return Err(invalid())}std::thread::sleep(POLL)}
- }
+fn stopped_between_epochs(completed: u32, verified: bool) -> io::Result<Option<u32>> {
+    // At this point no child was spawned after the previous authenticated
+    // DONE / EOF / clean exit. Ingress has also been withdrawn. Never infer
+    // a receipt before any epoch completed or while a child is starting.
+    if verified && completed > 0 {
+        log(&format!("EPOCH VERIFIED STOP {completed}"))?;
+        return Ok(Some(completed));
+    }
+    Ok(None)
+}
+fn run(config: Config) -> io::Result<Option<u32>> {
+    linux::initialize()?;
+    let pinned = pin::Pinned::new(&config.service, config.digest)?;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, config.port))?;
+    listener.set_nonblocking(true)?;
+    let port = listener.local_addr()?.port();
+    if port == 0 { return Err(invalid()); }
+    log(&format!("LISTEN 127.0.0.1:{port}"))?;
+    let mut proxy = config.edge.as_ref().map(|edge| edge.start(port)).transpose()?;
+    let mut n = 1u32;
+    loop {
+        match epoch(&config, &pinned, &listener, port, n, &mut proxy)? {
+            Epoch::Verified => return Ok(Some(n)),
+            Epoch::Stopped => return stopped_between_epochs(n - 1, config.verified_stop),
+            Epoch::Completed => {}
+        }
+        if config.epochs == Some(n) {
+            if config.verified_stop { stop_ingress(&mut proxy)?; }
+            return Ok(None);
+        }
+        let until = Instant::now() + RETIRE_DELAY;
+        while Instant::now() < until {
+            if linux::stopped() {
+                if config.verified_stop { stop_ingress(&mut proxy)?; }
+                return stopped_between_epochs(n, config.verified_stop);
+            }
+            if proxy.as_ref().is_some_and(|p| linux::exited(p.id()).unwrap_or(true)) {
+                return Err(invalid());
+            }
+            std::thread::sleep(POLL)
+        }
+        n = n.checked_add(1).ok_or_else(invalid)?;
+    }
+}
+fn managed() -> io::Result<()> {
+    compose::begin()?;
+    let config = parse(operator_launch::wait_full_v2()?)?;
+    if !config.verified_stop || config.epochs.is_some() || config.edge.is_none() {
+        return Err(invalid());
+    }
+    if run(config)?.is_none() { return Err(invalid()); }
+    compose::seal()
 }
 fn main(){let a=std::env::args().skip(1).collect::<Vec<_>>();
- if a.as_slice()==["--help"]{println!("rv-owner-supervisor --service ABSOLUTE_ELF --service-sha SHA256 --port PORT [--max-epochs N] [--verified-stop] -- OWNER_OPTIONS\nrv-owner-supervisor --operator-launch-v1\nrv-owner-supervisor --operator-launch-full-v1\nrv-owner-supervisor --operator-launch-full-v2\nExplicit opt-in. Operator launch is minimal PID1 profile and requires a fresh protected namespace-bound permit and verified stop. No automatic enrollment or retry after uncertainty.");return}
+ if a.as_slice()==["--help"]{println!("rv-owner-supervisor --service ABSOLUTE_ELF --service-sha SHA256 --port PORT [--max-epochs N] [--verified-stop] -- OWNER_OPTIONS\nrv-owner-supervisor --operator-launch-v1\nrv-owner-supervisor --operator-launch-full-v1\nrv-owner-supervisor --operator-launch-full-v2\nrv-owner-supervisor --operator-compose-v2\nExplicit opt-in. Operator launch is minimal PID1 profile and requires a fresh protected namespace-bound permit and verified stop. No automatic enrollment or retry after uncertainty.");return}
+ if a.as_slice()==[compose::FLAG]{
+  if managed().is_err(){eprintln!("Managed launch or verified stop failed; inspect operator and owner status.");std::process::exit(1)}
+  return
+ }
  let selected=if a.as_slice()==["--operator-launch-v1"]{
   operator_launch::wait().and_then(|opts|parse(opts))
  }else if a.as_slice()==["--operator-launch-full-v1"]{
@@ -161,6 +211,11 @@ fn main(){let a=std::env::args().skip(1).collect::<Vec<_>>();
  if selected.and_then(run).is_err(){eprintln!("Owner supervisor refused or stopped after an unverified epoch; manual inspection required.");std::process::exit(1)}
 }
 #[cfg(test)]mod tests{use super::*;
+ #[test]fn stop_in_a_gap_requires_a_completed_verified_epoch(){
+  assert_eq!(stopped_between_epochs(0,true).unwrap(),None);
+  assert_eq!(stopped_between_epochs(5,false).unwrap(),None);
+  assert_eq!(stopped_between_epochs(5,true).unwrap(),Some(5));
+ }
  #[test]fn stop_action_and_exact_control(){
   assert_eq!(stop_action(false,false),StopAction::Refuse);
   assert_eq!(stop_action(true,false),StopAction::Request);
