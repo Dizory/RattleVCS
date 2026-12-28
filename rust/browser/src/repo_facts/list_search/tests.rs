@@ -222,6 +222,7 @@ fn pull(id: u32, source: &str, target: &str, state: pr::State, count: u32) -> Pu
         src: "a".repeat(40),
         dst: "b".repeat(40),
         merged: None,
+        merged_by: None,
         state,
         created: 0,
         publication: pr::Publication::None,

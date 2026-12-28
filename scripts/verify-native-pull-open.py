@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Open, discuss and close a PR on a fresh native browser store.
+"""Open, discuss, close and fast-forward PRs on a fresh native browser store.
 Run only in the isolated Docker test proxy namespace. The single-use login
 is read from stdin. Never print HTTP content, tokens or Git diagnostics.
 """
@@ -61,14 +61,38 @@ def value(text, key):
     return html.unescape(m[1])
 
 
-def activity(card, action):
+def activity(card, action, number=1):
     match = re.search(r'<form id="pull-' + action + r'" action="([^"]+)" method="post">.*?</form>', card, re.S)
     check(match and match[1] == REPO + "/pulls/" + action, "repository action")
     data = {k: value(match[0], k) for k in ("csrf", "slug", "id")}
-    check(data["slug"] == "sandbox" and data["id"] == "1", "repository and pull number")
+    check(data["slug"] == "sandbox" and data["id"] == str(number), "repository and pull number")
     if action == "comment":
         data["seen"] = value(match[0], "seen")
+    if action == "merge":
+        for key in ("expected_source", "expected_target"):
+            data[key] = value(match[0], key)
     return match[1], data
+
+
+def merged_card(client, location, tip):
+    card = client.page(location)
+    check('id="pull-state">Merged' in card and 'Merged by <bdi>owner</bdi>' in card,
+          "recorded merge and actor")
+    check('class="pull-merged-head"' in card and tip in card and 'expected_base=' not in card,
+          "recorded tip without an obsolete comparison")
+    check(not re.search(r'<form id="pull-(?:comment|merge|close)"', card), "merged actions hidden")
+    result = REPO + "?branch=stable"
+    check('href="' + result + '"' in card and 'test.txt' in client.page(result),
+          "working link to the merged tree")
+
+
+def verify_refs(git, base, tip):
+    actual = {ref: oid for oid, ref in (line.split() for line in git("ls-remote", "--heads", "origin").splitlines())}
+    check(actual.get("refs/heads/main") == base and actual.get("refs/heads/feature/review") == tip and
+          actual.get("refs/heads/stable") == tip, "Git advertises exactly the reviewed target update")
+    git("fetch", "-q", "origin", "stable")
+    check(git("rev-parse", "FETCH_HEAD") == tip and git("show", "FETCH_HEAD:test.txt") == "Review 1\nReview 2",
+          "fetch returns the reviewed contents")
 
 
 def pat(client):
@@ -119,8 +143,8 @@ def run(ip, password, folder):
     post = REPO + "/pulls/create"
 
 
-    def review(tip, subject):
-        page = client.page(path)
+    def review(tip, subject, target="main"):
+        page = client.page(REPO + "/compare?base=" + target + "&head=feature%2Freview")
         a = re.search(r'<a class="[^"]*compare-create" href="([^"]+)">', page)
         check(a, "open request link")
         url = html.unescape(a[1])
@@ -129,7 +153,7 @@ def run(ip, password, folder):
         m = re.search(r'<form class="panel compare-new" action="/r/sandbox/pulls/create" method="post">.*?</form>', page, re.S)
         check(m, "create form")
         data = {n: value(m[0], n) for n in ("csrf", "source", "target", "expected_source", "expected_target", "title")}
-        check(data["source"] == "feature/review" and data["target"] == "main", "source and target")
+        check(data["source"] == "feature/review" and data["target"] == target, "source and target")
         check(data["expected_source"] == tip and data["expected_target"] == base, "pinned versions")
         check(data["title"] == subject, "single commit autofill")
         data.update(title="Размер детали <test>", body="Результат\r\n\r\n- [x] Width\r\n- [ ] Height")
@@ -162,7 +186,7 @@ def run(ip, password, folder):
     check(client.page(post, data, 303) == location, "double submission opens existing PR")
     card = client.page(location)
     check("Fast-forward possible" in card and "Merge base:" in card and 'action="/pulls/merge"' not in card,
-          "fast-forward ancestry without a browser merge action")
+          "fast-forward ancestry without a global merge action")
     check("Размер детали &lt;test&gt;" in card and "Результат" in card and "owner" in card and
           "expected_head=" + second in card and "expected_base=" + base in card, "rendered PR card")
     listing = client.page(REPO + "/pulls")
@@ -188,11 +212,42 @@ def run(ip, password, folder):
     check(git("ls-remote", "origin", "refs/heads/feature/review").split()[0] == second, "source unchanged")
     print("Browser opened one human PR, duplicate submission returned the same card and both tips stayed unchanged")
 
+    # Keep the first PR open for the independent close test across replacement.
+    git("push", "-q", "origin", base + ":refs/heads/stable")
+    other = review(second, "", "stable")
+    other["title"] = "Release reviewed changes"
+    location = client.page(post, other, 303)
+    check(location == REPO + "/pulls/2", "second PR redirect")
+    card = client.page(location)
+    merge, fields = activity(card, "merge", 2)
+    check('class="pr-fast-forward"' in card and fields["expected_source"] == second
+          and fields["expected_target"] == base, "pinned merge confirmation")
+    client.page(merge, dict(fields, csrf="t" * 43), 403)
+    client.page(merge, fields, 400, origin="https://other.example.org")
+    for extra in ({"slug": "other"}, {"target": "main"}, {"expected_target": second}, {"id": "02"}):
+        client.page(merge, dict(fields, **extra), 400)
+    for key in ("expected_source", "expected_target"):
+        changed = client.page(merge, dict(fields, **{key: first}), 409)
+        check('class="pr-merge-alert" role="alert"' in changed and 'id="pull-merge"' not in changed,
+              "mismatched confirmation refused")
+    check(git("ls-remote", "origin", "refs/heads/stable").split()[0] == base, "rejected forms left stable unchanged")
+    check(client.page(merge, fields, 303) == location, "merge redirect")
+    verify_refs(git, base, second)
+    check(client.page(merge, fields, 303) == location, "repeat confirmation returns existing merge")
+    merged_card(client, location, second)
+    print("Confirmed a browser fast-forward. Stock Git fetched the reviewed commit and the source branch stayed intact.")
+
 
 def after_restart(ip, password):
     client = Client(ip)
     client.page("/login", {"username": "owner", "password": password}, 303)
     card = client.page(REPO + "/pulls/1")
+    merge, confirmation = activity(card, "merge")
+    merged_card(client, REPO + "/pulls/2", confirmation["expected_source"])
+    with tempfile.TemporaryDirectory(prefix="rv-pr-fetch-") as directory:
+        git = git_client(ip, pat(client), Path(directory))
+        verify_refs(git, confirmation["expected_target"], confirmation["expected_source"])
+    print("Merged card, actor, tree and stock Git fetch verified after replacement.")
     comparison = client.page(REPO + "/compare?base=main&head=feature%2Freview")
     check("Размер детали &lt;test&gt;" in card and "Результат" in card, "persisted PR")
     check("Fast-forward possible" in card, "live PR ancestry after restart")
@@ -209,6 +264,7 @@ def after_restart(ip, password):
     location = client.page(close, fields, 303)
     check(location == REPO + "/pulls/1", "close redirect")
     client.page(close, fields, 409)
+    client.page(merge, confirmation, 409)
     client.page(comment, dict(reply, body="late reply"), 409)
     closed = client.page(location)
     check('id="pull-comment-1"' in closed and "Review &lt;tag&gt;" in closed and "Pull request closed" in closed,

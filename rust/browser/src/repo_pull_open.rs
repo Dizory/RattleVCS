@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
-//! A browser can request a PR open, never a ref update. Validate the
-//! human and comparison first, then release the read gate before asking
-//! the already-admitted owner for the atomic, re-authorized transaction.
+//! Request a PR from a pinned comparison. Both browser PR commands release
+//! the read gate before asking the owner for a re-authorized transaction.
 use super::*;
 use browser_pr::{Open, Outcome};
 use rv_git::{BranchPin, CompareMode, ReadError};
@@ -60,21 +59,52 @@ fn form(raw: &[u8]) -> Option<Form> {
     })
 }
 
-fn exchange(socket: &UnixDatagram, bytes: &[u8]) -> Option<Outcome> {
-    let old_timeout = socket.read_timeout().ok()?;
-    socket
-        .set_read_timeout(Some(Duration::from_secs(12)))
-        .ok()?;
-    let result = (|| {
-        if socket.send(bytes).ok()? != bytes.len() {
-            return None;
+pub(super) fn exchange(
+    socket: &UnixDatagram,
+    bytes: &[u8],
+    owner_alive: impl Fn() -> bool,
+) -> Option<Outcome> {
+    // The descriptor loop already polls every 200 ms. A datagram socket
+    // doesn't signal EOF when the owner dies. Check the separate lifetime
+    // stream on each timeout so our borrowed leases are released promptly.
+    let deadline = Instant::now() + Duration::from_secs(12);
+    if !owner_alive() || socket.send(bytes).ok()? != bytes.len() {
+        return None;
+    }
+    let mut reply = [0; 6];
+    while Instant::now() < deadline {
+        match socket.recv(&mut reply) {
+            Ok(n) => return Outcome::decode(&reply[..n]),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) && owner_alive() =>
+            {
+                continue
+            }
+            Err(_) => return None,
         }
-        let mut reply = [0; 6];
-        let n = socket.recv(&mut reply).ok()?;
-        Outcome::decode(&reply[..n])
-    })();
-    socket.set_read_timeout(old_timeout).ok()?;
-    result
+    }
+    None
+}
+
+pub(super) fn writer<'a>(
+    f: &'a volume::Fence,
+    slug: &'a str,
+    digest: &'a [u8; 32],
+    csrf: &str,
+) -> Result<git_session::Repository<'a>, ReadError> {
+    let repo = git_session::Repository::open(f, slug, digest, Duration::from_secs(4))?;
+    if repo.actor.access < 2
+        || repo.actor.role == rv_ui::Role::Reader
+        || repo.actor.csrf.len() != 43
+        || csrf.len() != 43
+        || unsafe { CRYPTO_memcmp(repo.actor.csrf.as_ptr(), csrf.as_ptr(), 43) } != 0
+    {
+        return Err(ReadError::Denied);
+    }
+    Ok(repo)
 }
 
 fn prepare(
@@ -83,15 +113,7 @@ fn prepare(
     digest: &[u8; 32],
     v: &Form,
 ) -> Result<Vec<u8>, ReadError> {
-    let repo = git_session::Repository::open(f, slug, digest, Duration::from_secs(4))?;
-    if repo.actor.access < 2
-        || repo.actor.role == rv_ui::Role::Reader
-        || repo.actor.csrf.len() != 43
-        || v.csrf.len() != 43
-        || unsafe { CRYPTO_memcmp(repo.actor.csrf.as_ptr(), v.csrf.as_ptr(), 43) } != 0
-    {
-        return Err(ReadError::Denied);
-    }
+    let repo = writer(f, slug, digest, &v.csrf)?;
     let data = repo.compare(
         BranchPin {
             name: &v.target,
@@ -149,7 +171,10 @@ pub(super) fn create(
     };
     let outcome = match prepare(f, slug, &digest, &v) {
         Ok(mut packet) => {
-            let result = exchange(socket, &packet).unwrap_or(Outcome::Uncertain);
+            let result = exchange(socket, &packet, || {
+                f.maintenance().is_some_and(|h| h.owner_alive())
+            })
+            .unwrap_or(Outcome::Uncertain);
             packet.fill(0);
             result
         }
@@ -176,7 +201,7 @@ pub(super) fn create(
         Outcome::Limit=>answer(409,l.t("Достигнут лимит запросов на слияние.","The pull request limit has been reached.")),
         Outcome::Busy=>answer(503,l.t("Сервер занят. Вернитесь к форме и попробуйте ещё раз.","Server busy. Go back to the form and try again.")),
         Outcome::Unavailable=>unavailable(),
-        Outcome::Uncertain=>answer(503,l.t(
+        Outcome::Uncertain | Outcome::Merged(_)=>answer(503,l.t(
             "Сервер не подтвердил создание запроса. Проверьте список запросов перед повторной отправкой.",
             "The server could not confirm creation. Check the pull request list before submitting again.")),
     }
@@ -247,9 +272,25 @@ mod tests {
         });
         let saved = a.read_timeout().unwrap();
         for expect in [Some(Outcome::Opened(6)), None, None] {
-            assert_eq!(exchange(&a, b"RVPO1"), expect);
+            assert_eq!(exchange(&a, b"RVPO1", || true), expect);
             assert_eq!(a.read_timeout().unwrap(), saved);
         }
         t.join().unwrap();
+    }
+    #[test]
+    fn a_lost_owner_never_gets_a_second_publication_request() {
+        let (a, b) = UnixDatagram::pair().unwrap();
+        a.set_read_timeout(Some(Duration::from_millis(10))).unwrap();
+        b.set_nonblocking(true).unwrap();
+        let live = std::cell::Cell::new(true);
+        assert_eq!(exchange(&a, b"RVPM1", || live.replace(false)), None);
+        let mut req = [0; 6];
+        assert_eq!(b.recv(&mut req).unwrap(), 5);
+        assert_eq!(&req[..5], b"RVPM1");
+        assert_eq!(exchange(&a, b"RVPM1", || false), None);
+        assert_eq!(
+            b.recv(&mut req).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
     }
 }

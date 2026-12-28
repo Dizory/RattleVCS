@@ -13,7 +13,7 @@ impl State {
 pub enum Publication{#[default] None,Pending,Blocked}
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Default)]
 pub enum Merge{
-    /// Ancestry only. This never contributes to ready() or enables a form.
+    /// Ancestry only. The scoped confirmation also needs the live owner lane.
     FastForward,
     Ready, ThreeWay, Conflicted, Ambiguous, Unrelated, Unsupported, Stale, Diverged,
     AlreadyMerged, Closed, Merged, #[default] Unavailable, Pending, Blocked,
@@ -70,6 +70,7 @@ pub struct PullList<'a>{
 #[derive(Clone,Copy,Default)]
 pub struct Compare<'a>{
     pub status:Merge,pub current_source:Option<Oid<'a>>,pub current_target:Option<Oid<'a>>,
+    pub merge_conflict:bool,
     pub merge_base:Option<Oid<'a>>,pub conflicts:&'a [Conflict<'a>],pub conflict_count:Option<u32>,
     pub conflict_reason:Option<ConflictReason>,pub conflicts_truncated:bool,
     pub ahead:Option<u32>,pub behind:Option<u32>,pub commits:&'a [Commit<'a>],pub commits_truncated:bool,
@@ -78,7 +79,7 @@ pub struct Compare<'a>{
 #[derive(Clone,Copy)]
 pub struct PullDetail<'a>{
     pub repo:RepoChrome<'a>,pub permission:Permission,pub pull:Pull<'a>,
-    pub source_oid:Option<Oid<'a>>,pub target_oid:Option<Oid<'a>>,pub merged_oid:Option<Oid<'a>>,pub description:&'a str,
+    pub source_oid:Option<Oid<'a>>,pub target_oid:Option<Oid<'a>>,pub merged_oid:Option<Oid<'a>>,pub merged_by:Option<&'a str>,pub description:&'a str,
     pub publication:Publication,pub comparison:Compare<'a>,pub comments:&'a [Comment<'a>],pub comments_truncated:bool,
     pub after:Option<std::num::NonZeroU64>,pub actions:Actions,
 }
@@ -220,7 +221,25 @@ fn evidence(l:Locale,c:Compare<'_>)->String{
     }else if displayed>0{fill(MERGE_EVIDENCE_6,&[&l.tr("pull.conflict_count"),&displayed.to_string()])}else{String::new()};
     fill(MERGE_EVIDENCE_7,&[&base,&general,&count,&list,&note])
 }
-fn comparison(c:Chrome<'_>,s:PullDetail<'_>)->String{
+fn confirm_fast_forward(c:Chrome<'_>,s:PullDetail<'_>,src:Oid<'_>,dst:Oid<'_>)->String{
+    let l=c.locale;
+    let slug=s.repo.slug;
+    let url=base(slug);
+    let fields=csrf(c.session.csrf)+&hidden("slug",slug.0)+&hidden("id",&s.pull.id.to_string())
+        +&hidden("expected_source",src.as_str())+&hidden("expected_target",dst.as_str());
+    let source=format!(r#"<code class="compare-name">{}</code>"#,escape(s.pull.source));
+    let keep=l.tr("pull.ff_keep").replace("{source}",&source);
+    format!(r#"<details class="pr-fast-forward">
+        <summary class="btn btn-primary"><span>{} {}</span><span>{} {}</span></summary>
+        <form id="pull-merge" action="{url}/merge" method="post">{fields}
+          <div id="pr-move"><p>{} <code class="compare-name">{}</code> <span><code title="{}">{}</code> → <code title="{}">{}</code></span></p>
+            <p>{keep}</p></div>
+          <button type="submit" class="btn btn-primary" aria-describedby="pr-move">{}</button>
+        </form></details>"#,icon("pull"),l.tr("pull.merge"),icon("close"),l.tr("pull.merge_cancel"),
+        l.tr("pull.target_branch"),escape(s.pull.target),dst.as_str(),&dst.as_str()[..8],src.as_str(),&src.as_str()[..8],
+        l.tr("pull.ff_confirm"))
+}
+fn comparison(c:Chrome<'_>,s:PullDetail<'_>,native_merge:bool)->String{
     let l=c.locale;let x=s.comparison;let large=s.repo.features.large;let on=enabled(s.repo);let p=s.pull;
     let mut m=match (p.state,s.publication){
         (State::Closed,_)=>Merge::Closed,(State::Merged,_)=>Merge::Merged,
@@ -236,8 +255,13 @@ fn comparison(c:Chrome<'_>,s:PullDetail<'_>)->String{
         Merge::Merged if s.merged_oid.is_some()&&s.merged_oid==s.source_oid=>"pull.ff_large_finished",_=>copy}}
     else if m==Merge::Merged&&s.merged_oid.is_some()&&s.source_oid.is_some()&&s.merged_oid!=s.source_oid{copy="pull.three_way_finished"}
     let open=on&&p.state==State::Open&&writable(c,s.permission);
+    if m==Merge::Stale&&open&&s.repo.features.compare&&!large&&native_merge{copy="pull.stale_reopen"}
     let id=p.id.to_string();let slug=s.repo.slug.0;let token=csrf(c.session.csrf);
     let merge=match (s.source_oid,s.target_oid) {
+        (Some(src),Some(dst)) if native_merge && !large && open && s.repo.features.compare &&
+            s.publication==Publication::None && !x.merge_conflict && m==Merge::FastForward && still_reviewed &&
+            src!=dst && p.source!=p.target && x.merge_base==Some(dst) && x.behind==Some(0) && x.ahead.is_some_and(|n|n>0) =>
+            confirm_fast_forward(c,s,src,dst),
         (Some(src),Some(dst)) if open&&s.publication==Publication::None&&m.ready()&&still_reviewed&&s.actions.merge =>
             fill(PULL_COMPARE_0,&[&token,slug,&id,src.as_str(),dst.as_str(),&icon("pull"),&l.tr(if m==Merge::ThreeWay{"pull.merge_commit"}else{"pull.merge"})]),
         _=>String::new(),
@@ -246,7 +270,10 @@ fn comparison(c:Chrome<'_>,s:PullDetail<'_>)->String{
     let actions=if merge.is_empty()&&close.is_empty(){String::new()}else{fill(PULL_COMPARE_2,&[&merge,&close])};
     let mut review=String::new();
     if s.repo.features.compare&&!large{
-        if let (Some(base),Some(head))=(s.target_oid,s.source_oid){
+        if m==Merge::Merged{
+            let url=code::repo_url(s.repo.slug,p.target,"");
+            let _=write!(review,r#"<a class="btn compare-open" href="{}">{} {}</a>"#,escape(&url),icon("branch"),l.tr("pull.open_target"));
+        }else if let (Some(base),Some(head))=(s.target_oid,s.source_oid){
             let link=|base,head|compare::pinned(s.repo.slug,compare::Branch{name:p.target,tip:base},
                 compare::Branch{name:p.source,tip:head},compare::Mode::Changes);
             let (url,label)=if m==Merge::Stale{
@@ -293,15 +320,16 @@ fn comments(c:Chrome<'_>,s:PullDetail<'_>,activity:&str)->String{
     fill(PULL_COMMENTS_3,&[&l.tr("pull.comments"),&clipped,&list,&pager,&(form+activity)])
 }
 pub fn detail(c:Chrome<'_>,s:PullDetail<'_>)->Result<String,Denial>{
-    detail_at(c,s,"")
+    detail_at(c,s,"",false)
 }
 
-/// The native repository only accepts scoped discussion and close forms.
-/// Its graph preview never enables any of the legacy global mutations.
+/// The native repository only accepts scoped actions. An ancestry
+/// preview never enables any of the legacy global mutations.
 pub fn review(c:Chrome<'_>,mut s:PullDetail<'_>)->Result<String,Denial>{
     let activity=review_actions(c,s);
+    let merge=s.actions.merge;
     s.actions=Actions::default();
-    detail_at(c,s,&activity)
+    detail_at(c,s,&activity,merge)
 }
 
 fn review_actions(c:Chrome<'_>,s:PullDetail<'_>)->String{
@@ -340,7 +368,7 @@ fn review_actions(c:Chrome<'_>,s:PullDetail<'_>)->String{
     html+"</div>"
 }
 
-fn detail_at(c:Chrome<'_>,s:PullDetail<'_>,activity:&str)->Result<String,Denial>{
+fn detail_at(c:Chrome<'_>,s:PullDetail<'_>,activity:&str,native_merge:bool)->Result<String,Denial>{
     let p=s.pull;let slug=s.repo.slug;let l=c.locale;
     if !c.visible_repos.contains(&slug){return Err(Denial::UnknownRepository)}
     let who=if p.author.is_empty(){String::new()}else{fill(PULL_DETAIL_0,&[&l.tr("pull.author"),&escape(p.author)])};
@@ -348,9 +376,16 @@ fn detail_at(c:Chrome<'_>,s:PullDetail<'_>,activity:&str)->Result<String,Denial>
     let title=if p.title.is_empty(){l.text("pull.single")}else{p.title};
     let h=code::header(l,slug,"pulls",title,"",&trail(l,slug,p.id),&state(l,p.state,true),&byline);
     let refs=git_ref(l,true,p.source,s.source_oid,s.comparison.current_source)+&git_ref(l,false,p.target,s.target_oid,s.comparison.current_target);
-    let merged=s.merged_oid.map_or_else(String::new,|o|fill(PULL_DETAIL_2,&[&l.tr("pull.resulting_commit"),o.as_str()]));
+    let mut merged=s.merged_oid.map_or_else(String::new,|o|fill(PULL_DETAIL_2,&[&l.tr("pull.resulting_commit"),o.as_str()]));
+    if let (State::Merged,Some(actor))=(p.state,s.merged_by){
+        let _=write!(merged,r#"<p class="pr-merged-by">{} <bdi>{}</bdi></p>"#,l.tr("pull.merged_by"),escape(actor));
+    }
+    let notice=if s.comparison.merge_conflict{
+        format!(r#"<div class="pr-merge-alert" role="alert">{} <a href="{}">{}</a></div>"#,
+            l.tr("pull.merge_changed"),link(slug,p.id),l.tr("pull.open"))
+    }else{String::new()};
     let description=if s.description.is_empty(){String::new()}else{fill(PULL_DETAIL_1,&[&comment_markdown::render(s.description,slug,"pulls",l)])};
-    let body=h+&outline(l)+&fill(PULL_DETAIL_4,&[&l.tr("pull.overview"),&refs,&merged,&description,&comparison(c,s),&comments(c,s,activity)]);
+    let body=h+&notice+&outline(l)+&fill(PULL_DETAIL_4,&[&l.tr("pull.overview"),&refs,&merged,&description,&comparison(c,s,native_merge),&comments(c,s,activity)]);
     let t=if p.title.is_empty(){l.text("repo.pull")}else{p.title};
     Ok(document(l,t,&shell_at(c,Active::Repos,Some(RepoChrome{active:RepoTab::Pulls,detail:true,..s.repo}),&body,Some(&link(slug,p.id)))))
 }

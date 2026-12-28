@@ -2018,16 +2018,58 @@ textarea:hover { border-color: var(--muted); }
   margin-inline-end: .48rem; border-radius: 50%; background: #1a7f37;
 }
 .gh-app .pull-section .comparison-note.blocked strong::before { background: #9a6700; }
-.gh-app #pull-state.open {
+.gh-app #pull-state:is(.open,.merged) {
   background: var(--wb-primary); color: var(--wb-primary-on); border: 0;
   border-radius: 2rem; padding: .36rem .7rem; font-size: .82rem;
+}
+.gh-app #pull-state.merged { background: #8250df; color: #fff; }
+.gh-app .pr-merged-by {
+  margin: -.35rem 0 0; padding: 0 1.1rem .85rem; color: var(--wb-muted);
+  overflow-wrap: anywhere; font-size: .85rem;
+}
+.gh-app .pr-merged-by bdi { color: var(--wb-text); }
+.gh-app .pr-merge-alert {
+  margin: .8rem 0; padding: .8rem 1rem; border: 1px solid #bf8700; border-radius: .4rem;
+  line-height: 1.5; font-size: .9rem; color: var(--wb-text); background: var(--wb-raised);
+}
+.gh-app .pr-merge-alert a { text-decoration: underline; }
+.gh-app .pr-fast-forward { width: 100%; min-width: 0; }
+.gh-app .pr-fast-forward .btn { font-size: .88rem; font-weight: 500; }
+.gh-app .pr-fast-forward summary span { display: inline-flex; gap: .45rem; align-items: center; }
+.gh-app .pr-fast-forward:not([open]) summary span:last-child,
+.gh-app .pr-fast-forward[open] summary span:first-child { display: none; }
+.gh-app .pr-fast-forward[open] summary {
+  color: var(--wb-text); background: var(--wb-surface); border-color: var(--wb-control);
+  float: inline-end; margin-inline-start: .55rem; margin-block-start: .26rem;
+}
+.gh-app .pr-fast-forward[open] summary:hover { background: var(--wb-hover); }
+.gh-app .pr-fast-forward #pull-merge {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: .7rem;
+  margin: 0; font-size: .88rem; line-height: 1.55;
+}
+.gh-app #pr-move { flex: 1 1 24rem; min-width: 0; overflow-wrap: anywhere; }
+.gh-app #pr-move p { margin: 0; }
+.gh-app #pr-move p + p { color: var(--wb-muted); font-size: .82rem; margin-top: .22rem; }
+.gh-app #pr-move span { display: inline-block; white-space: nowrap; margin-left: .3rem; }
+.gh-app #pr-move code { font-size: .94em; }
+@media (max-width: 58rem) {
+  .gh-app .pr-fast-forward[open] { position: relative; }
+  .gh-app .pr-fast-forward[open] summary { float: none; position: absolute; inset-inline-end: 0; bottom: 0; }
+  .gh-app .pr-fast-forward #pull-merge { display: grid; justify-items: start; grid-template-columns: minmax(0,1fr); }
+  .gh-app .pr-fast-forward button { max-width: calc(100% - 7rem); }
 }
 @media (prefers-color-scheme: dark) {
   .gh-app .pull-section .comparison-note.ready strong::before { background: #3fb950; }
   .gh-app .pull-section .comparison-note.blocked strong::before { background: #d29922; }
 }
 @media (max-width: 49rem) {
-  .gh-app .pull-section .compare-open { min-height: 2.75rem; }
+  .gh-app .pull-section .compare-open, .gh-app .pr-fast-forward .btn { min-height: 2.75rem; }
+  .gh-app .pr-merged-by { padding-inline: .8rem; }
+}
+@media (max-width: 22rem) {
+  .gh-app .pr-fast-forward[open] .btn { padding-inline: .5rem; font-size: .84rem; }
+  .gh-app .pr-fast-forward[open] summary svg { display: none; }
+  .gh-app .pr-fast-forward[open] button { max-width: calc(100% - 5.4rem); }
 }
 @media (max-width: 54rem) {
   .compare-form { gap: .55rem; padding: .7rem; }

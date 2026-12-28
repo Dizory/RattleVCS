@@ -87,7 +87,7 @@ pub struct Category{pub id:Number,pub name:String,pub kind:discussion::Kind}
 pub struct Topic{pub id:Number,pub category:String,pub kind:discussion::Kind,pub title:String,pub body:String,pub author:String,pub created:i64,pub locked:bool,pub hidden:bool,pub accepted:Option<Number>,pub count:u32}
 pub struct DiscussionReply{pub id:Number,pub parent:Option<Number>,pub depth:u8,pub body:String,pub author:String,pub created:i64,pub hidden:bool}
 pub struct Audit{pub id:Number,pub topic:Number,pub reply:Option<Number>,pub action:discussion::AuditAction,pub actor:String,pub reason:String,pub created:i64}
-pub struct Pull{pub id:Number,pub title:String,pub body:String,pub author:String,pub source:String,pub target:String,pub src:String,pub dst:String,pub merged:Option<String>,pub state:pr::State,pub created:i64,pub publication:pr::Publication,pub count:u32}
+pub struct Pull{pub id:Number,pub title:String,pub body:String,pub author:String,pub source:String,pub target:String,pub src:String,pub dst:String,pub merged:Option<String>,pub merged_by:Option<String>,pub state:pr::State,pub created:i64,pub publication:pr::Publication,pub count:u32}
 pub enum Data{IssueList(Vec<Issue>,Option<Number>,(u32,u32),ListSearch),IssueDetail(Issue,Vec<Comment>,Option<Number>),DiscussionList(Vec<Category>,Vec<Topic>,Option<Number>,Option<Number>,ListSearch),DiscussionDetail(Topic,Vec<DiscussionReply>,Option<Number>),Audit(Vec<Audit>,Option<Number>),PullList(Vec<Pull>,Option<Number>,ListSearch),PullDetail(Pull,Vec<Comment>,Option<Number>)}
 fn actor(db:&Db,f:&volume::Fence,slug:&str,d:&[u8;32])->Option<Option<Actor>>{
  let h=f.maintenance()?;
@@ -121,12 +121,12 @@ fn get_reply(s:Statement)->Option<DiscussionReply>{
  let clean=|c,cap|if hidden{if unsafe{sqlite3_column_type(s,c)}==5{Some(String::new())}else{None}}else{text(s,c,cap)};
  Some(DiscussionReply{id:num(s,0)?,parent:maybe_num(s,1)?,depth:int(s,2)?.try_into().ok().filter(|v|*v<=6)?,body:clean(3,2048)?,author:clean(4,64)?,created:int(s,5)?,hidden})
 }
-const PULL:&str="SELECT p.number,p.title,p.body,p.author,p.source,p.target,p.source_oid,p.target_oid,p.merged_oid,p.status,p.created_at,m.state,(SELECT count(*) FROM main.pull_request_comments c WHERE c.slug=p.slug AND c.pr_number=p.number) FROM main.pull_requests p LEFT JOIN main.pull_request_merges m ON p.slug=m.slug AND p.number=m.pr_number";
+const PULL:&str="SELECT p.number,p.title,p.body,p.author,p.source,p.target,p.source_oid,p.target_oid,p.merged_oid,p.status,p.created_at,m.state,(SELECT count(*) FROM main.pull_request_comments c WHERE c.slug=p.slug AND c.pr_number=p.number),p.merged_by FROM main.pull_requests p LEFT JOIN main.pull_request_merges m ON p.slug=m.slug AND p.number=m.pr_number";
 fn get_pull(s:Statement)->Option<Pull>{
  let src=text(s,6,40)?;let dst=text(s,7,40)?;let merged=opt_text(s,8,40)?;
  rv_ui::code::Oid::from_git(&src)?;rv_ui::code::Oid::from_git(&dst)?;
  if let Some(v)=&merged{rv_ui::code::Oid::from_git(v)?;}
- Some(Pull{id:num(s,0)?,title:text(s,1,240)?,body:text(s,2,4096)?,author:text(s,3,64)?,source:text(s,4,192)?,target:text(s,5,192)?,src,dst,merged,
+ Some(Pull{id:num(s,0)?,title:text(s,1,240)?,body:text(s,2,4096)?,author:text(s,3,64)?,source:text(s,4,192)?,target:text(s,5,192)?,src,dst,merged,merged_by:opt_text(s,13,64)?,
  state:match text(s,9,6)?.as_str(){"open"=>pr::State::Open,"closed"=>pr::State::Closed,"merged"=>pr::State::Merged,_=>return None},created:int(s,10)?,
  publication:match opt_text(s,11,7)?.as_deref(){None=>pr::Publication::None,Some("pending")=>pr::Publication::Pending,Some("blocked")=>pr::Publication::Blocked,_=>return None},count:count(s,12)?})
 }
@@ -231,7 +231,7 @@ fn list_search_uses_repo_scoped_counts_and_legacy_sql_rows() {
         b"CREATE TABLE main.discussion_categories(slug,number,name,kind)\0",
         b"CREATE TABLE main.discussion_topics(slug,number,category_number,title,body,author,created_at,locked,hidden,accepted_reply)\0",
         b"CREATE TABLE main.discussion_replies(slug,topic_number)\0",
-        b"CREATE TABLE main.pull_requests(slug,number,title,body,author,source,target,source_oid,target_oid,merged_oid,status,created_at)\0",
+        b"CREATE TABLE main.pull_requests(slug,number,title,body,author,source,target,source_oid,target_oid,merged_oid,status,created_at,merged_by)\0",
         b"CREATE TABLE main.pull_request_merges(slug,pr_number,state)\0",
         b"CREATE TABLE main.pull_request_comments(slug,pr_number)\0",
         b"INSERT INTO main.issues VALUES('a',1,'CAM open','catalog','alice','open',7,NULL,NULL),('a',2,'CAM closed','catalog','alice','closed',6,'alice',8),('b',2,'CAM closed','private second repo','alice','closed',5,'alice',8)\0",
@@ -245,7 +245,7 @@ fn list_search_uses_repo_scoped_counts_and_legacy_sql_rows() {
     }
     for (number, state) in [(1, "open"), (2, "closed"), (3, "merged")] {
         db.exec(
-            b"INSERT INTO main.pull_requests VALUES('a',?1,'CAM PR','description','alice','Feature/Part','main',?2,?3,NULL,?4,5)\0",
+            b"INSERT INTO main.pull_requests VALUES('a',?1,'CAM PR','description','alice','Feature/Part','main',?2,?3,NULL,?4,5,NULL)\0",
             &[N(number), T(&"a".repeat(40)), T(&"b".repeat(40)), T(state)],
         ).unwrap();
     }

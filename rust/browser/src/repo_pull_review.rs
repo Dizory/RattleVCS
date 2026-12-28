@@ -25,7 +25,7 @@ pub(super) fn page(
     digest: &[u8; 32],
     selection: repo_facts::Page,
     loc: rv_ui::Locale,
-    features: repo_pages::Features,
+    mut features: repo_pages::Features,
 ) -> Reply {
     let (repo, data) = match git_session::Repository::pull_page(f, slug, digest, selection) {
         Ok(value) => value,
@@ -85,6 +85,7 @@ pub(super) fn page(
             }
         }
     }
+    features.pr_actions.merge &= f.maintenance().is_some_and(|h| h.pr_merge());
     let Some(page) =
         repo_pages::render_with_review(&repo.actor, slug, loc, &data, features, preview)
     else {

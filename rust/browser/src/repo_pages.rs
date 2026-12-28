@@ -11,6 +11,7 @@ pub struct Features{
  pub issue_actions:issue::Actions,
  pub discussion_actions:discussion::Actions,
  pub pr_actions:pr::Actions,
+ pub merge_conflict:bool,
  pub large:bool,
  pub large_pr:bool,
  pub discussions:bool,
@@ -69,9 +70,10 @@ pub(super) fn render_with_review(a:&facts::Actor,slug:&str,loc:ui::Locale,data:&
  let v:Vec<_>=comments.iter().map(|x|pr::Comment{number:x.id,author:&x.author,created:x.created,body:&x.body}).collect();
  let src=code::Oid::from_git(&row.src)?;let dst=code::Oid::from_git(&row.dst)?;
  let merged=match &row.merged{Some(s)=>Some(code::Oid::from_git(s)?),None=>None};
- // An ancestry preview never authorizes or publishes a merge.
- let actions=pr::Actions{merge:false,..features.pr_actions};
- pr::review(c,pr::PullDetail{repo:r,permission:permitted,pull:pull(row),source_oid:Some(src),target_oid:Some(dst),merged_oid:merged,description:&row.body,
+ let merge=features.pr_actions.merge&&!features.large&&!features.peer_read&&!features.merge_conflict;
+ let actions=pr::Actions{merge,..features.pr_actions};
+ let comparison=pr::Compare{merge_conflict:features.merge_conflict,..comparison};
+ pr::review(c,pr::PullDetail{repo:r,permission:permitted,pull:pull(row),source_oid:Some(src),target_oid:Some(dst),merged_oid:merged,merged_by:row.merged_by.as_deref(),description:&row.body,
  publication:row.publication,comparison,comments:&v,comments_truncated:false,after:after.map(|id|u64::from(id.get()).try_into().expect("nonzero")),actions}).ok()
  },_=>None}
 }

@@ -7,12 +7,16 @@
 #[path="../../../browser/src/external_trust.rs"]mod external_trust;
 use rv_owner_bridge::pin::Program;
 use rv_owner_custody::{browser_pr,Admission};
+use rv_owner_pr::{Effect,EffectSink};
+use crate::service::RefCache;
 use std::{fs::File,io::{self},net::TcpStream,os::{fd::AsRawFd,unix::fs::MetadataExt,unix::{net::{UnixStream,UnixDatagram},process::CommandExt}},path::Path,process::{Child,Stdio},sync::Arc,time::{Instant,Duration}};
 unsafe extern "C"{fn fcntl(fd:i32,cmd:i32,...)->i32;}
 fn bad()->io::Error{io::Error::new(io::ErrorKind::InvalidData,"owner browser unavailable; inspect before retrying writes")}
 pub fn route(path:&str,post:bool)->bool{fd::lane(path,if post{"POST"}else{"GET"}).is_some()}
-pub struct MergePolicy<'a>{pub trust:&'a Path,pub pack_pin:[u8;32],pub open:bool,pub expected:&'a File}
-pub struct BrowserLife{child:Child,life:UnixStream,channel:UnixDatagram,_old:File,_copy:File,claim:Arc<Admission>,pr:Option<(grant::Evidence,[u8;32])>}
+pub struct MergePolicy<'a>{pub trust:&'a Path,pub pack_pin:[u8;32],pub open:bool,pub expected:&'a File,pub cache:Arc<RefCache>}
+struct RegisteredPr{proof:grant::Evidence,pin:[u8;32],cache:Arc<RefCache>}
+enum Operation{Open,Merge}
+pub struct BrowserLife{child:Child,life:UnixStream,channel:UnixDatagram,_old:File,_copy:File,claim:Arc<Admission>,pr:Option<RegisteredPr>}
 impl BrowserLife{
  pub fn start_with_merge(claim:&Arc<Admission>,members:&[Arc<Admission>],trust:&Path,program:Program,host:&str,mcp_mask:u16,api_mask:u16,merge:Option<MergePolicy<'_>>,until:Instant)->io::Result<Self>{
   // The service's ordinary roster is already frozen. Derive peer witnesses
@@ -65,7 +69,7 @@ impl BrowserLife{
   cmd.args(keep[1..].iter().map(|n|n.to_string())).arg(side).args(values.map(|n|n.to_string())).arg(format!("{}:{mcp_mask}:{api_mask}",claim.slug())).args(peers)
    .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
   unsafe{cmd.pre_exec(move||{for f in keep{if fcntl(f,2,0i32)<0{return Err(io::Error::last_os_error())}}Ok(())});}
-  let pr=merge_proof.zip(merge).map(|((_,_,_,_,proof),m)|(proof,m.pack_pin));
+  let pr=merge_proof.zip(merge).map(|((_,_,_,_,proof),m)|RegisteredPr{proof,pin:m.pack_pin,cache:m.cache});
   let child=cmd.spawn()?;drop((peer,child_channel));let mut this=Self{child,life,channel,_old:old,_copy:copy,claim:claim.clone(),pr};
   let remaining=until.checked_duration_since(Instant::now()).ok_or_else(bad)?.min(Duration::from_secs(8));
   this.channel.set_read_timeout(Some(remaining))?;this.channel.set_write_timeout(Some(Duration::from_secs(2)))?;
@@ -74,12 +78,20 @@ impl BrowserLife{
   Ok(this)
  }
  pub fn alive(&mut self)->bool{matches!(self.child.try_wait(),Ok(None))&&self.claim.verify().is_ok()}
- fn open_pr(&self,bytes:&[u8])->browser_pr::Outcome{
+ fn transaction(&self,op:Operation,bytes:&[u8])->browser_pr::Outcome{
   use browser_pr::Outcome;
-  let Some((proof,pin))=&self.pr else{return Outcome::Denied};
-  if !proof.permits_open(){return Outcome::Denied}
+  let Some(RegisteredPr{proof,pin,cache})=&self.pr else{return Outcome::Denied};
+  let live=||match op{Operation::Open=>proof.permits_open(),Operation::Merge=>proof.permits_merge()};
+  if !live(){return Outcome::Denied}
   let Ok(gate)=self.claim.enter() else{return Outcome::Busy};
-  rv_owner_custody::open_browser_pr(&self.claim,&gate,bytes,*pin,&||proof.permits_open(),Instant::now()+Duration::from_secs(8))
+  let until=Instant::now()+Duration::from_secs(8);
+  let result=match op{
+   Operation::Open=>rv_owner_custody::open_browser_pr(&self.claim,&gate,bytes,*pin,&live,until),
+   Operation::Merge=>rv_owner_custody::merge_browser_pr(&self.claim,&gate,bytes,*pin,&live,until,
+     |branch,expected_before,new|cache.under_gate(Effect::RefLanded{branch,expected_before,new},&gate)),
+  };
+  if result==Outcome::Uncertain{cache.under_gate(Effect::PublicationUncertain,&gate);}
+  result
  }
  pub fn serve(&mut self,stream:TcpStream,path:&str,post:bool)->io::Result<()>{
   if !self.alive(){return Err(bad())}
@@ -92,8 +104,13 @@ impl BrowserLife{
   if &ack[..n]!=b"D"{
    // Only the exact primary-repo POST may ask for one PR transaction.
    // A parser/CSRF rejection returns the ordinary completion ACK directly.
-   if !post||path!=format!("/r/{}/pulls/create",self.claim.slug())||n>browser_pr::LIMIT||!self.alive(){return Err(bad())}
-   let out=self.open_pr(&ack[..n]);
+   if !post||n>browser_pr::LIMIT||!self.alive(){return Err(bad())}
+   let op=match path.strip_prefix(&format!("/r/{}/pulls/",self.claim.slug())){
+    Some("create")=>Operation::Open,
+    Some("merge")=>Operation::Merge,
+    _=>return Err(bad()),
+   };
+   let out=self.transaction(op,&ack[..n]);
    ack.fill(0);
    let reply=out.encode();
    if self.channel.send(&reply)?!=reply.len()||self.channel.recv(&mut ack)?!=1||ack[0]!=b'D'{return Err(bad())}

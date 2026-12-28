@@ -79,7 +79,7 @@ pub fn agent(db:&Db,slug:&str,token:&[u8],audience:PrAudience,scope:i64)->Option
 }
 // Same role and repository-grant rules as browser_issue::principal. Re-read
 // inside the PR writer's IMMEDIATE transaction, including expiry and revision.
-pub fn browser_writer(db:&Db,slug:&str,request:&super::browser_pr::Open<'_>)->Option<bool>{
+pub fn browser_writer(db:&Db,slug:&str,request:&super::browser_pr::Session<'_>)->Option<bool>{
  let q=db.pr_stmt(b"SELECT s.csrf FROM main.sessions s JOIN main.users u ON s.username=u.username AND s.session_revision=u.session_revision JOIN main.repositories r ON r.slug=?1 LEFT JOIN main.repo_grants g ON g.username=u.username AND g.slug=r.slug WHERE s.digest=?4 AND s.expires_at>?2 AND u.username=?3 AND (u.role='owner' OR (u.role='writer' AND g.level='contributor')) LIMIT 2\0",
    &[T(slug),N(now()?),T(request.username)],true)?;
  q.bind_blob(4,request.digest)?;
@@ -178,11 +178,29 @@ pub fn emit(db:&Db,slug:&str,author:Author<'_>,kind:Kind,pr:u32,ts:i64)->Option<
  }
  Some(Some(event))
 }
+// Recovery authenticates the exact durable event, even after the session
+// or agent credential has expired. Human authors never have an agent id.
+fn origin(author:&str)->Option<&str>{
+ match author.strip_prefix("agent:"){
+  Some(id) if id.len()==22&&allowed_id(id.as_bytes())=>Some(id),
+  None if super::browser_pr::valid_username(author)=>Some(""),
+  _=>None,
+ }
+}
 pub fn outbox(db:&Db,slug:&str,p:&Pending)->Option<String>{
- let detail=text(db,b"SELECT e.event_id FROM main.forge_merge_event_gates g JOIN main.forge_events e ON e.slug=g.slug AND e.event_id=g.event_id WHERE g.slug=?1 AND g.pr_number=?2 AND g.attempt=?3 AND e.kind='pr.merged' AND e.actor=?4 AND e.entity=?5 AND e.payload=?6 AND e.hop=0 AND e.causation_id IS NULL AND e.origin_agent=?7\0",
+ let detail=text(db,b"SELECT e.event_id FROM main.forge_merge_event_gates g JOIN main.forge_events e ON e.slug=g.slug AND e.event_id=g.event_id WHERE g.slug=?1 AND g.pr_number=?2 AND g.attempt=?3 AND e.kind='pr.merged' AND e.actor=?4 AND e.entity=?5 AND e.payload=?6 AND e.hop=0 AND e.causation_id IS NULL AND e.origin_agent IS NULLIF(?7,'')\0",
      &[T(slug),N(p.number.into()),T(&p.attempt),T(&p.author),T(&format!("pr:{}",p.number)),
-       T(&format!(r#"{{"pr":{}}}"#,p.number)),T(p.author.strip_prefix("agent:")?)],32)?;
+       T(&format!(r#"{{"pr":{}}}"#,p.number)),T(origin(&p.author)?)],32)?;
  (detail.len()==32&&detail.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))).then_some(detail)
+}
+#[cfg(test)]
+#[test]
+fn merge_event_origin_keeps_browser_users_distinct_from_agents(){
+ assert_eq!(origin("alice_1"),Some(""));
+ assert_eq!(origin("agent:qwertyuiop1234567890_-"),Some("qwertyuiop1234567890_-"));
+ for invalid in ["","agent:","agent:alice","agent:qwertyuiop1234567890!!","Alice","a:b"]{
+  assert_eq!(origin(invalid),None);
+ }
 }
 pub fn release(db:&Db,slug:&str,p:&Pending,event:&str,published:bool)->Option<()>{
  act(db,b"DELETE FROM main.forge_merge_event_gates WHERE slug=?1 AND pr_number=?2 AND attempt=?3 AND event_id=?4\0",

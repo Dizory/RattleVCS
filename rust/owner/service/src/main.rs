@@ -158,7 +158,7 @@ fn run()->io::Result<()>{
   let merge_witness=lanes.browser_merge_witness()?;
   Some(if let Some(expected)=merge_witness.as_ref(){
    let pr_trust=path("--pr-trust")?;
-   let policy=browser::MergePolicy{trust:&pr_trust,pack_pin:pin,open:boolean("--pr-open")?,expected};
+   let policy=browser::MergePolicy{trust:&pr_trust,pack_pin:pin,open:boolean("--pr-open")?,expected,cache:cache.clone()};
    browser::BrowserLife::start_with_merge(&claim,&roster.claims(),&browser_trust,program,browser_host,(mcp_mask&503)|512,api_mask&503,Some(policy),until)?
   }else{
    browser::BrowserLife::start_with_merge(&claim,&roster.claims(),&browser_trust,program,browser_host,mcp_mask&503,api_mask&503,None,until)?

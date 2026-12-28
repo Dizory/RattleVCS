@@ -46,7 +46,19 @@ The open request checks both branches against the reviewed commits. When
 they match, the card shows the commits unique to each branch and whether
 a fast-forward is possible. If a tip has changed, **Review updated branches**
 opens the updated comparison. The original commits stay on the card.
-The history check grants no merge permission.
+
+When fast-forward merging is enabled for the primary repository, owners
+and writers with a contributor grant can choose **Merge changes**. Check
+the target branch and the two commit IDs, then choose **Confirm merge**.
+The target advances to the reviewed head without creating a merge commit.
+The source branch stays intact. The card records who merged the request
+and links to the resulting branch. Repeating the same confirmation returns
+to the merged card.
+
+If either branch moves before confirmation, the server stops the merge
+and shows the current request (HTTP 409). Review the updated comparison,
+close the old request and open a new one. Diverged branches cannot be
+merged in the native browser.
 
 Anyone with access to the repository can comment on an open request while
 no merge is in progress or blocked. The browser takes you to the new reply.
@@ -122,7 +134,7 @@ through and finishes with `git fsck --strict`.
 
 With the Python `playwright` package and its Chromium installed, run
 `python3 -IB scripts/verify-native-ui.py` for an offline browser check.
-It renders 56 fixtures in two languages at five viewport widths. Chromium
+It renders 58 fixtures in two languages at five viewport widths. Chromium
 receives the native HTML, CSS and bundled fonts through request interception.
 The checks cover keyboard navigation, the branch menu, clone URL, scoped
 tokens, hidden discussions, merge visibility, search links, a 128 KiB
@@ -134,9 +146,11 @@ links from a search result through history and the patch to an exact line.
 The browser test leaves form submission and server login to integration tests.
 The Docker check runs [a separate HTTP test](scripts/verify-native-pull-open.py)
 in its isolated proxy network. It signs in, pushes a branch with stock Git,
-submits a stale form, opens a PR and posts a comment. After replacing the
-container it verifies that the discussion survived, closes the PR and checks
-that neither Git tip changed.
+submits a stale form, opens a PR and posts a comment. A second PR tests a
+fast-forward into a separate branch, mismatched tips and repeat confirmation.
+Before and after container replacement the test fetches the merged commit
+with stock Git and checks the file contents. It then closes the first PR
+and checks that its discussion and both branches survived.
 
 #### Staging and reviewing a directory
 

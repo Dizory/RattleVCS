@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! Explicit extra operator trust for issuing the single MCP pr.merge scope.
-//! Used by pinned owner and borrowed browser. Not a PR-operation authorization;
-//! that remains with the owning PR lane and its current protected grant.
+//! The issuance marker alone grants no PR operation. A browser action also
+//! requires the corresponding bit in the separate registered PR lane pinned
+//! by the owner, plus a live human session with repository write access.
 use std::{fs::{File,Metadata,OpenOptions},io::{self,Read},os::{fd::AsRawFd,unix::fs::{MetadataExt,OpenOptionsExt}},path::{Path,PathBuf}};
 #[cfg(target_arch="x86_64")]const NOFOLLOW:i32=0o400000;
 #[cfg(target_arch="aarch64")]const NOFOLLOW:i32=0o100000;
@@ -45,6 +46,9 @@ impl Evidence{
  pub fn live(&self)->bool{self.issue.live()&&self.pr.live()}
  // This reflects the independent PR lane's open bit in the pinned PR marker.
  pub fn permits_open(&self)->bool{self.open&&self.live()}
+ // Evidence::open requires the FF bit in the registered PR grant to be 1,
+ // independently of the open bit or the user's agent issuance permissions.
+ pub fn permits_merge(&self)->bool{self.live()}
  pub fn matches_pr(&self,expected:&File)->bool{(||{if stamp(&expected.metadata()?)!=self.pr.w||mount(expected)?!=self.pr.mid||!self.live(){return Err(bad())}Ok(())})().is_ok()}
  pub fn fingerprint(&self)->io::Result<String>{Ok(format!("{};{}",self.issue.fingerprint()?,self.pr.fingerprint()?))}
 }
@@ -64,9 +68,9 @@ mod dirs;
   let write=|p:&Path,b:&str|{std::fs::write(p,b).unwrap();std::fs::set_permissions(p,std::fs::Permissions::from_mode(0o600)).unwrap();};
   let check=||Evidence::open(&control,&pr,"sample",reg.as_bytes(),&pack,true);
   assert!(check().is_err());write(&control.join(MARK),&marker);assert!(check().is_err());write(&pr.join(PR),&pr_bytes.replace("\n1\n1\n","\n1\n0\n"));assert!(check().is_err());write(&pr.join(PR),&pr_bytes);
-  let proof=check().unwrap();assert!(proof.live()&&proof.permits_open());let expected=File::open(pr.join(PR)).unwrap();assert!(proof.matches_pr(&expected));assert!(!proof.matches_pr(&File::open(control.join(MARK)).unwrap()));assert!(Evidence::open(&control,&pr,"other",reg.as_bytes(),&pack,true).is_err());
+  let proof=check().unwrap();assert!(proof.live()&&proof.permits_open()&&proof.permits_merge());let expected=File::open(pr.join(PR)).unwrap();assert!(proof.matches_pr(&expected));assert!(!proof.matches_pr(&File::open(control.join(MARK)).unwrap()));assert!(Evidence::open(&control,&pr,"other",reg.as_bytes(),&pack,true).is_err());
   let original=proof.fingerprint().unwrap();std::fs::remove_file(pr.join(PR)).unwrap();assert!(!proof.live()&&!proof.permits_open());write(&pr.join(PR),&pr_bytes.replace("\n1\n1\n","\n0\n1\n"));
-  let off=Evidence::open(&control,&pr,"sample",reg.as_bytes(),&pack,false).unwrap();assert!(off.live()&&!off.permits_open());write(&pr.join(PR),&pr_bytes);assert!(!proof.live());let replacement=check().unwrap();assert_ne!(replacement.fingerprint().unwrap(),original);assert!(!replacement.matches_pr(&expected));
-  let fresh=check().unwrap();std::fs::remove_file(control.join(MARK)).unwrap();assert!(!fresh.live());std::os::unix::fs::symlink(pr.join(PR),control.join(MARK)).unwrap();assert!(check().is_err());std::fs::remove_file(control.join(MARK)).unwrap();write(&control.join(MARK),&marker);std::fs::set_permissions(control.join(MARK),std::fs::Permissions::from_mode(0o644)).unwrap();assert!(check().is_err());std::fs::remove_dir_all(&root).unwrap();
+  let off=Evidence::open(&control,&pr,"sample",reg.as_bytes(),&pack,false).unwrap();assert!(off.live()&&!off.permits_open()&&off.permits_merge());write(&pr.join(PR),&pr_bytes);assert!(!proof.live());let replacement=check().unwrap();assert_ne!(replacement.fingerprint().unwrap(),original);assert!(!replacement.matches_pr(&expected));
+  let fresh=check().unwrap();std::fs::remove_file(control.join(MARK)).unwrap();assert!(!fresh.live()&&!fresh.permits_merge());std::os::unix::fs::symlink(pr.join(PR),control.join(MARK)).unwrap();assert!(check().is_err());std::fs::remove_file(control.join(MARK)).unwrap();write(&control.join(MARK),&marker);std::fs::set_permissions(control.join(MARK),std::fs::Permissions::from_mode(0o644)).unwrap();assert!(check().is_err());std::fs::remove_dir_all(&root).unwrap();
  }
 }

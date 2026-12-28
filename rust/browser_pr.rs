@@ -1,10 +1,42 @@
 // SPDX-License-Identifier: MIT
 //! One optional, bounded exchange on the private owner/browser descriptor
-//! channel. No general SQL, repository selector, agent bearer or merge verb.
+//! channel. Opening and merging have disjoint frames. Neither can specify
+//! a repository, agent bearer, arbitrary ref update or general SQL.
 //! The admitted owner supplies the repository and checks the session again.
 
 pub const LIMIT: usize = 5120;
 const OPEN: &[u8] = b"RVPO1";
+const MERGE: &[u8] = b"RVPM1";
+
+pub fn valid_username(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 32
+        && s.as_bytes()[0].is_ascii_lowercase()
+        && s.bytes()
+            .all(|b| matches!(b,b'a'..=b'z'|b'0'..=b'9'|b'-'|b'.'|b'_'))
+}
+
+fn oid(s: &str) -> bool {
+    s.len() == 40 && s.bytes().all(|b| matches!(b, b'0'..=b'9'|b'a'..=b'f'))
+}
+
+#[derive(Clone, Copy)]
+pub struct Session<'a> {
+    pub digest: &'a [u8; 32],
+    pub username: &'a str,
+    pub csrf: &'a str,
+}
+
+impl Session<'_> {
+    fn valid(&self) -> bool {
+        valid_username(self.username)
+            && self.csrf.len() == 43
+            && self
+                .csrf
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    }
+}
 
 pub struct Open<'a> {
     pub digest: &'a [u8; 32],
@@ -19,21 +51,16 @@ pub struct Open<'a> {
 }
 
 impl<'a> Open<'a> {
+    pub fn session(&self) -> Session<'a> {
+        Session {
+            digest: self.digest,
+            username: self.username,
+            csrf: self.csrf,
+        }
+    }
+
     fn valid(&self) -> bool {
-        let oid =
-            |s: &str| s.len() == 40 && s.bytes().all(|b| matches!(b, b'0'..=b'9'|b'a'..=b'f'));
-        !self.username.is_empty()
-            && self.username.len() <= 32
-            && self.username.as_bytes()[0].is_ascii_lowercase()
-            && self
-                .username
-                .bytes()
-                .all(|b| matches!(b,b'a'..=b'z'|b'0'..=b'9'|b'-'|b'.'|b'_'))
-            && self.csrf.len() == 43
-            && self
-                .csrf
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        self.session().valid()
             && !self.source.is_empty()
             && self.source.len() <= 192
             && !self.target.is_empty()
@@ -103,10 +130,70 @@ impl<'a> Open<'a> {
     }
 }
 
+/// Only an existing PR and its two reviewed tips can cross this channel.
+/// The owner reads both branch names from the registered repository's row.
+pub struct Merge<'a> {
+    pub session: Session<'a>,
+    pub number: u32,
+    pub expected_source: &'a str,
+    pub expected_target: &'a str,
+}
+
+impl<'a> Merge<'a> {
+    fn valid(&self) -> bool {
+        self.session.valid()
+            && (1..=2147483647).contains(&self.number)
+            && [self.expected_source, self.expected_target]
+                .iter()
+                .all(|id| oid(id) && id.as_bytes().iter().any(|b| *b != b'0'))
+            && self.expected_source != self.expected_target
+    }
+
+    pub fn encode(&self) -> Option<Vec<u8>> {
+        if !self.valid() {
+            return None;
+        }
+        let mut buf = MERGE.to_vec();
+        buf.extend_from_slice(self.session.digest);
+        buf.extend_from_slice(&self.number.to_be_bytes());
+        buf.extend_from_slice(self.expected_source.as_bytes());
+        buf.extend_from_slice(self.expected_target.as_bytes());
+        buf.extend_from_slice(self.session.csrf.as_bytes());
+        buf.push(self.session.username.len() as u8);
+        buf.extend_from_slice(self.session.username.as_bytes());
+        Some(buf)
+    }
+
+    pub fn decode(bytes: &'a [u8]) -> Option<Self> {
+        let data = bytes.strip_prefix(MERGE)?;
+        let (digest, data) = data.split_first_chunk::<32>()?;
+        let (number, data) = data.split_first_chunk::<4>()?;
+        let (source, data) = data.split_first_chunk::<40>()?;
+        let (target, data) = data.split_first_chunk::<40>()?;
+        let (csrf, data) = data.split_first_chunk::<43>()?;
+        let (&len, username) = data.split_first()?;
+        if username.len() != usize::from(len) {
+            return None;
+        }
+        let value = Self {
+            session: Session {
+                digest,
+                username: std::str::from_utf8(username).ok()?,
+                csrf: std::str::from_utf8(csrf).ok()?,
+            },
+            number: u32::from_be_bytes(*number),
+            expected_source: std::str::from_utf8(source).ok()?,
+            expected_target: std::str::from_utf8(target).ok()?,
+        };
+        value.valid().then_some(value)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Outcome {
     Opened(u32),
     Existing(u32),
+    Merged(u32),
     Stale,
     Denied,
     Busy,
@@ -125,6 +212,7 @@ impl Outcome {
             Self::Unavailable => (6, 0),
             Self::Uncertain => (7, 0),
             Self::Limit => (8, 0),
+            Self::Merged(n) => (9, n),
         };
         let [a, b, c, d] = n.to_be_bytes();
         [kind, a, b, c, d]
@@ -141,6 +229,7 @@ impl Outcome {
             (6, 0) => Self::Unavailable,
             (7, 0) => Self::Uncertain,
             (8, 0) => Self::Limit,
+            (9, 1..=2147483647) => Self::Merged(n),
             _ => return None,
         })
     }
@@ -185,11 +274,49 @@ mod tests {
         assert!(frame.encode().is_none());
     }
     #[test]
+    fn merge_frames_are_exact_and_cannot_select_an_arbitrary_branch() {
+        let csrf = "t".repeat(43);
+        let a = "a".repeat(40);
+        let b = "b".repeat(40);
+        let mut message = Merge {
+            session: Session {
+                digest: &[3; 32],
+                username: "reviewer_1",
+                csrf: &csrf,
+            },
+            number: 73,
+            expected_source: &a,
+            expected_target: &b,
+        };
+        let mut buf = message.encode().unwrap();
+        assert!(Open::decode(&buf).is_none());
+        let decoded = Merge::decode(&buf).unwrap();
+        assert_eq!(decoded.number, 73);
+        assert_eq!(decoded.expected_source, a);
+        assert_eq!(decoded.expected_target, b);
+        assert_eq!(decoded.session.username, "reviewer_1");
+        assert_eq!(decoded.encode().unwrap(), buf);
+        for i in 0..buf.len() {
+            assert!(Merge::decode(&buf[..i]).is_none());
+        }
+        buf.push(b'a');
+        assert!(Merge::decode(&buf).is_none());
+        message.number = 0;
+        assert!(message.encode().is_none());
+        message.number = 1;
+        message.expected_source = &b;
+        assert!(message.encode().is_none());
+        message.expected_source = &a;
+        message.session.username = "agent:test";
+        assert!(message.encode().is_none());
+    }
+    #[test]
     fn only_numbered_success_frames_can_redirect() {
         use Outcome::*;
         for out in [
             Opened(1),
             Existing(2147483647),
+            Merged(7),
             Stale,
             Denied,
             Busy,
@@ -203,6 +330,7 @@ mod tests {
             &[1, 0, 0, 0, 0][..],
             &[2, 128, 0, 0, 0],
             &[4, 0, 0, 0, 1],
+            &[9, 0, 0, 0, 0],
             b"D",
             b"RVB1",
             &[0; 6],

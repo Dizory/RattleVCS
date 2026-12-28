@@ -9,6 +9,7 @@ mod repo_search;
 mod repo_commit;
 mod repo_compare;
 mod repo_pull_open;
+mod repo_pull_merge;
 mod repo_pull_review;
 mod repo_pull_activity;
 #[path="../../browser_pr.rs"]
@@ -449,7 +450,7 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
    if result.0==200{*delivery=Delivery::Code}
    return result
   }
-  if matches!(op,"pulls/create"|"pulls/comment"|"pulls/close"){
+  if matches!(op,"pulls/create"|"pulls/merge"|"pulls/comment"|"pulls/close"){
    let Some(socket)=state.owner else{return not_found()};
    if method!="POST"||peer_read||repo!=route||slug!=f.slug{return not_found()}
    if origin!=Some(f.origin.as_str())||site!=Some("same-origin")||mode!=Some("navigate")||dest!=Some("document"){return untrusted()}
@@ -458,15 +459,20 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
    let limit=match op{"pulls/create"=>16384,"pulls/comment"=>7168,_=>512};
    if size>limit{return answer(413,"Form too large")}
    let Some(raw)=input_body(stream,initial,size)else{return bad_head()};
-   return if op=="pulls/create"{repo_pull_open::create(socket,f,slug,&raw,&cookies)}
-    else{repo_pull_activity::post(f,slug,op,&raw,&cookies)};
+   return match op{
+    "pulls/create"=>repo_pull_open::create(socket,f,slug,&raw,&cookies),
+    "pulls/merge"=>repo_pull_merge::merge(socket,f,slug,&raw,&cookies),
+    _=>repo_pull_activity::post(f,slug,op,&raw,&cookies),
+   };
   }
   if matches!(op.split('/').next(),Some("issues"|"discussions"|"pulls")){
    if method!="GET"{return method_denied()}
    if mode!=Some("navigate")||dest!=Some("document")||!matches!(site,Some("none")|Some("same-origin")){return untrusted()}
    if !initial.is_empty()||ct.is_some()||len.is_some_and(|s|s!="0"){return bad_head()}
-   let activity=op.starts_with("pulls/")&&state.owner.is_some()&&!peer_read&&slug==f.slug&&f.maintenance().is_some_and(|h|h.pr_open());
-   let pr_actions=rv_ui::pr::Actions{comment:activity,close:activity,..Default::default()};
+   let primary=op.starts_with("pulls/")&&state.owner.is_some()&&!peer_read&&slug==f.slug;
+   let activity=primary&&f.maintenance().is_some_and(|h|h.pr_open());
+   let merge=primary&&f.maintenance().is_some_and(|h|h.pr_merge());
+   let pr_actions=rv_ui::pr::Actions{comment:activity,close:activity,merge,..Default::default()};
    return repo_pages::page(f,path,&cookies,repo_pages::Features{discussions:true,peer_read,pr_actions,..Default::default()})
   }
   if !matches!(op,""|"settings"|"settings/set"|"tokens"|"tokens/issue"|"tokens/revoke"){return not_found();}

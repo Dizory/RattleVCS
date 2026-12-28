@@ -112,13 +112,51 @@ fn repo<'a>(s:Slug<'a>)->RepoChrome<'a>{RepoChrome{slug:s,active:RepoTab::Code,f
         assert!(!view(node).contains("source-lines"));
     }
 }
+#[test]
+fn scoped_merge_requires_live_ancestry_and_a_writer_and_shows_the_result(){
+    use rv_ui::{code::{Oid,Permission},pr::*};
+    let repos=[slug("field-work")];
+    let mut r=repo(repos[0]);r.features.compare=true;
+    let a=Oid::from_git("1111111111111111111111111111111111111111").unwrap();
+    let b=Oid::from_git("2222222222222222222222222222222222222222").unwrap();
+    let p=Pull{id:42.try_into().unwrap(),author:"opening",created:0,title:"Change",source:"feature/x",target:"main",state:State::Open,body:"",comment_count:0};
+    let x=Compare{status:Merge::FastForward,current_source:Some(a),current_target:Some(b),merge_base:Some(b),ahead:Some(2),behind:Some(0),..Default::default()};
+    let v=PullDetail{repo:r,permission:Permission::Contributor,pull:p,source_oid:Some(a),target_oid:Some(b),merged_oid:None,merged_by:None,description:"",
+        publication:Publication::None,comparison:x,comments:&[],comments_truncated:false,after:None,actions:Actions{merge:true,..Default::default()}};
+    let render=|s|review(c(Role::Writer,&repos),s).unwrap();
+    let page=render(v);
+    assert!(page.contains(r#"<details class="pr-fast-forward">"#)&&page.contains(r#"action="/r/field-work/pulls/merge" method="post""#));
+    assert!(page.contains("Confirm merge")&&!page.contains(r#"action="/pulls/merge""#));
+    for (field,val) in [("id","42"),("slug","field-work"),("expected_source",a.as_str()),("expected_target",b.as_str())]{
+        assert!(page.contains(&format!(r#"name="{field}" value="{val}""#)));
+    }
+    let disabled=|q:PullDetail<'_>|assert!(!review(c(Role::Writer,&repos),q).unwrap().contains("pulls/merge"));
+    assert!(!review(c(Role::Reader,&repos),v).unwrap().contains("pulls/merge"));
+    disabled(PullDetail{permission:Permission::Viewer,..v});
+    disabled(PullDetail{actions:Actions::default(),..v});
+    for publication in [Publication::Blocked,Publication::Pending]{disabled(PullDetail{publication,..v})}
+    for state in [State::Closed,State::Merged]{disabled(PullDetail{pull:Pull{state,..p},..v})}
+    for comparison in [Compare{current_source:None,..x},Compare{current_target:Some(a),..x},Compare{merge_base:None,..x},
+        Compare{ahead:Some(0),..x},Compare{behind:Some(1),..x},Compare{status:Merge::Diverged,..x},Compare{merge_conflict:true,..x}]{
+        disabled(PullDetail{comparison,..v});
+    }
+    let problem=render(PullDetail{comparison:Compare{merge_conflict:true,status:Merge::Stale,..x},..v});
+    assert!(problem.contains(r#"role="alert""#)&&problem.contains(r#"href="/r/field-work/pulls/42""#));
+    let merged=render(PullDetail{pull:Pull{state:State::Merged,target:"release/x",..p},merged_by:Some("<writer>"),merged_oid:Some(a),..v});
+    assert!(merged.contains("&lt;writer&gt;")&&merged.contains(r#"href="/r/field-work?branch=release%2Fx""#));
+    assert!(!merged.contains("expected_head=")&&!merged.contains("pulls/merge"));
+    r.features.compare=false;
+    disabled(PullDetail{repo:r,..v});
+    r.features.compare=true;r.features.large=true;r.features.large_pr=true;
+    disabled(PullDetail{repo:r,..v});
+}
 #[test] fn pr_form_only_for_same_reviewed_refs_and_enabled_authorized_route(){
     use rv_ui::{code::{Oid,Permission},pr::*};
     let repos=[slug("field-work")];let mut r=repo(repos[0]);let a=Oid::from_git("1111111111111111111111111111111111111111").unwrap();
     let b=Oid::from_git("2222222222222222222222222222222222222222").unwrap();
     let p=Pull{id:42.try_into().unwrap(),author:"writer",created:0,title:"<script>title</script>",source:"feature/x",target:"main",state:State::Open,body:"",comment_count:0};
     let change=[Change{path:"<file>",state:ChangeState::Modified,diff:Diff::Text("@@\n+<script>bad</script>"),executable:None}];
-    let v=PullDetail{repo:r,permission:Permission::Owner,pull:p,source_oid:Some(a),target_oid:Some(b),merged_oid:None,description:"",
+    let v=PullDetail{repo:r,permission:Permission::Owner,pull:p,source_oid:Some(a),target_oid:Some(b),merged_oid:None,merged_by:None,description:"",
         publication:Publication::None,comparison:Compare{status:Merge::Ready,current_source:Some(a),current_target:Some(b),changes:Some(&change),..Compare::default()},
         comments:&[],comments_truncated:false,after:None,actions:Actions{create:true,merge:true,close:true,comment:true}};
     let page=detail(c(Role::Owner,&repos),v).unwrap();

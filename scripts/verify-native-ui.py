@@ -16,7 +16,7 @@ ORIGIN = "https://rv.invalid"
 VIEWS = (
     "login", "login-error", "repos", "repos-search", "accounts", "repo-settings",
     "tokens", "tokens-issued", "tokens-scoped", "code-tree", "code-file",
-    "code-markdown", "pull-list", "pull-detail", "pull-stale", "pull-review", "issue-list",
+    "code-markdown", "pull-list", "pull-detail", "pull-stale", "pull-review", "pull-moved", "pull-merged", "issue-list",
     "issue-detail", "discussion-list", "discussion-detail", "discussion-hidden",
     "issue-filtered", "issue-no-results", "pull-filtered", "discussion-filtered",
     "search-results", "search-stale", "search-path", "code-dense",
@@ -728,6 +728,7 @@ def check_view(page, lang, view):
     assert page.locator("select[name=locale]").input_value() == lang
     assert page.locator(".token-secret").count() == int(view == "tokens-issued")
     assert page.locator('form[action="/pulls/merge"]').count() == int(view == "pull-detail")
+    assert page.locator('form[action="/r/field-work/pulls/merge"]').count() == int(view == "pull-review")
     content = page.locator("main").text_content()
     assert "must not leak" not in content
     if view in WORKLISTS:
@@ -749,6 +750,17 @@ def check_view(page, lang, view):
     elif view == "tokens-scoped":
         options = page.locator('form:has(input[value=write]) select[name=slug] option:enabled')
         assert options.evaluate_all("os => os.map(o => o.value)") == ["field-work"]
+    elif view == "pull-merged":
+        assert page.locator('#pull-state.merged').is_visible()
+        assert page.locator('.pr-merged-by bdi').inner_text() == "reviewer"
+        assert page.locator('.pull-merged-head code').inner_text() == "1" * 40
+        assert page.locator('.compare-open').get_attribute('href') == '/r/field-work?branch=main'
+        assert not page.locator('#pull-comment, #pull-close, #pull-merge').count()
+    elif view == "pull-moved":
+        assert page.locator(".pr-merge-alert[role=alert]").is_visible()
+        assert page.locator(".pr-merge-alert a").get_attribute("href") == "/r/field-work/pulls/42"
+        assert page.locator(".comparison-note.blocked").is_visible()
+        assert not page.locator('#pull-merge').count()
     elif view in ("pull-detail", "pull-stale", "pull-review"):
         link = page.locator('.pull-section .panel-header .compare-open')
         assert link.count() == 1 and link.is_visible()
@@ -773,12 +785,25 @@ def check_view(page, lang, view):
             assert page.locator(".pull-metrics dd").all_inner_texts() == ["1", "0"]
             comment = page.locator("#pull-comment")
             close = page.locator("#pull-close")
-            for form, action in ((comment, "comment"), (close, "close")):
+            merge = page.locator("#pull-merge")
+            for form, action in ((comment, "comment"), (close, "close"), (merge, "merge")):
                 assert form.get_attribute("action") == "/r/field-work/pulls/" + action
                 assert form.get_attribute("method") == "post"
                 assert form.locator("input[name=id]").input_value() == "42"
                 assert form.locator("input[name=slug]").input_value() == "field-work"
                 assert form.locator("input[name=csrf]").input_value()
+            toggle = page.locator(".pr-fast-forward summary")
+            confirm = merge.locator("button")
+            assert toggle.is_visible() and not confirm.is_visible()
+            toggle.press("Enter")
+            assert confirm.is_visible() and confirm.inner_text() == ("Подтвердить слияние" if lang == "ru" else "Confirm merge")
+            assert "feature/work" in merge.inner_text() and "main" in merge.inner_text()
+            for branch, digit in (("source", "1"), ("target", "2")):
+                assert merge.locator(f"input[name=expected_{branch}]").input_value() == digit * 40
+            toggle.press("Tab")
+            assert confirm.evaluate("b => document.activeElement === b && b.form === document.querySelector('#pull-merge')")
+            toggle.press("Enter")
+            assert not confirm.is_visible()
             assert comment.locator("input[name=seen]").input_value() == "0"
             assert not comment.evaluate("f => f.checkValidity()")
             reply = comment.locator("textarea")
@@ -786,7 +811,7 @@ def check_view(page, lang, view):
             assert comment.evaluate("f => f.checkValidity()")
             reply.press("Tab")
             assert page.locator('button[form="pull-comment"]:focus').count() == 1
-            assert page.locator('button[form="pull-comment"]').evaluate("b => b.form.id === 'pull-comment'")
+            assert page.locator('button[form="pull-comment"]').evaluate("b => b.form === document.querySelector('#pull-comment')")
             if page.viewport_size["width"] <= 784:
                 assert page.locator(".pr-response button").evaluate_all(
                     "buttons => buttons.every(b => b.getBoundingClientRect().height >= 44)")
@@ -957,6 +982,19 @@ def main():
                         check_search_layout(page, width)
                     elif view in ("branch-compare", "branch-long"):
                         check_branch_layout(page, width)
+                    elif view == "pull-review":
+                        toggle = page.locator(".pr-fast-forward summary")
+                        toggle.press("Enter")
+                        assert toggle.evaluate("""el => {
+                            const cancel = el.getBoundingClientRect();
+                            const ok = document.querySelector('#pull-merge button').getBoundingClientRect();
+                            const h = innerWidth <= 784 ? 44 : 32;
+                            return ok.height >= h && cancel.height >= h && ok.left >= 0 && cancel.right <= innerWidth &&
+                                document.documentElement.scrollWidth <= innerWidth + 1 &&
+                                (ok.right <= cancel.left || cancel.right <= ok.left ||
+                                 ok.bottom <= cancel.top || cancel.bottom <= ok.top);
+                        }"""), width
+                        toggle.press("Enter")
                     elif view == "commit-diff":
                         check_commit_layout(page, width)
                     elif view == "file-blame":
