@@ -54,3 +54,14 @@ jobs:
           docker push "$IMAGE:sha-$GITHUB_SHA"
           docker tag "$IMAGE:sha-$GITHUB_SHA" "$IMAGE:$TAG"
           docker push "$IMAGE:$TAG"
+      - name: Deploy this channel through Dokploy
+        env:
+          DOKPLOY_WEBHOOK: ${{ secrets.DOKPLOY_WEBHOOK }}
+        run: |
+          set -euo pipefail
+          test -n "$DOKPLOY_WEBHOOK"
+          payload=$(jq -nc --arg package "$IMAGE:$TAG" --arg tag "$TAG" --arg sha "$GITHUB_SHA" \
+            '{registry_package:{package_version:{package_url:$package,container_metadata:{tag:{name:$tag}}}},head_commit:{id:$sha}}')
+          curl -fsS --proto '=https' --connect-timeout 12 --max-time 60 \
+            -H 'Content-Type: application/json' -H 'X-GitHub-Event: registry_package' \
+            --data-binary "$payload" "$DOKPLOY_WEBHOOK" | jq -e '.message == "Application deployed successfully"'
