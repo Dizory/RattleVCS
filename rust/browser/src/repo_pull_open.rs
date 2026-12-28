@@ -89,6 +89,12 @@ pub(super) fn exchange(
     None
 }
 
+pub(super) fn csrf_matches(actor: &repo_facts::Actor, csrf: &str) -> bool {
+    actor.csrf.len() == 43
+        && csrf.len() == 43
+        && unsafe { CRYPTO_memcmp(actor.csrf.as_ptr(), csrf.as_ptr(), 43) } == 0
+}
+
 pub(super) fn writer<'a>(
     f: &'a volume::Fence,
     slug: &'a str,
@@ -98,9 +104,7 @@ pub(super) fn writer<'a>(
     let repo = git_session::Repository::open(f, slug, digest, Duration::from_secs(4))?;
     if repo.actor.access < 2
         || repo.actor.role == rv_ui::Role::Reader
-        || repo.actor.csrf.len() != 43
-        || csrf.len() != 43
-        || unsafe { CRYPTO_memcmp(repo.actor.csrf.as_ptr(), csrf.as_ptr(), 43) } != 0
+        || !csrf_matches(&repo.actor, csrf)
     {
         return Err(ReadError::Denied);
     }

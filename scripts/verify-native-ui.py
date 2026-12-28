@@ -17,7 +17,7 @@ VIEWS = (
     "login", "login-error", "repos", "repos-search", "accounts", "repo-settings",
     "tokens", "tokens-issued", "tokens-scoped", "code-tree", "code-file",
     "code-markdown", "pull-list", "pull-detail", "pull-stale", "pull-review", "pull-moved", "pull-merged",
-    "pull-commits", "pull-files", "pull-files-old", "pull-lost", "issue-list",
+    "pull-commits", "pull-files", "pull-files-old", "pull-line", "pull-line-merged", "pull-lost", "issue-list",
     "issue-detail", "discussion-list", "discussion-detail", "discussion-hidden",
     "issue-filtered", "issue-no-results", "pull-filtered", "discussion-filtered",
     "search-results", "search-stale", "search-path", "code-dense",
@@ -740,9 +740,9 @@ def check_view(page, lang, view):
         assert page.locator(".compare-link").get_attribute("href").startswith("/r/field-work/compare")
     if view in ("issue-detail", "discussion-detail", "pull-detail"):
         check_comment(page, view)
-    if view in ("pull-commits", "pull-files", "pull-files-old", "pull-lost", "pull-review", "pull-merged", "pull-moved"):
+    if view in ("pull-commits", "pull-files", "pull-files-old", "pull-line", "pull-line-merged", "pull-lost", "pull-review", "pull-merged", "pull-moved"):
         root = "/r/field-work/pulls/42"
-        selected = "/commits" if view == "pull-commits" else "/files" if view in ("pull-files", "pull-files-old", "pull-lost") else ""
+        selected = "/commits" if view == "pull-commits" else "/files" if view in ("pull-files", "pull-files-old", "pull-line", "pull-line-merged", "pull-lost") else ""
         assert page.locator(".pr-tabs a").evaluate_all("aa => aa.map(a => a.getAttribute('href'))") == [
             root, root + "/commits", root + "/files"]
         assert page.locator('.pr-tabs [aria-current="page"]').get_attribute("href") == root + selected
@@ -762,6 +762,28 @@ def check_view(page, lang, view):
             assert page.locator(".review-open").count() == int(not old)
             assert page.locator(".review-history").count() == int(not old)
             assert page.locator("a.review-step").first.get_attribute("href") == root + f"/files?file={3-n}#patch"
+        elif view in ("pull-line", "pull-line-merged"):
+            active = view == "pull-line"
+            line = "R3" if active else "L2"
+            query = f"file=1&line={line}"
+            assert page.locator('input[name=return_to]').first.input_value() == root + "/files?" + query
+            assert page.locator(".pr-file-notes").inner_text() == "2"
+            assert page.locator(".pr-annotated").count() == 2
+            assert page.locator(f"#{line} .pr-annotated").get_attribute("href") == f"?{query}#{line}"
+            assert page.locator(".pr-inline-list li").count() == 1
+            assert page.locator(".pr-line-dismiss").get_attribute("href") == root + f"/files?file=1#{line}"
+            assert page.locator("#pr-line-comment").count() == int(active)
+            if active:
+                assert page.locator("#pr-note-23 a").get_attribute("href") == root + "?after=22#pull-comment-23"
+                assert page.locator("#pr-line-comment").get_attribute("action") == "/r/field-work/pulls/comment"
+                assert page.locator("#pr-line-comment [name=review]").input_value() == query
+                assert not page.locator("#pr-line-comment").evaluate("f => f.checkValidity()")
+                page.locator("#pr-line-body").fill("Review <test>")
+                page.keyboard.press("Tab")
+                assert page.locator("#pr-line-comment button").evaluate("b => document.activeElement === b && b.form.checkValidity()")
+            else:
+                assert "Width only <old>" in page.locator("#pr-note-2").inner_text()
+                assert not page.locator("#pr-note-2 old").count()
         elif view == "pull-lost":
             assert page.locator('.pr-merge-alert a').get_attribute("href") == root
             assert not page.locator("#patch, .review-layout").count()
@@ -1014,6 +1036,19 @@ def main():
                         check_search_layout(page, width)
                     elif view in ("branch-compare", "branch-long"):
                         check_branch_layout(page, width)
+                    elif view in ("pull-line", "pull-line-merged"):
+                        assert page.locator(".pr-inline").evaluate("""pane => {
+                            const scroll = pane.closest('.review-scroll');
+                            const ok = () => {
+                                const p = pane.getBoundingClientRect(), s = scroll.getBoundingClientRect();
+                                return Math.abs(p.left - s.left) < 2 && Math.abs(p.width - s.width) < 2 &&
+                                    pane.scrollWidth <= pane.clientWidth + 1;
+                            };
+                            scroll.scrollLeft = scroll.scrollWidth;
+                            const visible = ok();
+                            scroll.scrollLeft = 0;
+                            return visible && ok();
+                        }"""), width
                     elif view == "pull-review":
                         toggle = page.locator(".pr-fast-forward summary")
                         toggle.press("Enter")

@@ -106,7 +106,7 @@ fn main() {
              &[RepositoryGrant{user:writer,grant:Grant::Viewer},RepositoryGrant{user:reader,grant:Grant::Contributor}]).unwrap(),
         "tokens"|"tokens-issued"|"tokens-scoped"=>tokens(c,&[Pat{id:PatId::from_store(args.get(2).map_or("Abcdefgh-ijkl_mnopqrsA",String::as_str)).unwrap(),label:"Tool <A> & CI",slug:shown[0],scope:Scope::Read,expires_at:args.get(3).map_or(4102444800,|x|x.parse().unwrap())}],
                if args[1]=="tokens-scoped"{&shown[..1]}else{&shown}, 0, (args[1]=="tokens-issued").then_some(IssuedPat("fixture<&>"))),
-        "pull-files"|"pull-files-old"|"pull-commits"|"pull-lost"|
+        "pull-files"|"pull-files-old"|"pull-line"|"pull-line-merged"|"pull-commits"|"pull-lost"|
         "branch-compare"|"branch-tips"|"branch-single"|"branch-moved"|"branch-unrelated"|"branch-long"|"branch-binary"|"branch-equal"|"branch-new"|"branch-restored"|"branch-draft"|"branch-existing"=>{
             use compare::{Branch,Fork,Mode,Review,State};
             let text=|ru,en|if l==Locale::Ru{ru}else{en};
@@ -156,8 +156,22 @@ fn main() {
             };
             if view.starts_with("pull-"){
                 let tab=if view=="pull-commits"{pr::ReviewTab::Commits}else{pr::ReviewTab::Files};
-                let pull=pr::Pull{state:if binary{pr::State::Merged}else{pr::State::Open},..pulls[0]};
-                let detail=if view=="pull-lost"{pr::Reviewed::Missing}else{pr::Reviewed::Available{review,head_current:!binary}};
+                let merged=binary||view=="pull-line-merged";
+                let pull=pr::Pull{state:if merged{pr::State::Merged}else{pr::State::Open},..pulls[0]};
+                let selected=match view{
+                    "pull-line"=>pr::Line::parse("file=1&line=R3"),
+                    "pull-line-merged"=>pr::Line::parse("file=1&line=L2"),
+                    _=>None,
+                };
+                let replies=[
+                    pr::Comment{number:2.try_into().unwrap(),author:"reader",created:1798167800,
+                        body:"[src/report.rs:-2](/r/field-work/pulls/42/files?file=1&line=L2#L2)\n\nWidth only <old>"},
+                    pr::Comment{number:23.try_into().unwrap(),author:"writer",created:1798167840,
+                        body:if ru {"[src/report.rs:+3](/r/field-work/pulls/42/files?file=1&line=R3#R3)\n\nДля размеров в дюймах единицы измерения тоже изменятся?"}
+                        else {"[src/report.rs:+3](/r/field-work/pulls/42/files?file=1&line=R3#R3)\n\nWill the unit change for dimensions in inches?"}}
+                ];
+                let lines=pr::ReviewLines{selected,comments:&replies,can_comment:!merged};
+                let detail=if view=="pull-lost"{pr::Reviewed::Missing}else{pr::Reviewed::Available{review,head_current:!binary,lines}};
                 pr::revisions(c,repo,pull,tab,detail).unwrap()
             }else{
             let state=match view{

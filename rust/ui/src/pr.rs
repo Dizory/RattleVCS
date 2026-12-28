@@ -3,6 +3,9 @@
 //! Merge readiness is a view, not authority to change a reference.
 use crate::*;
 use crate::{approved_code::*, approved_pr::*, code::{self,Commit,Oid,Permission}};
+mod line;
+pub use line::{Line,ReviewLines};
+pub(crate) use line::Annotations;
 mod tabs;
 pub use tabs::{Reviewed,ReviewTab,revisions};
 
@@ -312,7 +315,7 @@ fn comments(c:Chrome<'_>,s:PullDetail<'_>,activity:&str)->String{
         let (attrs,permalink)=list_search::Section::Pulls.comment_link(l,&base,r.number);
         fill(PULL_COMMENTS_0,&[&attrs,&permalink,
             &escape(if r.author.is_empty(){l.text("pull.no_author")}else{r.author}),&time(r.created),"",
-            &comment_markdown::render(r.body,s.repo.slug,"pulls",l)])
+            &line::comment(l,s.repo,&base,r.body)])
     }).collect::<String>();
     let previous=list_search::Section::Pulls.earlier(l,&base,s.comments.first().map(|v|v.number));
     let list=if !rows.is_empty(){format!(r#"{previous}<ol class="comment-list">{rows}</ol>"#)}

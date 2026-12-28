@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Native PR pages share the same identity and immutable pair. Only the
-//! conversation page renders actions, and only for the current live state.
+//! conversation can change PR state. File comments attach to the same pair.
 use super::*;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -28,6 +28,7 @@ pub enum Reviewed<'a> {
     Available {
         review: compare::Review<'a>,
         head_current: bool,
+        lines: ReviewLines<'a>,
     },
     Missing,
     Limited,
@@ -118,6 +119,7 @@ pub fn revisions(
         Reviewed::Available {
             review: s,
             head_current,
+            lines,
         } => {
             if s.mode != compare::Mode::Changes
                 || p.target != s.base.name
@@ -151,7 +153,18 @@ pub fn revisions(
                     if s.files.is_some_and(|files| !files.is_empty()) {
                         let _ = write!(return_to, "?file={}", s.selected + 1);
                     }
-                    body.push_str(&compare::changes(l, slug, &s, &path, head_current)?);
+                    let notes = Annotations::new(c, slug, p, &s, lines)?;
+                    if let Some(line) = notes.selected {
+                        return_to = format!("{path}?{}", line.query());
+                    }
+                    body.push_str(&compare::changes(
+                        l,
+                        slug,
+                        &s,
+                        &path,
+                        head_current,
+                        Some(&notes),
+                    )?);
                 }
             }
         }

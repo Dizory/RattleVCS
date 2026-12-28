@@ -18,6 +18,8 @@ pub enum Page {
     Discussions(Option<Number>, Option<Number>, Option<Number>, ListQuery),
     Audit(Option<Number>),
     Pulls(Option<Number>, Option<Number>, ListQuery),
+    // Only the files tab uses the full, bounded set to index line comments.
+    PullFiles(Number),
 }
 
 pub fn parse(input: &str) -> Option<(&str, Page)> {
@@ -169,11 +171,13 @@ fn query(db:&Db,slug:&str,p:Page,a:&Actor)->Option<Option<Data>>{
  let (items,next,search)=list_search::select(rows,query,c,&a.name,false,list_search::CommentRows{db,slug})?;
  Data::PullList(items,next,search)
  },
- Page::Pulls(Some(id),c,_)=>{
+ Page::Pulls(Some(id),..)|Page::PullFiles(id)=>{
+ let (all_replies,c)=match p{Page::Pulls(_,c,_)=>(false,c),_=>(true,None)};
  let mut v=rows(db,format!("{PULL} WHERE p.slug=?1 AND p.number=?2 LIMIT 2\0").as_bytes(),&[T(slug),N(i64::from(id.get()))],1,get_pull)?;
  let Some(pull)=v.pop()else{return Some(None)};
- let mut replies=rows(db,b"SELECT number,author,body,created_at FROM main.pull_request_comments WHERE slug=?1 AND pr_number=?2 AND number>?3 ORDER BY number LIMIT 21\0",&[T(slug),N(i64::from(id.get())),N(after(c))],21,get_comment)?;
- let next=take(&mut replies,|x|x.id);Data::PullDetail(pull,replies,next)
+ let limit=if all_replies{128}else{PAGE+1};
+ let mut replies=rows(db,b"SELECT number,author,body,created_at FROM main.pull_request_comments WHERE slug=?1 AND pr_number=?2 AND number>?3 ORDER BY number LIMIT ?4\0",&[T(slug),N(i64::from(id.get())),N(after(c)),N(limit as i64)],limit,get_comment)?;
+ let next=if all_replies{None}else{take(&mut replies,|x|x.id)};Data::PullDetail(pull,replies,next)
  },
  _=>return None};Some(Some(data))
 }

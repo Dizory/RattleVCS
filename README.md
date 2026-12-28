@@ -48,6 +48,17 @@ head. **Changed files** lists up to 256 files and previews the selected
 patch. Copy the file link from the address bar. Changing the language
 keeps that file selected.
 
+Select an added or deleted line number to discuss a change. Each side
+has its own replies. A dot marks a line with comments. The count next to
+a filename shows the number of comments on that file's lines. Open a
+reply number to read the full text in **Conversation**. The link at the
+start of the comment goes back to the original line. After closure or
+merge, the thread stays readable while the reviewed patch is available.
+
+The line link is part of the comment text in Markdown. The form shows
+the remaining character and byte limits after accounting for the link.
+Line comments and general replies share the same per-request limit.
+
 The commit list and patches use the original revisions even after closure
 or merge. After a fast-forward the target branch can prove both revisions.
 If either revision is no longer reachable from its branch or the preview

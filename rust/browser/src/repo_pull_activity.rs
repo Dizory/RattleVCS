@@ -19,6 +19,7 @@ struct Form {
     number: i64,
     csrf: String,
     action: Action,
+    review: Option<rv_ui::pr::Line>,
 }
 
 fn form(slug: &str, op: &str, raw: &[u8]) -> Option<Form> {
@@ -29,6 +30,7 @@ fn form(slug: &str, op: &str, raw: &[u8]) -> Option<Form> {
         _ => return None,
     };
     let (mut repo, mut id, mut csrf, mut body, mut seen) = (None, None, None, None, None);
+    let mut review = None;
     for pair in raw.split(|b| *b == b'&') {
         let eq = pair.iter().position(|b| *b == b'=')?;
         let value = &pair[eq + 1..];
@@ -40,6 +42,9 @@ fn form(slug: &str, op: &str, raw: &[u8]) -> Option<Form> {
             }
             b"seen" if comment && seen.is_none() => {
                 seen = Some(copy_lease::decimal(&unquote(value, 3)?)? as i64)
+            }
+            b"review" if comment && review.is_none() => {
+                review = Some(rv_ui::pr::Line::parse(&unquote(value, 24)?)?);
             }
             b"body" if comment && body.is_none() => {
                 // Native form submission expands LF to CRLF. Count the stored text.
@@ -75,6 +80,7 @@ fn form(slug: &str, op: &str, raw: &[u8]) -> Option<Form> {
         number,
         csrf: csrf?,
         action,
+        review,
     })
 }
 
@@ -88,7 +94,12 @@ enum Outcome {
     Queue,
 }
 
-fn apply(f: &volume::Fence, session: &[u8; 32], form: &Form) -> Option<Outcome> {
+fn apply(
+    f: &volume::Fence,
+    session: &[u8; 32],
+    form: &Form,
+    reviewed: Option<(String, String)>,
+) -> Option<Outcome> {
     let slug = f.slug.as_str();
     let lease = f.maintenance()?;
     let _gate = lease.hot_gate()??;
@@ -111,6 +122,14 @@ fn apply(f: &volume::Fence, session: &[u8; 32], form: &Form) -> Option<Outcome> 
     };
     let n = form.number;
     let key = [T(slug), N(n)];
+    // The preview read released its gate. The write transaction must still
+    // see the exact pair whose patch supplied the comment's permalink.
+    if let Some((source, target)) = reviewed {
+        if db.number(b"SELECT count(*) FROM main.pull_requests WHERE slug=?1 AND number=?2 AND source_oid=?3 AND target_oid=?4\0",
+            &[T(slug),N(n),T(&source),T(&target)])?!=1 {
+            return Some(Outcome::Resolved)
+        }
+    }
     let available = db.number(
         b"SELECT count(*) FROM main.pull_requests p WHERE p.slug=?1 AND p.number=?2 \
         AND p.status='open' AND NOT EXISTS (SELECT 1 FROM main.pull_request_merges m \
@@ -207,12 +226,55 @@ pub(super) fn post(f: &volume::Fence, slug: &str, op: &str, raw: &[u8], cookies:
         None => return bad_head(),
     };
     let l = browser_discussion::locale(cookies);
-    let Some(form) = form(slug, op, raw) else {
+    let Some(mut form) = form(slug, op, raw) else {
         return answer(400,l.t("Проверьте форму. В комментарии должно быть от 1 до 1000 знаков и не более 2048 байт UTF-8.",
             "Check the form. A comment must contain 1 to 1000 characters and at most 2048 UTF-8 bytes."));
     };
-    match apply(f, &session, &form) {
-        Some(Outcome::Commented(reply)) => (303, location(slug, form.number, reply)),
+    let mut reviewed = None;
+    if let Some(line) = form.review {
+        use rv_git::ReadError;
+        let Action::Comment { body, .. } = &mut form.action else {
+            return bad_view();
+        };
+        let (prefix, src, dst) =
+            match repo_pull_revisions::checked_note(f, &session, &form.csrf, form.number, line) {
+                Ok(data) => data,
+                Err(ReadError::Denied) => return browser_denied_lang(l),
+                Err(ReadError::Unavailable) => return unavailable(),
+                Err(ReadError::Invalid) => return bad_view(),
+                Err(_) => return answer(
+                    409,
+                    l.t(
+                        "Строка недоступна для обсуждения. Откройте запрос заново.",
+                        "This line is no longer available for comments. Reopen the pull request.",
+                    ),
+                ),
+            };
+        let text = prefix + body.as_str();
+        let Some(combined) = field(&text, true).filter(|s| s.len() <= 2048) else {
+            return answer(
+                400,
+                l.t(
+                    "Сократите комментарий с учётом ссылки на строку.",
+                    "Shorten the comment to allow room for the line link.",
+                ),
+            );
+        };
+        *body = combined;
+        reviewed = Some((src, dst));
+    }
+    match apply(f, &session, &form, reviewed) {
+        Some(Outcome::Commented(reply)) => {
+            let path = match form.review {
+                None => location(slug, form.number, reply),
+                Some(line) => format!(
+                    "/r/{slug}/pulls/{}/files?{}#pr-note-{reply}",
+                    form.number,
+                    line.query()
+                ),
+            };
+            (303, path)
+        }
         Some(Outcome::Closed) => (303, format!("/r/{slug}/pulls/{}", form.number)),
         Some(Outcome::Denied) => browser_denied_lang(l),
         Some(Outcome::Resolved) => answer(
@@ -258,6 +320,33 @@ mod tests {
         );
         assert!(form("project", "pulls/comment", close).is_none());
         assert!(form("another", "pulls/close", close).is_none());
+        let note = "body=text&review=file%3D2%26line%3DL18&seen=0&slug=project&id=14&csrf=c";
+        assert_eq!(
+            form("project", "pulls/comment", note.as_bytes())
+                .unwrap()
+                .review
+                .unwrap()
+                .query(),
+            "file=2&line=L18"
+        );
+        for bad in [
+            "&review=file%3D2%26line%3DL18",
+            "&path=other",
+            "&expected_source=a",
+        ] {
+            assert!(form(
+                "project",
+                "pulls/comment",
+                format!("{note}{bad}").as_bytes()
+            )
+            .is_none());
+        }
+        assert!(form(
+            "project",
+            "pulls/close",
+            b"slug=project&id=14&csrf=c&review=file%3D2%26line%3DL18"
+        )
+        .is_none());
         let reply = b"body=first%0D%0Asecond&seen=0&slug=project&id=14&csrf=c";
         assert!(form("project", "pulls/close", reply).is_none());
         assert_eq!(

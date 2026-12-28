@@ -92,6 +92,50 @@ def check_review(client, card, location, tip, *, current=True):
               'href="' + location + '"' in page, "read-only review with conversation link")
 
 
+def line_note(client, location):
+    tab = location + "/files?file=1"
+    focus = tab + "&line=R2"
+    patch = client.page(tab)
+    check('href="?file=1&amp;line=R2#R2"' in patch, "changed line link")
+    page = client.page(focus)
+    m = re.search(r'<form [^>]*id="pr-line-comment"[^>]*>.*?</form>', page, re.S)
+    check(m and 'action="' + REPO + '/pulls/comment"' in m[0], "scoped review reply form")
+    fields = {k: value(m[0], k) for k in ("slug", "csrf", "id", "seen", "review")}
+    check(fields["review"] == "file=1&line=R2" and fields["id"] == "2" and fields["seen"] == "0",
+          "bound position and count")
+    comment = REPO + "/pulls/comment"
+    fields["body"] = "Height <tag> **checked**"
+    client.page(comment, dict(fields, csrf="t" * 43), 403)
+    client.page(comment, dict(fields, body="x" * 1000), 400)
+    client.page(comment, dict(fields, body=" "), 400)
+    client.page(comment, dict(fields, path="test.txt"), 400)
+    client.page(comment, dict(fields, review="file=1&line=R3"), 400)
+    client.page(comment, dict(fields, review="file=1&line=R02"), 400)
+    client.page(comment, dict(fields, review="file=1&line=R2&file=2"), 400)
+    client.page(tab + "&line=R3", status=400)
+    anchor = client.page(comment, fields, 303)
+    check(anchor == focus + "#pr-note-1", "return to submitted review comment")
+    check(client.page(comment, fields, 303) == anchor, "idempotent line comment")
+    thread = client.page(focus)
+    check(thread.count('id="pr-note-1"') == 1 and 'id="pr-note-2"' not in thread and
+          'href="' + location + '#pull-comment-1"' in thread and "Height &lt;tag&gt;" in thread,
+          "one thread, escaped contents, link to discussion")
+    check('class="pr-annotated"' in thread and 'class="pr-file-notes"' in thread,
+          "line and file markers")
+    check('id="pr-note-1"' not in client.page(tab + "&line=R1"), "different line has no comment")
+    return comment, fields
+
+
+def check_line_history(client, location):
+    focus = location + "/files?file=1&line=R2"
+    card = client.page(location)
+    check('class="pr-diff-link" href="' + html.escape(focus) + '#R2"' in card and
+          "test.txt:+2" in card and "Height &lt;tag&gt;" in card, "review link in the conversation")
+    thread = client.page(focus)
+    check('id="pr-note-1"' in thread and 'id="pr-line-comment"' not in thread and
+          "Post-review change" not in thread, "preserved read-only thread on the original line")
+
+
 def merged_card(client, location, tip):
     card = client.page(location)
     check('id="pull-state">Merged' in card and 'Merged by <bdi>owner</bdi>' in card,
@@ -241,6 +285,7 @@ def run(ip, password, folder):
     location = client.page(post, other, 303)
     check(location == REPO + "/pulls/2", "second PR redirect")
     card = client.page(location)
+    comment, note = line_note(client, location)
     merge, fields = activity(card, "merge", 2)
     check('class="pr-fast-forward"' in card and fields["expected_source"] == second
           and fields["expected_target"] == base, "pinned merge confirmation")
@@ -257,6 +302,9 @@ def run(ip, password, folder):
     verify_refs(git, base, second)
     check(client.page(merge, fields, 303) == location, "repeat confirmation returns existing merge")
     merged_card(client, location, second)
+    client.page(comment, dict(note, body="late reply"), 409)
+    check_line_history(client, location)
+    print("Line comment returned to the reviewed patch. Its permalink survived the merge.")
     print("Confirmed a browser fast-forward. Stock Git fetched the reviewed commit and the source branch stayed intact.")
 
 
@@ -279,6 +327,7 @@ def after_restart(ip, password):
         git("push", "-q", "origin", "HEAD:refs/heads/stable")
         merged = REPO + "/pulls/2"
         check_review(client, client.page(merged), merged, confirmation["expected_source"], current=False)
+        check_line_history(client, merged)
         check(client.page(merge, dict(confirmation, id="2"), 303) == merged, "reopen completed merge")
         check(git("ls-remote", "origin", "refs/heads/stable").split()[0] == later, "retry cannot rewind target")
         print("Review still shows its original changes after a later push, with no rewind on retry.")

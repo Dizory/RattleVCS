@@ -472,7 +472,7 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
    if !initial.is_empty()||ct.is_some()||len.is_some_and(|s|s!="0"){return bad_head()}
    if owned_fd::pull_review(op){
     if peer_read||slug!=f.slug{return not_found()}
-    let result=repo_pull_revisions::page(f,path,&cookies);
+    let result=repo_pull_revisions::page(f,path,&cookies,state.owner.is_some());
     if result.0==200{*delivery=Delivery::Code}
     return result
    }
