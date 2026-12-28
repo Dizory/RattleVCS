@@ -1,2 +1,5 @@
 /ui-fonts/** -text
 /ui-fonts/IBM-Plex-OFL.txt -whitespace
+/scripts/test-docker-forge.sh text eol=lf
+/Dockerfile.dokploy* text eol=lf
+/.github/workflows/forge-docker.yml text eol=lf
