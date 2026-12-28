@@ -1,11 +1,63 @@
 // SPDX-License-Identifier: MIT
-use super::{browser_issue, repo_pages, send, Delivery};
+use super::{
+    browser_issue, owned_fd, repo_pages, send, serve_owned_requests, Delivery,
+    OWNED_FD_REQUEST_LIMIT, OWNED_FD_WATCHDOG,
+};
 use std::{
     io::Read,
     net::{TcpListener, TcpStream},
+    os::unix::net::{UnixDatagram, UnixStream},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
+
+#[test]
+fn owned_browser_survives_the_old_deadline_and_acknowledges_its_last_request() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let _client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (stream, _) = listener.accept().unwrap();
+    let (owner, child) = UnixDatagram::pair().unwrap();
+    owner.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    let started = Instant::now() - Duration::from_secs(241);
+    let worker = thread::spawn(move || {
+        let mut dispatched = 0;
+        let clean = serve_owned_requests(&child, started, || true, |_| dispatched += 1);
+        (clean, dispatched)
+    });
+
+    let mut ack = [0; 2];
+    for _ in 0..OWNED_FD_REQUEST_LIMIT {
+        owned_fd::send_stream(&owner, &stream).unwrap();
+        assert_eq!(owner.recv(&mut ack).unwrap(), 1);
+        assert_eq!(ack[0], b'D');
+    }
+    owned_fd::send_stream(&owner, &stream).unwrap();
+    assert_eq!(worker.join().unwrap(), (false, OWNED_FD_REQUEST_LIMIT));
+}
+
+#[test]
+fn owned_browser_stops_at_lifetime_eof_or_the_watchdog() {
+    let (owner, child) = UnixDatagram::pair().unwrap();
+    owner.send(b"unexpected datagram").unwrap();
+    let (owner_life, mut life) = UnixStream::pair().unwrap();
+    drop(owner_life);
+    assert!(serve_owned_requests(
+        &child,
+        Instant::now() - Duration::from_secs(241),
+        || {
+            let mut byte = [0];
+            assert_eq!(life.read(&mut byte).unwrap(), 0);
+            false
+        },
+        |_| panic!("dispatched after lifetime EOF"),
+    ));
+    assert!(serve_owned_requests(
+        &child,
+        Instant::now() - OWNED_FD_WATCHDOG,
+        || panic!("checked owner liveness after the watchdog"),
+        |_| panic!("dispatched after the watchdog"),
+    ));
+}
 
 fn response(delivery: Delivery, code: u16, body: &str) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();

@@ -2,6 +2,8 @@
 //! Rust Streamable HTTP MCP read service with inherited repository custody.
 #[path="../pure/lib.rs"]
 mod pure;
+#[path = "../../owner_watchdog.rs"]
+mod owner_watchdog;
 mod catalogue;
 mod edge;
 mod storage;
@@ -428,7 +430,7 @@ fn serve(slug:&str,authority:&str,owner:(&str,&[String]))->Option<()>{
     server.set_nonblocking(true).ok()?;
     if !fence.announce_owner(server.local_addr().ok()?.port())?{return None}
     let mut remaining=512;let clock=Instant::now();
-    while remaining>0&&clock.elapsed()<Duration::from_secs(300)&&fence.owner_alive(){
+    while remaining>0&&clock.elapsed()<owner_watchdog::WORKER_TIMEOUT&&fence.owner_alive(){
         match server.accept(){
             Ok((mut s,_))=>{
                 remaining-=1;

@@ -564,6 +564,39 @@ fn dispatch(stream:&mut TcpStream,f:&volume::Fence,cookie:i64,state:&mut Browser
 }
 #[cfg(test)]
 mod delivery_tests;
+
+const OWNED_FD_REQUEST_LIMIT: usize = 192;
+#[path = "../../owner_watchdog.rs"]
+mod owner_watchdog;
+use owner_watchdog::WORKER_TIMEOUT as OWNED_FD_WATCHDOG;
+
+fn serve_owned_requests(
+ channel: &std::os::unix::net::UnixDatagram,
+ started: Instant,
+ mut owner_alive: impl FnMut() -> bool,
+ mut handle: impl FnMut(&mut TcpStream),
+) -> bool {
+ let mut done = 0;
+ while started.elapsed() < OWNED_FD_WATCHDOG && owner_alive() {
+  match owned_fd::recv_stream(channel) {
+   Ok(mut stream) => {
+    // Keep serving the lifetime socket after the last allowed request so
+    // the owner can verify the final ACK and perform its handback checks.
+    if done == OWNED_FD_REQUEST_LIMIT || started.elapsed() >= OWNED_FD_WATCHDOG || !owner_alive() {
+     return false;
+    }
+    done += 1;
+    handle(&mut stream);
+    drop(stream);
+    if !owner_alive() || channel.send(b"D").ok() != Some(1) { return false; }
+   }
+   Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
+   Err(_) => return false,
+  }
+ }
+ true
+}
+
 fn serve_owned_fd(slug:&str,authority:&str,channel:&str,hot:&[String],merge:Option<copy_lease::MergeConfig<'_>>,external:Option<external_trust::External>)->bool{
  use std::os::{fd::FromRawFd,unix::net::UnixDatagram};
  unsafe extern "C"{fn fcntl(fd:i32,cmd:i32,...)->i32;}
@@ -576,15 +609,7 @@ fn serve_owned_fd(slug:&str,authority:&str,channel:&str,hot:&[String],merge:Opti
  let cookie={let Some(_gate)=h.hot_gate()else{return false};let Some(n)=schema_cookie(&f)else{return false};if repo_create::ready(&f).is_none(){return false}n};
  if c.set_read_timeout(Some(Duration::from_millis(200))).is_err()||c.set_write_timeout(Some(Duration::from_secs(2))).is_err()||c.send(b"RVB1").ok()!=Some(4){return false}
  let mut state=Browser{search:repo_search::ScanGate::new(),owned_fd:true,pending:repo_create::Pending::new(),brake:human_auth::Brake::new(),pat:pat::Permits::new(),acl:repo_acl::Pending::new(),agent:agent_id::Permits::new()};
- let mut done=0usize;let lifetime=Instant::now();
- while done<192&&lifetime.elapsed()<Duration::from_secs(240)&&h.owner_alive(){
-  match owned_fd::recv_stream(&c){
-   Ok(mut stream)=>{if !h.owner_alive(){return false}done+=1;dispatch(&mut stream,&f,cookie,&mut state);drop(stream);if !h.owner_alive()||c.send(b"D").ok()!=Some(1){return false}},
-   Err(e) if matches!(e.kind(),io::ErrorKind::WouldBlock|io::ErrorKind::TimedOut)=>{},
-   Err(_)=>return false,
-  }
- }
- true
+ serve_owned_requests(&c, Instant::now(), || h.owner_alive(), |stream| dispatch(stream,&f,cookie,&mut state))
 }
 fn serve(slug:&str,authority:&str,port:u16,hot:Option<&[String]>)->bool{
  let Some(f)=volume::Fence::start(slug,authority,hot) else{return false};

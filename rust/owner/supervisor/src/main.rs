@@ -2,15 +2,14 @@
 #![cfg(all(target_os="linux",any(target_arch="x86_64",target_arch="aarch64")))]
 mod linux;mod pin;mod edge;
 mod launch_contract;mod operator_launch;
+#[path = "../../../owner_watchdog.rs"]
+mod owner_watchdog;
 #[allow(dead_code)]
 #[path="../../../authority_policy.rs"] mod authority_policy;
 use std::{collections::BTreeSet,fs::File,io::{self,Read,Write},net::{Ipv4Addr,Shutdown,TcpListener},os::{fd::AsRawFd,unix::{net::UnixStream,process::CommandExt}},path::PathBuf,process::{Child,Stdio},time::{Duration,Instant}};
 use linux::invalid;
-const READY_TIMEOUT:Duration=Duration::from_secs(60);
-// The child stops accepting new work at 240s, but an already admitted
-// LFS transfer may have its own 180s bounded work window. This outer
-// watchdog allows that work and final admission verification to finish.
-const EPOCH_TIMEOUT:Duration=Duration::from_secs(450);
+use owner_watchdog::{EPOCH_TIMEOUT, READY_TIMEOUT};
+const _: () = assert!(owner_watchdog::WORKER_TIMEOUT.as_secs() >= EPOCH_TIMEOUT.as_secs() + READY_TIMEOUT.as_secs());
 const DONE_TIMEOUT:Duration=Duration::from_secs(10);
 // No extension of the ordinary epoch deadline. Operator stop grace must
 // cover this bounded request-drain window and termination cleanup.
