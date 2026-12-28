@@ -9,7 +9,7 @@ mod owner_watchdog;
 use std::{collections::BTreeSet,fs::File,io::{self,Read,Write},net::{Ipv4Addr,Shutdown,TcpListener},os::{fd::AsRawFd,unix::{net::UnixStream,process::CommandExt}},path::PathBuf,process::{Child,Stdio},time::{Duration,Instant}};
 use linux::invalid;
 use owner_watchdog::{EPOCH_TIMEOUT, READY_TIMEOUT};
-const _: () = assert!(owner_watchdog::WORKER_TIMEOUT.as_secs() >= EPOCH_TIMEOUT.as_secs() + READY_TIMEOUT.as_secs());
+const _: () = assert!(owner_watchdog::WORKER_TIMEOUT.as_secs() == EPOCH_TIMEOUT.as_secs() + READY_TIMEOUT.as_secs());
 const DONE_TIMEOUT:Duration=Duration::from_secs(10);
 // No extension of the ordinary epoch deadline. Operator stop grace must
 // cover this bounded request-drain window and termination cleanup.
@@ -94,7 +94,8 @@ fn stop_ingress(edge:&mut Option<Running>)->io::Result<()>{
  }Ok(())
 }
 #[derive(PartialEq,Eq)]enum Epoch{Completed,Stopped,Verified}
-fn epoch(config:&Config,pinned:&pin::Pinned,listener:&TcpListener,port:u16,n:u32,edge:&mut Option<Running>)->io::Result<Epoch>{
+fn epoch(config:&Config,pinned:&pin::Pinned,listener:&TcpListener,port:u16,n:u32,edge:&mut Option<Running>,
+         readiness:Option<&compose::Readiness>)->io::Result<Epoch>{
  if linux::stopped(){if config.verified_stop{stop_ingress(edge)?;}return Ok(Epoch::Stopped)}
  if listener.local_addr()?!=std::net::SocketAddr::from((Ipv4Addr::LOCALHOST,port)){return Err(invalid())}
  let (mut parent,child)=UnixStream::pair()?;linux::peer_is_self(parent.as_raw_fd())?;linux::peer_is_self(child.as_raw_fd())?;
@@ -127,6 +128,9 @@ fn epoch(config:&Config,pinned:&pin::Pinned,listener:&TcpListener,port:u16,n:u32
   if !f.eof{let mut b=[0u8;128];loop{match parent.read(&mut b){Ok(0)=>{f.eof()?;break},Ok(k)=>f.feed(&b[..k])?,Err(e) if e.kind()==io::ErrorKind::WouldBlock=>break,Err(e) if e.kind()==io::ErrorKind::Interrupted=>continue,Err(e)=>return Err(e)}}}
   if !seen_ready&&f.phase!=Phase::Starting{seen_ready=true;timeout=Instant::now()+EPOCH_TIMEOUT;log(&format!("EPOCH READY {n} {child_pid}"))?;}
   if !seen_done&&f.phase==Phase::Done{seen_done=true;let done=Instant::now()+DONE_TIMEOUT;timeout=if stopping{timeout.min(done)}else{done};}
+  if !ended && !stopping && !linux::stopped() && f.phase == Phase::Ready {
+   if let Some(health) = readiness { health.respond(); }
+  }
   if ended{
    if !seen_ready||!seen_done||!f.eof{return Err(invalid())}
    if !config.verified_stop&&linux::stopped(){proc.terminate()?;return Ok(Epoch::Stopped)}
@@ -152,7 +156,7 @@ fn stopped_between_epochs(completed: u32, verified: bool) -> io::Result<Option<u
     }
     Ok(None)
 }
-fn run(config: Config) -> io::Result<Option<u32>> {
+fn run(config: Config, readiness: Option<&compose::Readiness>) -> io::Result<Option<u32>> {
     linux::initialize()?;
     let pinned = pin::Pinned::new(&config.service, config.digest)?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, config.port))?;
@@ -163,7 +167,7 @@ fn run(config: Config) -> io::Result<Option<u32>> {
     let mut proxy = config.edge.as_ref().map(|edge| edge.start(port)).transpose()?;
     let mut n = 1u32;
     loop {
-        match epoch(&config, &pinned, &listener, port, n, &mut proxy)? {
+        match epoch(&config, &pinned, &listener, port, n, &mut proxy, readiness)? {
             Epoch::Verified => return Ok(Some(n)),
             Epoch::Stopped => return stopped_between_epochs(n - 1, config.verified_stop),
             Epoch::Completed => {}
@@ -192,11 +196,14 @@ fn managed() -> io::Result<()> {
     if !config.verified_stop || config.epochs.is_some() || config.edge.is_none() {
         return Err(invalid());
     }
-    if run(config)?.is_none() { return Err(invalid()); }
+    let health = compose::Readiness::bind()?;
+    if run(config, Some(&health))?.is_none() { return Err(invalid()); }
+    drop(health);
     compose::seal()
 }
 fn main(){let a=std::env::args().skip(1).collect::<Vec<_>>();
- if a.as_slice()==["--help"]{println!("rv-owner-supervisor --service ABSOLUTE_ELF --service-sha SHA256 --port PORT [--max-epochs N] [--verified-stop] -- OWNER_OPTIONS\nrv-owner-supervisor --operator-launch-v1\nrv-owner-supervisor --operator-launch-full-v1\nrv-owner-supervisor --operator-launch-full-v2\nrv-owner-supervisor --operator-compose-v2\nExplicit opt-in. Operator launch is minimal PID1 profile and requires a fresh protected namespace-bound permit and verified stop. No automatic enrollment or retry after uncertainty.");return}
+ if a.as_slice()==["--help"]{println!("rv-owner-supervisor --service ABSOLUTE_ELF --service-sha SHA256 --port PORT [--max-epochs N] [--verified-stop] -- OWNER_OPTIONS\nrv-owner-supervisor --operator-launch-v1\nrv-owner-supervisor --operator-launch-full-v1\nrv-owner-supervisor --operator-launch-full-v2\nrv-owner-supervisor --operator-compose-v2\nrv-owner-supervisor --compose-health\nExplicit opt-in. Operator launch is minimal PID1 profile and requires a fresh protected namespace-bound permit and verified stop. No automatic enrollment or retry after uncertainty.");return}
+ if a.as_slice()==["--compose-health"]{if compose::probe().is_err(){std::process::exit(1)}return}
  if a.as_slice()==[compose::FLAG]{
   if managed().is_err(){eprintln!("Managed launch or verified stop failed; inspect operator and owner status.");std::process::exit(1)}
   return
@@ -208,7 +215,7 @@ fn main(){let a=std::env::args().skip(1).collect::<Vec<_>>();
  }else if a.as_slice()==["--operator-launch-full-v2"]{
   operator_launch::wait_full_v2().and_then(|opts|parse(opts))
  }else{parse(a)};
- if selected.and_then(run).is_err(){eprintln!("Owner supervisor refused or stopped after an unverified epoch; manual inspection required.");std::process::exit(1)}
+ if selected.and_then(|config| run(config, None)).is_err(){eprintln!("Owner supervisor refused or stopped after an unverified epoch; manual inspection required.");std::process::exit(1)}
 }
 #[cfg(test)]mod tests{use super::*;
  #[test]fn stop_in_a_gap_requires_a_completed_verified_epoch(){

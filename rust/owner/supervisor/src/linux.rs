@@ -52,17 +52,24 @@ pub fn high_fd(fd:RawFd)->io::Result<File>{Ok(unsafe{File::from_raw_fd(cvt(fcntl
 pub fn memfd()->io::Result<File>{let f=unsafe{File::from_raw_fd(cvt(memfd_create(b"rv-supervised-owner\0".as_ptr().cast(),3))?)};high_fd(f.as_raw_fd())}
 pub fn seal(fd:RawFd)->io::Result<()>{cvt(unsafe{fcntl(fd,F_ADD_SEALS,ALL_SEALS)})?;verify_seal(fd)}
 pub fn verify_seal(fd:RawFd)->io::Result<()>{if unsafe{fcntl(fd,F_GET_SEALS)}!=ALL_SEALS{Err(invalid())}else{Ok(())}}
-pub fn peer_is_self(s:RawFd)->io::Result<()>{let mut c=UCred{pid:0,uid:0,gid:0};let mut n=std::mem::size_of::<UCred>() as u32;
- cvt(unsafe{getsockopt(s,1,17,(&mut c as *mut UCred).cast(),&mut n)})?;
- if n as usize!=std::mem::size_of::<UCred>()||c.pid!=pid()||c.uid!=uid()||c.gid!=unsafe{getegid()}{return Err(invalid())}Ok(())
+fn check_peer(s: RawFd, pid: i32, uid: u32, gid: u32) -> io::Result<()> {
+    let mut c = UCred { pid: -1, uid: u32::MAX, gid: u32::MAX };
+    let mut n = std::mem::size_of::<UCred>() as u32;
+    cvt(unsafe { getsockopt(s, 1, 17, (&mut c as *mut UCred).cast(), &mut n) })?;
+    if n as usize != std::mem::size_of::<UCred>() || (c.pid, c.uid, c.gid) != (pid, uid, gid) {
+        return Err(invalid());
+    }
+    Ok(())
 }
-/// A host listener opened by the system service manager is outside the
-/// container PID namespace. Never accept another in-namespace process.
-pub fn peer_is_operator(s:RawFd)->io::Result<()>{
- let mut c=UCred{pid:-1,uid:u32::MAX,gid:u32::MAX};let mut n=std::mem::size_of::<UCred>() as u32;
- cvt(unsafe{getsockopt(s,1,17,(&mut c as *mut UCred).cast(),&mut n)})?;
- if n as usize!=std::mem::size_of::<UCred>()||c.pid!=0||c.uid!=0||c.gid!=0{return Err(invalid())}
- Ok(())
+pub fn peer_is_self(s:RawFd)->io::Result<()> {
+    check_peer(s, pid(), uid(), unsafe { getegid() })
+}
+pub fn peer_is_supervisor(s: RawFd) -> io::Result<()> {
+    check_peer(s, 1, 65532, 65532)
+}
+/// The system service manager is outside the container PID namespace.
+pub fn peer_is_operator(s:RawFd)->io::Result<()> {
+    check_peer(s, 0, 0, 0)
 }
 /// Only async-signal-safe syscalls after fork. Source descriptors are >=200 and CLOEXEC.
 pub fn child_group(parent:i32)->io::Result<()>{unsafe{
