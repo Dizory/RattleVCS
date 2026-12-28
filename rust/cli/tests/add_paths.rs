@@ -204,7 +204,11 @@ fn update_accepts_directories_and_force_all_is_scoped() {
         "new-dir",
     ];
     rv.ok(RV, &args);
-    git.ok("git", &args);
+    // Git versions differ on an explicit pathspec with no tracked entries.
+    // Compare the tracked update with Git's portable subset. The extra RV
+    // path must succeed without adding anything from the untracked tree.
+    assert_eq!(args.last(), Some(&"new-dir"));
+    git.ok("git", &args[..args.len() - 1]);
     rv.compare_staged(&git);
     assert_eq!(rv.ok(RV, &["ls-files", "-z"]), b"-scope/old\0outside\0");
 
