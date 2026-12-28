@@ -21,7 +21,12 @@ const SYMPTOM:&str="Передача Кам";
 fn arg(k:&str,v:&str)->(String,Field){(k.to_owned(),Field::Text(v.to_owned()))}
 
 fn git(path:&Path,args:&[&str])->String {
-    let output=Command::new("git").arg("-C").arg(path).args(args)
+    // The test holds the repository stable between prepare and finish.
+    // Avoid background maintenance racing the catalogue witnesses after push.
+    // Explicit gc, repack and deliberate mutation tests still run unchanged.
+    let output=Command::new("git").arg("-C").arg(path)
+        .args(["-c","maintenance.auto=false","-c","receive.autogc=false","-c","gc.auto=0"])
+        .args(args)
         .env("GIT_CONFIG_NOSYSTEM","1").env("GIT_CONFIG_GLOBAL","/dev/null")
         .env("LC_ALL","C.UTF-8").output().expect("stock Git oracle available");
     assert!(output.status.success(),"{:?}: {}",args,String::from_utf8_lossy(&output.stderr));
