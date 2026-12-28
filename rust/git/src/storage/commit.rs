@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
-//! The only starting point is a pinned, visible branch. The requested object
-//! name is a filter on its first-parent history, never an object lookup key.
-use super::{graph_links, hex, search, Catalogue, Repo, MAX_COMMITS, MAX_PARTS, MAX_PATH};
+//! Follow only pinned, visible branches. A commit detail uses its first-parent
+//! window, while a branch comparison uses all parents of both visible tips.
+pub(crate) mod branches;
+use super::{Catalogue, MAX_COMMITS, MAX_PARTS, MAX_PATH, Repo, graph_links, hex, search};
 use crate::ReadError::{self, Invalid, TooLarge, Unavailable};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
@@ -34,9 +35,8 @@ pub struct CommitReport {
 
 pub(super) struct Commit {
     pub tree: String,
-    pub parent: Option<String>,
+    pub parents: Vec<String>,
     pub subject: String,
-    merge: bool,
 }
 
 // Use the same metadata and subject projection for history and the detail
@@ -67,8 +67,7 @@ pub(super) fn parse(body: &[u8]) -> Option<Commit> {
     }
     Some(Commit {
         tree: hex(&links[6..26]),
-        parent: links.get(26..46).map(hex),
-        merge: links[5] > 1,
+        parents: links[26..].chunks_exact(20).map(hex).collect(),
         subject,
     })
 }
@@ -90,7 +89,19 @@ struct Reader<'a> {
     names: usize,
 }
 
-impl Reader<'_> {
+impl<'a> Reader<'a> {
+    fn new(repo: &'a Repo, pack: &'a Catalogue, until: Instant) -> Self {
+        Self {
+            repo,
+            pack,
+            until,
+            bytes: 0,
+            entries: 0,
+            trees: 0,
+            names: 0,
+        }
+    }
+
     fn object(&mut self, id: &str, kind: &[u8]) -> Result<Vec<u8>> {
         self.repo
             .object(id, kind, &mut self.bytes, self.until, Some(self.pack))
@@ -181,15 +192,7 @@ pub(crate) fn read(
     selection: Selection<'_>,
     until: Instant,
 ) -> Result<CommitReport> {
-    let mut reader = Reader {
-        repo,
-        pack,
-        until,
-        bytes: 0,
-        entries: 0,
-        trees: 0,
-        names: 0,
-    };
+    let mut reader = Reader::new(repo, pack, until);
     let mut current = tip.to_owned();
     let mut seen = BTreeSet::new();
     let selected = loop {
@@ -203,9 +206,9 @@ pub(crate) fn read(
         if current == requested {
             break commit;
         }
-        current = commit.parent.ok_or(Invalid)?;
+        current = commit.parents.into_iter().next().ok_or(Invalid)?;
     };
-    let parent_tree = match &selected.parent {
+    let parent_tree = match selected.parents.first() {
         None => None,
         Some(parent) => {
             if seen.contains(parent) {
@@ -218,52 +221,66 @@ pub(crate) fn read(
             )
         }
     };
-    let mut report = CommitReport {
+    let (files, patch) = reader.changes(parent_tree, selected.tree, selection)?;
+    Ok(CommitReport {
         subject: selected.subject,
-        parent_visible: selected.parent.is_some() && seen.len() < MAX_COMMITS,
-        parent: selected.parent,
-        merge: selected.merge,
-        files: Vec::new(),
-        patch: None,
-    };
-    if parent_tree.as_ref() != Some(&selected.tree) {
-        let old = match parent_tree {
-            Some(id) => reader.snapshot(id)?,
-            None => Files::new(),
-        };
-        let new = reader.snapshot(selected.tree)?;
-        let paths: BTreeSet<_> = old.keys().chain(new.keys()).collect();
-        let mut size = 0;
-        for path in paths {
-            let a = old.get(path);
-            let b = new.get(path);
-            if a == b {
-                continue;
+        parent_visible: !selected.parents.is_empty() && seen.len() < MAX_COMMITS,
+        merge: selected.parents.len() > 1,
+        parent: selected.parents.into_iter().next(),
+        files,
+        patch,
+    })
+}
+
+impl Reader<'_> {
+    /// Share the tree, path and blob limits across both kinds of review.
+    fn changes(
+        &mut self,
+        parent_tree: Option<String>,
+        tree: String,
+        selection: Selection<'_>,
+    ) -> Result<(Vec<ChangedFile>, Option<FilePatch>)> {
+        let mut files = Vec::new();
+        let mut patch = None;
+        if parent_tree.as_ref() != Some(&tree) {
+            let old = match parent_tree {
+                Some(id) => self.snapshot(id)?,
+                None => Files::new(),
+            };
+            let new = self.snapshot(tree)?;
+            let paths: BTreeSet<_> = old.keys().chain(new.keys()).collect();
+            let mut size = 0;
+            for path in paths {
+                let a = old.get(path);
+                let b = new.get(path);
+                if a == b {
+                    continue;
+                }
+                size += path.len();
+                if files.len() >= 256 || size > 64 * 1024 {
+                    return Err(TooLarge);
+                }
+                files.push(ChangedFile {
+                    path: path.clone(),
+                    before: a.map(|v| v.mode),
+                    after: b.map(|v| v.mode),
+                });
             }
-            size += path.len();
-            if report.files.len() >= 256 || size > 64 * 1024 {
-                return Err(TooLarge);
+            let item = match selection {
+                Selection::First => files.first(),
+                Selection::Index(index) => files.get(index),
+                Selection::Path(path) => files.iter().find(|item| item.path == path),
+            };
+            if let Some(item) = item {
+                patch = Some(self.patch(old.get(&item.path), new.get(&item.path))?);
             }
-            report.files.push(ChangedFile {
-                path: path.clone(),
-                before: a.map(|v| v.mode),
-                after: b.map(|v| v.mode),
-            });
         }
-        let item = match selection {
-            Selection::First => report.files.first(),
-            Selection::Index(index) => report.files.get(index),
-            Selection::Path(path) => report.files.iter().find(|item| item.path == path),
-        };
-        if let Some(item) = item {
-            report.patch = Some(reader.patch(old.get(&item.path), new.get(&item.path))?);
+        if !matches!(selection, Selection::First) && patch.is_none() {
+            return Err(Invalid);
         }
+        if Instant::now() >= self.until {
+            return Err(Unavailable);
+        }
+        Ok((files, patch))
     }
-    if !matches!(selection, Selection::First) && report.patch.is_none() {
-        return Err(Invalid);
-    }
-    if Instant::now() >= until {
-        return Err(Unavailable);
-    }
-    Ok(report)
 }

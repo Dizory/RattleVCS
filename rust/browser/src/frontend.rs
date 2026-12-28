@@ -23,6 +23,7 @@ pub fn target(src:&str)->&str{
     if !slug_ok(repo.as_bytes()){return "/"}
     match sub{
         "" if !p.ends_with('/')=>p,
+        "compare" if repo_compare::return_target(src)=>src,
         "large"=>p.strip_suffix("/large").unwrap_or("/"),
         "search"|"large-tags"|"settings"|"settings/agents"|"settings/wake"|"webhooks"|"pulls"|"issues"|"discussions"|"discussions/audit"=>p,
         _=>{

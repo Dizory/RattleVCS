@@ -1,0 +1,179 @@
+// SPDX-License-Identifier: MIT
+//! Compare two advertised tips. Unlike the file-history window, reachability
+//! here follows every parent. No commit ID comes from a history query.
+use super::{
+    Catalogue, ChangedFile, Commit, FilePatch, Invalid, MAX_COMMITS, Reader, Repo, Result,
+    Selection, TooLarge, Unavailable, parse,
+};
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Instant;
+
+const MAX_GRAPH: usize = 512;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CompareMode {
+    /// The changes introduced on the head branch (base...head).
+    Changes,
+    /// Compare the two trees directly (base..head).
+    Tips,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum MergeBase {
+    Unique(String),
+    Unrelated,
+    Ambiguous,
+}
+
+pub struct BranchCommit {
+    pub oid: String,
+    pub subject: String,
+    /// Commit details are only routable in the head's first-parent window.
+    pub linkable: bool,
+}
+
+pub struct BranchComparison {
+    pub merge_base: MergeBase,
+    pub ahead: usize,
+    pub behind: usize,
+    pub commits: Vec<BranchCommit>,
+    /// None means no unique base for a three-dot comparison, not zero changes.
+    pub files: Option<Vec<ChangedFile>>,
+    pub patch: Option<FilePatch>,
+}
+
+type Graph = BTreeMap<String, Commit>;
+
+// A bounded, iterative DFS, shared commit cache and read budget for both
+// branches. Finish order reversed puts children before their parents.
+fn visit(reader: &mut Reader<'_>, graph: &mut Graph, root: &str) -> Result<Vec<String>> {
+    let mut order = Vec::new();
+    let mut visited = BTreeSet::new();
+    let mut pending = BTreeSet::new();
+    let mut stack = vec![(root.to_owned(), false)];
+    while let Some((id, exit)) = stack.pop() {
+        if Instant::now() >= reader.until {
+            return Err(Unavailable);
+        }
+        if exit {
+            pending.remove(&id);
+            visited.insert(id.clone());
+            order.push(id);
+            continue;
+        }
+        if visited.contains(&id) {
+            continue;
+        }
+        if !pending.insert(id.clone()) {
+            return Err(Unavailable);
+        }
+        if !graph.contains_key(&id) {
+            if graph.len() >= MAX_GRAPH {
+                return Err(TooLarge);
+            }
+            let commit = parse(&reader.object(&id, b"commit")?).ok_or(Unavailable)?;
+            graph.insert(id.clone(), commit);
+        }
+        stack.push((id.clone(), true));
+        stack.extend(graph[&id].parents.iter().map(|p| (p.clone(), false)));
+    }
+    Ok(order)
+}
+
+fn common_base(graph: &Graph, left: &BTreeSet<&str>, right: &BTreeSet<&str>) -> MergeBase {
+    // All parents of a common ancestor are also common ancestors. Removing
+    // them from the intersection leaves exactly the maximal ones, including
+    // multiple best candidates in criss-cross merges.
+    let mut best: BTreeSet<_> = left.intersection(right).copied().collect();
+    for &both in left.intersection(right) {
+        for parent in &graph[both].parents {
+            best.remove(parent.as_str());
+        }
+    }
+    match best.len() {
+        0 => MergeBase::Unrelated,
+        1 => MergeBase::Unique(best.into_iter().next().unwrap().to_owned()),
+        _ => MergeBase::Ambiguous,
+    }
+}
+
+pub(crate) fn read(
+    repo: &Repo,
+    pack: &Catalogue,
+    base: &str,
+    head: &str,
+    mode: CompareMode,
+    file: Option<usize>,
+    until: Instant,
+) -> Result<BranchComparison> {
+    let mut reader = Reader::new(repo, pack, until);
+    if base == head {
+        if file.is_some() {
+            return Err(Invalid);
+        }
+        parse(&reader.object(head, b"commit")?).ok_or(Unavailable)?;
+        return Ok(BranchComparison {
+            merge_base: MergeBase::Unique(head.to_owned()),
+            ahead: 0,
+            behind: 0,
+            commits: vec![],
+            files: Some(vec![]),
+            patch: None,
+        });
+    }
+    let mut graph = Graph::new();
+    let left_order = visit(&mut reader, &mut graph, base)?;
+    let right_order = visit(&mut reader, &mut graph, head)?;
+    let left: BTreeSet<_> = left_order.iter().map(String::as_str).collect();
+    let right: BTreeSet<_> = right_order.iter().map(String::as_str).collect();
+    let merge_base = common_base(&graph, &left, &right);
+    let ahead = right.difference(&left).count();
+    let behind = left.difference(&right).count();
+    let mut linkable = BTreeSet::new();
+    let mut cursor = Some(head);
+    while let Some(id) = cursor {
+        linkable.insert(id);
+        if linkable.len() == MAX_COMMITS {
+            break;
+        }
+        cursor = graph[id].parents.first().map(String::as_str);
+    }
+    let commits = right_order
+        .iter()
+        .rev()
+        .filter(|id| !left.contains(id.as_str()))
+        .take(MAX_COMMITS)
+        .map(|id| BranchCommit {
+            oid: id.clone(),
+            subject: graph[id].subject.clone(),
+            linkable: linkable.contains(id.as_str()),
+        })
+        .collect();
+
+    let from = match (mode, &merge_base) {
+        (CompareMode::Tips, _) => Some(base),
+        (CompareMode::Changes, MergeBase::Unique(id)) => Some(id.as_str()),
+        _ => None,
+    };
+    let (files, patch) = if let Some(id) = from {
+        let selection = file.map_or(Selection::First, Selection::Index);
+        let (files, patch) = reader.changes(
+            Some(graph[id].tree.clone()),
+            graph[head].tree.clone(),
+            selection,
+        )?;
+        (Some(files), patch)
+    } else if file.is_some() {
+        return Err(Invalid);
+    } else {
+        (None, None)
+    };
+    Ok(BranchComparison {
+        merge_base,
+        ahead,
+        behind,
+        commits,
+        files,
+        patch,
+    })
+}

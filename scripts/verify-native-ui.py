@@ -21,6 +21,8 @@ VIEWS = (
     "issue-filtered", "issue-no-results", "pull-filtered", "discussion-filtered",
     "search-results", "search-stale", "search-path", "code-dense",
     "commit-diff", "commit-binary", "commit-root", "commit-empty",
+    "branch-compare", "branch-single", "branch-moved", "branch-tips", "branch-long",
+    "branch-binary", "branch-unrelated", "branch-equal",
     "file-history", "file-version", "file-version-binary", "file-history-empty",
     "file-blame", "file-blame-long", "file-blame-limit",
     "file-compare", "file-compare-binary", "file-compare-same", "file-compare-reverse",
@@ -45,6 +47,10 @@ def render_pages(target):
 # In the bundled two-face sans, even 510 selects Bold. Check the cascade
 # at each breakpoint, including inherited weights and font shorthands.
 UI_WEIGHTS = {
+    "branch-compare": {
+        "400": [".compare-heading h1", ".compare-select select", ".compare-log summary", ".review-row code"],
+        "500": [".compare-options a[aria-current]"],
+    },
     "login": {
         "400": [".signin-field label", ".signin-field > span", ".forge-signin h1"],
         "500": [".signin-submit"],
@@ -579,6 +585,81 @@ def check_comment(page, view):
         assert page.locator(".earlier-comments").get_attribute("href") == base + "?after=2#" + section[:-1] + "-comments-title"
 
 
+def check_branches(page, view):
+    main = page.locator("main")
+    assert "/pulls" in page.locator(".wb-tab-strip [aria-current]").get_attribute("href")
+    assert not main.locator('form[method="post"]').count()
+    if view == "branch-single":
+        assert main.locator(".compare-single a.review-open").get_attribute("href").startswith("/r/field-work/commit/")
+        summary = main.locator(".compare-single summary")
+        summary.click()
+        assert "git push -u origin feature/review" in main.locator(".compare-single pre").inner_text()
+        summary.click()
+        return
+    if view == "branch-moved":
+        assert main.locator(".compare-refresh").get_attribute("href") == "/r/field-work/compare"
+        assert not main.locator("#patch, .compare-form").count()
+        return
+    form = main.locator(".compare-form")
+    assert form.get_attribute("action") == "/r/field-work/compare"
+    assert form.get_attribute("method") == "get"
+    assert form.locator("select[name=base]").input_value() == "main"
+    head = form.locator("select[name=head]").input_value()
+    assert head.startswith("feature/")
+    assert form.locator("button[name=swap]").get_attribute("aria-label")
+    pin = main.locator(".compare-pin").get_attribute("href")
+    assert page.locator('input[name=return_to]').input_value() == pin
+    query = parse_qs(urlsplit(pin).query)
+    assert query["base"] == ["main"] and query["head"] == [head]
+    assert query["mode"] == ["tips" if view == "branch-tips" else "changes"]
+    assert all(len(query[key][0]) == 40 for key in ("expected_base", "expected_head"))
+    assert page.locator(".compare-options [aria-current=page]").count() == 1
+    if view in ("branch-equal", "branch-unrelated"):
+        assert main.locator(".compare-note").is_visible()
+        assert not main.locator("#patch, .review-files").count()
+        assert (view == "branch-equal") == bool(main.locator(".compare-base").count())
+        return
+    log = main.locator(".compare-log summary")
+    log.focus()
+    page.keyboard.press("Enter")
+    assert main.locator(".compare-log li a").first.is_visible()
+    assert main.locator(".compare-log li").count() == 2
+    assert "expected_tip=" + query["expected_head"][0] in main.locator(".compare-log li a").first.get_attribute("href")
+    page.keyboard.press("Enter")
+    assert not main.locator(".compare-log li a").first.is_visible()
+    assert main.locator(".review-files [aria-current]").get_attribute("href") == pin + "#patch"
+    for i, href in enumerate(main.locator(".review-files a").evaluate_all("aa => aa.map(a => a.href)"), 1):
+        params = parse_qs(urlsplit(href).query)
+        assert params == dict(query, file=[str(i)])
+    if view == "branch-binary":
+        assert not main.locator(".review-row").count()
+        assert "assets/part.png" in main.locator("#patch-title").inner_text()
+    else:
+        assert main.locator(".review-row").count() and "src/report.rs" in main.locator("#patch-title").inner_text()
+        assert "expected_tip=" + query["expected_head"][0] in main.locator(".review-open").get_attribute("href")
+
+
+def check_branch_layout(page, width):
+    assert page.locator(".compare-form").evaluate("""form => {
+        const row = form.getBoundingClientRect();
+        const fields = [...form.querySelectorAll('select, button')].map(e => e.getBoundingClientRect());
+        const minimum = matchMedia('(max-width: 44rem)').matches ? 44 : 36;
+        return fields.every((r, i) => r.width >= minimum && r.left >= row.left && r.right <= row.right + 1 &&
+            fields.slice(i+1).every(s => r.right <= s.left || r.left >= s.right || r.bottom <= s.top || r.top >= s.bottom));
+    }""")
+    if width < 400:
+        assert page.locator(".compare-form").bounding_box()["height"] < 200
+        assert page.locator(".compare-form :is(button,select)").evaluate_all(
+            "fields => fields.every(el => el.getBoundingClientRect().height >= 44)")
+    form = page.locator(".compare-form")
+    head = form.locator("select[name=head]")
+    before = head.input_value()
+    head.select_option("maintenance/rc2")
+    assert head.input_value() == "maintenance/rc2"
+    head.select_option(before)
+    assert head.input_value() == before
+
+
 def check_view(page, lang, view):
     assert page.locator("html").get_attribute("lang") == lang
     icon = page.locator('head link[rel="icon"][type="image/svg+xml"]')
@@ -601,6 +682,10 @@ def check_view(page, lang, view):
     assert "must not leak" not in content
     if view in WORKLISTS:
         check_worklist(page, lang, view)
+    if view.startswith("branch-"):
+        check_branches(page, view)
+    if view in ("code-tree", "pull-list"):
+        assert page.locator(".compare-link").get_attribute("href").startswith("/r/field-work/compare")
     if view in ("issue-detail", "discussion-detail", "pull-detail"):
         check_comment(page, view)
     if view == "login":
@@ -780,6 +865,8 @@ def main():
                         check_source(page, lang, width)
                     elif view.startswith("search-"):
                         check_search_layout(page, width)
+                    elif view in ("branch-compare", "branch-long"):
+                        check_branch_layout(page, width)
                     elif view == "commit-diff":
                         check_commit_layout(page, width)
                     elif view == "file-blame":

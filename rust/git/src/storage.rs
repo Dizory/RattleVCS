@@ -232,7 +232,7 @@ impl Repo{
      history.push_str(",\"subject\":");super::json::escape(&mut history,&subj);history.push('}');
     }
     if i==0{tree=current.tree;}
-    prev=current.parent;
+    prev=current.parents.into_iter().next();
     seen.push(value);
    }
    if !spec.path.is_empty(){

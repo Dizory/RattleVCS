@@ -240,7 +240,10 @@ pub fn render(c:Chrome<'_>,s:Code<'_>)->Result<String,Denial>{
         let mut href=slug.url()+"/search";if !s.branch.is_empty(){href.push_str(&format!("?branch={}",form_pct(s.branch)))}
         fill(CODE_SEARCH_LINK_0,&[&escape(&href),&icon("search"),&l.tr("code.find_code")])
     }else{String::new()};
-    let toolbar=fill(REPO_5,&[&l.tr("code.tools"),&branch_picker(l,s),&tag_link,&search,&menu]);
+    let compare=if s.repo.features.compare && !s.repo.features.large && s.tip.is_some(){
+        compare::link(l,slug,Some(s.branch))
+    }else{String::new()};
+    let toolbar=fill(REPO_5,&[&l.tr("code.tools"),&branch_picker(l,s),&tag_link,&(compare+&search),&menu]);
     let heading=header(l,slug,"code",slug.0,"","","",&toolbar);
     let body=if s.branches.is_empty()&&s.commits.is_empty()&&s.path.is_empty(){
         heading+&fill(REPO_6,&[&l.tr("code.files"),&empty(l,"branch","code.no_branches","code.files_after_push"),&empty_import(l,s,&clone),&panel])

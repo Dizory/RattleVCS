@@ -88,7 +88,17 @@ fn heading(locale: Locale, s: &Review<'_>) -> String {
     out
 }
 
-fn file_list(l: Locale, s: &Review<'_>, base: &str) -> String {
+pub(super) struct Files<'a> {
+    pub slug: Slug<'a>,
+    pub branch: &'a str,
+    pub tip: Oid<'a>,
+    pub revision: Oid<'a>,
+    pub files: &'a [Change<'a>],
+    pub selected: usize,
+    pub patch: Option<Patch<'a>>,
+}
+
+fn file_list(l: Locale, s: &Files<'_>, base: &str) -> String {
     let mut out = format!(
         r#"<nav class="panel review-files" aria-labelledby="review-files-title">
         <header class="panel-header"><h2 id="review-files-title">{}</h2><span class="count">{}</span></header>
@@ -307,7 +317,7 @@ impl Preview {
     }
 }
 
-fn patch(l: Locale, s: &Review<'_>, file: &Change<'_>, content: Patch<'_>, base: &str) -> String {
+fn patch(l: Locale, s: &Files<'_>, file: &Change<'_>, content: Patch<'_>, base: &str) -> String {
     let view = match content {
         Patch::Text { before, after } => Preview::text(l, before, after, None),
         Patch::Binary => Preview::message(l, "commit.binary"),
@@ -355,7 +365,7 @@ fn patch(l: Locale, s: &Review<'_>, file: &Change<'_>, content: Patch<'_>, base:
         }
     }
     view.wrap(l, &mut out);
-    if let Some(href) = file_history::url(s.repo.slug, s.branch, s.tip, file.path, None) {
+    if let Some(href) = file_history::url(s.slug, s.branch, s.tip, file.path, None) {
         let _ = write!(
             out,
             r#"<a class="review-history" href="{}">{} {}</a>"#,
@@ -364,14 +374,14 @@ fn patch(l: Locale, s: &Review<'_>, file: &Change<'_>, content: Patch<'_>, base:
             l.tr("history.file")
         );
     }
-    let target = if s.commit.oid == s.tip {
+    let target = if s.revision == s.tip {
         Some(format!(
             "{}&expected_tip={}",
-            code::repo_url(s.repo.slug, s.branch, file.path),
+            code::repo_url(s.slug, s.branch, file.path),
             s.tip.as_str()
         ))
     } else {
-        file_history::url(s.repo.slug, s.branch, s.tip, file.path, Some(s.commit.oid))
+        file_history::url(s.slug, s.branch, s.tip, file.path, Some(s.revision))
     };
     if let Some(mut path) = target.filter(|_| file.after.is_some()) {
         if let Some(line) = view.first_added.filter(|&n| n <= 4096) {
@@ -392,18 +402,14 @@ fn patch(l: Locale, s: &Review<'_>, file: &Change<'_>, content: Patch<'_>, base:
     out
 }
 
-pub fn render(c: Chrome<'_>, s: Review<'_>) -> Result<String, Denial> {
-    if !c.visible_repos.contains(&s.repo.slug) {
-        return Err(Denial::UnknownRepository);
-    }
-    let l = c.locale;
-    let base = escape(&url(s.repo.slug, s.branch, s.tip, s.commit.oid));
-    let mut body = heading(l, &s);
+/// The caller constructs and escapes the pinned query, without a file number.
+pub(super) fn files(l: Locale, s: Files<'_>, base: &str) -> Result<String, Denial> {
+    let mut body = String::new();
     match (s.files.get(s.selected), s.patch) {
         (Some(file), Some(content)) => {
             body.push_str(r#"<div class="review-layout">"#);
-            body.push_str(&file_list(l, &s, &base));
-            body.push_str(&patch(l, &s, file, content, &base));
+            body.push_str(&file_list(l, &s, base));
+            body.push_str(&patch(l, &s, file, content, base));
             body.push_str("</div>");
         }
         (None, None) if s.files.is_empty() && s.selected == 0 => {
@@ -415,6 +421,29 @@ pub fn render(c: Chrome<'_>, s: Review<'_>) -> Result<String, Denial> {
         }
         _ => return Err(Denial::UnknownRepository),
     }
+    Ok(body)
+}
+
+pub fn render(c: Chrome<'_>, s: Review<'_>) -> Result<String, Denial> {
+    if !c.visible_repos.contains(&s.repo.slug) {
+        return Err(Denial::UnknownRepository);
+    }
+    let l = c.locale;
+    let base = escape(&url(s.repo.slug, s.branch, s.tip, s.commit.oid));
+    let mut body = heading(l, &s);
+    body.push_str(&files(
+        l,
+        Files {
+            slug: s.repo.slug,
+            branch: s.branch,
+            tip: s.tip,
+            revision: s.commit.oid,
+            files: s.files,
+            selected: s.selected,
+            patch: s.patch,
+        },
+        &base,
+    )?);
     let repo = RepoChrome {
         active: RepoTab::Code,
         detail: true,

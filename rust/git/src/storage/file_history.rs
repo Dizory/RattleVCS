@@ -214,7 +214,7 @@ pub(crate) fn read(
             return Err(Unavailable);
         }
         let commit = reader.commit(&oid)?;
-        next = commit.parent.clone();
+        next = commit.parents.first().cloned();
         chain.push((oid, commit));
     }
     let find = |revision: Option<&str>| {

@@ -28,7 +28,7 @@ fn main() {
     let session=Session{actor,csrf:Csrf::from_session("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap()};
     let c=Chrome{locale:l,session,visible_repos:&shown,query:"",notice:None};
     let accounts_fixture=[owner,writer,reader];
-    let repo=RepoChrome{slug:shown[0],active:RepoTab::Code,features:RepoFeatures{admin:true,search:true,discussions:true,..RepoFeatures::default()},
+    let repo=RepoChrome{slug:shown[0],active:RepoTab::Code,features:RepoFeatures{admin:true,search:true,compare:true,discussions:true,..RepoFeatures::default()},
              detail:false,branch:None};
     let src=code::Oid::from_git("1111111111111111111111111111111111111111").unwrap();
     let dst=code::Oid::from_git("2222222222222222222222222222222222222222").unwrap();
@@ -106,6 +106,53 @@ fn main() {
              &[RepositoryGrant{user:writer,grant:Grant::Viewer},RepositoryGrant{user:reader,grant:Grant::Contributor}]).unwrap(),
         "tokens"|"tokens-issued"|"tokens-scoped"=>tokens(c,&[Pat{id:PatId::from_store(args.get(2).map_or("Abcdefgh-ijkl_mnopqrsA",String::as_str)).unwrap(),label:"Tool <A> & CI",slug:shown[0],scope:Scope::Read,expires_at:args.get(3).map_or(4102444800,|x|x.parse().unwrap())}],
                if args[1]=="tokens-scoped"{&shown[..1]}else{&shown}, 0, (args[1]=="tokens-issued").then_some(IssuedPat("fixture<&>"))),
+        "branch-compare"|"branch-tips"|"branch-single"|"branch-moved"|"branch-unrelated"|"branch-long"|"branch-binary"|"branch-equal"=>{
+            use compare::{Branch,Fork,Mode,Review,State};
+            let text=|ru,en|if l==Locale::Ru{ru}else{en};
+            let oid=|s|code::Oid::from_git(s).unwrap();
+            let a=oid("dd62a9a332840222b015d98a27925d5719c371e0");
+            let b=oid("8cec33b63d7bf2d2579dcdc19fd75d61ab451ab7");
+            let fork=oid("3ef2ac31499801d78c89b9c9bcb4332de77cdedb");
+            let old=oid("1b60d425307aabb0ff5469073f3cb870f33593fd");
+            let long="feature/preview-measurements-and-plunge-depth-for-the-selected-part/feature-attributes";
+            let branch=if view=="branch-long"{long}else{"feature/work"};
+            let refs=["main",branch,"maintenance/rc2"];
+            let base=Branch{name:"main",tip:b};
+            let head=Branch{name:branch,tip:if view=="branch-equal"{b}else{a}};
+            let commits=[
+                (code::Commit{oid:a,subject:text("Показывать размеры детали в отчёте","Show part dimensions in the report")},true),
+                (code::Commit{oid:old,subject:text("Добавить проверку размеров в миллиметрах","Check dimensions in millimetres")},true),
+            ];
+            let m=Some(0o100644);
+            let files=[
+                commit::Change{path:"src/report.rs",before:m,after:m},
+                commit::Change{path:"assets/part.png",before:None,after:m},
+                commit::Change{path:"tests/old_report.rs",before:m,after:None},
+            ];
+            let binary=view=="branch-binary";
+            let unrelated=view=="branch-unrelated";
+            let equal=view=="branch-equal";
+            let direct=view=="branch-tips";
+            let before=if direct {"fn format_size(part: &Part) -> String {\n    part.label.clone()\n}\n"}else{
+                "fn format_size(part: &Part) -> String {\n    format!(\"{}\", part.width)\n}\n"
+            };
+            let after="fn format_size(part: &Part) -> String {\n    let (w, h) = (part.width, part.height);\n    format!(\"{w} × {h} mm\")\n}\n\n#[test]\nfn dimensions_include_units() {\n    let part = Part::new(120, 45);\n    assert_eq!(format_size(&part), \"120 × 45 mm\");\n}\n";
+            let review=Review{
+                base,head,mode:if direct{Mode::Tips}else{Mode::Changes},
+                fork:if unrelated{Fork::Unrelated}else{Fork::Unique(if equal{b}else{fork})},
+                ahead:if equal{0}else{2},behind:if equal{0}else{1},commits:if equal{&[]}else{&commits},
+                files:if unrelated{None}else if equal{Some(&[])}else{Some(&files)},
+                selected:usize::from(binary),
+                patch:if equal||unrelated{None}else if binary{Some(commit::Patch::Binary)}
+                    else{Some(commit::Patch::Text{before,after})},
+            };
+            let state=match view{
+                "branch-single"=>State::Single{branch:base,can_push:true},
+                "branch-moved"=>State::Moved,
+                _=>State::Compared{branches:&refs,review},
+            };
+            compare::render(c,repo,state).unwrap()
+        }
         "search-results"|"search-stale"|"search-path"=>{
             let by_path=args[1]=="search-path";
             let stale=args[1]=="search-stale";

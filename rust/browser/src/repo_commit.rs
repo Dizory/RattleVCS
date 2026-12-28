@@ -97,6 +97,27 @@ fn parse<'a>(oid: Option<&'a str>, query: &'a str) -> Option<Request<'a>> {
     })
 }
 
+pub(super) fn changes(files: &[rv_git::ChangedFile]) -> Vec<Change<'_>> {
+    files
+        .iter()
+        .map(|f| Change {
+            path: &f.path,
+            before: f.before,
+            after: f.after,
+        })
+        .collect()
+}
+
+pub(super) fn patch(p: &FilePatch) -> Patch<'_> {
+    match p {
+        FilePatch::Text { before, after } => Patch::Text { before, after },
+        FilePatch::Binary => Patch::Binary,
+        FilePatch::ModeOnly => Patch::ModeOnly,
+        FilePatch::Lfs => Patch::Lfs,
+        FilePatch::Limited => Patch::Limited,
+    }
+}
+
 fn render(
     actor: &repo_facts::Actor,
     slug: &str,
@@ -111,22 +132,8 @@ fn render(
         .collect::<Option<_>>()?;
     let (chrome, repo) =
         git_session::chrome(actor, &visible, slug, &r.branch, locale, ui::RepoTab::Code)?;
-    let files: Vec<_> = data
-        .files
-        .iter()
-        .map(|f| Change {
-            path: &f.path,
-            before: f.before,
-            after: f.after,
-        })
-        .collect();
-    let patch = data.patch.as_ref().map(|p| match p {
-        FilePatch::Text { before, after } => Patch::Text { before, after },
-        FilePatch::Binary => Patch::Binary,
-        FilePatch::ModeOnly => Patch::ModeOnly,
-        FilePatch::Lfs => Patch::Lfs,
-        FilePatch::Limited => Patch::Limited,
-    });
+    let files = changes(&data.files);
+    let patch = data.patch.as_ref().map(patch);
     let parent = match &data.parent {
         None => None,
         Some(id) => Some(Oid::from_git(id)?),

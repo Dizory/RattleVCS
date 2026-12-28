@@ -26,6 +26,14 @@ path in the 20 most recent first-parent commits. Choose a subject to open
 the corresponding patch or **View file** to read that version. If the branch
 moves, reopen the history to get current links.
 
+Select **Compare branches** from **Code** or **Pull requests** in the primary
+repository. **Since the split** shows the head branch's changes from the
+common ancestor (`base...head`). **Branch tips** compares the current trees
+directly (`base..head`), even if there is no unique common ancestor. Swap the
+branches to reverse the comparison. The page lists up to 20 head-only
+commits and 256 changed files. A permalink checks both tips and returns
+HTTP 409 if either branch has moved or disappeared.
+
 In **Issues**, **Pull requests** or **Discussions**, try `author:@me` or
 `in:comments "ready for review"`. Select a matching excerpt to open the
 comment, even in a long thread. Filters and sorting stay in the URL.

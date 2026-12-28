@@ -284,6 +284,57 @@ impl PreparedCommit {
     }
 }
 
+/// A branch name and the exact object ID previously advertised for it.
+#[derive(Clone, Copy)]
+pub struct BranchPin<'a> {
+    pub name: &'a str,
+    pub tip: &'a str,
+}
+
+/// The reader holds the repository gate through final authorization. No
+/// report is exposed unless both tips, the packs and the registration agree.
+pub struct PreparedComparison {
+    snapshot: PreparedRead,
+    report: crate::BranchComparison,
+}
+
+pub fn prepare_comparison(
+    root: File,
+    registration: &[u8],
+    base: BranchPin<'_>,
+    head: BranchPin<'_>,
+    mode: crate::CompareMode,
+    file: Option<usize>,
+    until: Instant,
+) -> Result<PreparedComparison, ReadError> {
+    for pin in [base, head] {
+        if !crate::valid_branch(pin.name.as_bytes()) || !crate::hex_id(pin.tip.as_bytes()) {
+            return Err(ReadError::Invalid);
+        }
+    }
+    let (snapshot, pack) = pinned_branch(root, registration, base.name, base.tip, until)?;
+    if !snapshot.refs.iter().any(|(name, oid)| name == head.name && oid == head.tip) {
+        return Err(ReadError::Stale);
+    }
+    let report = storage::commit::branches::read(
+        &snapshot.repo, &pack, base.tip, head.tip, mode, file, snapshot.until,
+    )?;
+    Ok(PreparedComparison { snapshot: snapshot.with_pack(pack), report })
+}
+
+impl PreparedComparison {
+    pub fn finish(
+        self,
+        fresh_root: File,
+        registration: &[u8],
+        until: Instant,
+        authorize: impl FnOnce() -> bool,
+    ) -> Result<crate::BranchComparison, ReadError> {
+        self.snapshot.validate(fresh_root, registration, until, authorize)?;
+        Ok(self.report)
+    }
+}
+
 /// Prepared private file history under the caller's shared repository lock.
 pub struct PreparedFileHistory {
     snapshot: PreparedRead,

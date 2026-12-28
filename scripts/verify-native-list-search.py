@@ -19,7 +19,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import forge_git
@@ -48,6 +48,34 @@ def mount(directory, target, *, readonly=False):
     return next(row[0] for row in rows if row[4] == str(target))
 
 
+def branch_fixture(repo):
+    """Two tips sharing a parent, with different changes on each side."""
+    env = {"PATH": os.environ["PATH"], "HOME": str(repo.parent), "GIT_CONFIG_NOSYSTEM": "1",
+           "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_TERMINAL_PROMPT": "0",
+           "GIT_ALLOW_PROTOCOL": "file", "LC_ALL": "C.UTF-8"}
+
+    def git(*args, data=b""):
+        return subprocess.check_output(
+            ["git", "-C", str(repo), "-c", "user.name=Review QA",
+             "-c", "user.email=qa@example.invalid", *args], input=data, env=env,
+        ).decode("ascii").strip()
+
+    def commit(files, label, parent=None):
+        rows = []
+        for name, body in sorted(files.items()):
+            oid = git("hash-object", "-w", "--stdin", data=body)
+            rows.append(f"100644 blob {oid}\t{name}\n")
+        tree = git("mktree", data="".join(rows).encode("utf-8"))
+        return git("commit-tree", tree, *(["-p", parent] if parent else []), "-m", label)
+
+    base = commit({"report.txt": b"initial\n"}, "Initial version")
+    target = commit({"report.txt": b"initial\n", "target.txt": b"base only\n"}, "Only in base", base)
+    source = commit({"report.txt": b"head <script>\n", "sample.bin": b"\x00\x01"}, "Review <tag>", base)
+    for name, oid in (("main", target), ("Feature/R2", source), ("same", target)):
+        git("update-ref", f"refs/heads/{name}", oid)
+    return source, target
+
+
 def fixture(root):
     root.mkdir(mode=0o700)
     repo = forge_git.create(root, SLUG)
@@ -59,7 +87,7 @@ def fixture(root):
     store.register_repo(SLUG)
     session, _ = store.login("owner", password)
     now = int(time.time())
-    source_oid, target_oid = "a" * 40, "b" * 40
+    source_oid, target_oid = branch_fixture(repo)
     with store._connection(write=True) as db:
         for i in range(1, 46):
             closed = i % 3 == 0
@@ -317,6 +345,41 @@ def check(client):
     assert client.last.statuses["unanswered"] == {"q": ["is:unanswered"], "category": ["1"]}
 
 
+def check_comparison(client):
+    _, listing = client.fetch("pulls")
+    assert f'href="/r/{SLUG}/compare"' in listing
+    _, pull = client.fetch("pulls/2")
+    url = re.search(r'class="btn compare-open" href="([^"]+)"', pull)[1].replace("&amp;", "&")
+    assert url.startswith(f"/r/{SLUG}/compare?")
+    pins = dict(parse_qsl(urlsplit(url).query, strict_parsing=True))
+    assert pins["base"] == "main" and pins["head"] == "Feature/R2" and pins["mode"] == "changes"
+    _, page = client.fetch("compare", **pins)
+    assert 'class="branch-compare"' in page and "Review &lt;tag&gt;" in page
+    assert "report.txt" in page and "sample.bin" in page and "target.txt" not in page
+    assert "head &lt;script&gt;" in page and "<script>" not in page
+    assert f'expected_head={pins["expected_head"]}&amp;file=2#patch' in page
+    assert "Binary file." in client.fetch("compare", **pins, file=2)[1]
+    assert "target.txt" in client.fetch("compare", **dict(pins, mode="tips"))[1]
+    _, swapped = client.fetch("compare", base="main", head="Feature/R2", swap=1)
+    assert "target.txt" in swapped and "sample.bin" not in swapped
+    assert "same commit" in client.fetch("compare", base="main", head="same")[1]
+    assert "report.txt" in client.fetch("compare", head="Feature/R2")[1]
+    assert "report.txt" in client.fetch("compare")[1]
+    for key in ("expected_base", "expected_head"):
+        _, stale = client.fetch("compare", **dict(pins, **{key: "f"*40}), status=409)
+        assert "Refresh comparison" in stale and "report.txt" not in stale
+    client.fetch("compare", file=1, status=400)
+    client.fetch("compare", base="missing", status=404)
+    client.fetch("compare", **pins, file=3, status=404)
+    client.fetch("compare", **dict(pins, head="deleted"), status=409)
+    cookie = client.headers.pop("Cookie")
+    try:
+        _, hidden = client.fetch("compare", **pins, status=404)
+        assert "report.txt" not in hidden and "Review &lt;tag&gt;" not in hidden
+    finally:
+        client.headers["Cookie"] = cookie
+
+
 def serve(binary, lab):
     control, key, session = enroll(lab)
     cmd = ["setpriv", "--inh-caps=-all", "--ambient-caps=-all", "--no-new-privs",
@@ -327,7 +390,9 @@ def serve(binary, lab):
             line = browser.stdout.readline().strip()
             port = re.fullmatch(r"LISTEN 127\.0\.0\.1:([1-9][0-9]{0,4})", line)
             assert port, f"browser did not admit its synthetic fixture (status {browser.poll()})"
-            check(Client(int(port[1]), key, session))
+            client = Client(int(port[1]), key, session)
+            check(client)
+            check_comparison(client)
         finally:
             browser.terminate()
             try:
@@ -356,7 +421,7 @@ def main(args):
                 "--propagation", "private", sys.executable, "-IB", str(Path(__file__).resolve()),
                 "--private", str(binary), lab, os.readlink("/proc/self/ns/mnt")]
         subprocess.run(argv, check=True, timeout=90)
-    print("Native loopback GET list search passed for issues, pulls and discussions.")
+    print("Native loopback list search and pinned branch comparisons passed.")
 
 
 if __name__ == "__main__":

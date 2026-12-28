@@ -2,6 +2,8 @@
 //! Real stock Git as a test-only oracle on an isolated synthetic .29 layout.
 #[path = "stock/commit.rs"]
 mod commit;
+#[path = "stock/compare.rs"]
+mod compare;
 #[path = "stock/file_history.rs"]
 mod file_history;
 #[path = "../../test_scratch.rs"]

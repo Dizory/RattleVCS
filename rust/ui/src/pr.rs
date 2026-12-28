@@ -128,14 +128,16 @@ pub fn list(c:Chrome<'_>,s:PullList<'_>)->Result<String,Denial>{
             &u32::try_from(p.id.get()).ok().map_or_else(String::new,|id|s.search.hit(l,list_search::Section::Pulls,&link(slug,p.id),id))]));
     }
     let note=if s.truncated&&s.before.is_none(){fill(PULL_LIST_3,&[&l.tr("pull.pulls_truncated")])}else{String::new()};
-    let create=create(c,s);let toolbar=if create.starts_with("<details"){create.as_str()}else{""};
+    let create=create(c,s);let form=create.starts_with("<details");
+    let mut toolbar=if repo.features.compare&&!repo.features.large{compare::link(l,slug,None)}else{String::new()};
+    if form{toolbar.push_str(&create)}
     let label=l.text("pull.list_title");
-    let h=code::header(l,slug,"pulls",label,"","",toolbar,&large_policy(l,repo));
+    let h=code::header(l,slug,"pulls",label,"","",&toolbar,&large_policy(l,repo));
     let listing=s.search.render(l,list_search::Results{
         section:list_search::Section::Pulls,base:&base(slug),category:None,
         next:s.before.map(|v|v.get()),extra:&note,rows:&rows,empty:&empty(l,"pull","pull.none","pull.list_empty"),
     });
-    let body=h+&listing+if !toolbar.is_empty(){""}else{&create};
+    let body=h+&listing+if form{""}else{&create};
     Ok(document(l,l.text("repo.pulls"),&shell(c,Active::Repos,Some(RepoChrome{active:RepoTab::Pulls,..repo}),&body)))
 }
 fn outline(l:Locale)->String{
@@ -238,7 +240,14 @@ fn comparison(c:Chrome<'_>,s:PullDetail<'_>)->String{
         _=>String::new(),
     };
     let close=if open&&s.publication!=Publication::Pending&&s.actions.close{fill(PULL_COMPARE_1,&[&token,slug,&id,&l.tr("pull.close")])}else{String::new()};
-    let actions=if merge.is_empty()&&close.is_empty(){String::new()}else{fill(PULL_COMPARE_2,&[&merge,&close])};
+    let mut actions=if merge.is_empty()&&close.is_empty(){String::new()}else{fill(PULL_COMPARE_2,&[&merge,&close])};
+    if s.repo.features.compare&&!large{
+        if let (Some(base),Some(head))=(s.target_oid,s.source_oid){
+            let url=compare::pinned(s.repo.slug,compare::Branch{name:p.target,tip:base},
+                compare::Branch{name:p.source,tip:head},compare::Mode::Changes);
+            let _=write!(actions,r#"<a class="btn compare-open" href="{}">{} {}</a>"#,escape(&url),icon("compare"),l.tr("compare.open"));
+        }
+    }
     let note=if x.commits_truncated{fill(PULL_COMPARE_3,&[&l.tr("pull.commits_truncated")])}else{String::new()};
     let commit_view=if x.commits.is_empty(){String::new()}else{code::commits(l,x.commits)};
     let commit_panel=if commit_view.is_empty()&&note.is_empty(){String::new()}else{fill(PULL_COMPARE_4,&[&l.tr("pull.source_commits"),&note,&commit_view])};

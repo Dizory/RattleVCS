@@ -6,6 +6,7 @@
 mod approved;
 mod approved_code;
 pub mod code;
+pub mod compare;
 pub mod commit;
 pub mod file_history;
 pub mod search;
@@ -130,6 +131,7 @@ impl RepoTab {
 #[derive(Clone, Copy, Default)]
 pub struct RepoFeatures {
     pub search:bool,
+    pub compare:bool,
     pub discussions:bool,
     pub large:bool,
     pub large_pr:bool,
@@ -172,6 +174,15 @@ fn fill(parts:&[&str],v:&[&str])->String {
     s.push_str(parts[parts.len()-1]);s
 }
 fn icon(name:&str)->String {
+    let lines=match name{
+        "compare"=>Some("M3 3.5v7m0 0-2-2m2 2 2-2M13 12.5v-7m0 0-2 2m2-2 2 2M4.5 2a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0M14.5 14a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0"),
+        "swap"=>Some("M2 5h12l-3-3m3 9H2l3 3"),
+        "link"=>Some("M6 10l4-4M7.5 4.5l2-2a3 3 0 1 1 4.2 4.2l-2 2M8.5 11.5l-2 2a3 3 0 1 1-4.2-4.2l2-2"),
+        _=>None,
+    };
+    if let Some(d)=lines{
+        return format!(r#"<svg class="icon" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="{d}" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"#)
+    }
     if name=="close" {
         return concat!(r#"<svg class="icon" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" focusable="false">"#,
             r#"<path d="m4 4 8 8m0-8-8 8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>"#).into()

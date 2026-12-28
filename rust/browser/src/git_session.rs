@@ -124,6 +124,21 @@ impl<'a> Repository<'a> {
         })
     }
 
+    pub fn compare(
+        &self,
+        base: rv_git::BranchPin<'_>,
+        head: rv_git::BranchPin<'_>,
+        mode: rv_git::CompareMode,
+        file: Option<usize>,
+    ) -> Result<rv_git::BranchComparison, ReadError> {
+        let prepared = rv_git::prepare_comparison(
+            self.root()?, &self.registration, base, head, mode, file, self.until,
+        )?;
+        prepared.finish(self.root()?, &self.registration, self.until, || {
+            self.authorized() == Some(true)
+        })
+    }
+
     pub fn file_history(
         &self,
         branch: &str,

@@ -1,0 +1,351 @@
+// SPDX-License-Identifier: MIT
+//! Server-rendered, read-only review of two authenticated branch tips.
+use crate::{
+    code::{self, Commit, Oid},
+    commit, *,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Changes,
+    Tips,
+}
+impl Mode {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Changes => "changes",
+            Self::Tips => "tips",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Branch<'a> {
+    pub name: &'a str,
+    pub tip: Oid<'a>,
+}
+
+#[derive(Clone, Copy)]
+pub enum Fork<'a> {
+    Unique(Oid<'a>),
+    Unrelated,
+    Ambiguous,
+}
+
+pub struct Review<'a> {
+    pub base: Branch<'a>,
+    pub head: Branch<'a>,
+    pub mode: Mode,
+    pub fork: Fork<'a>,
+    pub ahead: usize,
+    pub behind: usize,
+    pub commits: &'a [(Commit<'a>, bool)],
+    pub files: Option<&'a [commit::Change<'a>]>,
+    pub selected: usize,
+    pub patch: Option<commit::Patch<'a>>,
+}
+
+pub enum State<'a> {
+    Empty,
+    Single {
+        branch: Branch<'a>,
+        can_push: bool,
+    },
+    Moved,
+    Compared {
+        branches: &'a [&'a str],
+        review: Review<'a>,
+    },
+}
+
+pub(super) fn pinned(slug: Slug<'_>, base: Branch<'_>, head: Branch<'_>, mode: Mode) -> String {
+    format!(
+        "{}/compare?base={}&head={}&mode={}&expected_base={}&expected_head={}",
+        slug.url(),
+        form_pct(base.name),
+        form_pct(head.name),
+        mode.key(),
+        base.tip.as_str(),
+        head.tip.as_str()
+    )
+}
+
+pub(super) fn link(l: Locale, slug: Slug<'_>, branch: Option<&str>) -> String {
+    let path = slug.url() + "/compare";
+    let query = match branch {
+        Some(name) if !name.is_empty() && name != "main" => format!("?head={}", form_pct(name)),
+        _ => String::new(),
+    };
+    let label = l.tr("compare.link");
+    format!(
+        r#"<a class="btn compare-link" href="{path}{}" aria-label="{label}" title="{label}">{}<span>{label}</span></a>"#,
+        escape(&query),
+        icon("compare")
+    )
+}
+
+fn selector(l: Locale, key: &str, branches: &[&str], picked: Branch<'_>) -> String {
+    let mut out = format!(
+        r#"<label class="compare-select">{}<span>{}</span><select name="{key}" dir="ltr" translate="no" aria-label="{}">"#,
+        icon("branch"),
+        l.tr(&format!("compare.{key}")),
+        l.tr(&format!("compare.{key}"))
+    );
+    for branch in branches {
+        let v = escape(branch);
+        let selected = if *branch == picked.name {
+            " selected"
+        } else {
+            ""
+        };
+        let _ = write!(out, r#"<option value="{v}"{selected}>{v}</option>"#);
+    }
+    out.push_str("</select></label>");
+    out
+}
+
+fn controls(l: Locale, slug: Slug<'_>, branches: &[&str], s: &Review<'_>) -> String {
+    let swap = l.tr("compare.swap");
+    let mut html = format!(
+        r#"<form class="compare-form" method="get" action="{}/compare">
+        {}{}{}<button class="btn btn-primary" type="submit">{}</button>
+        <button class="btn compare-swap" type="submit" name="swap" value="1" title="{swap}" aria-label="{swap}">{}</button></form>
+        <div class="compare-options"><nav aria-label="{}">"#,
+        slug.url(),
+        selector(l, "base", branches, s.base),
+        selector(l, "head", branches, s.head),
+        hidden("mode", s.mode.key()),
+        l.tr("compare.action"),
+        icon("swap"),
+        l.tr("compare.view")
+    );
+    for view in [Mode::Changes, Mode::Tips] {
+        let current = if view == s.mode {
+            r#" aria-current="page""#
+        } else {
+            ""
+        };
+        let href = escape(&pinned(slug, s.base, s.head, view));
+        let _ = write!(
+            html,
+            r#"<a href="{href}"{current}>{}</a>"#,
+            l.tr(&format!("compare.{}", view.key()))
+        );
+    }
+    html.push_str("</nav>");
+    if let Fork::Unique(id) = s.fork {
+        let _ = write!(
+            html,
+            r#"<span class="compare-base">{} <code translate="no" title="{}">{}</code></span>"#,
+            l.tr("compare.merge_base"),
+            id.as_str(),
+            id.short(10)
+        );
+    }
+    html.push_str("</div>");
+    html
+}
+
+fn commits(l: Locale, slug: Slug<'_>, s: &Review<'_>) -> String {
+    let mut html = format!(
+        r#"<span class="compare-counts"><span>{} <bdi>{}</bdi></span><span>{} <bdi>{}</bdi></span></span>"#,
+        l.tr("compare.ahead"),
+        s.ahead,
+        l.tr("compare.behind"),
+        s.behind
+    );
+    if s.commits.is_empty() {
+        return format!(
+            r#"<div class="compare-stats">{}{html}</div>"#,
+            branch_link(slug, s.head)
+        );
+    }
+    html = format!(
+        r#"<details class="compare-log"><summary>{} {} {}{html}</summary><ol>"#,
+        icon("chevron"),
+        l.tr("compare.commits"),
+        branch_link_text(s.head)
+    );
+    for (c, linkable) in s.commits {
+        let label = if c.subject.is_empty() {
+            l.tr("code.no_commit_subject")
+        } else {
+            escape(c.subject)
+        };
+        let title = format!(
+            r#"<bdi>{label}</bdi><code title="{}">{}</code>"#,
+            c.oid.as_str(),
+            c.oid.short(10)
+        );
+        if *linkable {
+            let href = escape(&commit::url(slug, s.head.name, s.head.tip, c.oid));
+            let _ = write!(html, r#"<li><a href="{href}">{title}</a></li>"#);
+        } else {
+            let _ = write!(html, r#"<li><span>{title}</span></li>"#);
+        }
+    }
+    html.push_str("</ol>");
+    if s.ahead > s.commits.len() {
+        let _ = write!(
+            html,
+            r#"<p class="review-note">{}</p>"#,
+            l.tr("compare.commits_limit")
+        );
+    }
+    html.push_str("</details>");
+    html
+}
+
+fn branch_link_text(branch: Branch<'_>) -> String {
+    format!(
+        r#"<code class="compare-name" translate="no" title="{0}">{0}</code>"#,
+        escape(branch.name)
+    )
+}
+fn branch_link(slug: Slug<'_>, branch: Branch<'_>) -> String {
+    format!(
+        r#"<a href="{}">{}</a>"#,
+        escape(&code::repo_url(slug, branch.name, "")),
+        branch_link_text(branch)
+    )
+}
+
+fn note(l: Locale, key: &str) -> String {
+    format!(
+        r#"<div class="panel compare-note">{}<p>{}</p></div>"#,
+        icon("info"),
+        l.tr(key)
+    )
+}
+
+fn single(l: Locale, slug: Slug<'_>, branch: Branch<'_>, can_push: bool) -> String {
+    let href = escape(&commit::url(slug, branch.name, branch.tip, branch.tip));
+    let mut body = format!(
+        r#"<section class="panel compare-single"><header class="panel-header">{} {}<a class="review-open" href="{href}">{} {}</a></header><p>{}</p>"#,
+        icon("branch"),
+        branch_link(slug, branch),
+        icon("commit"),
+        l.tr("compare.last"),
+        l.tr(if can_push {
+            "compare.no_peer"
+        } else {
+            "compare.no_peer_reader"
+        })
+    );
+    if can_push {
+        let _ = write!(
+            body,
+            r#"<details><summary>{}</summary><p>{}</p>
+        <pre tabindex="0"><code>git switch -c feature/review
+git push -u origin feature/review</code></pre></details>"#,
+            l.tr("compare.how"),
+            l.tr("compare.publish")
+        );
+    }
+    body.push_str("</section>");
+    body
+}
+
+fn changes(l: Locale, slug: Slug<'_>, s: &Review<'_>, pinned_url: &str) -> Result<String, Denial> {
+    let Some(files) = s.files else {
+        return Ok(note(
+            l,
+            match s.fork {
+                Fork::Ambiguous => "compare.ambiguous",
+                Fork::Unrelated => "compare.unrelated",
+                Fork::Unique(_) => return Err(Denial::UnknownRepository),
+            },
+        ));
+    };
+    if files.is_empty() {
+        let key = if s.base.name == s.head.name {
+            "compare.same"
+        } else if s.base.tip == s.head.tip {
+            "compare.one_tip"
+        } else if s.ahead == 0 && s.mode == Mode::Changes {
+            "compare.no_diff"
+        } else {
+            "compare.empty"
+        };
+        return Ok(note(l, key));
+    }
+    commit::files(
+        l,
+        commit::Files {
+            slug,
+            branch: s.head.name,
+            tip: s.head.tip,
+            revision: s.head.tip,
+            files,
+            selected: s.selected,
+            patch: s.patch,
+        },
+        &escape(pinned_url),
+    )
+}
+
+pub fn render(c: Chrome<'_>, repo: RepoChrome<'_>, state: State<'_>) -> Result<String, Denial> {
+    if !c.visible_repos.contains(&repo.slug) || repo.features.large {
+        return Err(Denial::UnknownRepository);
+    }
+    let slug = repo.slug;
+    let l = c.locale;
+    let mut return_to = slug.url() + "/compare";
+    let mut meta = String::new();
+    let mut body = String::new();
+    match state {
+        State::Moved => {
+            body.push_str(&note(l, "compare.moved"));
+            let _ = write!(
+                body,
+                r#"<a class="btn compare-refresh" href="{return_to}">{}</a>"#,
+                l.tr("compare.reload")
+            );
+        }
+        State::Empty => body.push_str(&note(l, "compare.empty_repo")),
+        State::Single { branch, can_push } => body.push_str(&single(l, slug, branch, can_push)),
+        State::Compared {
+            branches,
+            review: s,
+        } => {
+            if !branches.contains(&s.base.name) || !branches.contains(&s.head.name) {
+                return Err(Denial::UnknownRepository);
+            }
+            return_to = pinned(slug, s.base, s.head, s.mode);
+            body.push_str(&controls(l, slug, branches, &s));
+            body.push_str(&commits(l, slug, &s));
+            body.push_str(&changes(l, slug, &s, &return_to)?);
+            if s.files.is_some_and(|files| !files.is_empty()) {
+                let _ = write!(return_to, "&file={}", s.selected + 1);
+            }
+            let dots = if s.mode == Mode::Changes { "..." } else { ".." };
+            let label = l.tr("compare.permalink");
+            meta = format!(
+                r#"<a class="compare-pin" title="{label}" aria-label="{label}" href="{}"><code>{}{dots}{}</code>{}</a>"#,
+                escape(&return_to),
+                s.base.tip.short(8),
+                s.head.tip.short(8),
+                icon("link")
+            );
+        }
+    }
+    let body = format!(
+        r#"<div class="branch-compare"><header class="compare-heading"><h1>{}</h1>{meta}</header>{body}</div>"#,
+        l.tr("compare.heading")
+    );
+    Ok(document(
+        l,
+        l.text("compare.heading"),
+        &shell_at(
+            c,
+            Active::Repos,
+            Some(RepoChrome {
+                active: RepoTab::Pulls,
+                detail: true,
+                ..repo
+            }),
+            &body,
+            Some(&return_to),
+        ),
+    ))
+}

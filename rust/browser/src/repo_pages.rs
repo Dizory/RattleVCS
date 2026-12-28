@@ -34,7 +34,7 @@ pub(super) fn render(a:&facts::Actor,slug:&str,loc:ui::Locale,data:&facts::Data,
  let csrf=ui::Csrf::from_session(&a.csrf)?;
  let slug=ui::Slug::from_catalog(slug)?;
  let c=ui::Chrome{locale:loc,session:ui::Session{actor:ui::Account{name:&a.name,role:a.role},csrf},visible_repos:&visible,query:"",notice:None};
- let r=ui::RepoChrome{slug,active:ui::RepoTab::Code,features:ui::RepoFeatures{search:features.search,discussions:features.discussions,large:features.large,large_pr:features.large_pr,large_tags:false,admin:!features.peer_read&&a.access==3&&a.role==ui::Role::Owner},detail:false,branch:None};
+ let r=ui::RepoChrome{slug,active:ui::RepoTab::Code,features:ui::RepoFeatures{search:features.search,compare:!features.peer_read&&!features.large,discussions:features.discussions,large:features.large,large_pr:features.large_pr,large_tags:false,admin:!features.peer_read&&a.access==3&&a.role==ui::Role::Owner},detail:false,branch:None};
  match data{
  IssueList(rows,before,_,search)=>{
  let v:Vec<_>=rows.iter().map(issue).collect();
@@ -99,7 +99,7 @@ pub(super) fn render_code(a:&facts::Actor,slug:&str,loc:ui::Locale,f:&facts::Cod
  let csrf=ui::Csrf::from_session(&a.csrf)?;
  let slug=ui::Slug::from_catalog(slug)?;
  let c=ui::Chrome{locale:loc,session:ui::Session{actor:ui::Account{name:&a.name,role:a.role},csrf},visible_repos:&visible,query:"",notice:None};
- let r=ui::RepoChrome{slug,active:ui::RepoTab::Code,features:ui::RepoFeatures{search:flags.search,discussions:flags.discussions,admin:!flags.peer_read&&a.access==3&&a.role==ui::Role::Owner,..Default::default()},detail:false,branch:Some(&f.branch)};
+ let r=ui::RepoChrome{slug,active:ui::RepoTab::Code,features:ui::RepoFeatures{search:flags.search,compare:!flags.peer_read,discussions:flags.discussions,admin:!flags.peer_read&&a.access==3&&a.role==ui::Role::Owner,..Default::default()},detail:false,branch:Some(&f.branch)};
  let branches:Vec<_>=f.branches.iter().map(|(b,_)|b.as_str()).collect();
  let committed:Vec<_>=f.history.iter().map(|v|Some(code::Commit{oid:code::Oid::from_git(&v.oid)?,subject:&v.subject})).collect::<Option<_>>()?;
  let tip=match &f.tip{Some(o)=>Some(code::Oid::from_git(o)?),None=>None};
