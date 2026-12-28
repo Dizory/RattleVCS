@@ -502,7 +502,12 @@ fn send(stream:&mut TcpStream,mut code:u16,mut body:&str,auth_head:Option<human_
  let size=if let Some(p)=secret.as_ref(){p.intro.len()+p.prefix.len()+43+p.outro.len()}else if code==303{0}else{body.len()};
  let kind=if secret.is_some()||body.starts_with("<!doctype html>"){"text/html; charset=utf-8"}else{"text/plain; charset=utf-8"};
  let location=if code==303{let h=format!("Location: {}\r\n",body);body="";h}else{String::new()};
- let mut h=format!("HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: same-origin\r\nContent-Security-Policy: default-src 'none'; style-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'\r\nCross-Origin-Resource-Policy: same-origin\r\nX-Robots-Tag: noindex\r\nConnection: close\r\n{}",code,reason,kind,size,location);
+ let mut h=format!("HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\n",code,reason,kind,size);
+ for &(name,value) in rv_ui::HTML_HEADERS{
+  h.push_str(name);h.push_str(": ");h.push_str(value);h.push_str("\r\n");
+ }
+ h.push_str("Cross-Origin-Resource-Policy: same-origin\r\nX-Robots-Tag: noindex\r\nConnection: close\r\n");
+ h.push_str(&location);
  let stop=Instant::now()+Duration::from_secs(2);
  if code==429{h.push_str(if search{"Retry-After: 1\r\n"}else{"Retry-After: 30\r\n"});}
  if secret.is_some(){

@@ -28,6 +28,39 @@ fn response(delivery: Delivery, code: u16, body: &str) -> String {
 }
 
 #[test]
+fn login_and_repository_pages_send_the_renderers_local_image_policy() {
+    let login = rv_ui::login(rv_ui::Locale::Ru, None);
+    assert!(login.contains(rv_ui::FAVICON_PATH));
+    for delivery in [Delivery::Standard, Delivery::Code] {
+        let wire = response(delivery, 200, &login);
+        let (headers, body) = wire.split_once("\r\n\r\n").unwrap();
+        assert_eq!(body, login);
+        for &(name, value) in rv_ui::HTML_HEADERS {
+            let prefix = format!("{name}: ");
+            let values: Vec<_> = headers
+                .lines()
+                .filter_map(|line| line.strip_prefix(&prefix))
+                .collect();
+            assert_eq!(values, [value], "{name}");
+        }
+        let policy = headers
+            .lines()
+            .find_map(|line| line.strip_prefix("Content-Security-Policy: "))
+            .unwrap();
+        for rule in [
+            "default-src 'none'",
+            "img-src 'self'",
+            "frame-ancestors 'none'",
+        ] {
+            assert!(
+                policy.split(';').map(str::trim).any(|s| s == rule),
+                "{rule}"
+            );
+        }
+    }
+}
+
+#[test]
 fn large_code_html_uses_its_own_budget_on_the_wire() {
     for len in [browser_issue::MAX_PAGE + 1, repo_pages::MAX_CODE_PAGE] {
         let body = format!("<!doctype html>{}", "a".repeat(len - 15));
