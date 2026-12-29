@@ -12,6 +12,7 @@ from http.cookies import SimpleCookie
 import ipaddress
 from pathlib import Path
 import re
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -25,6 +26,14 @@ ORIGINAL_REVIEW_BODY = "Original caliperfeedback <checked>"
 def check(ok, label):
     if not ok:
         raise RuntimeError(label)
+
+
+class ExpiredOwnerForm(RuntimeError):
+    """The owner saw a replacement form after the previous nonce expired."""
+
+    def __init__(self, renewed):
+        super().__init__("Owner form expired")
+        self.renewed = renewed
 
 
 class Client:
@@ -48,6 +57,10 @@ class Client:
             conn.request("GET" if body is None else "POST", path, body=body, headers=headers)
             r = conn.getresponse()
             text = r.read(2 << 20).decode("utf-8")
+            if (r.status == 409 and status != 409 and form and "nonce" in form
+                    and "This form has expired." in text):
+                check("password" not in form or form["password"] not in text, "no password in a replacement form")
+                raise ExpiredOwnerForm(owner_form(text, path))
             check(r.status == status, f"{path.split('?')[0]} returned {r.status} (expected {status})")
             if path == "/login" and body is not None:
                 m = re.search(r"__Host-rvsession=[A-Za-z0-9_-]{43}(?=;)", r.getheader("Set-Cookie", ""))
@@ -239,9 +252,10 @@ def final_review_form(page, number, version, source, target):
     return endpoint, {key: fields[key] for key in (*expected, "csrf", "seen")}
 
 
-def check_final_review(page, number, body, *, form=True):
+def check_final_review(page, number, body, *, form=True, team=False):
     markup = ReviewMarkup(page)
-    check(markup.events == ["comment"] and page.count(f'id="pull-comment-{number}"') == 1
+    events = ["comment", "changes", "approve", "withdraw", "approve"] if team else ["comment"]
+    check(markup.events == events and page.count(f'id="pull-comment-{number}"') == 1
           and html.escape(body) in page and "rv-thread:review-v1" not in page,
           "one final review event displays the comment without its stored marker")
     if not form:
@@ -271,6 +285,130 @@ def check_unavailable_review_requests(client, location, card):
                     {"review": "file=1&line=R2"}, {"verdict": "comment"}):
         client.page(endpoint, dict(request, **invalid), 400)
     check_review_search(client, location, "#2 review-requested:@me", False)
+
+
+def owner_form(page, action):
+    match = re.search(r'<form [^>]*action="' + re.escape(action) + r'"[^>]*>.*?</form>', page, re.S)
+    check(match, "missing owner form")
+    return {key: value(match[0], key) for key in ("csrf", "nonce")}
+
+
+def check_reviewer_access(owner, location, number, source, target, first_reply):
+    """Use only the disposable instance's normal owner and reviewer forms."""
+    name = "reviewer"
+    initial = secrets.token_hex(24)
+    def send_form(action, fields, status):
+        # A supervised worker can finish its request budget between the GET
+        # and the POST. Exercise its explicit 409 recovery exactly once.
+        try:
+            return owner.page(action, fields, status)
+        except ExpiredOwnerForm as expired:
+            updated = expired.renewed
+            check(updated["nonce"] != fields["nonce"], "fresh owner form after rotation")
+            print("Owner form explicitly refreshed after worker rotation.")
+            return owner.page(action, dict(fields, **updated), status)
+
+    accounts = owner.page("/settings")
+    create = dict(owner_form(accounts, "/users"), username=name, password=initial, role="reader")
+    owner.page("/users", dict(create, role="owner"), 400)
+    check('action="/roles"' not in accounts, "owner does not have a role edit control")
+    short = send_form("/users", dict(create, password="too-short"), 400)
+    check("too-short" not in short and "12 characters" in short, "invalid password never appears in the response")
+    create.update(owner_form(short, "/users"))
+    check(send_form("/users", create, 303) == "/settings", "new account created")
+    expired = owner.page("/users", create, 409)
+    check("expired" in expired and initial not in expired, "expired form returns a fresh roster without the password")
+    duplicate = owner.page("/users", dict(create, **owner_form(expired, "/users")), 409)
+    check("already in use" in duplicate and initial not in duplicate, "duplicate username reported without credentials")
+    settings = REPO + "/settings"
+    assignment = settings + "/set"
+    pending = owner.page(location)
+    check('id="pr-request-form"' not in pending and 'id="pr-request-popup"' in pending and
+          f'href="{settings}"' in pending, "new account needs an explicit repository grant before assignment")
+    check("server-release-check" in owner.page(settings), "repository settings keep the local release report")
+    grant = dict(owner_form(owner.page(settings), assignment), username=name, level="viewer")
+    check(send_form(assignment, grant, 303) == settings, "owner granted viewer access")
+    stale_grant = owner.page(assignment, grant, 409)
+    check(owner_form(stale_grant, assignment)["nonce"] != grant["nonce"], "refresh the one-use access form")
+    reviewer = Client(owner.ip)
+    reviewer.page("/login", dict(username=name, password=initial), 303)
+    reviewer.page("/settings", status=403)
+    reviewer.page(settings, status=403)
+    check('href="/settings"' not in reviewer.page(location), "owner tools are hidden from viewers")
+    check('id="pr-request-form"' not in reviewer.page(location), "viewer does not assign other reviewers")
+    endpoint = REPO + "/pulls/comment"
+
+    def ask_fields():
+        form = re.search(r'<form [^>]*id="pr-request-form"[^>]*>.*?</form>', owner.page(location), re.S)
+        check(form and f'<option value="{name}">' in form[0], "only a repository member is offered for review")
+        return dict({key: value(form[0], key) for key in ("csrf", "slug", "id", "seen", "request")},
+                    reviewer=name)
+
+    def submit(client, fields, offset):
+        expected = f"{location}#pull-comment-{first_reply+offset}"
+        for _ in range(2):
+            check(client.page(endpoint, fields, 303) == expected, "one review event per action, including retry")
+
+    def decide(verdict, body=""):
+        page = reviewer.page(location + "/files")
+        markup = ReviewMarkup(page)
+        check(markup.form and markup.form.get("action") == endpoint and markup.body,
+              "viewer has a review form on the files tab")
+        fields = markup.fields
+        check(fields["id"] == str(number) and fields["source_oid"] == source and fields["target_oid"] == target,
+              "decision names both reviewed commits")
+        return dict(fields, verdict=verdict, body=body)
+
+    ask = ask_fields()
+    denied = dict(ask, csrf=decide("approve")["csrf"])
+    reviewer.page(endpoint, denied, 403)
+    submit(owner, ask, 0)
+    inbox = 'id="incoming-reviews"'
+    home = reviewer.page("/")
+    queue = REPO + "/pulls?q=review-requested%3A%40me"
+    check(inbox in home and f'href="{location}"' in home and f'href="{queue}"' in home,
+          "reviewer can open the incoming pull or the filtered worklist directly from the catalogue")
+    check(inbox not in owner.page("/") and inbox not in reviewer.page("/?q=sandbox"),
+          "assignment stays private to the reviewer and out of catalogue search")
+    decline = dict(ask, request="cancel", csrf=denied["csrf"], seen=str(first_reply))
+    submit(reviewer, decline, 1)
+    check(inbox not in reviewer.page("/"), "declining removes the incoming request")
+    check_review_search(reviewer, location, f"#{number} review-requested:@me", False)
+    submit(owner, ask_fields(), 2)
+    check_review_search(reviewer, location, f"#{number} review-requested:@me", True)
+    revision = decide("changes", "Please update the assembly notes.")
+    submit(reviewer, revision, 3)
+    check(inbox not in reviewer.page("/"), "requesting changes completes a review request")
+    check_review_search(reviewer, location, f"#{number} review-requested:@me", False)
+    check_review_search(owner, location, f"#{number} review:changes_requested reviewed-by:{name}", True)
+    owner.page(endpoint, ask, 409)
+    submit(owner, ask_fields(), 4)
+    submit(reviewer, decide("approve"), 5)
+    check_review_search(reviewer, location, f"#{number} review:approved reviewed-by:@me", True)
+    reviewer.page(endpoint, revision, 409)
+    submit(reviewer, decide("withdraw"), 6)
+    check_review_search(reviewer, location, f"#{number} review:approved", False)
+    submit(reviewer, decide("approve", "Dimensions checked."), 7)
+    check_review_search(owner, location, f"#{number} review:approved", True)
+    users = owner.page("/settings")
+    roles = dict(owner_form(users, "/roles"), username=name, role="writer")
+    check(initial not in users and name in users, "owner page shows the account without the credential")
+    check(send_form("/roles", roles, 303) == "/settings", "role update from the owner console")
+    owner.page("/roles", roles, 409)
+    send_form("/roles", dict(owner_form(owner.page("/settings"), "/roles"), username="owner", role="reader"), 403)
+    changed = Client(owner.ip)
+    changed.page("/login", dict(username=name, password=initial), 303)
+    check('id="pr-request-form"' not in changed.page(location), "writer still needs a contributor grant")
+    submit(owner, ask_fields(), 8)
+    check(inbox in changed.page("/"), "a new review request appears on the home page")
+    drop = dict(owner_form(owner.page(settings), assignment), username=name, level="none")
+    check(send_form(assignment, drop, 303) == settings, "removed the exercise viewer grant")
+    changed.page(location, status=404)
+    denied_home = changed.page("/")
+    check(inbox not in denied_home and location not in denied_home, "revocation removes incoming review links")
+    check('id="pr-request-form"' not in owner.page(location), "former viewer no longer appears as a candidate")
+    check_review_search(owner, location, f"#{number} review:approved reviewed-by:{name}", True)
+    print("Owner created a viewer, granted access and exercised the assignment, decline, re-review and withdrawal flow.")
 
 
 def check_review(client, card, location, tip, *, current=True):
@@ -1196,6 +1334,7 @@ def run(ip, password, folder):
     check_final_review(client.page(location), 7, feedback)
     check_review_search(client, location, "#2 reviewed-by:@me review:commented", True)
     check_review_search(client, location, "#2 in:comments caliperfeedback", True)
+    check_reviewer_access(client, location, 2, second, base, 8)
     merge, fields = activity(card, "merge", 2)
     check('class="pr-fast-forward"' in card and fields["expected_source"] == second
           and fields["expected_target"] == base, "pinned merge confirmation")
@@ -1215,7 +1354,7 @@ def run(ip, password, folder):
     client.page(comment, dict(note, body="late reply"), 409)
     client.page(comment, saved_reopen, 409)
     client.page(review_endpoint, dict(review_fields, body="Late overall review"), 409)
-    check_final_review(client.page(location), 7, feedback, form=False)
+    check_final_review(client.page(location), 7, feedback, form=False, team=True)
     check_line_history(client, location)
     check_merged_thread(client, location)
     print("Resolved and reopened a line discussion, then verified its resolved state and permalink after merge.")
@@ -1231,7 +1370,8 @@ def after_restart(ip, password):
     merge, confirmation = activity(card, "merge")
     merged_card(client, REPO + "/pulls/2", confirmation["expected_source"])
     check_merged_thread(client, REPO + "/pulls/2")
-    check_final_review(client.page(REPO + "/pulls/2"), 7, ORIGINAL_REVIEW_BODY, form=False)
+    check_final_review(client.page(REPO + "/pulls/2"), 7, ORIGINAL_REVIEW_BODY, form=False, team=True)
+    check_review_search(client, REPO + "/pulls/2", "#2 review:approved reviewed-by:reviewer", True)
     with tempfile.TemporaryDirectory(prefix="rv-pr-fetch-") as directory:
         folder = Path(directory)
         git = git_client(ip, pat(client), folder)

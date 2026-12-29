@@ -14,6 +14,7 @@ mod source;
 mod readme;
 mod comment_markdown;
 pub mod list_search;
+pub mod members;
 mod approved_pr;
 pub mod pr;
 pub mod collab_view;
@@ -302,7 +303,23 @@ fn empty(l:Locale,i:&str,title:&str,description:&str)->String {fill(EMPTY_0,&[&i
 /// The supplied result slice must already be filtered by access and query.
 /// Creation affordance additionally requires an active create route.
 pub fn repositories(c:Chrome<'_>,results:&[Slug<'_>],allow_create:bool)->Result<String,Denial> {
+    repositories_with_reviews(c, results, allow_create, None)
+}
+
+/// Show incoming requests above the unfiltered catalogue. Only the active
+/// repository can supply an inbox, and only pending requests for this viewer.
+pub fn repositories_with_reviews(
+    c: Chrome<'_>,
+    results: &[Slug<'_>],
+    allow_create: bool,
+    inbox: Option<(Slug<'_>, &[pr::Pull<'_>])>,
+) -> Result<String, Denial> {
     if results.iter().any(|r|!c.visible_repos.contains(r)){return Err(Denial::UnknownRepository)}
+    let requests = match inbox {
+        Some((slug, _)) if !c.visible_repos.contains(&slug) => return Err(Denial::UnknownRepository),
+        Some((slug, pulls)) if c.query.is_empty() && results.contains(&slug) => pr::inbox(c, slug, pulls),
+        _ => String::new(),
+    };
     let l=c.locale;let who=c.session.actor.role;let mut rows=String::new();
     for &r in results {rows.push_str(&fill(REPOS_0,&[&r.url(),&icon("repo"),r.0,&icon("chevron")]));}
     let listing=if !rows.is_empty(){list("repo-list",&rows)}else if !c.query.is_empty(){
@@ -314,59 +331,17 @@ pub fn repositories(c:Chrome<'_>,results:&[Slug<'_>],allow_create:bool)->Result<
         &csrf(c.session.csrf),&l.tr("repos.create_name"),&l.tr("repos.create_tip"),&icon("plus"),&l.tr("repos.create")])}else{String::new()};
     let results_line=if c.query.is_empty(){String::new()}else{fill(REPOS_2,&[&l.tr("repos.query"),&escape(c.query),&l.tr("repos.reset")])};
     let heading=l.tr(if c.query.is_empty(){"repos.available"}else{"repos.results"});
-    let body=fill(REPOS_3,&[&l.tr("nav.repos"),&create,&l.tr("repos.lede"),&heading,&results.len().to_string(),&results_line,&listing]);
+    let body=fill(REPOS_3,&[&l.tr("nav.repos"),&create,&l.tr("repos.lede"),&requests,&heading,&results.len().to_string(),&results_line,&listing]);
     Ok(document(l,l.text("nav.repos"),&shell(c,Active::Repos,None,&body)))
 }
 
-/// Explicit owner-only rendering; still requires a second, transactional
-/// permission/CSRF check for every POST in the application.
+/// Standalone views keep the legacy action names. The native browser
+/// uses members::AccountForms and members::AccessForms for live writes.
 pub fn repository_access(c:Chrome<'_>,repo:RepoChrome<'_>,users:&[Account<'_>],grants:&[RepositoryGrant<'_>])->Result<String,Denial>{
-    if c.session.actor.role!=Role::Owner||!repo.features.admin {return Err(Denial::NotOwner)}
-    if !c.visible_repos.contains(&repo.slug){return Err(Denial::UnknownRepository)}
-    let l=c.locale;
-    let mut rows=String::new();let mut count=0usize;
-    for r in grants.iter().filter(|r|r.user.role!=Role::Owner) {
-        let mut label=l.tr(r.grant.key());
-        if r.grant==Grant::Contributor&&r.user.role==Role::Reader {label.push_str(&format!(" ({})",l.tr("owner.access.read_only")))}
-        let name=escape(r.user.name);
-        rows.push_str(&fill(REPO_ACCESS_0,&[&name,&label,&csrf(c.session.csrf),repo.slug.0,&name,
-            &l.named("owner.access.revoke_named","{username}",r.user.name),&l.tr("owner.access.revoke")]));
-        count+=1;
-    }
-    let listing=if count==0{empty(l,"users","owner.access.empty","owner.access.empty_hint")}else{list("member-list",&rows)};
-    let mut names=String::new();
-    for u in users.iter().filter(|u|u.role!=Role::Owner) {
-        let n=escape(u.name);names.push_str(&fill(REPO_ACCESS_1,&[&n,&n,&u.role.label(l)]));
-    }
-    let controls=if names.is_empty(){fill(REPO_ACCESS_3,&[&l.tr("owner.access.start"),&l.tr("owner.access.add_user"),&l.tr("owner.access.in_forge")])}
-    else{fill(REPO_ACCESS_2,&[&csrf(c.session.csrf),repo.slug.0,&l.tr("owner.access.user"),&l.tr("owner.access.choose_user"),&names,
-        &l.tr("owner.access.level"),&l.tr("owner.access.viewer"),&l.tr("owner.access.contributor"),&l.tr("owner.access.save")])};
-    let panel=fill(REPO_ACCESS_4,&[&l.tr("owner.access.title"),&count.to_string(),&l.tr("owner.access.rules"),
-        &l.tr("owner.access.effects"),&listing,&controls]);
-    let title=l.tr("repo.settings_title");
-    let body=format!(r#"<header class="page-heading repo-page-heading settings"><div class="repo-heading-row"><h1 dir="auto">{title}</h1></div><p class="lede">{}</p></header>{panel}"#,l.tr("owner.repo.lede"));
-    Ok(document(l,l.text("repo.settings_title"),&shell(c,Active::Repos,Some(RepoChrome{active:RepoTab::Settings,..repo}),&body)))
-}
-fn role_options(l:Locale,selected:Role)->String{
-    [Role::Reader,Role::Writer].iter().map(|r|fill(ROLE_OPTIONS_0,&[r.code(),if *r==selected{" selected"}else{""},&r.label(l)])).collect()
+    members::repository_access(c,repo,users,grants,None)
 }
 pub fn accounts(c:Chrome<'_>,users:&[Account<'_>])->Result<String,Denial>{
-    if c.session.actor.role!=Role::Owner{return Err(Denial::NotOwner)}
-    let l=c.locale;let mut rows=String::new();
-    for &a in users {
-        let name=escape(a.name);
-        let control=if a.role==Role::Owner {fill(SETTINGS_1,&[&a.role.label(l)])}else{
-            fill(SETTINGS_0,&[&csrf(c.session.csrf),&name,&l.named("owner.accounts.role_named","{username}",a.name),
-                &role_options(l,a.role),&l.named("owner.accounts.save_role_named","{username}",a.name),&l.tr("owner.accounts.save")])
-        };
-        rows.push_str(&fill(SETTINGS_2,&[&name,&control]));
-    }
-    let listing=if rows.is_empty(){empty(l,"users","owner.accounts.empty","owner.accounts.empty_hint")}else{list("member-list",&rows)};
-    let body=fill(SETTINGS_3,&[&l.tr("nav.access"),&l.tr("owner.accounts.lede"),&l.tr("owner.accounts.users"),&users.len().to_string(),
-        &listing,&l.tr("owner.accounts.new"),&l.tr("owner.accounts.rules"),&l.tr("owner.accounts.each_repo"),&csrf(c.session.csrf),
-        &l.tr("login.username"),&l.tr("owner.accounts.username_rule"),&l.tr("login.password"),&l.tr("owner.accounts.role"),
-        &role_options(l,Role::Reader),&icon("plus"),&l.tr("owner.accounts.add")]);
-    Ok(document(l,l.text("nav.access"),&shell(c,Active::Settings,None,&body)))
+    members::accounts(c,users,None)
 }
 #[derive(Clone,Copy)]enum IssueScope{Both,Read,Write}
 fn issue_form(c:Chrome<'_>,repos:&[Slug<'_>],scope:IssueScope)->String{

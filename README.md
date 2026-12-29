@@ -94,11 +94,19 @@ revision, file and side of the diff. Open conversations do not block merging.
 
 #### Requesting and submitting a review
 
+To add the first reviewer, the owner can open **Access** from the account
+menu and create a **New user** with the **Read** role. In the repository's
+**Settings**, select that user, choose **Viewer** and click **Save access**.
+The account alone grants no repository access. Changing an account role
+signs the user out and revokes their personal tokens.
+
 On an open PR, a writer can choose **Request review** in **Conversation**
-and select another repository member. The recipient can open **Reviews**
-and choose **Awaiting my review** in the PR list. The request stays open
-across pushes until the recipient submits a review or declines it. Writers
-can cancel an outstanding request or request another pass after a review.
+and select another repository member. The recipient sees up to five
+requests on the home page after signing in. **View all** opens the same
+queue as **Reviews** → **Awaiting my review** in the PR list. Requests
+stay inside Forge and survive new pushes until the recipient submits a
+review or declines it. Writers can cancel a pending request or ask for
+another pass.
 
 Choose **Review changes** in **Conversation**, **Commits** or the full
 **Changed files** comparison. You can comment, approve or request changes.

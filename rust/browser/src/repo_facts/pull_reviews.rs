@@ -46,6 +46,43 @@ pub(super) fn attach(
     } else {
         Vec::new()
     };
+    project(db, slug, pulls, fence, Some(&ids))
+}
+
+/// The authenticated catalogue already holds the owner gate and has checked
+/// this exact repository grant. Only load threads where this account was
+/// actually asked. A later decline, cancellation or review consumes the ask.
+pub(crate) fn inbox(db: &Db, f: &volume::Fence, name: &str) -> Option<Vec<Pull>> {
+    let Some(request) = pr::ReviewRequest::new(name, false) else {
+        return Some(Vec::new());
+    };
+    let mut pulls = rows(
+        db,
+        format!(
+            "{PULL} WHERE p.slug=?1 AND p.status='open' AND p.number IN \
+            (SELECT pr_number FROM main.pull_request_comments WHERE slug=?1 AND body=?2) \
+            ORDER BY p.number DESC LIMIT {}\0",
+            MAX_PULLS + 1
+        )
+        .as_bytes(),
+        &[T(&f.slug), T(&request.body())],
+        MAX_PULLS,
+        get_pull,
+    )?;
+    if !pulls.is_empty() {
+        project(db, &f.slug, &mut pulls, Some(f), None)?;
+        pulls.retain(|p| p.reviews.as_ref().is_some_and(|r| r.pending.contains(name)));
+    }
+    Some(pulls)
+}
+
+fn project(
+    db: &Db,
+    slug: &str,
+    pulls: &mut [Pull],
+    fence: Option<&volume::Fence>,
+    with_notes: Option<&[Number]>,
+) -> Option<()> {
     let records = fence
         .filter(|f| f.slug == slug)
         .and_then(|f| f.maintenance()?.published_moves(f));
@@ -55,7 +92,7 @@ pub(super) fn attach(
         let versions = records
             .as_deref()
             .and_then(|r| repo_pull_versions::versions(row, r));
-        if ids.binary_search(&row.id).is_err() {
+        if with_notes.is_some_and(|ids| ids.binary_search(&row.id).is_err()) {
             row.reviews = Some(pr::ReviewFacts {
                 version: versions
                     .as_deref()

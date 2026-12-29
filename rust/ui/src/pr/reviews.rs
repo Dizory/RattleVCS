@@ -4,6 +4,43 @@ use super::*;
 mod requests;
 pub(super) use requests::event as request_event;
 
+pub(crate) fn inbox(c: Chrome<'_>, slug: Slug<'_>, pulls: &[Pull<'_>]) -> String {
+    let l = c.locale;
+    let actor = c.session.actor.name;
+    let mut count = 0;
+    let mut rows = String::new();
+    for &pull in pulls {
+        if pull.state != State::Open
+            || pull.author == actor
+            || !pull.reviews.is_some_and(|r| r.pending.contains(actor))
+        {
+            continue;
+        }
+        count += 1;
+        if count <= 5 {
+            rows.push_str(&format!(
+                r#"<li><a class="repo-row" href="{}">{}<span class="record"><span class="review-subject">{}</span><span class="record-meta">{} #{} · @{}</span></span><span class="row-arrow">{}</span></a></li>"#,
+                current_url(slug, pull, true),
+                icon("pull"),
+                escape(pull.title),
+                slug.0,
+                pull.id,
+                escape(pull.author),
+                icon("chevron"),
+            ));
+        }
+    }
+    if rows.is_empty() {
+        return String::new();
+    }
+    format!(
+        r#"<section class="panel review-inbox" aria-labelledby="incoming-reviews"><header class="panel-header"><h2 id="incoming-reviews">{} <span class="count">{count}</span></h2><a href="{}?q=review-requested%3A%40me">{}</a></header><ul class="repo-list">{rows}</ul></section>"#,
+        l.tr("wb.filter.review_requested"),
+        base(slug),
+        l.tr("repos.review_all"),
+    )
+}
+
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum ReviewFailure {
     Changed,

@@ -299,7 +299,12 @@ pub fn ready(f:&volume::Fence)->Option<()>{
  human_auth::finish(f,db)
 }
 
-fn snapshot(f:&volume::Fence,d:&[u8;32])->Option<Option<Vec<String>>>{
+struct Catalogue {
+ visible: Vec<String>,
+ reviews: Vec<repo_facts::Pull>,
+}
+
+fn snapshot(f:&volume::Fence,d:&[u8;32],inbox:bool)->Option<Option<Catalogue>>{
  let h=f.maintenance()?;
  let Some(who)=human_auth::live_session(f,d)? else{return Some(None)};
  let db=Db::open(f,false)?;db.check_schema(f,false)?;
@@ -308,9 +313,14 @@ fn snapshot(f:&volume::Fence,d:&[u8;32])->Option<Option<Vec<String>>>{
  for slug in rows{
   if (!h.is_hot()||slug==f.slug||h.browser_peer(&slug))&&browser_issue::principal(&db,&slug,d)?.is_some_and(|a|a.name==who.0){mine.push(slug)}
  }
+ // The active owner serves PRs only for its primary repository. No titles
+ // or counts from a hidden repository are queried, even for an old request.
+ let reviews=if inbox && h.is_hot() && mine.contains(&f.slug) && h.agent_grants(&f.slug).is_some(){
+  repo_facts::review_inbox(&db,f,&who.0)?
+ }else{Vec::new()};
  human_auth::finish(f,db)?;
  if human_auth::live_session(f,d)?.as_ref()!=Some(&who){return Some(None)}
- Some(Some(mine))
+ Some(Some(Catalogue{visible:mine,reviews}))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -331,7 +341,7 @@ pub fn route(stream:&mut TcpStream,tail:Vec<u8>,f:&volume::Fence,p:&mut Pending,
  if method=="GET"{
   if !tail.is_empty()||ct.is_some()||len.is_some_and(|s|s!="0"){return bad_head()}
   if path==PROJECTS{
-   let rows=match snapshot(f,&d){Some(Some(a))=>a,Some(None)=>return browser_denied_lang(l),None=>return unavailable()};
+   let Catalogue{visible:rows,reviews}=match snapshot(f,&d,query.is_empty()){Some(Some(a))=>a,Some(None)=>return browser_denied_lang(l),None=>return unavailable()};
    let who=match frontend::actor(f,&d){Some(Some(a))=>a,Some(None)=>return answer(303,"/login"),None=>return unavailable()};
    let Some(slugs):Option<Vec<_>>=rows.iter().map(|s|rv_ui::Slug::from_catalog(s)).collect()else{return unavailable()};
    let Some(csrf)=rv_ui::Csrf::from_session(&who.2)else{return unavailable()};
@@ -339,9 +349,14 @@ pub fn route(stream:&mut TcpStream,tail:Vec<u8>,f:&volume::Fence,p:&mut Pending,
    let chrome=rv_ui::Chrome{locale:loc,diff_layout:Default::default(),session:rv_ui::Session{actor:rv_ui::Account{name:&who.0,role:who.1},csrf},
        visible_repos:&slugs,query:&query,notice:None};
    let lower=query.to_lowercase();let matched:Vec<_>=rows.iter().zip(&slugs).filter(|(s,_)|s.contains(&lower)).map(|(_,slug)|*slug).collect();
-   let Ok(body)=rv_ui::repositories(chrome,&matched,!f.maintenance().is_some_and(|h|h.is_hot()))else{return unavailable()};
-   return match (snapshot(f,&d),frontend::actor(f,&d)){
-    (Some(Some(b)),Some(Some(s))) if b==rows&&s==who=>(200,body),
+   let pulls:Vec<_>=reviews.iter().map(repo_pages::pull).collect();
+   let inbox=if pulls.is_empty(){None}else{
+    let Some(slug)=rv_ui::Slug::from_catalog(&f.slug) else{return unavailable()};
+    Some((slug,pulls.as_slice()))
+   };
+   let Ok(body)=rv_ui::repositories_with_reviews(chrome,&matched,!f.maintenance().is_some_and(|h|h.is_hot()),inbox)else{return unavailable()};
+   return match (snapshot(f,&d,false),frontend::actor(f,&d)){
+    (Some(Some(b)),Some(Some(s))) if b.visible==rows&&s==who=>(200,body),
     (Some(_),Some(_))=>browser_denied_lang(l),_=>unavailable()
    }
   }

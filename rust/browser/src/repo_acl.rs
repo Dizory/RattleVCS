@@ -17,13 +17,6 @@ const WRITE_TOKENS:&[u8]=b"DELETE FROM main.personal_tokens WHERE slug=?1 AND us
 
 #[derive(PartialEq,Eq)]
 struct Account{name:String,role:String,grant:String}
-impl Account{
- fn effective(&self)->&str{
-  match (self.role.as_str(),self.grant.as_str()){
-   ("owner",_)=>"owner",(_,"none")=>"none",("writer","contributor")=>"contributor",_=>"viewer",
-  }
- }
-}
 #[derive(PartialEq,Eq)]
 struct View{who:browser_issue::Account,accounts:Vec<Account>,snapshot:[u8;32]}
 struct Permit{slug:String,session:[u8;32],snapshot:[u8;32],nonce:Ticket,expiry:Instant}
@@ -122,64 +115,186 @@ fn apply(f:&volume::Fence,slug:&str,d:&[u8;32],form:Form,pending:&mut Pending)->
  })().unwrap_or(Result::Unavailable)
 }
 
-fn render(l:browser_discussion::Words,b:&str,v:&View,nonce:&str)->String{
- let title=l.t("Доступ к репозиторию","Repository access");
- let mut s=format!("<!doctype html><html lang=\"{}\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{}</title><main><h1>{}</h1>",
-              if l.ru{"ru"}else{"en"},title,title);
- s.push_str(l.t("<p>Владелец всегда сохраняет все права. Роль «читатель» ограничивает доступ чтением.</p>",
-                "<p>Owners retain access. A global reader always remains read-only.</p>"));
- s.push_str(&format!("<form id=\"repo-acl\" method=\"post\" action=\"{}/set\">",b));
- browser_issue::hidden(&mut s,&v.who.csrf);
- s.push_str("<input type=\"hidden\" name=\"nonce\" value=\"");s.push_str(nonce);s.push_str("\">");
- s.push_str(l.t("<label>Пользователь ","<label>Account "));
- s.push_str("<select name=\"username\" required><option value=\"\"></option>");
- for x in &v.accounts{
-  if x.role=="owner"{continue}
-  s.push_str("<option value=\"");s.push_str(&x.name);s.push_str("\">");s.push_str(&x.name);s.push_str("</option>");
- }
- s.push_str("</select></label>");
- s.push_str(l.t("<label>Право ","<label>Grant "));
- s.push_str(l.t("<select name=\"level\"><option value=\"viewer\">Чтение</option><option value=\"contributor\">Участник</option><option value=\"none\">Отозвать доступ</option></select></label>",
-                "<select name=\"level\"><option value=\"viewer\">Viewer</option><option value=\"contributor\">Contributor</option><option value=\"none\">Remove access</option></select></label>"));
- s.push_str(l.t("<button>Сохранить</button></form>","<button>Save access</button></form>"));
- s.push_str(l.t("<h2>Доступ</h2><table><thead><tr><th>Пользователь</th><th>Грант</th><th>Итог</th></tr></thead><tbody>",
-                "<h2>Access</h2><table><thead><tr><th>Account</th><th>Grant</th><th>Effective access</th></tr></thead><tbody>"));
- for a in &v.accounts{
-  // Username, stored grant and role already passed exact ASCII allowlists.
-  if a.role!="owner"&&a.grant=="none"{continue}
-  s.push_str("<tr><th scope=\"row\">");s.push_str(&a.name);s.push_str("</th><td>");
-  s.push_str(&a.grant);s.push_str("</td><td>");s.push_str(a.effective());s.push_str("</td></tr>");
- }
- s.push_str("</tbody></table>");s.push_str(&release_status::card(l.ru));s.push_str("</main></html>");s
+fn render(
+    l: browser_discussion::Words,
+    slug: &str,
+    v: &View,
+    nonce: &str,
+    page: usize,
+    conflict: bool,
+) -> Option<String> {
+    let slug = rv_ui::Slug::from_catalog(slug)?;
+    let visible = [slug];
+    let mut c = accounts::chrome(l, &v.who, &visible)?;
+    if conflict {
+        c.notice = Some(rv_ui::Notice {
+            text: l.t(
+                "Форма устарела. Проверьте текущие права и повторите действие.",
+                "This form has expired. Check current access and try again.",
+            ),
+            russian_fallback: false,
+        });
+    }
+    let repo = rv_ui::RepoChrome {
+        slug,
+        active: rv_ui::RepoTab::Settings,
+        branch: None,
+        detail: false,
+        features: rv_ui::RepoFeatures {
+            admin: true,
+            search: true,
+            discussions: true,
+            ..Default::default()
+        },
+    };
+    let mut users = Vec::new();
+    let mut grants = Vec::new();
+    for row in &v.accounts {
+        let user = rv_ui::Account {
+            name: &row.name,
+            role: accounts::role(&row.role)?,
+        };
+        users.push(user);
+        let grant = match row.grant.as_str() {
+            "viewer" => rv_ui::Grant::Viewer,
+            "contributor" => rv_ui::Grant::Contributor,
+            "none" => continue,
+            _ => return None,
+        };
+        grants.push(rv_ui::RepositoryGrant { user, grant });
+    }
+    let forms = rv_ui::members::AccessForms { nonce, page };
+    let mut html = rv_ui::members::repository_access(c, repo, &users, &grants, Some(forms)).ok()?;
+    // The local release checker is part of this server, not the renderer.
+    let end = html.rfind("</main>")?;
+    html.insert_str(end, &release_status::card(l.ru));
+    Some(html)
 }
+fn show(
+    f: &volume::Fence,
+    slug: &str,
+    session: &[u8; 32],
+    l: browser_discussion::Words,
+    pending: &mut Pending,
+    number: usize,
+    conflict: bool,
+) -> Reply {
+    let approved = match snapshot(f, slug, session) {
+        Some(Some(v)) => v,
+        Some(None) => return browser_denied_lang(l),
+        None => return unavailable(),
+    };
+    let total = approved
+        .accounts
+        .iter()
+        .filter(|a| a.role != "owner" && a.grant != "none")
+        .count();
+    if number > 1 && (number - 1) * rv_ui::members::PAGE_SIZE >= total {
+        return not_found();
+    }
+    let Some(nonce) = pending.mint(slug, session, &approved.snapshot) else {
+        return unavailable();
+    };
+    let Some(html) = render(l, slug, &approved, nonce, number, conflict) else {
+        return unavailable();
+    };
+    if html.len() > MAX_VIEW {
+        return unavailable();
+    }
+    match snapshot(f, slug, session) {
+        Some(Some(v)) if v == approved => (if conflict { 409 } else { 200 }, html),
+        Some(Some(_)) => answer(409, l.t("Обновите страницу.", "Reload the page.")),
+        Some(None) => browser_denied_lang(l),
+        None => unavailable(),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
-pub fn route(stream:&mut TcpStream,initial:Vec<u8>,f:&volume::Fence,slug:&str,pending:&mut Pending,method:&str,path:&str,origin:Option<&str>,site:Option<&str>,mode:Option<&str>,dest:Option<&str>,ct:Option<&str>,len:Option<&str>,cookies:&[&str])->Reply{
- let b=format!("/r/{}/settings",slug);
- let read=match path.strip_prefix(b.as_str()){Some("")=>true,Some("/set")=>false,_=>return not_found()};
- if (read&&method!="GET")||(!read&&method!="POST"){return method_denied()}
- let l=browser_discussion::locale(cookies);
- if mode!=Some("navigate")||dest!=Some("document")||
-   (if read{!matches!(site,Some("none")|Some("same-origin"))}else{origin.is_none()||site!=Some("same-origin")}){return untrusted()}
- if f.live().is_none(){return unavailable()}
- let d=match human_auth::cookie(cookies){Some(Some(d))=>d,Some(None)=>return browser_denied_lang(l),None=>return bad_head()};
- if read{
-  if !initial.is_empty()||ct.is_some()||len.is_some_and(|n|n!="0"){return bad_head()}
-  let approved=match snapshot(f,slug,&d){Some(Some(v))=>v,Some(None)=>return browser_denied_lang(l),None=>return unavailable()};
-  let Some(nonce)=pending.mint(slug,&d,&approved.snapshot) else{return unavailable()};
-  let html=render(l,&b,&approved,nonce);if html.len()>MAX_VIEW{return unavailable()}
-  return match snapshot(f,slug,&d){Some(Some(v)) if v==approved=>(200,html),
-    Some(Some(_))=>answer(409,l.t("Обновите страницу.","Reload this page.")),
-    Some(None)=>browser_denied_lang(l),None=>unavailable()}
- }
- if ct!=Some("application/x-www-form-urlencoded"){return bad_head()}
- let Some(n)=len.and_then(|s|if !s.is_empty()&&s.len()<=5&&s.bytes().all(|c|c.is_ascii_digit()){s.parse::<usize>().ok()}else{None}) else{return bad_head()};
- if n>MAX_FORM{return answer(413,l.t("Форма слишком большая.","Form too large."))}
- let Some(raw)=input_body(stream,initial,n) else{return bad_head()};
- let Some(request)=form(&raw) else{return bad_view()};
- match apply(f,slug,&d,request,pending){
-  Result::Success=>(303,b),
-  Result::Denied=>browser_denied_lang(l),
-  Result::Conflict=>answer(409,l.t("Права изменились. Обновите форму.","Access changed. Reload the form.")),
-  Result::Unavailable=>answer(503,l.t("Проверьте текущий доступ перед повтором.","Check current access before retrying.")),
- }
+pub fn route(
+    stream: &mut TcpStream,
+    initial: Vec<u8>,
+    f: &volume::Fence,
+    slug: &str,
+    pending: &mut Pending,
+    method: &str,
+    path: &str,
+    origin: Option<&str>,
+    site: Option<&str>,
+    mode: Option<&str>,
+    dest: Option<&str>,
+    ct: Option<&str>,
+    len: Option<&str>,
+    cookies: &[&str],
+) -> Reply {
+    let b = format!("/r/{}/settings", slug);
+    let page = owned_fd::settings_page(path);
+    let read = match path.strip_prefix(b.as_str()) {
+        Some("/set") => false,
+        Some(_) if page.is_some() => true,
+        _ => return not_found(),
+    };
+    if (read && method != "GET") || (!read && method != "POST") {
+        return method_denied();
+    }
+    let l = browser_discussion::locale(cookies);
+    if mode != Some("navigate")
+        || dest != Some("document")
+        || (if read {
+            !matches!(site, Some("none") | Some("same-origin"))
+        } else {
+            origin.is_none() || site != Some("same-origin")
+        })
+    {
+        return untrusted();
+    }
+    if f.live().is_none() {
+        return unavailable();
+    }
+    let d = match human_auth::cookie(cookies) {
+        Some(Some(d)) => d,
+        Some(None) => return browser_denied_lang(l),
+        None => return bad_head(),
+    };
+    if read {
+        if !initial.is_empty() || ct.is_some() || len.is_some_and(|n| n != "0") {
+            return bad_head();
+        }
+        let Some(number) = page else {
+            return not_found();
+        };
+        return show(f, slug, &d, l, pending, number, false);
+    }
+    if ct != Some("application/x-www-form-urlencoded") {
+        return bad_head();
+    }
+    let Some(n) = len.and_then(|s| {
+        if !s.is_empty() && s.len() <= 5 && s.bytes().all(|c| c.is_ascii_digit()) {
+            s.parse::<usize>().ok()
+        } else {
+            None
+        }
+    }) else {
+        return bad_head();
+    };
+    if n > MAX_FORM {
+        return answer(413, l.t("Форма слишком большая.", "Form too large."));
+    }
+    let Some(raw) = input_body(stream, initial, n) else {
+        return bad_head();
+    };
+    let Some(request) = form(&raw) else {
+        return bad_view();
+    };
+    match apply(f, slug, &d, request, pending) {
+        Result::Success => (303, b),
+        Result::Denied => browser_denied_lang(l),
+        Result::Conflict => show(f, slug, &d, l, pending, 1, true),
+        Result::Unavailable => answer(
+            503,
+            l.t(
+                "Проверьте текущий доступ перед повтором.",
+                "Check current access before retrying.",
+            ),
+        ),
+    }
 }

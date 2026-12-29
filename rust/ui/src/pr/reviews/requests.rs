@@ -58,17 +58,36 @@ pub(super) fn launch(
         };
         let _ = write!(options, r#"<option value="{name}">@{name}{again}</option>"#);
     }
-    if options.is_empty() {
+    let setup =
+        options.is_empty() && c.session.actor.role == Role::Owner && controls.candidates.is_empty();
+    if options.is_empty() && !setup {
         return String::new();
     }
     let label = l.tr("pull.request_title");
     let close = l.tr("pull.verdict_cancel");
+    let trigger = format!(
+        r#"<button type="button" class="btn pr-request-launch" popovertarget="pr-request-popup">{}{label}</button>
+        <div class="pr-review-popup" id="pr-request-popup" popover="auto" role="dialog" aria-labelledby="pr-request-title">
+          <div class="pr-review-heading"><h2 id="pr-request-title">{label}</h2><button class="pr-review-close" aria-label="{close}" type="button" popovertarget="pr-request-popup" popovertargetaction="hide">{}</button></div>"#,
+        icon("request-review"),
+        icon("close")
+    );
+    if setup {
+        return format!(
+            r#"{trigger}<div class="pr-request-body">{}</div>
+            <div class="pr-review-footer">
+              <button type="button" class="btn" popovertarget="pr-request-popup" popovertargetaction="hide">{close}</button>
+              <a class="btn btn-primary" href="{}/settings">{}</a>
+            </div></div>"#,
+            l.tr("pull.request_setup"),
+            slug.url(),
+            l.tr("owner.access.members")
+        );
+    }
     let endpoint = base(slug) + "/comment";
     let common = common(c, slug, p, versions);
     format!(
-        r#"<button type="button" class="btn pr-request-launch" popovertarget="pr-request-popup">{}{label}</button>
-        <div class="pr-review-popup" id="pr-request-popup" popover="auto" role="dialog" aria-labelledby="pr-request-title">
-          <div class="pr-review-heading"><h2 id="pr-request-title">{label}</h2><button class="pr-review-close" aria-label="{close}" type="button" popovertarget="pr-request-popup" popovertargetaction="hide">{}</button></div>
+        r#"{trigger}
           <form id="pr-request-form" action="{endpoint}" method="post">{common}{}
             <div class="pr-request-body"><label for="pr-reviewer">{}</label>
               <select id="pr-reviewer" name="reviewer" required aria-describedby="pr-request-info"><option value="">{}</option>{options}</select>
@@ -79,8 +98,6 @@ pub(super) fn launch(
             </div>
           </form>
         </div>"#,
-        icon("request-review"),
-        icon("close"),
         hidden("request", "ask"),
         l.tr("pull.request_person"),
         l.tr("pull.request_choose"),

@@ -111,6 +111,20 @@ fn main() {
         "repos"=>repositories(c,&shown,true).unwrap(),
         "repos-search"=>repositories(Chrome{query:"<field>",..c},&shown[..1],true).unwrap(),
         "accounts"=>accounts(c,&accounts_fixture).unwrap(),
+        "member-accounts"|"member-access"|"member-empty"=>{
+            let person=Account{name:"member_with_a_long_handle.123456",role:Role::Reader};
+            let users=[owner,writer,person,reader];
+            let grants=[RepositoryGrant{user:writer,grant:Grant::Viewer},RepositoryGrant{user:person,grant:Grant::Contributor}];
+            let create="BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+            let role="CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC";
+            if args[1]=="member-accounts"{
+                members::accounts(c,&users,Some(members::AccountForms{repo:shown[0],create,role,page:1})).unwrap()
+            }else{
+                let empty=args[1]=="member-empty";
+                members::repository_access(c,repo,if empty{&users[..1]}else{&users},if empty{&[]}else{&grants},
+                    Some(members::AccessForms{nonce:create,page:1})).unwrap()
+            }
+        },
         "repo-settings"=>repository_access(c,RepoChrome{slug:shown[0],active:RepoTab::Settings,features:RepoFeatures{admin:true,..RepoFeatures::default()},
              detail:false,branch:None},&accounts_fixture,
              &[RepositoryGrant{user:writer,grant:Grant::Viewer},RepositoryGrant{user:reader,grant:Grant::Contributor}]).unwrap(),

@@ -101,6 +101,7 @@ pub(super) fn valid_viewed_location(location: &str) -> bool {
             .is_some_and(|(path, _)| repo_pull_revisions::viewed_index(path).is_some())
 }
 pub fn target(src:&str)->&str{
+    if owned_fd::settings_page(src).is_some(){return src}
     if let Some((op, Some(query))) = repository_target(src) {
         if (op == "history" || op.starts_with("commit/"))
             && repo_commit::return_target(op.strip_prefix("commit/"), query)

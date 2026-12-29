@@ -85,7 +85,7 @@ fn form(raw:&[u8],issue:bool)->Option<Args>{
  if !token(&csrf)||!token(&nonce)||!username(&user)||!matches!(role.as_str(),"writer"|"reader")||issue!=pass.is_some(){return None}
  Some(Args{csrf,nonce,user,role,pass})
 }
-enum Done{Changed,Denied,Conflict,Invalid,Storage}
+enum Done{Changed,Denied,Conflict,Duplicate,Full,Invalid,Storage}
 fn mutate(f:&volume::Fence,d:&[u8;32],pending:&mut Pending,args:Args,create:bool)->Done{
  (||{
   // Do not run even a valid password KDF for an unauthenticated actor,
@@ -95,7 +95,8 @@ fn mutate(f:&volume::Fence,d:&[u8;32],pending:&mut Pending,args:Args,create:bool
   let Some(want)=pending.take(d,if create{0}else{1},&args.nonce) else{return Some(Done::Conflict)};
   if !ct(&want,&before.fingerprint){return Some(Done::Conflict)}
   let target=before.users.iter().find(|u|u.name==args.user);
-  if create&&(target.is_some()||before.users.len()>=MAX_USERS){return Some(Done::Conflict)}
+  if create&&target.is_some(){return Some(Done::Duplicate)}
+  if create&&before.users.len()>=MAX_USERS{return Some(Done::Full)}
   if !create&&target.is_none(){return Some(Done::Conflict)}
   if !create&&target.is_some_and(|u|u.role=="owner"){return Some(Done::Denied)}
   let prepared=if let Some(pass)=args.pass{
@@ -131,82 +132,215 @@ fn mutate(f:&volume::Fence,d:&[u8;32],pending:&mut Pending,args:Args,create:bool
  })().unwrap_or(Done::Storage)
 }
 
-fn nonce_html(s:&mut String,n:&str){
- s.push_str("<input type=\"hidden\" name=\"nonce\" value=\"");s.push_str(n);s.push_str("\">");
+pub(super) fn role(name: &str) -> Option<rv_ui::Role> {
+    Some(match name {
+        "owner" => rv_ui::Role::Owner,
+        "writer" => rv_ui::Role::Writer,
+        "reader" => rv_ui::Role::Reader,
+        _ => return None,
+    })
 }
-fn roles(s:&mut String,l:browser_discussion::Words){
- s.push_str(l.t("<select name=\"role\"><option value=\"reader\">Читатель</option><option value=\"writer\">Автор</option></select>",
-                "<select name=\"role\"><option value=\"reader\">Reader</option><option value=\"writer\">Writer</option></select>"));
+
+pub(super) fn chrome<'a>(
+    l: browser_discussion::Words,
+    actor: &'a browser_issue::Account,
+    visible: &'a [rv_ui::Slug<'a>],
+) -> Option<rv_ui::Chrome<'a>> {
+    if actor.access != 3 {
+        return None;
+    }
+    let session = rv_ui::Session {
+        actor: rv_ui::Account {
+            name: &actor.name,
+            role: rv_ui::Role::Owner,
+        },
+        csrf: rv_ui::Csrf::from_session(&actor.csrf)?,
+    };
+    Some(rv_ui::Chrome {
+        locale: if l.ru {
+            rv_ui::Locale::Ru
+        } else {
+            rv_ui::Locale::En
+        },
+        diff_layout: Default::default(),
+        session,
+        visible_repos: visible,
+        query: "",
+        notice: None,
+    })
 }
-fn role_label<'a>(l:browser_discussion::Words,key:&'a str)->&'a str{
- match key{"owner"=>l.t("Владелец","Owner"),"reader"=>l.t("Читатель","Reader"),_=>l.t("Автор","Writer")}
+
+fn page(
+    l: browser_discussion::Words,
+    slug: &str,
+    v: &View,
+    create: &str,
+    role_nonce: &str,
+    page: usize,
+    message: Option<&str>,
+) -> Option<String> {
+    let repo = rv_ui::Slug::from_catalog(slug)?;
+    let visible = [repo];
+    let mut c = chrome(l, &v.actor, &visible)?;
+    c.notice = message.map(|text| rv_ui::Notice {
+        text,
+        russian_fallback: false,
+    });
+    let users = v
+        .users
+        .iter()
+        .map(|user| {
+            Some(rv_ui::Account {
+                name: &user.name,
+                role: role(&user.role)?,
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let forms = rv_ui::members::AccountForms {
+        repo,
+        create,
+        role: role_nonce,
+        page,
+    };
+    rv_ui::members::accounts(c, &users, Some(forms)).ok()
 }
-fn page(l:browser_discussion::Words,v:&View,a:&str,b:&str)->String{
- let title=l.t("Учётные записи Forge","Forge accounts");
- let mut s=format!("<!doctype html><html lang=\"{}\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{}</title><main><h1>{}</h1>",
-                  if l.ru{"ru"}else{"en"},title,title);
- s.push_str(l.t("<p>Новая учётная запись не получает права ни на один репозиторий.</p>",
-                "<p>A new account has no repository access until you grant it explicitly.</p>"));
- s.push_str("<form id=\"add-user\" method=\"post\" action=\"/native/accounts/create\" autocomplete=\"off\">");
- browser_issue::hidden(&mut s,&v.actor.csrf);nonce_html(&mut s,a);
- s.push_str(l.t("<label>Имя пользователя ","<label>Username "));
- s.push_str("<input name=\"username\" maxlength=\"32\" autocapitalize=\"none\" required></label>");
- s.push_str(l.t("<label>Первоначальный пароль ","<label>Initial password "));
- s.push_str("<input name=\"password\" type=\"password\" minlength=\"12\" maxlength=\"512\" autocomplete=\"new-password\" required></label>");
- s.push_str(l.t("<label>Роль ","<label>Role "));roles(&mut s,l);
- s.push_str(l.t("</label><button>Создать</button></form>","</label><button>Create account</button></form>"));
- s.push_str(l.t("<h2>Учётные записи</h2><ul id=\"accounts\">","<h2>Accounts</h2><ul id=\"accounts\">"));
- for u in &v.users{
-  s.push_str("<li><strong>");s.push_str(&u.name);s.push_str("</strong> · ");s.push_str(role_label(l,&u.role));s.push_str("</li>");
- }
- s.push_str("</ul>");
- if v.users.iter().any(|u|u.role!="owner"){
-  s.push_str("<form id=\"role-user\" method=\"post\" action=\"/native/accounts/role\">");
-  browser_issue::hidden(&mut s,&v.actor.csrf);nonce_html(&mut s,b);
-  s.push_str(l.t("<label>Пользователь ","<label>Account "));
-  s.push_str("<select name=\"username\" required><option value=\"\"></option>");
-  for u in &v.users{
-   if u.role=="owner"{continue}
-   s.push_str("<option value=\"");s.push_str(&u.name);s.push_str("\">");s.push_str(&u.name);s.push_str("</option>");
-  }
-  s.push_str(l.t("</select></label><label>Новая роль ","</select></label><label>New role "));
-  roles(&mut s,l);
-  s.push_str(l.t("</label><button>Изменить роль</button></form>","</label><button>Change role</button></form>"));
- }
- s.push_str("</main></html>");s
+fn show(
+    f: &volume::Fence,
+    session: &[u8; 32],
+    l: browser_discussion::Words,
+    pending: &mut Pending,
+    number: usize,
+    code: u16,
+    message: Option<&str>,
+) -> Reply {
+    let v = match snapshot(f, session) {
+        Some(Some(x)) => x,
+        Some(None) => return browser_denied_lang(l),
+        None => return unavailable(),
+    };
+    if number > 1 && (number - 1) * rv_ui::members::PAGE_SIZE >= v.users.len() {
+        return not_found();
+    }
+    let Some(create) = pending.new_form(session, &v.fingerprint, 0) else {
+        return unavailable();
+    };
+    let Some(role) = pending.new_form(session, &v.fingerprint, 1) else {
+        return unavailable();
+    };
+    let Some(body) = page(l, &f.slug, &v, &create, &role, number, message) else {
+        return unavailable();
+    };
+    if body.len() > MAX_DOC {
+        return unavailable();
+    }
+    match snapshot(f, session) {
+        Some(Some(fresh)) if fresh == v => (code, body),
+        Some(Some(_)) => answer(409, l.t("Обновите список.", "Reload the list.")),
+        Some(None) => browser_denied_lang(l),
+        None => unavailable(),
+    }
 }
+
 #[allow(clippy::too_many_arguments)]
-pub fn route(stream:&mut TcpStream,initial:Vec<u8>,f:&volume::Fence,pending:&mut Pending,method:&str,path:&str,
- origin:Option<&str>,site:Option<&str>,mode:Option<&str>,dest:Option<&str>,ct:Option<&str>,len:Option<&str>,cookies:&[&str])->Reply{
- let op=match path{"/native/accounts"=>0,"/native/accounts/create"=>1,"/native/accounts/role"=>2,_=>return not_found()};
- if (op==0&&method!="GET")||(op!=0&&method!="POST"){return method_denied()}
- let l=browser_discussion::locale(cookies);
- if mode!=Some("navigate")||dest!=Some("document")||(if op==0{!matches!(site,Some("none")|Some("same-origin"))}else{origin.is_none()||site!=Some("same-origin")}){
-  return untrusted();
- }
- if f.live().is_none(){return unavailable()}
- let d=match human_auth::cookie(cookies){Some(Some(d))=>d,Some(None)=>return browser_denied_lang(l),None=>return bad_head()};
- if op==0{
-  if !initial.is_empty()||ct.is_some()||len.is_some_and(|n|n!="0"){return bad_head()}
-  let v=match snapshot(f,&d){Some(Some(x))=>x,Some(None)=>return browser_denied_lang(l),None=>return unavailable()};
-  let Some(create)=pending.new_form(&d,&v.fingerprint,0) else{return unavailable()};
-  let Some(role)=pending.new_form(&d,&v.fingerprint,1) else{return unavailable()};
-  let body=page(l,&v,&create,&role);
-  if body.len()>MAX_DOC{return unavailable()}
-  return match snapshot(f,&d){Some(Some(fresh)) if fresh==v=>(200,body),Some(Some(_))=>answer(409,l.t("Обновите список.","Reload the list.")),
-   Some(None)=>browser_denied_lang(l),None=>unavailable()};
- }
- if ct!=Some("application/x-www-form-urlencoded"){return bad_head()}
- let Some(n)=len.and_then(|s|if !s.is_empty()&&s.len()<=5&&s.bytes().all(|c|c.is_ascii_digit()){s.parse::<usize>().ok()}else{None}) else{return bad_head()};
- if n>MAX_FORM{return answer(413,l.t("Форма слишком большая.","Form too large."))}
- let Some(raw)=input_body(stream,initial,n).map(Secret) else{return bad_head()};
- let Some(args)=form(&raw.0,op==1) else{return bad_view()};
- drop(raw);
- match mutate(f,&d,pending,args,op==1){
-  Done::Changed=>answer(303,"/native/accounts"),
-  Done::Denied=>browser_denied_lang(l),
-  Done::Conflict=>answer(409,l.t("Проверьте список и обновите форму.","Check the list and reload the form.")),
-  Done::Invalid=>answer(400,l.t("Проверьте правила пароля.","Check the password rules.")),
-  Done::Storage=>answer(503,l.t("Проверьте список перед повторной операцией.","Check the list before retrying.")),
- }
+pub fn route(
+    stream: &mut TcpStream,
+    initial: Vec<u8>,
+    f: &volume::Fence,
+    pending: &mut Pending,
+    method: &str,
+    path: &str,
+    origin: Option<&str>,
+    site: Option<&str>,
+    mode: Option<&str>,
+    dest: Option<&str>,
+    ct: Option<&str>,
+    len: Option<&str>,
+    cookies: &[&str],
+) -> Reply {
+    let page_number = owned_fd::settings_page(path);
+    let op = match path {
+        "/users" => 1,
+        "/roles" => 2,
+        _ if page_number.is_some() && path.starts_with("/settings") => 0,
+        _ => return not_found(),
+    };
+    if (op == 0 && method != "GET") || (op != 0 && method != "POST") {
+        return method_denied();
+    }
+    let l = browser_discussion::locale(cookies);
+    if mode != Some("navigate")
+        || dest != Some("document")
+        || (if op == 0 {
+            !matches!(site, Some("none") | Some("same-origin"))
+        } else {
+            origin.is_none() || site != Some("same-origin")
+        })
+    {
+        return untrusted();
+    }
+    if f.live().is_none() {
+        return unavailable();
+    }
+    let d = match human_auth::cookie(cookies) {
+        Some(Some(d)) => d,
+        Some(None) => return browser_denied_lang(l),
+        None => return bad_head(),
+    };
+    if op == 0 {
+        if !initial.is_empty() || ct.is_some() || len.is_some_and(|n| n != "0") {
+            return bad_head();
+        }
+        let Some(number) = page_number else {
+            return not_found();
+        };
+        return show(f, &d, l, pending, number, 200, None);
+    }
+    if ct != Some("application/x-www-form-urlencoded") {
+        return bad_head();
+    }
+    let Some(n) = len.and_then(|s| {
+        if !s.is_empty() && s.len() <= 5 && s.bytes().all(|c| c.is_ascii_digit()) {
+            s.parse::<usize>().ok()
+        } else {
+            None
+        }
+    }) else {
+        return bad_head();
+    };
+    if n > MAX_FORM {
+        return answer(413, l.t("Форма слишком большая.", "Form too large."));
+    }
+    let Some(raw) = input_body(stream, initial, n).map(Secret) else {
+        return bad_head();
+    };
+    let Some(args) = form(&raw.0, op == 1) else {
+        return bad_view();
+    };
+    drop(raw);
+    let outcome = mutate(f, &d, pending, args, op == 1);
+    let mut again = |status, text| show(f, &d, l, pending, 1, status, Some(text));
+    match outcome {
+        Done::Changed => answer(303, "/settings"),
+        Done::Denied => browser_denied_lang(l),
+        Done::Conflict => again(409, l.t(
+            "Форма устарела. Проверьте список перед повторной отправкой.",
+            "This form has expired. Check the current list before trying again.",
+        )),
+        Done::Duplicate => again(409, l.t(
+            "Это имя уже занято. Выберите другое имя пользователя.",
+            "That username is already in use. Choose another name.",
+        )),
+        Done::Full => again(409, l.t(
+            "Достигнут лимит в 512 пользователей.",
+            "The 512-account limit has been reached.",
+        )),
+        Done::Invalid => again(400, l.t(
+            "Введите пароль длиной от 12 знаков до 512 байт UTF-8. Личный токен для входа не подходит.",
+            "Enter a password of at least 12 characters and at most 512 UTF-8 bytes. Personal tokens cannot be used to sign in.",
+        )),
+        Done::Storage => answer(503, l.t(
+            "Проверьте список перед повторной операцией.",
+            "Check the list before retrying.",
+        )),
+    }
 }

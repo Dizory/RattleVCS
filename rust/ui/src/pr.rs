@@ -6,6 +6,7 @@ use crate::{approved_code::*, approved_pr::*, code::{self,Commit,Oid,Permission}
 mod line;
 mod decisions;
 mod reviews;
+pub(crate) use reviews::inbox;
 pub use reviews::{ReviewFailure,review_recovery};
 pub use decisions::{REVIEW_PREFIX,ReviewFacts,ReviewKind,ReviewNote,ReviewPin,ReviewRequest,ReviewStatus,ReviewSummary,review_body,review_note,review_request};
 mod merge;
@@ -167,6 +168,11 @@ fn create(c:Chrome<'_>,s:PullList<'_>)->String{
     fill(PULL_CREATE_2,&["",&icon("plus"),&l.tr("pull.new"),&icon("down"),&csrf(c.session.csrf),s.repo.slug.0,&l.tr("code.source_branch"),&options(src),
         &l.tr("pull.target_branch"),&options(target),&l.tr("pull.title"),"120",&l.tr("pull.title_limit"),&l.tr("pull.description"),"1000",&l.tr("pull.body_limit"),&l.tr("pull.open")])
 }
+fn current_url(slug: Slug<'_>, p: Pull<'_>, compare: bool) -> String {
+    let revision = p.reviews.and_then(|facts| facts.version)
+        .filter(|&n| p.state == State::Open && compare && (1..=32).contains(&n));
+    review_url(&link(slug, p.id), revision)
+}
 pub fn list(c:Chrome<'_>,s:PullList<'_>)->Result<String,Denial>{
     let repo=s.repo;let slug=repo.slug;let l=c.locale;
     if !c.visible_repos.contains(&slug){return Err(Denial::UnknownRepository)}
@@ -180,9 +186,7 @@ pub fn list(c:Chrome<'_>,s:PullList<'_>)->Result<String,Denial>{
         let comments=if p.comment_count>0{format!(r#"<span class="record-meta" aria-label="{}">{}{n}</span>"#,
             l.named("issue.list.comment_count","{count}",&n),icon("comment"))}else{String::new()};
         let meta=when+&comments+&list_search::tasks(l,p.body)+&reviews::list_status(c,*p);
-        let revision = p.reviews.and_then(|facts|facts.version)
-            .filter(|&n| p.state==State::Open && repo.features.compare && !repo.features.large && (1..=32).contains(&n));
-        let url=review_url(&link(slug,p.id),revision);
+        let url=current_url(slug,*p,repo.features.compare&&!repo.features.large);
         rows.push_str(&fill(PULL_LIST_2,&[p.state.keys().0,&url,&icon(if p.state==State::Merged{"merged"}else{"pull"}),
             &escape(p.title),&p.id.to_string(),&line,&who,&meta,&state(l,p.state,false),&icon("chevron"),
             &u32::try_from(p.id.get()).ok().map_or_else(String::new,|id|s.search.hit(l,list_search::Section::Pulls,&link(slug,p.id),id))]));

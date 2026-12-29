@@ -6,6 +6,7 @@ use rv_ui::{issue,discussion,pr,collab_view::Number};
 use Val::{Text as T,Num as N};
 mod list_search;
 mod pull_reviews;
+pub(super) use pull_reviews::inbox as review_inbox;
 pub use list_search::{ListSearch, Query as ListQuery};
 
 pub const PAGE:usize=20;

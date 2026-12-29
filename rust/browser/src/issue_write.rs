@@ -363,7 +363,7 @@ fn browser_denied_lang(l:browser_discussion::Words)->Reply{
 }
 struct Browser<'a> {
  search:repo_search::ScanGate,
- owner:Option<&'a std::os::unix::net::UnixDatagram>,pending:repo_create::Pending,brake:human_auth::Brake,pat:pat::Permits,acl:repo_acl::Pending,agent:agent_id::Permits,
+ owner:Option<&'a std::os::unix::net::UnixDatagram>,pending:repo_create::Pending,accounts:accounts::Pending,brake:human_auth::Brake,pat:pat::Permits,acl:repo_acl::Pending,agent:agent_id::Permits,
 }
 // The route, never an incoming path prefix or request header, selects the
 // delivery budget after its own authorization and rendering checks.
@@ -432,6 +432,10 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
  if matches!(path,"/locale"|"/diff-view"|"/reviewed-file"){return frontend::change_preference(stream,initial,f,cookie_head,path,method,origin,site,mode,dest,ct,len,&cookies);}
  if auth_path{
   return human_auth::route(stream,initial,f,&mut state.brake,cookie_head,method,path,origin,site,mode,dest,ct,len,&cookies);
+ }
+ if path=="/settings"||path.starts_with("/settings?")||matches!(path,"/users"|"/roles"){
+  if state.owner.is_none() || !f.maintenance().is_some_and(|h|h.is_hot()&&h.agent_grants(&f.slug).is_some()){return not_found()}
+  return accounts::route(stream,initial,f,&mut state.accounts,method,path,origin,site,mode,dest,ct,len,&cookies)
  }
  if path.starts_with("/native/agents/"){
   return agent_id::route(stream,initial,f,&mut state.agent,receipt,method,path,origin,site,mode,dest,ct,len,&cookies)
@@ -503,7 +507,7 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
    return repo_pages::page(f,path,&cookies,repo_pages::Features{discussions:true,peer_read,pr_actions,..Default::default()})
   }
   if !matches!(op,""|"settings"|"settings/set"|"tokens"|"tokens/issue"|"tokens/revoke"){return not_found();}
-  if !op.is_empty()&&repo!=route{return not_found()}
+  if !op.is_empty()&&repo!=route&&!(op=="settings"&&method=="GET"&&owned_fd::settings_page(path).is_some()){return not_found()}
   if repo_create::ready(f).is_none(){return unavailable()}
   let access=match maintenance_pages::access(f,slug,&cookies){
    Some(Some(access))=>access,Some(None)=>return not_found(),None=>return unavailable()
@@ -684,7 +688,7 @@ fn serve_owned_fd(slug:&str,authority:&str,channel:&str,hot:&[String],merge:Opti
  let Some(h)=f.maintenance()else{return false};
  let cookie={let Some(_gate)=h.hot_gate()else{return false};let Some(n)=schema_cookie(&f)else{return false};if repo_create::ready(&f).is_none(){return false}n};
  if c.set_read_timeout(Some(Duration::from_millis(200))).is_err()||c.set_write_timeout(Some(Duration::from_secs(2))).is_err()||c.send(b"RVB1").ok()!=Some(4){return false}
- let mut state=Browser{search:repo_search::ScanGate::new(),owner:Some(&c),pending:repo_create::Pending::new(),brake:human_auth::Brake::new(),pat:pat::Permits::new(),acl:repo_acl::Pending::new(),agent:agent_id::Permits::new()};
+ let mut state=Browser{search:repo_search::ScanGate::new(),owner:Some(&c),pending:repo_create::Pending::new(),accounts:accounts::Pending::new(),brake:human_auth::Brake::new(),pat:pat::Permits::new(),acl:repo_acl::Pending::new(),agent:agent_id::Permits::new()};
  serve_owned_requests(&c, Instant::now(), || h.owner_alive(), |stream| dispatch(stream,&f,cookie,&mut state))
 }
 fn serve(slug:&str,authority:&str,port:u16,hot:Option<&[String]>)->bool{
@@ -695,7 +699,7 @@ fn serve(slug:&str,authority:&str,port:u16,hot:Option<&[String]>)->bool{
  if listener.set_nonblocking(true).is_err(){return false}
  let local=match listener.local_addr(){Ok(a)=>a,Err(_)=>return false};
  println!("LISTEN {}",local);if io::stdout().flush().is_err(){return false}
- let mut done=0usize;let lifetime=Instant::now();let mut state=Browser{search:repo_search::ScanGate::new(),owner:None,pending:repo_create::Pending::new(),brake:human_auth::Brake::new(),pat:pat::Permits::new(),acl:repo_acl::Pending::new(),agent:agent_id::Permits::new()};
+ let mut done=0usize;let lifetime=Instant::now();let mut state=Browser{search:repo_search::ScanGate::new(),owner:None,pending:repo_create::Pending::new(),accounts:accounts::Pending::new(),brake:human_auth::Brake::new(),pat:pat::Permits::new(),acl:repo_acl::Pending::new(),agent:agent_id::Permits::new()};
  while done<128&&lifetime.elapsed()<Duration::from_secs(240)&&f.maintenance().is_some_and(|h|h.owner_alive()){
   match listener.accept(){
    Ok((mut stream,_))=>{

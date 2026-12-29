@@ -17,6 +17,7 @@ REVIEW_DIALOGS = ("pull-verdict", "pull-verdict-author", "pull-verdict-past")
 PR_LINE_VIEWS = ("pull-line", "pull-line-merged", "pull-line-resolved", "pull-line-reader", "pull-line-starter")
 VIEWS = (
     "login", "login-error", "repos", "repos-search", "accounts", "repo-settings",
+    "member-accounts", "member-access", "member-empty",
     "tokens", "tokens-issued", "tokens-scoped", "code-tree", "code-file",
     "code-markdown", "pull-list", "pull-detail", "pull-stale", "pull-draft-recovery", *REVIEW_DIALOGS, "pull-review", "pull-moved", "pull-merged",
     "pull-three-way", "pull-conflicts", "pull-merge-limited", "pull-commit-result",
@@ -666,6 +667,54 @@ def check_worklist_layout(page, width):
         assert panel.evaluate("e => e.scrollWidth <= e.clientWidth+1")
         page.keyboard.press("Enter")
         assert not panel.is_visible()
+
+
+def check_members(page, view, width):
+    assert page.locator(".members-page").count() == 1
+    assert page.locator(".members-page .panel").evaluate_all(
+        """items => items.every(e => e.scrollWidth <= e.clientWidth+1)"""), width
+    if view == "member-empty":
+        assert page.locator(".access-panel .panel-note a").get_attribute("href") == "/settings"
+        assert not page.locator(".access-panel form").count()
+        return
+    if view == "member-accounts":
+        assert page.locator(".member-jump").get_attribute("href") == "/r/field-work/settings"
+        assert not page.locator(".role-form [value=owner]").count()
+        assert page.locator(".role-form").count() == 3
+        create = page.locator(".invite-form")
+        assert create.get_attribute("action") == "/users"
+        assert create.locator("[name=nonce]").input_value() == "B"*43
+        assert create.locator("[name=role]").input_value() == "reader"
+        assert create.locator("[name=password]").get_attribute("autocomplete") == "new-password"
+        role = page.locator(".role-form").first
+        assert role.get_attribute("action") == "/roles"
+        assert role.locator("[name=nonce]").input_value() == "C"*43
+        assert not role.locator("button").is_visible()
+        role.locator("select").select_option("reader")
+        assert role.locator("button").is_visible()
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth+1")
+        role.locator("select").select_option("writer")
+        return
+    assert page.locator(".members-page a.member-jump").get_attribute("href") == "/settings"
+    form = page.locator(".acl-form")
+    assert form.get_attribute("action") == "/r/field-work/settings/set"
+    assert form.locator("[name=level]").input_value() == "viewer"
+    assert not form.locator("[name=username] option[value=owner]").count()
+    assert not page.locator(".members-page input[name=slug]").count()
+    assert page.locator(".member-revoke[popovertarget]").count() == 2
+    trigger = page.locator(".member-revoke[popovertarget]").last
+    trigger.press("Enter")
+    dialog = page.locator(".member-confirm:visible")
+    assert dialog.locator("button[type=button]").evaluate("e => e === document.activeElement")
+    assert dialog.evaluate("e => e.scrollWidth <= e.clientWidth+1")
+    remove = dialog.locator("form")
+    assert remove.get_attribute("action") == form.get_attribute("action")
+    assert remove.locator("[name=nonce]").input_value() == "B"*43
+    assert remove.locator("[name=username]").input_value() == "member_with_a_long_handle.123456"
+    assert remove.locator("[name=level]").input_value() == "none"
+    page.keyboard.press("Escape")
+    assert not dialog.count()
+    assert trigger.evaluate("e => e === document.activeElement")
 
 
 def check_review_dialog(page, lang, view, width):
@@ -1459,6 +1508,8 @@ def main():
                             scroll.scrollLeft = 0;
                             return visible && ok();
                         }"""), width
+                    elif view.startswith("member-"):
+                        check_members(page, view, width)
                     elif view in REVIEW_DIALOGS:
                         check_review_dialog(page, lang, view, width)
                     elif view in ("pull-review", "pull-three-way", "pull-updated"):

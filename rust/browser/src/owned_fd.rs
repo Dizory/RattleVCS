@@ -83,11 +83,46 @@ pub fn conflict_number(op:&str)->Option<(u32,Option<u32>)>{
  pull_snapshot(op.strip_suffix("/conflicts")?)
 }
 fn slug(s:&str)->bool{!s.is_empty()&&s.len()<=63&&!s.starts_with('-')&&!s.ends_with('-')&&s.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||b==b'-')}
+/// Both owner settings views use a bounded, one-based page number. Only
+/// the read routes may carry this query. The write endpoints remain exact.
+pub fn settings_page(path: &str) -> Option<usize> {
+    let (base, page) = match path.split_once('?') {
+        None => (path, 1),
+        Some((base, q)) => {
+            let digits = q.strip_prefix("page=")?;
+            if digits.is_empty()
+                || digits.len() > 2
+                || digits.starts_with('0')
+                || !digits.bytes().all(|c| c.is_ascii_digit())
+            {
+                return None;
+            }
+            let n = digits.parse().ok()?;
+            // At most 512 accounts, displayed 20 at a time.
+            if !(1..=26).contains(&n) {
+                return None;
+            }
+            (base, n)
+        }
+    };
+    if base != "/settings" {
+        let name = base.strip_prefix("/r/")?.strip_suffix("/settings")?;
+        if !slug(name) {
+            return None;
+        }
+    }
+    Some(page)
+}
+
 pub fn lane<'a>(path:&'a str,method:&str)->Option<(Lane,Option<&'a str>)>{
  if path.len()>4096||!path.is_ascii()||path.bytes().any(|b|!(33..127).contains(&b))||path.contains('#'){return None}
  if matches!(path,"/diff-view"|"/reviewed-file"){return (method=="POST").then_some((Lane::Gate,None))}
  if path.starts_with("/?q=")||matches!(path,"/"|"/login"|"/logout"|"/locale"|"/favicon.ico"|"/assets/forge-mark.svg"|"/assets/forge.css"|"/assets/forge-instrument-sans-regular.woff2"|"/assets/forge-instrument-sans-bold.woff2"|"/assets/forge-instrument-mono.woff2"){return Some((Lane::Gate,None))}
- if matches!(path,"/repos"|"/repos/new"|"/settings"|"/tokens"|"/native/accounts"){return Some((Lane::Stopped,None))}
+ if method=="GET"&&settings_page(path).is_some(){
+  return Some((Lane::Gate,path.strip_prefix("/r/").and_then(|r|r.split_once('/')).map(|(slug,_)|slug)))
+ }
+ if method=="POST"&&matches!(path,"/users"|"/roles"){return Some((Lane::Gate,None))}
+ if matches!(path,"/repos"|"/repos/new"|"/tokens"|"/native/accounts"){return Some((Lane::Stopped,None))}
  if let Some(rest)=path.strip_prefix("/native/agents/"){
   let (name,op)=rest.split_once('/').unwrap_or((rest,""));if !slug(name)||rest.ends_with('/')||!matches!(op,""|"create"|"revoke"|"rotate"){return None}
   // Only actual mutation handlers take their own exclusive gate.
@@ -135,6 +170,28 @@ pub fn peer_read(path:&str,method:&str,name:&str)->bool{
   for p in ["/r/beta/settings","/r/beta/tokens","/native/agents/beta","/r/alpha","/r/betax","/r/beta/mcp","/r/beta/large","/git/beta.git/info/refs"]{
    assert!(!peer_read(p,"GET","beta"),"{p}");
   }
+ }
+ #[test]
+ fn member_settings_use_only_exact_owner_routes() {
+    for path in ["/settings", "/settings?page=2", "/settings?page=26"] {
+        assert_eq!(lane(path,"GET"),Some((Lane::Gate,None)));
+        assert!(lane(path,"POST").is_none());
+    }
+    for path in ["/users","/roles"] {
+        assert_eq!(lane(path,"POST"),Some((Lane::Gate,None)));
+        assert!(lane(path,"GET").is_none());
+        assert!(lane(&format!("{path}?page=2"),"POST").is_none());
+    }
+    assert_eq!(lane("/r/sandbox/settings?page=2","GET"),Some((Lane::Gate,Some("sandbox"))));
+    assert!(lane("/r/sandbox/settings?page=2","POST").is_none());
+    for path in ["/settings?","/settings?page=0","/settings?page=02","/settings?page=27",
+                 "/settings?page=2&page=1","/settings?user=owner","/r/sandbox/settings?x=1",
+                 "/r/sandbox/settings/set?page=2","/users/","/r/sandbox/roles"] {
+        assert!(lane(path,"GET").is_none(),"{path}");
+        assert!(lane(path,"POST").is_none(),"{path}");
+    }
+    assert_eq!(lane("/native/accounts","GET"),Some((Lane::Stopped,None)));
+    assert_eq!(lane("/repos","GET"),Some((Lane::Stopped,None)));
  }
  #[test]fn exact_mux_and_gates(){assert_eq!(lane("/r/alpha?branch=feature%2Fwork","GET"),Some((Lane::Nested,Some("alpha"))));assert_eq!(lane("/native/agents/alpha/create","POST"),Some((Lane::Nested,Some("alpha"))));assert_eq!(lane("/r/alpha/tokens/revoke","POST"),Some((Lane::Gate,Some("alpha"))));assert_eq!(lane("/repos/new","GET"),Some((Lane::Stopped,None)));for p in ["/r/alpha/mcp","/repos/alpha/mcp","/git/alpha.git/info/refs","/r/alpha/settings/set?x=1","/native/agents/alpha/create?x=1","//evil.example","/native/raw/alpha"]{assert!(lane(p,"POST").is_none(),"{p}")}}
 }
