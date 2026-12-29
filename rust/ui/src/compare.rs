@@ -295,6 +295,7 @@ git push -u origin feature/review</code></pre></details>"#,
 pub(super) fn changes(
     l: Locale, slug: Slug<'_>, s: &Review<'_>, pinned_url: &str, source_links: bool,
     annotations:Option<&pr::Annotations>,
+    controls: commit::Controls<'_>,
 ) -> Result<String, Denial> {
     let Some(files) = s.files else {
         return Ok(note(
@@ -327,6 +328,7 @@ pub(super) fn changes(
             revision: s.head.tip,
             source_links,
             annotations,
+            controls,
             files,
             selected: s.selected,
             patch: s.patch,
@@ -531,7 +533,7 @@ pub fn render(c: Chrome<'_>, repo: RepoChrome<'_>, state: State<'_>) -> Result<S
                 body.push_str(&merge_status(l, &s));
             }
             body.push_str(&commits(l, slug, &s));
-            body.push_str(&changes(l, slug, &s, &link, true, None)?);
+            body.push_str(&changes(l, slug, &s, &link, true, None, commit::Controls::new(c, &return_to))?);
         }
     }
     let body = format!(

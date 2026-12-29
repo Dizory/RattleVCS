@@ -85,6 +85,7 @@ pub fn conflict_number(op:&str)->Option<(u32,Option<u32>)>{
 fn slug(s:&str)->bool{!s.is_empty()&&s.len()<=63&&!s.starts_with('-')&&!s.ends_with('-')&&s.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||b==b'-')}
 pub fn lane<'a>(path:&'a str,method:&str)->Option<(Lane,Option<&'a str>)>{
  if path.len()>4096||!path.is_ascii()||path.bytes().any(|b|!(33..127).contains(&b))||path.contains('#'){return None}
+ if matches!(path,"/diff-view"|"/reviewed-file"){return (method=="POST").then_some((Lane::Gate,None))}
  if path.starts_with("/?q=")||matches!(path,"/"|"/login"|"/logout"|"/locale"|"/favicon.ico"|"/assets/forge-mark.svg"|"/assets/forge.css"|"/assets/forge-instrument-sans-regular.woff2"|"/assets/forge-instrument-sans-bold.woff2"|"/assets/forge-instrument-mono.woff2"){return Some((Lane::Gate,None))}
  if matches!(path,"/repos"|"/repos/new"|"/settings"|"/tokens"|"/native/accounts"){return Some((Lane::Stopped,None))}
  if let Some(rest)=path.strip_prefix("/native/agents/"){

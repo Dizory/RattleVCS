@@ -7,6 +7,7 @@ is read from stdin. Never print HTTP content, tokens or Git diagnostics.
 import base64
 import html
 import http.client
+from http.cookies import SimpleCookie
 import ipaddress
 from pathlib import Path
 import re
@@ -50,6 +51,29 @@ class Client:
                 m = re.search(r"__Host-rvsession=[A-Za-z0-9_-]{43}(?=;)", r.getheader("Set-Cookie", ""))
                 check(m and r.getheader("Location") == "/", "session missing")
                 self.cookie += "; " + m[0]
+            if path in ("/diff-view", "/reviewed-file") and body is not None:
+                cookie_name = "__Host-rvdiff" if path == "/diff-view" else "__Host-rvreview"
+                cookies = [header for key, header in r.getheaders() if key.lower() == "set-cookie"]
+                if status == 303:
+                    check(len(cookies) == 1, "preference only sets its own cookie")
+                    parsed = SimpleCookie(cookies[0])
+                    check(list(parsed) == [cookie_name], "preference cookie name")
+                    preference = parsed[cookie_name]
+                    check(preference["secure"] and preference["httponly"] and
+                          preference["samesite"].lower() in ("lax", "strict") and
+                          preference["path"] == "/" and not preference["domain"], "preference cookie scope")
+                    if path == "/diff-view":
+                        check(preference.value == form["view"], "layout cookie value")
+                    if path == "/reviewed-file" and form["viewed"] == "1":
+                        check(preference.value, "viewed cookie value")
+                    retained = [cookie for cookie in self.cookie.split("; ")
+                                if not cookie.startswith(cookie_name + "=")]
+                    if preference["max-age"] != "0":
+                        retained.append(f"{cookie_name}={preference.value}")
+                    self.cookie = "; ".join(retained)
+                else:
+                    check(not cookies and r.getheader("Location") is None,
+                          "refused preference form cannot set cookies or redirect")
             return r.getheader("Location") if status == 303 else text
         finally:
             conn.close()
@@ -59,6 +83,99 @@ def value(text, key):
     m = re.search(r'name="' + key + r'" value="([^"]*)"', text)
     check(m, "missing " + key)
     return html.unescape(m[1])
+
+
+def diff_view(page, target, active):
+    switch = re.search(r'<form class="review-layout-switch"[^>]*>.*?</form>', page, re.S)
+    check(switch, "text patch layout form")
+    start = switch[0].split(">", 1)[0]
+    check('action="/diff-view"' in start and 'method="post"' in start, "layout action and method")
+    form = {key: value(switch[0], key) for key in ("csrf", "return_to")}
+    check(form["csrf"] and form["return_to"] == target and "#" not in target, "exact layout return target")
+    buttons = [tag for tag in re.findall(r"<button\b[^>]*>", switch[0]) if 'name="view"' in tag]
+    check(len(buttons) == 2, "two layout buttons")
+    for mode in ("unified", "split"):
+        matching = [tag for tag in buttons if f'value="{mode}"' in tag]
+        check(len(matching) == 1 and ('aria-pressed="true"' in matching[0]) == (mode == active),
+              "selected layout button")
+    check(('class="review-code review-split"' in page) == (active == "split"), "rendered layout")
+    if active == "unified":
+        check('class="review-code"' in page and 'class="review-pair"' not in page, "one-column text patch")
+    else:
+        check('class="review-pair"' in page, "side-by-side text rows")
+    return form
+
+
+def choose_diff_view(client, fields, view, anchor="patch", *, viewed=None):
+    target = fields["return_to"]
+    check(client.page("/diff-view", dict(fields, view=view), 303) == target + "#" + anchor,
+          "layout change retains the selected patch or line")
+    page = client.page(target)
+    if viewed is not None:
+        viewed_form(page, target, *viewed)
+    return diff_view(page, target, view)
+
+
+def viewed_form(page, target, total, count, marked, next_file=None):
+    switch = re.search(r'<form class="review-viewed"[^>]*>.*?</form>', page, re.S)
+    check(switch, "pull file viewed form")
+    start = switch[0].split(">", 1)[0]
+    check('method="post"' in start and 'action="/reviewed-file"' in start, "viewed action and method")
+    fields = {key: value(switch[0], key) for key in ("csrf", "return_to")}
+    check(fields["csrf"] and fields["return_to"] == target and "#" not in target, "exact viewed return target")
+    pressed, selected = ("true", "0") if marked else ("false", "1")
+    button = re.search(r'<button\b[^>]*name="viewed"[^>]*>', switch[0])
+    check(button and f'aria-pressed="{pressed}"' in button[0] and f'value="{selected}"' in button[0],
+          "viewed toggle matches the file status")
+    progress = re.search(r'<progress class="review-progress"[^>]*>', page)
+    check(progress and f'max="{total}"' in progress[0] and f'value="{count}"' in progress[0],
+          "viewed progress matches the full file list")
+    link = re.search(r'<a class="review-next-file"[^>]*>', page)
+    if next_file is None:
+        check(link is None, "no other unread file to open")
+    else:
+        check(link and f'href="{html.escape(next_file)}"' in link[0], "next unread file link")
+    return dict(fields, viewed=selected)
+
+
+def submit_viewed(client, fields, anchor="patch"):
+    check(client.page("/reviewed-file", fields, 303) == fields["return_to"] + "#" + anchor,
+          "viewed change retains the selected file or line")
+
+
+def check_diff_views(client, location, comparison, base, first, second):
+    tab = location + "/files?file=1"
+    fields = diff_view(client.page(location + "/files"), tab, "unified")
+    original_cookie = client.cookie
+    separate = Client(client.ip)
+    separate.cookie = original_cookie
+    choose_diff_view(client, fields, "split")
+    check(client.cookie == original_cookie + "; __Host-rvdiff=split", "session and locale retained")
+    diff_view(separate.page(tab), tab, "unified")
+
+    fields = dict(fields, view="unified")
+    client.page("/diff-view", dict(fields, csrf="t" * 43), 403)
+    client.page("/diff-view", fields, 400, origin="https://other.example.org")
+    Client(client.ip).page("/diff-view", fields, 403)
+    for changes in ({"view": "Split"}, {"return_to": "//other.example.org/"},
+                    {"return_to": tab + "#patch"}, {"return_to": "/login"}):
+        client.page("/diff-view", dict(fields, **changes), 400)
+    client.page("/diff-view", [*fields.items(), ("view", "split")], 400)
+    check(client.cookie == original_cookie + "; __Host-rvdiff=split", "refused forms retain cookies")
+    check(diff_view(client.page(tab), tab, "split")["csrf"] == fields["csrf"], "same authenticated session")
+
+    check('class="review-layout-switch"' not in client.page(location + "/commits"),
+          "commit list has no layout control")
+
+    pinned = comparison + f"&mode=changes&expected_base={base}&expected_head={second}&file=1"
+    diff_view(client.page(pinned), pinned, "split")
+    commit = f"{REPO}/commit/{second}?branch=feature%2Freview&expected_tip={second}&file=1"
+    diff_view(client.page(commit), commit, "split")
+    history = (f"{REPO}/history?branch=feature%2Freview&path=test.txt&expected_tip={second}"
+               f"&base={first}&rev={second}")
+    fields = diff_view(client.page(history), history, "split")
+    fields = choose_diff_view(client, fields, "unified", "comparison-title")
+    choose_diff_view(client, fields, "split", "comparison-title")
 
 
 def activity(card, action, number=1):
@@ -96,6 +213,17 @@ def check_review(client, card, location, tip, *, current=True):
               'href="' + location + '"' in page, "read-only review with conversation link")
 
 
+def check_right_diff_column(client, location):
+    tab = location + "/files?file=1"
+    focus = tab + "&line=R2"
+    patch = client.page(tab)
+    diff_view(patch, tab, "split")
+    check(re.search(r'<div class="review-row plus"[^>]*id="R2"', patch), "right column changed line")
+    layout = diff_view(client.page(focus), focus, "split")
+    layout = choose_diff_view(client, layout, "unified", "R2")
+    choose_diff_view(client, layout, "split", "R2")
+
+
 def line_note(client, location):
     tab = location + "/files?file=1"
     focus = tab + "&line=R2"
@@ -128,6 +256,53 @@ def line_note(client, location):
           "line and file markers")
     check('id="pr-note-1"' not in client.page(tab + "&line=R1"), "different line has no comment")
     return comment, fields
+
+
+def check_viewed_file(client, location, focus, page, layout, comparison):
+    previous = location + "/files?file=1"
+    fields = viewed_form(page, focus, 2, 0, False, previous + "#patch")
+    separate = Client(client.ip)
+    separate.cookie = client.cookie
+    before = client.cookie
+    client.page("/reviewed-file", dict(fields, csrf="t" * 43), 403)
+    for target in (comparison, location + "/files?file=0"):
+        client.page("/reviewed-file", dict(fields, return_to=target), 400)
+    check(client.cookie == before, "refused viewed forms retain cookies")
+    submit_viewed(client, fields, "L1")
+    check(client.cookie.startswith(before + "; __Host-rvreview="), "viewed retains layout, locale and session")
+    viewed_form(separate.page(focus), focus, 2, 0, False, previous + "#patch")
+    viewed_form(client.page(previous), previous, 2, 1, False)
+
+    layout = choose_diff_view(client, layout, "unified", "L1", viewed=(2, 1, True, previous + "#patch"))
+    choose_diff_view(client, layout, "split", "L1", viewed=(2, 1, True, previous + "#patch"))
+    page = client.page(focus)
+    submit_viewed(client, viewed_form(page, focus, 2, 1, True, previous + "#patch"), "L1")
+    viewed_form(client.page(focus), focus, 2, 0, False, previous + "#patch")
+
+
+def deleted_line_note(client, location, comparison):
+    tab = location + "/files?file=2"
+    patch = client.page(tab)
+    diff_view(patch, tab, "split")
+    left = re.search(r'<div class="review-row minus"[^>]*id="L1"', patch)
+    right = re.search(r'<div class="review-row plus"[^>]*id="R1"', patch)
+    check(left and right and patch.rfind('class="review-pair"', 0, left.start()) ==
+          patch.rfind('class="review-pair"', 0, right.start()), "removed line shares a pair with its replacement")
+    check('href="?file=2&amp;line=L1#L1"' in patch and 'href="?file=2&amp;line=R1#R1"' in patch,
+          "both columns retain their own line links")
+    focus = tab + "&line=L1"
+    page = client.page(focus)
+    layout = diff_view(page, focus, "split")
+    check_viewed_file(client, location, focus, page, layout, comparison)
+    form = re.search(r'<form [^>]*id="pr-line-comment"[^>]*>.*?</form>', page, re.S)
+    check(form, "deleted line comment form")
+    fields = {key: value(form[0], key) for key in ("slug", "csrf", "id", "seen", "review")}
+    check(fields["review"] == "file=2&line=L1", "comment targets the deleted line")
+    fields["body"] = "Review the previous width"
+    check(client.page(REPO + "/pulls/comment", fields, 303) == focus + "#pr-note-1",
+          "deleted line comment returns to its thread")
+    check(fields["body"] in client.page(focus) and fields["body"] not in client.page(tab + "&line=R1"),
+          "deleted and added lines have separate threads")
 
 
 def check_line_history(client, location):
@@ -325,8 +500,14 @@ def divergent(client, git, folder):
     check(link and "mode=tips" in link[1] and "expected_base=" + result in link[1] and
           "expected_head=" + git("rev-parse", "HEAD") in link[1], "conflict points to the exact pair")
     direct = client.page(html.unescape(link[1]).split("#")[0])
+    check("height = <mark>4</mark>" in direct and "height = <mark>6</mark>" in direct,
+          "the edited values are highlighted on both sides")
+    direct = direct.replace("<mark>", "").replace("</mark>", "")
     check("different dimensions" in direct and "width = 3" in direct and "height = 4" in direct,
           "conflict link shows both tips at the selected file")
+    check('class="review-viewed"' not in direct and 'class="review-progress"' not in direct,
+          "branch comparison has no viewed controls")
+    deleted_line_note(client, location, html.unescape(link[1]).split("#")[0])
 
     git("switch", "-q", "-c", "feature/later", base)
     (folder / "later").write_text("one\n")
@@ -365,6 +546,7 @@ def divergent(client, git, folder):
           "Checked the drawing" in continued and f'name="return_to" value="{first}?after=1"' in continued,
           "versioned conversation supports pagination and language changes")
     check_revisions(client, location)
+    check_version_diff_views(client, location)
     print("Conflict and changed tips refused. Both refs remained unchanged.")
 
 
@@ -403,6 +585,30 @@ def check_revisions(client, location):
     check("Checked the drawing" in card, "general comments stay visible on the PR")
     for base in (location, first):
         check('href="' + html.escape(base + suffix) + '#R1"' in card, "permanent discussion link")
+
+
+def check_version_diff_views(client, location):
+    first = location + "/revisions/1"
+    path = location + "/files?file=1"
+    page = client.page(path)
+    diff_view(page, path, "split")
+    fields = viewed_form(page, path, 1, 0, False)
+    submit_viewed(client, fields)
+    viewed_form(client.page(path), path, 1, 1, True)
+    version = first + "/files?file=1"
+    page = client.page(version)
+    diff_view(page, version, "split")
+    viewed_form(page, version, 1, 0, False)
+    update = first + "/updates?file=1"
+    page = client.page(first + "/updates")
+    client.page("/reviewed-file", dict(fields, return_to=update), 400)
+    check('class="review-viewed"' not in page and 'class="review-progress"' not in page,
+          "update patch has no viewed controls")
+    fields = diff_view(page, update, "split")
+    choose_diff_view(client, fields, "unified")
+    page = client.page(path)
+    diff_view(page, path, "unified")
+    viewed_form(page, path, 1, 1, True)
 
 
 def editor_form(client, location):
@@ -759,6 +965,8 @@ def run(ip, password, folder):
     location = client.page(post, other, 303)
     check(location == REPO + "/pulls/2", "second PR redirect")
     card = client.page(location)
+    check_diff_views(client, REPO + "/pulls/1", path, base, first, second)
+    check_right_diff_column(client, location)
     comment, note = line_note(client, location)
     merge, fields = activity(card, "merge", 2)
     check('class="pr-fast-forward"' in card and fields["expected_source"] == second

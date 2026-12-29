@@ -332,6 +332,7 @@ pub fn versioned_revisions(
                         &path,
                         head_current,
                         notes.as_ref(),
+                        crate::commit::Controls::new(c, &return_to),
                     )?);
                 }
             }

@@ -24,13 +24,15 @@ VIEWS = (
     "issue-detail", "discussion-list", "discussion-detail", "discussion-hidden",
     "issue-filtered", "issue-no-results", "pull-filtered", "discussion-filtered",
     "search-results", "search-stale", "search-path", "code-dense",
-    "commit-diff", "commit-binary", "commit-root", "commit-empty",
+    "commit-diff", "commit-binary", "commit-root", "commit-empty", "commit-context",
     "branch-compare", "branch-single", "branch-moved", "branch-tips", "branch-long",
     "branch-binary", "branch-unrelated", "branch-equal", "branch-new", "branch-draft", "branch-existing", "branch-restored",
     "file-history", "file-version", "file-version-binary", "file-history-empty",
     "file-blame", "file-blame-long", "file-blame-limit",
     "file-compare", "file-compare-binary", "file-compare-same", "file-compare-reverse",
 )
+SPLIT_VIEWS = ("commit-diff", "commit-context", "commit-root", "pull-line", "pull-line-merged",
+               "pull-update", "branch-compare", "file-compare", "file-compare-reverse")
 WIDTHS = (320, 390, 768, 1024, 1440)
 CSP = ("default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self'; "
        "frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
@@ -45,6 +47,8 @@ def render_pages(target):
                if m.get("executable") and m["target"]["name"] == "parity"]
     pages = {(lang, view): subprocess.check_output([binary, lang, view])
              for lang in ("ru", "en") for view in VIEWS}
+    pages.update({(lang, "split-" + view): subprocess.check_output([binary, lang, view, "--split"])
+                  for lang in ("ru", "en") for view in SPLIT_VIEWS})
     return pages, subprocess.check_output([binary, "--css"]), subprocess.check_output([binary, "--favicon"])
 
 
@@ -449,11 +453,90 @@ def check_commit(page, lang, view):
         assert not page.locator(".review-scroll").count()
         assert ("Двоичный" if lang == "ru" else "Binary") in page.locator(".review-note").text_content()
         return
+    if view == "commit-context":
+        assert page.locator(".review-hunk").count() == 2
+        assert page.locator(".review-row.minus mark").all_inner_texts() == ["0", "0"]
+        assert page.locator(".review-row.plus mark").all_inner_texts() == ["2", "5"]
+        assert page.locator("#hunk-1 a").get_attribute("href") == "#hunk-2"
+        assert page.locator("#hunk-2 a").get_attribute("href") == "#hunk-1"
+        return
     assert page.locator(".review-row.plus").count() == 3
     assert page.locator(".review-row.minus").count() == 1
     assert page.locator(".review-row.plus code").first.text_content() == '+    let x = "<a>";'
-    assert page.locator(".review-row.plus .review-nums i").nth(1).text_content() == "2"
+    assert page.locator(".review-row.plus").first.locator(".review-nums i").last.text_content() == "2"
     assert page.locator(".review-open").get_attribute("href").endswith("1" * 40 + "#L2")
+
+
+def check_diff_controls(page, lang, split):
+    switch = page.locator(".review-layout-switch")
+    if not page.locator(".review-row").count():
+        assert not switch.count()
+        return
+    assert switch.count() == 1 and switch.get_attribute("action") == "/diff-view"
+    assert switch.get_attribute("method") == "post"
+    assert switch.locator("[name=csrf]").input_value()
+    assert switch.locator("[name=return_to]").input_value() == page.locator(
+        'form[action="/locale"] input[name=return_to]').first.input_value()
+    assert switch.locator("button").all_inner_texts() == (
+        ["Списком", "В две колонки"] if lang == "ru" else ["Unified", "Split"])
+    pressed = switch.locator("button[aria-pressed=true]")
+    assert pressed.get_attribute("value") == ("split" if split else "unified")
+    assert bool(page.locator(".review-pair").count()) == split
+    if split and page.locator(".pr-inline").count():
+        assert page.locator('.review-pair:has([aria-current=true]) + .pr-inline').count() == 1
+
+
+def check_viewed_files(page, lang, view):
+    form = page.locator(".review-viewed")
+    if view not in ("pull-files", "pull-files-old", "pull-line", "pull-line-merged"):
+        assert not page.locator(".review-viewed, .review-progress, .review-next-file").count()
+        return
+    done = {"pull-line": 2, "pull-line-merged": 3}.get(view, 0)
+    assert form.get_attribute("action") == "/reviewed-file" and form.get_attribute("method") == "post"
+    assert form.locator("input[name=csrf]").input_value()
+    assert form.locator("input[name=return_to]").input_value() == page.locator(
+        'form[action="/locale"] input[name=return_to]').first.input_value()
+    button = form.locator("button[name=viewed]")
+    assert button.inner_text().strip() == ("Просмотрено" if lang == "ru" else "Viewed")
+    assert button.get_attribute("aria-pressed") == ("true" if done else "false")
+    assert button.get_attribute("value") == ("0" if done else "1")
+    assert page.locator(".review-done").count() == done
+    progress = page.locator(".review-progress")
+    assert progress.get_attribute("value") == str(done) and progress.get_attribute("max") == "3"
+    link = page.locator(".review-next-file")
+    if done == 3:
+        assert not link.count()
+    else:
+        next_file = 3 if view == "pull-files-old" else 2
+        assert link.get_attribute("href") == f"/r/field-work/pulls/42/files?file={next_file}#patch"
+
+
+def check_split_layout(page, width):
+    assert page.locator("#review-wrap").is_checked()
+    assert page.locator(".review-scroll").evaluate("e => e.scrollWidth <= e.clientWidth + 1")
+    assert page.locator(".review-split").evaluate("""pane => {
+        const r = pane.getBoundingClientRect(), middle = r.x + r.width / 2;
+        const rows = [...pane.querySelectorAll('.review-pair')].filter(e => e.offsetWidth);
+        return rows.length && rows.every(pair => [...pair.children].every((cell, i) => {
+            const box = cell.getBoundingClientRect();
+            const right = i > 0 || cell.classList.contains('plus');
+            return Math.abs(box.left - (right ? middle : r.left)) <= 1 &&
+                Math.abs(box.width - r.width / 2) <= 1 && cell.scrollWidth <= cell.clientWidth + 1 &&
+                Math.abs(box.height - pair.getBoundingClientRect().height) <= 1;
+        }));
+    }"""), width
+    assert page.locator(".review-layout-switch button").evaluate_all("""buttons => buttons.every(button => {
+        const box = button.getBoundingClientRect();
+        return box.left >= 0 && box.right <= innerWidth && parseInt(getComputedStyle(button).fontWeight) <= 500;
+    })""")
+    if width > 760 and page.locator("#review-files-visible").count():
+        toggle = page.locator("#review-files-visible")
+        before = page.locator(".review-scroll").bounding_box()["width"]
+        toggle.press("Space")
+        assert not page.locator(".review-files").is_visible()
+        assert page.locator(".review-scroll").bounding_box()["width"] > before + 100
+        toggle.press("Space")
+        assert page.locator(".review-files").is_visible()
 
 
 def check_commit_layout(page, width):
@@ -608,7 +691,7 @@ def check_branches(page, view):
         assert form.get_attribute("method") == "post"
         pin = main.locator(".compare-pin").get_attribute("href")
         assert form.locator(".compare-submit a").get_attribute("href") == pin
-        assert page.locator('input[name=return_to]').input_value() == pin + "&new=1"
+        assert page.locator('form[action="/locale"] input[name=return_to]').input_value() == pin + "&new=1"
         query = parse_qs(urlsplit(pin).query)
         for field, query_key in (("source", "head"), ("target", "base"),
                                  ("expected_source", "expected_head"), ("expected_target", "expected_base")):
@@ -629,7 +712,7 @@ def check_branches(page, view):
         assert "#patch" in main.locator(".review-files [aria-current]").get_attribute("href")
         assert not main.locator(".compare-form,.compare-create").count()
         return
-    assert not main.locator('form[method="post"]').count()
+    assert not main.locator('form[method="post"]:not(.review-layout-switch[action="/diff-view"])').count()
     if view == "branch-draft":
         assert main.locator(".compare-draft [role=alert]").is_visible()
         assert main.locator("#pr-title[readonly]").input_value()
@@ -655,7 +738,7 @@ def check_branches(page, view):
     assert head.startswith("feature/")
     assert form.locator("button[name=swap]").get_attribute("aria-label")
     pin = main.locator(".compare-pin").get_attribute("href")
-    assert page.locator('input[name=return_to]').input_value() == pin
+    assert page.locator('form[action="/locale"] input[name=return_to]').input_value() == pin
     query = parse_qs(urlsplit(pin).query)
     assert query["base"] == ["main"] and query["head"] == [head]
     assert query["mode"] == ["tips" if view == "branch-tips" else "changes"]
@@ -1158,12 +1241,36 @@ def main():
                         return fonts.length === 3 && fonts.every(f => f.status === 'loaded');
                     }""")
                 page.evaluate("document.fonts.ready")
-                check_view(page, lang, view)
+                split = view.startswith("split-")
+                check_view(page, lang, view.removeprefix("split-"))
+                check_diff_controls(page, lang, split)
+                check_viewed_files(page, lang, view.removeprefix("split-"))
                 for width in WIDTHS:
                     page.set_viewport_size({"width": width, "height": 812})
                     page.emulate_media(color_scheme="dark" if width in (390, 1024) else "light")
                     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), width
                     check_typography(page, view)
+                    if split:
+                        check_split_layout(page, width)
+                    if page.locator(".review-viewed").count():
+                        assert page.locator(".review-viewed button, .review-next-file").evaluate_all(
+                            """items => items.every(e => {
+                                const box = e.getBoundingClientRect();
+                                return box.left >= 0 && box.right <= innerWidth && box.height >= 30 &&
+                                    e.scrollWidth <= e.clientWidth+1 && parseInt(getComputedStyle(e).fontWeight) <= 500;
+                            })"""), width
+                    if view in ("commit-context", "split-commit-context"):
+                        summary = page.locator(".review-context summary")
+                        summary.press("Enter")
+                        context_rows = page.locator(".review-context[open] .review-row")
+                        assert context_rows.count() == (8 if split else 4)
+                        assert context_rows.first.locator("code").inner_text() == " контекст <&>"
+                        assert page.locator(".review-context i").all_inner_texts() == [
+                            "5", "6", "6", "7", "7", "8", "8", "9"]
+                        if split:
+                            check_split_layout(page, width)
+                        summary.press("Space")
+                        assert not page.locator(".review-context[open]").count()
                     if view.startswith("resolve-"):
                         assert page.locator(".resolve-workspace, .resolve-file, .resolve-side, .resolve-actions").evaluate_all(
                             "es => es.every(e => e.scrollWidth <= e.clientWidth+1)")

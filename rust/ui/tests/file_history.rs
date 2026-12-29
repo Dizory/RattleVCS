@@ -46,6 +46,7 @@ fn annotated(
     };
     let csrf = Csrf::from_session("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap();
     let c = Chrome {
+        diff_layout: Default::default(),
         session: Session { actor, csrf },
         locale: Locale::En,
         visible_repos: if visible { &slugs } else { &[] },
@@ -192,7 +193,7 @@ fn comparisons_link_to_the_exact_side_and_escape_text() {
     let html = comparison(true).unwrap();
     for token in [
         "100644 → 100755",
-        "-one␍",
+        "-one<mark>␍</mark>",
         "-&lt;script&gt;",
         "+тест",
         "No newline at end of file",

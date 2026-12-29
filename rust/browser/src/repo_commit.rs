@@ -18,6 +18,7 @@ struct Request<'a> {
     base: Option<&'a str>,
     revision: Option<&'a str>,
     blame: Option<usize>,
+    layout: commit::Layout,
 }
 
 fn parse<'a>(oid: Option<&'a str>, query: &'a str) -> Option<Request<'a>> {
@@ -94,6 +95,18 @@ fn parse<'a>(oid: Option<&'a str>, query: &'a str) -> Option<Request<'a>> {
         base,
         revision,
         blame,
+        layout: Default::default(),
+    })
+}
+
+pub(super) fn return_target(oid: Option<&str>, query: &str) -> bool {
+    parse(oid, query).is_some_and(|request| request.file.is_none_or(|index| index < 256))
+}
+
+pub(super) fn diff_return(oid: Option<&str>, query: &str) -> bool {
+    parse(oid, query).is_some_and(|request| {
+        request.file.is_none_or(|index| index < 256)
+            && (request.oid.is_some() || request.base.is_some())
     })
 }
 
@@ -130,8 +143,9 @@ fn render(
         .iter()
         .map(|s| ui::Slug::from_catalog(s))
         .collect::<Option<_>>()?;
-    let (chrome, repo) =
+    let (mut chrome, repo) =
         git_session::chrome(actor, &visible, slug, &r.branch, locale, ui::RepoTab::Code)?;
+    chrome.diff_layout = r.layout;
     let files = changes(&data.files);
     let patch = data.patch.as_ref().map(patch);
     let parent = match &data.parent {
@@ -200,8 +214,9 @@ fn render_history(
         .iter()
         .map(|s| ui::Slug::from_catalog(s))
         .collect::<Option<_>>()?;
-    let (chrome, repo) =
+    let (mut chrome, repo) =
         git_session::chrome(actor, &visible, slug, &r.branch, locale, ui::RepoTab::Code)?;
+    chrome.diff_layout = r.layout;
     let changes: Vec<_> = data
         .entries
         .iter()
@@ -294,7 +309,7 @@ pub(super) fn page(
     query: &str,
     cookies: &[&str],
 ) -> Reply {
-    let Some(req) = parse(oid, query) else {
+    let Some(mut req) = parse(oid, query) else {
         return bad_view();
     };
     let digest = match human_auth::cookie(cookies) {
@@ -309,6 +324,7 @@ pub(super) fn page(
     };
     let l = browser_discussion::locale(cookies);
     let locale = if l.ru { ui::Locale::Ru } else { ui::Locale::En };
+    req.layout = frontend::diff_layout(cookies);
     let result = match read_page(&repo, slug, locale, &req) {
         Ok(Some(page)) if page.len() <= repo_pages::MAX_CODE_PAGE => (200, page),
         Ok(_) => return unavailable(),

@@ -336,7 +336,7 @@ pub fn route(stream:&mut TcpStream,tail:Vec<u8>,f:&volume::Fence,p:&mut Pending,
    let Some(slugs):Option<Vec<_>>=rows.iter().map(|s|rv_ui::Slug::from_catalog(s)).collect()else{return unavailable()};
    let Some(csrf)=rv_ui::Csrf::from_session(&who.2)else{return unavailable()};
    let loc=if l.ru{rv_ui::Locale::Ru}else{rv_ui::Locale::En};
-   let chrome=rv_ui::Chrome{locale:loc,session:rv_ui::Session{actor:rv_ui::Account{name:&who.0,role:who.1},csrf},
+   let chrome=rv_ui::Chrome{locale:loc,diff_layout:Default::default(),session:rv_ui::Session{actor:rv_ui::Account{name:&who.0,role:who.1},csrf},
        visible_repos:&slugs,query:&query,notice:None};
    let lower=query.to_lowercase();let matched:Vec<_>=rows.iter().zip(&slugs).filter(|(s,_)|s.contains(&lower)).map(|(_,slug)|*slug).collect();
    let Ok(body)=rv_ui::repositories(chrome,&matched,!f.maintenance().is_some_and(|h|h.is_hot()))else{return unavailable()};

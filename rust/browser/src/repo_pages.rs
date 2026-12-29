@@ -38,7 +38,7 @@ pub(super) fn render_with_review(a:&facts::Actor,slug:&str,loc:ui::Locale,data:&
  let visible:Vec<_>=a.visible.iter().map(|s|ui::Slug::from_catalog(s)).collect::<Option<_>>()?;
  let csrf=ui::Csrf::from_session(&a.csrf)?;
  let slug=ui::Slug::from_catalog(slug)?;
- let c=ui::Chrome{locale:loc,session:ui::Session{actor:ui::Account{name:&a.name,role:a.role},csrf},visible_repos:&visible,query:"",notice:None};
+ let c=ui::Chrome{locale:loc,diff_layout:Default::default(),session:ui::Session{actor:ui::Account{name:&a.name,role:a.role},csrf},visible_repos:&visible,query:"",notice:None};
  let r=ui::RepoChrome{slug,active:ui::RepoTab::Code,features:ui::RepoFeatures{search:features.search,compare:!features.peer_read&&!features.large,discussions:features.discussions,large:features.large,large_pr:features.large_pr,large_tags:false,admin:!features.peer_read&&a.access==3&&a.role==ui::Role::Owner},detail:false,branch:None};
  match data{
  IssueList(rows,before,_,search)=>{
@@ -114,7 +114,7 @@ pub(super) fn render_code(a:&facts::Actor,slug:&str,loc:ui::Locale,f:&facts::Cod
  let visible:Vec<_>=a.visible.iter().map(|s|ui::Slug::from_catalog(s)).collect::<Option<_>>()?;
  let csrf=ui::Csrf::from_session(&a.csrf)?;
  let slug=ui::Slug::from_catalog(slug)?;
- let c=ui::Chrome{locale:loc,session:ui::Session{actor:ui::Account{name:&a.name,role:a.role},csrf},visible_repos:&visible,query:"",notice:None};
+ let c=ui::Chrome{locale:loc,diff_layout:Default::default(),session:ui::Session{actor:ui::Account{name:&a.name,role:a.role},csrf},visible_repos:&visible,query:"",notice:None};
  let r=ui::RepoChrome{slug,active:ui::RepoTab::Code,features:ui::RepoFeatures{search:flags.search,compare:!flags.peer_read,discussions:flags.discussions,admin:!flags.peer_read&&a.access==3&&a.role==ui::Role::Owner,..Default::default()},detail:false,branch:Some(&f.branch)};
  let branches:Vec<_>=f.branches.iter().map(|(b,_)|b.as_str()).collect();
  let committed:Vec<_>=f.history.iter().map(|v|Some(code::Commit{oid:code::Oid::from_git(&v.oid)?,subject:&v.subject})).collect::<Option<_>>()?;

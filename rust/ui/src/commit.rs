@@ -4,8 +4,38 @@ use crate::{
     code::{self, Oid},
     *,
 };
+mod alignment;
 #[path = "../../line_diff.rs"]
 mod line_diff;
+mod rows;
+#[cfg(test)]
+mod tests;
+
+/// Browser preference only. Git objects and review permalinks never depend on it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Layout {
+    #[default]
+    Unified,
+    Split,
+}
+
+// The edge limits the entire request line, including method, spaces and CRLF.
+pub const MAX_RETURN_TO: usize = 4096 - b"GET  HTTP/1.1\r\n".len();
+pub const MAX_PREFERENCE_FORM: usize = 8192;
+
+pub(super) fn can_return(path: &str) -> bool {
+    // The browser URL-encodes the already escaped target a second time.
+    // A long literal path made of spaces or tildes can triple in size.
+    let encoded = path
+        .bytes()
+        .map(|b| match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'.' | b'_' | b'-' | b'*' => 1,
+            _ => 3,
+        })
+        .sum::<usize>();
+    path.len() <= MAX_RETURN_TO
+        && encoded + "csrf=&return_to=&view=unified".len() + 43 <= MAX_PREFERENCE_FORM
+}
 
 pub struct Change<'a> {
     pub path: &'a str,
@@ -113,6 +143,23 @@ fn heading(locale: Locale, s: &Review<'_>) -> String {
     out
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Controls<'a> {
+    pub(super) layout: Layout,
+    token: Csrf<'a>,
+    return_to: &'a str,
+}
+
+impl<'a> Controls<'a> {
+    pub(super) fn new(c: Chrome<'a>, return_to: &'a str) -> Self {
+        Self {
+            layout: c.diff_layout,
+            token: c.session.csrf,
+            return_to,
+        }
+    }
+}
+
 pub(super) struct Files<'a> {
     pub slug: Slug<'a>,
     pub branch: &'a str,
@@ -123,6 +170,7 @@ pub(super) struct Files<'a> {
     pub patch: Option<Patch<'a>>,
     /// False for an archived PR whose head is no longer the branch tip.
     pub source_links: bool,
+    pub controls: Controls<'a>,
     pub annotations: Option<&'a pr::Annotations>,
 }
 
@@ -132,12 +180,21 @@ pub(super) fn file_link(base: &str, index: usize) -> String {
 }
 
 fn file_list(l: Locale, s: &Files<'_>, base: &str) -> String {
+    let total = s.files.len();
+    let progress = if let Some(notes) = s.annotations {
+        let count = (0..total).filter(|&i| notes.viewed(i)).count();
+        let label = l.tr("commit.viewed_count");
+        format!(
+            r#"<span class="count" title="{label}">{count} / {total}</span></header><progress class="review-progress" max="{total}" value="{count}" aria-label="{label}"></progress>"#
+        )
+    } else {
+        format!(r#"<span class="count">{total}</span></header>"#)
+    };
     let mut out = format!(
-        r#"<nav class="panel review-files" aria-labelledby="review-files-title">
-        <header class="panel-header"><h2 id="review-files-title">{}</h2><span class="count">{}</span></header>
+        r#"<nav class="panel review-files" id="review-files" aria-labelledby="review-files-title">
+        <header class="panel-header"><h2 id="review-files-title">{}</h2>{progress}
         <ul>"#,
-        l.tr("commit.changes"),
-        s.files.len()
+        l.tr("commit.changes")
     );
     for (i, file) in s.files.iter().enumerate() {
         let (status, key) = match (file.before, file.after) {
@@ -151,6 +208,14 @@ fn file_list(l: Locale, s: &Files<'_>, base: &str) -> String {
             ""
         };
         let mut comments = String::new();
+        if s.annotations.is_some_and(|notes| notes.viewed(i)) {
+            let label = l.tr("commit.viewed");
+            let _ = write!(
+                comments,
+                r#"<span class="review-done" role="img" aria-label="{label}" title="{label}">{}</span>"#,
+                icon("check")
+            );
+        }
         if let Some(count) = s.annotations.and_then(|a| a.by_file.get(&(i + 1))) {
             let _ = write!(
                 comments,
@@ -173,7 +238,40 @@ fn file_list(l: Locale, s: &Files<'_>, base: &str) -> String {
     out
 }
 
+fn viewed_controls(l: Locale, s: &Files<'_>, base: &str, out: &mut String) {
+    let Some(notes) = s.annotations else { return };
+    let viewed = notes.viewed(s.selected);
+    let _ = write!(
+        out,
+        r#"<div class="review-file-actions"><form class="review-viewed" method="post" action="/reviewed-file">{}{}<button type="submit" name="viewed" value="{}" aria-pressed="{viewed}" title="{}">{}{}</button></form>"#,
+        csrf(s.controls.token),
+        hidden("return_to", s.controls.return_to),
+        u8::from(!viewed),
+        l.tr(if viewed {
+            "commit.unview"
+        } else {
+            "commit.viewed_hint"
+        }),
+        icon("check"),
+        l.tr("commit.viewed")
+    );
+    if let Some(next) = (1..s.files.len())
+        .map(|step| (s.selected + step) % s.files.len())
+        .find(|&index| !notes.viewed(index))
+    {
+        let label = l.tr("commit.next_unviewed");
+        let _ = write!(
+            out,
+            r#"<a class="review-next-file" href="{}" title="{label}" aria-label="{label}">{}</a>"#,
+            file_link(base, next),
+            icon("next-file")
+        );
+    }
+    out.push_str("</div>");
+}
+
 pub(super) struct Preview {
+    layout: Layout,
     html: String,
     counts: Option<(usize, usize)>,
     first_added: Option<usize>,
@@ -191,21 +289,61 @@ impl Preview {
         }
     }
 
-    pub(super) fn wrap(&self, l: Locale, out: &mut String) {
-        if self.counts.is_some() {
+    pub(super) fn controls(&self, l: Locale, choice: Controls<'_>, out: &mut String) {
+        if self.counts.is_none() || self.html.is_empty() {
+            return;
+        }
+        if can_return(choice.return_to) {
             let _ = write!(
                 out,
-                r#"<label><input id="review-wrap" type="checkbox"> {}</label>"#,
-                l.tr("commit.wrap")
+                r#"<form class="review-layout-switch" method="post" action="/diff-view" aria-label="{}">{}{}"#,
+                l.tr("commit.layout"),
+                csrf(choice.token),
+                hidden("return_to", choice.return_to)
+            );
+            for (mode, value, key) in [
+                (Layout::Unified, "unified", "commit.unified"),
+                (Layout::Split, "split", "commit.split"),
+            ] {
+                let active = mode == choice.layout;
+                let _ = write!(
+                    out,
+                    r#"<button type="submit" name="view" value="{value}" aria-pressed="{active}">{}{}</button>"#,
+                    icon(value),
+                    l.tr(key)
+                );
+            }
+            out.push_str("</form>");
+        }
+        let checked = if self.layout == Layout::Split {
+            " checked"
+        } else {
+            ""
+        };
+        let _ = write!(
+            out,
+            r#"<label><input id="review-wrap" type="checkbox"{checked}> {}</label>"#,
+            l.tr("commit.wrap")
+        );
+        if choice.layout == Layout::Split && self.layout == Layout::Unified {
+            let _ = write!(
+                out,
+                r#"<span class="review-fallback">{}</span>"#,
+                l.tr("commit.split_limit")
             );
         }
     }
 
     pub(super) fn body(&self, l: Locale, label: &str, out: &mut String) {
         if self.counts.is_some() {
+            let split = if self.layout == Layout::Split {
+                " review-split"
+            } else {
+                ""
+            };
             let _ = write!(
                 out,
-                r#"<div class="review-scroll" role="region" aria-label="{}" tabindex="0"><div class="review-code">{}</div></div>"#,
+                r#"<div class="review-scroll" role="region" aria-label="{}" tabindex="0"><div class="review-code{split}">{}</div></div>"#,
                 l.tr(label),
                 self.html
             );
@@ -223,16 +361,13 @@ impl Preview {
 
     pub(super) fn message(locale: Locale, key: &str) -> Self {
         Self {
+            layout: Layout::Unified,
             html: format!(r#"<p class="review-note">{}</p>"#, locale.tr(key)),
             counts: None,
             first_added: None,
             limited: false,
             line_end: None,
         }
-    }
-
-    pub(super) fn text(l: Locale, before: &str, after: &str, links: Option<(&str, &str)>) -> Self {
-        Self::preview(l, before, after, links, None)
     }
 
     pub(crate) fn annotated(
@@ -242,178 +377,8 @@ impl Preview {
         notes: &pr::Annotations,
         file: usize,
     ) -> Self {
-        Self::preview(l, before, after, None, Some((notes, file)))
-    }
-
-    fn preview(
-        l: Locale,
-        before: &str,
-        after: &str,
-        links: Option<(&str, &str)>,
-        review: Option<(&pr::Annotations, usize)>,
-    ) -> Self {
-        // Source pages count lone CR as a line break, unified diffs only count LF.
-        let targets = links.map(|(left, right)| {
-            let exact = |text: &str| !text.replace("\r\n", "").contains('\r');
-            (exact(before).then_some(left), exact(after).then_some(right))
-        });
-        let number = |url: Option<&str>, n: usize, side: &str, first: &mut bool| {
-            let Some(url) = url.filter(|_| n <= source::MAX_LINE_LINKS) else {
-                return n.to_string();
-            };
-            let line = l.named("search.line", "{line}", &n.to_string());
-            let tab = if std::mem::take(first) {
-                ""
-            } else {
-                r#" tabindex="-1""#
-            };
-            format!(
-                r#"<a href="{url}#L{n}"{tab} aria-label="{} · {line}">{n}</a>"#,
-                l.tr(side)
-            )
-        };
-        let hidden = if targets.is_none() && review.is_none() {
-            r#" aria-hidden="true""#
-        } else {
-            ""
-        };
-        if before.is_empty() && after.is_empty() {
-            return Self::message(l, "commit.empty_file");
-        }
-        let mut budget = line_diff::COMPARISON_BUDGET;
-        let Ok(lines) = line_diff::edits(before.as_bytes(), after.as_bytes(), &mut budget, true)
-        else {
-            return Self::message(l, "commit.limited");
-        };
-        let plus = lines.iter().filter(|(op, _)| *op == b'+').count();
-        let minus = lines.iter().filter(|(op, _)| *op == b'-').count();
-        let mut out = Self {
-            html: String::new(),
-            counts: Some((plus, minus)),
-            first_added: None,
-            limited: false,
-            line_end: None,
-        };
-        let mut used = 0;
-        let mut reserved = 0;
-        // Reserve room for the rest of the response. Include complete rows
-        // only, and always label an incomplete preview.
-        'hunks: for hunk in line_diff::hunks(&lines) {
-            let (mut old, mut new) = (hunk.old, hunk.new);
-            let mut first = true;
-            // A keyboard stop for each side per hunk, even for long changes.
-            let (mut first_add, mut first_delete) = (true, true);
-            for &(op, bytes) in hunk.lines {
-                used += 1;
-                if used > 1800 {
-                    out.limited = true;
-                    break 'hunks;
-                }
-                let (class, mut left, mut right) = match op {
-                    b'+' => {
-                        new += 1;
-                        (
-                            "plus",
-                            String::new(),
-                            number(
-                                targets.and_then(|t| t.1),
-                                new,
-                                "history.after",
-                                &mut first_add,
-                            ),
-                        )
-                    }
-                    b'-' => {
-                        old += 1;
-                        (
-                            "minus",
-                            number(
-                                targets.and_then(|t| t.0),
-                                old,
-                                "history.before",
-                                &mut first_delete,
-                            ),
-                            String::new(),
-                        )
-                    }
-                    _ => {
-                        old += 1;
-                        new += 1;
-                        ("context", old.to_string(), new.to_string())
-                    }
-                };
-                let mut id = String::new();
-                let mut selected = false;
-                let mut extra = 0;
-                if let Some((notes, file)) = review.filter(|_| op == b'+' || op == b'-') {
-                    let added = op == b'+';
-                    let line = pr::Line {
-                        file,
-                        added,
-                        number: if added { new } else { old },
-                    };
-                    selected = notes.selected == Some(line);
-                    id = format!(r#" id="{}""#, line.tag());
-                    let label = if added { &mut right } else { &mut left };
-                    *label = notes.number(l, line);
-                    // The same set of lines must be reachable in both languages
-                    // and after another comment adds a marker to an earlier row.
-                    extra = id.len() + label.len();
-                }
-                let raw = bytes.strip_suffix(b"\n").unwrap_or(bytes);
-                // Keep CR visible, including CRLF-only changes. Splitting
-                // valid UTF-8 at ASCII LF cannot divide a code point.
-                let text = std::str::from_utf8(raw).expect("line of UTF-8 input");
-                let text = source::code_text(text).replace('\r', "␍");
-                let mut row = format!(
-                    r#"<div class="review-row {class}"{id}><span class="review-nums"{hidden}><i>{left}</i><i>{right}</i></span><code>{}{text}</code></div>"#,
-                    op as char
-                );
-                if !bytes.ends_with(b"\n") {
-                    let _ = write!(
-                        row,
-                        r#"<div class="review-eof">\ {}</div>"#,
-                        l.tr("commit.newline")
-                    );
-                }
-                // Use constant costs for localized line links and EOF labels.
-                let mut row_budget = row.len();
-                if review.is_some() {
-                    if extra > 0 {
-                        row_budget = row_budget - extra + 132
-                    }
-                    if !bytes.ends_with(b"\n") {
-                        row_budget = row_budget - l.tr("commit.newline").len() + 96
-                    }
-                }
-                if reserved + row_budget + 128 > 480 * 1024 {
-                    out.limited = true;
-                    break 'hunks;
-                }
-                if first {
-                    let start = out.html.len();
-                    let _ = write!(
-                        out.html,
-                        r#"<div class="review-hunk">{}</div>"#,
-                        hunk.header()
-                    );
-                    reserved += out.html.len() - start;
-                    first = false;
-                }
-                reserved += row_budget;
-                if op == b'+' {
-                    out.first_added.get_or_insert(new);
-                }
-                out.html.push_str(&row);
-                if selected {
-                    out.line_end = Some(out.html.len());
-                }
-            }
-        }
-        if links.is_some() && out.limited {
-            return Self::message(l, "commit.limited");
-        }
-        out
+        // Rechecking a submitted comment needs only the canonical set of rows.
+        Self::preview(l, before, after, None, Some((notes, file)), None)
     }
 }
 
@@ -425,10 +390,14 @@ fn patch(
     base: &str,
 ) -> Result<String, Denial> {
     let mut view = match content {
-        Patch::Text { before, after } => match s.annotations {
-            Some(notes) => Preview::annotated(l, before, after, notes, s.selected + 1),
-            None => Preview::text(l, before, after, None),
-        },
+        Patch::Text { before, after } => Preview::preview(
+            l,
+            before,
+            after,
+            None,
+            s.annotations.map(|notes| (notes, s.selected + 1)),
+            Some(s.controls.layout),
+        ),
         Patch::Binary => Preview::message(l, "commit.binary"),
         Patch::Lfs => Preview::message(l, "commit.lfs"),
         Patch::Limited => Preview::message(l, "commit.limited"),
@@ -438,12 +407,15 @@ fn patch(
         let end = view.line_end.ok_or(Denial::UnknownRepository)?;
         view.html.insert_str(end, &notes.thread);
     }
+    let toggle = l.tr("commit.files_toggle");
     let mut out = format!(
         r#"<section id="patch" class="panel review-patch" aria-labelledby="patch-title">
-        <header class="panel-header"><h2 id="patch-title"><bdi translate="no">{}</bdi></h2>"#,
+        <header class="panel-header"><label class="review-files-toggle" title="{toggle}"><input type="checkbox" id="review-files-visible" aria-label="{toggle}" aria-controls="review-files" checked>{}</label><h2 id="patch-title"><bdi translate="no">{}</bdi></h2>"#,
+        icon("file-list"),
         escape(file.path)
     );
     view.counts(&mut out);
+    viewed_controls(l, s, base, &mut out);
     out.push_str("</header><div class=\"review-tools\">");
     if s.files.len() > 1 {
         out.push_str(r#"<span class="review-pager">"#);
@@ -487,9 +459,13 @@ fn patch(
             l.tr("pull.line_hint")
         );
     }
-    view.wrap(l, &mut out);
+    view.controls(l, s.controls, &mut out);
     if s.source_links {
-        source_links(l, s, file, &view, &mut out);
+        let mut links = String::new();
+        source_links(l, s, file, &view, &mut links);
+        if !links.is_empty() {
+            let _ = write!(out, r#"<span class="review-source-links">{links}</span>"#);
+        }
     }
     out.push_str("</div>");
     view.body(l, "commit.patch", &mut out);
@@ -558,7 +534,12 @@ pub fn render(c: Chrome<'_>, s: Review<'_>) -> Result<String, Denial> {
         return Err(Denial::UnknownRepository);
     }
     let l = c.locale;
-    let base = escape(&url(s.repo.slug, s.branch, s.tip, s.commit.oid));
+    let canonical = url(s.repo.slug, s.branch, s.tip, s.commit.oid);
+    let mut return_to = canonical.clone();
+    if !s.files.is_empty() {
+        let _ = write!(return_to, "&file={}", s.selected + 1);
+    }
+    let base = escape(&canonical);
     let mut body = heading(l, &s);
     body.push_str(&files(
         l,
@@ -569,6 +550,7 @@ pub fn render(c: Chrome<'_>, s: Review<'_>) -> Result<String, Denial> {
             revision: s.commit.oid,
             source_links: true,
             annotations: None,
+            controls: Controls::new(c, &return_to),
             files: s.files,
             selected: s.selected,
             patch: s.patch,
@@ -584,6 +566,6 @@ pub fn render(c: Chrome<'_>, s: Review<'_>) -> Result<String, Denial> {
     Ok(document(
         l,
         &format!("{} {}", l.text("commit.heading"), s.commit.oid.short(12)),
-        &shell(c, Active::Repos, Some(repo), &body),
+        &shell_at(c, Active::Repos, Some(repo), &body, Some(&return_to)),
     ))
 }

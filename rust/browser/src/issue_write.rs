@@ -20,6 +20,7 @@ mod repo_pull_activity;
 #[path="../../browser_pr.rs"]
 mod browser_pr;
 mod frontend;
+mod viewed;
 mod printable;
 mod volume;
 mod browser_issue;
@@ -428,7 +429,7 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
   if !initial.is_empty() || ct.is_some() || len.is_some_and(|s|s!="0"){return bad_head()}
   *delivery=Delivery::Asset(frontend::Asset{kind,bytes,head:method=="HEAD"});return answer(200,"")
  }
- if path=="/locale"{return frontend::change_locale(stream,initial,f,cookie_head,method,origin,site,mode,dest,ct,len,&cookies);}
+ if matches!(path,"/locale"|"/diff-view"|"/reviewed-file"){return frontend::change_preference(stream,initial,f,cookie_head,path,method,origin,site,mode,dest,ct,len,&cookies);}
  if auth_path{
   return human_auth::route(stream,initial,f,&mut state.brake,cookie_head,method,path,origin,site,mode,dest,ct,len,&cookies);
  }
@@ -557,6 +558,8 @@ fn send(stream:&mut TcpStream,mut code:u16,mut body:&str,auth_head:Option<human_
  Some(human_auth::Header::Install(t)) if body=="/"=>Some(human_auth::Header::Install(t)),
  Some(human_auth::Header::Clear) if body=="/login"=>Some(human_auth::Header::Clear),
  Some(human_auth::Header::Locale(l)) if frontend::target(body)==body=>Some(human_auth::Header::Locale(l)),
+ Some(human_auth::Header::DiffLayout(layout)) if frontend::valid_diff_location(body)=>Some(human_auth::Header::DiffLayout(layout)),
+ Some(human_auth::Header::Viewed(marks)) if frontend::valid_viewed_location(body)=>Some(human_auth::Header::Viewed(marks)),
  _=>None,
  }}else{None};
  if body.len()>limit{code=503;body=r#"{"error":"invalid response"}"#;}
@@ -586,6 +589,16 @@ fn send(stream:&mut TcpStream,mut code:u16,mut body:&str,auth_head:Option<human_
   },
   Some(human_auth::Header::Locale(l))=>{
    parts.extend_from_slice(&[b"Set-Cookie: __Host-rvlocale=",l.code().as_bytes(),b"; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=31536000\r\n"]);
+  },
+  Some(human_auth::Header::DiffLayout(layout))=>{
+   let value: &[u8]=match layout{
+    rv_ui::commit::Layout::Unified=>b"unified",
+    rv_ui::commit::Layout::Split=>b"split",
+   };
+   parts.extend_from_slice(&[b"Set-Cookie: __Host-rvdiff=",value,b"; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=31536000\r\n"]);
+  },
+  Some(human_auth::Header::Viewed(marks))=>{
+   parts.extend_from_slice(&[b"Set-Cookie: __Host-rvreview=",marks.bytes(),b"; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=31536000\r\n"]);
   },
   Some(human_auth::Header::Clear)=>{
    parts.push(b"Set-Cookie: __Host-rvsession=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0\r\n");

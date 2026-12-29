@@ -15,6 +15,7 @@ fn slug(name: &str) -> Slug<'_> {
 
 fn chrome<'a>(locale: Locale, repos: &'a [Slug<'a>]) -> Chrome<'a> {
     Chrome {
+        diff_layout: Default::default(),
         locale,
         session: Session {
             actor: Account {

@@ -3,7 +3,7 @@
 use crate::{
     Active, Chrome, Denial, Locale, RepoChrome, RepoTab, Slug,
     code::{self, Commit, Oid},
-    commit, document, escape, form_pct, icon, shell, source,
+    commit, document, escape, form_pct, icon, shell_at, source,
 };
 use std::fmt::Write as _;
 
@@ -320,12 +320,27 @@ pub fn render(c: Chrome<'_>, s: History<'_>) -> Result<String, Denial> {
         s.back(l),
         escape(s.path)
     );
+    let mut return_to = url(
+        s.repo.slug,
+        s.branch,
+        s.tip,
+        s.path,
+        s.snapshot.as_ref().map(|file| file.oid),
+    );
     match (&s.base, &s.snapshot, &s.blame) {
         (None, Some(file), Some(view)) => {
+            if let Some(path) = &mut return_to {
+                let _ = write!(path, "&blame={}", view.start);
+            }
             body.push_str(&blame::render(l, &s, file, view).ok_or(Denial::UnknownRepository)?)
         }
         (Some(old), Some(new), None) => {
-            body.push_str(&comparison::render(l, &s, old, new).ok_or(Denial::UnknownRepository)?)
+            let path = comparison::target(&s, old.oid, new.oid).ok_or(Denial::UnknownRepository)?;
+            let controls = crate::commit::Controls::new(c, &path);
+            body.push_str(
+                &comparison::render(l, &s, old, new, controls).ok_or(Denial::UnknownRepository)?,
+            );
+            return_to = Some(path);
         }
         (None, Some(file), None) => body.push_str(&snapshot(l, &s, file)),
         (None, None, None) => body.push_str(&timeline(l, &s)),
@@ -340,6 +355,12 @@ pub fn render(c: Chrome<'_>, s: History<'_>) -> Result<String, Denial> {
     Ok(document(
         l,
         &format!("{} · {}", title, s.path),
-        &shell(c, Active::Repos, Some(repo), &body),
+        &shell_at(
+            c,
+            Active::Repos,
+            Some(repo),
+            &body,
+            return_to.as_deref().filter(|path| commit::can_return(path)),
+        ),
     ))
 }

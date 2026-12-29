@@ -170,6 +170,8 @@ pub struct ReviewLines<'a> {
     pub selected: Option<Line>,
     pub comments: &'a [Comment<'a>],
     pub can_comment: bool,
+    /// Personal viewed-file preference, one bit per file in this exact revision.
+    pub viewed: [u8; 32],
 }
 
 #[derive(Default)]
@@ -179,9 +181,16 @@ pub(crate) struct Annotations {
     pub can_comment: bool,
     pub by_line: BTreeMap<Line, usize>,
     pub by_file: BTreeMap<usize, usize>,
+    pub(crate) viewed: [u8; 32],
 }
 
 impl Annotations {
+    pub(crate) fn viewed(&self, index: usize) -> bool {
+        self.viewed
+            .get(index / 8)
+            .is_some_and(|byte| byte & (1 << (index % 8)) != 0)
+    }
+
     pub(super) fn new(
         c: Chrome<'_>,
         slug: Slug<'_>,
@@ -194,6 +203,7 @@ impl Annotations {
         let reviewed = review_url(&base, revision);
         let mut result = Self {
             selected: data.selected,
+            viewed: data.viewed,
             can_comment: p.state == State::Open && data.can_comment && p.comment_count < 128,
             ..Default::default()
         };
@@ -431,9 +441,10 @@ mod tests {
                 line.checked_prefix(slug, id, "source.rs", patch).is_some(),
                 valid
             );
-            assert!(line
-                .checked_prefix(slug, id, "source.rs", commit::Patch::Binary)
-                .is_none());
+            assert!(
+                line.checked_prefix(slug, id, "source.rs", commit::Patch::Binary)
+                    .is_none()
+            );
         }
         for bad in [
             "L",

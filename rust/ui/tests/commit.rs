@@ -16,6 +16,7 @@ fn page(patch: Patch<'_>, at_tip: bool, visible: bool) -> Result<String, Denial>
     };
     let csrf = Csrf::from_session("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap();
     let c = Chrome {
+        diff_layout: Default::default(),
         session: Session { actor, csrf },
         locale: Locale::En,
         visible_repos: if visible { &slugs } else { &[] },

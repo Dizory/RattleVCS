@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: MIT
 //! Compare two snapshots selected from the same pinned, literal path.
 use super::{Content, History, Oid, Snapshot, url};
-use crate::{Locale, commit::Preview, escape, hidden, icon};
+use crate::{
+    Locale,
+    commit::{Controls, Layout, Preview},
+    escape, hidden, icon,
+};
 use std::fmt::Write as _;
 
-fn target(s: &History<'_>, old: Oid<'_>, new: Oid<'_>) -> Option<String> {
+pub(super) fn target(s: &History<'_>, old: Oid<'_>, new: Oid<'_>) -> Option<String> {
     let path = url(s.repo.slug, s.branch, s.tip, s.path, None)?;
     let path = format!("{path}&base={}&rev={}", old.as_str(), new.as_str());
     (path.len() <= 4096).then_some(path)
@@ -72,14 +76,21 @@ pub(super) fn picker(l: Locale, s: &History<'_>) -> String {
     )
 }
 
-fn preview(l: Locale, old: &Snapshot<'_>, new: &Snapshot<'_>, left: &str, right: &str) -> Preview {
+fn preview(
+    l: Locale,
+    old: &Snapshot<'_>,
+    new: &Snapshot<'_>,
+    left: &str,
+    right: &str,
+    layout: Layout,
+) -> Preview {
     use Content::{Binary, Lfs, Text};
     let key = match (&old.content, &new.content) {
         (Binary, _) | (_, Binary) => "commit.binary",
         (Lfs, _) | (_, Lfs) => "commit.lfs",
         (Text(a), Text(b)) if a.len().max(b.len()) <= 128 * 1024 => {
             if a != b {
-                return Preview::text(l, a, b, Some((left, right)));
+                return Preview::preview(l, a, b, Some((left, right)), None, Some(layout));
             }
             if old.mode == new.mode {
                 "history.same"
@@ -97,11 +108,12 @@ pub(super) fn render(
     s: &History<'_>,
     old: &Snapshot<'_>,
     new: &Snapshot<'_>,
+    controls: Controls<'_>,
 ) -> Option<String> {
     let left = s.link(Some(old.oid))?;
     let right = s.link(Some(new.oid))?;
     let swap = link(s, new.oid, old.oid)?;
-    let view = preview(l, old, new, &left, &right);
+    let view = preview(l, old, new, &left, &right, controls.layout);
     let mut body = format!(
         r#"<section class="panel versions version-comparison" aria-labelledby="comparison-title"><header class="panel-header"><h2 id="comparison-title">{} {}</h2>"#,
         icon("commit"),
@@ -119,7 +131,7 @@ pub(super) fn render(
     if old.mode != new.mode {
         write!(body, "<code>{:o} → {:o}</code>", old.mode, new.mode).unwrap();
     }
-    view.wrap(l, &mut body);
+    view.controls(l, controls, &mut body);
     body.push_str("</div>");
     view.body(l, "history.comparison", &mut body);
     body.push_str("</section>");

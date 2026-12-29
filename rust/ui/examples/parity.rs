@@ -26,7 +26,8 @@ fn main() {
     let reader=Account{name:"reader",role:Role::Reader};
     let actor=if args[1]=="tokens-scoped"{writer}else{owner};
     let session=Session{actor,csrf:Csrf::from_session("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap()};
-    let c=Chrome{locale:l,session,visible_repos:&shown,query:"",notice:None};
+    let diff_layout=if args.get(2).is_some_and(|p|p=="--split"){commit::Layout::Split}else{commit::Layout::Unified};
+    let c=Chrome{locale:l,diff_layout,session,visible_repos:&shown,query:"",notice:None};
     let accounts_fixture=[owner,writer,reader];
     let repo=RepoChrome{slug:shown[0],active:RepoTab::Code,features:RepoFeatures{admin:true,search:true,compare:true,discussions:true,..RepoFeatures::default()},
              detail:false,branch:None};
@@ -176,7 +177,9 @@ fn main() {
                         body:if ru {"[src/report.rs:+3](/r/field-work/pulls/42/files?file=1&line=R3#R3)\n\nДля размеров в дюймах единицы измерения тоже изменятся?"}
                         else {"[src/report.rs:+3](/r/field-work/pulls/42/files?file=1&line=R3#R3)\n\nWill the unit change for dimensions in inches?"}}
                 ];
-                let lines=pr::ReviewLines{selected,comments:&replies,can_comment:!merged};
+                let mut viewed=[0u8;32];
+                viewed[0]=match view{"pull-line"=>0b101,"pull-line-merged"=>0b111,_=>0};
+                let lines=pr::ReviewLines{selected,comments:&replies,can_comment:!merged,viewed};
                 if view=="pull-update" {
                     let updates=[pr::Update{tip:b,source:false,resolution:false},pr::Update{tip:a,source:true,resolution:true}];
                     let delta=Review{base:Branch{name:branch,tip:old},fork:Fork::Unique(old),behind:0,ahead:1,..review};
@@ -276,7 +279,7 @@ fn main() {
                 changes:if empty{&[]}else if args[1]=="file-version-binary"{&images[1..]}else if binary{&images}else{&versions},
                 at_tip:true,limited:!binary,base,snapshot,blame}).unwrap()
         }
-        "commit-diff"|"commit-binary"|"commit-root"|"commit-empty"=>{
+        "commit-diff"|"commit-binary"|"commit-root"|"commit-empty"|"commit-context"=>{
             let paths=[
                 commit::Change{path:"src/часть.rs",before:Some(0o100644),after:Some(0o100644)},
                 commit::Change{path:"static/preview.png",before:None,after:Some(0o100644)},
@@ -288,6 +291,10 @@ fn main() {
             let binary=args[1]=="commit-binary";
             let before="fn main() {\n    let x = \"old\";\n\n    println!(\"{}\", x);\n}\n";
             let patch=if empty{None}else if binary{Some(commit::Patch::Binary)}
+                else if view=="commit-context"{Some(commit::Patch::Text{
+                    before:"width = 80\n2\n3\n4\nконтекст <&>\n6\n7\n8\n9\n10\n11\nheight = 40\n",
+                    after:"width = 82\nradius = 4\n2\n3\n4\nконтекст <&>\n6\n7\n8\n9\n10\n11\nheight = 45\n"
+                })}
                 else{Some(commit::Patch::Text{before:if root{""}else{before},after:FILE})};
             let subject=if root{"Initial files"}else if empty{"Start review"}else if l==Locale::Ru {
                 "Обновить вывод деталей в консоли"

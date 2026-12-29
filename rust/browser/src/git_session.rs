@@ -319,6 +319,7 @@ pub(super) fn chrome<'a>(
         role: actor.role,
     };
     let chrome = ui::Chrome {
+        diff_layout: Default::default(),
         locale,
         session: ui::Session {
             actor: account,

@@ -81,6 +81,26 @@ pub(super) fn return_target(path: &str) -> bool {
     parse(path).is_some()
 }
 
+pub(super) fn viewed_index(path: &str) -> Option<usize> {
+    let request = parse(path)?;
+    if request.tab != ReviewTab::Files {
+        return None;
+    }
+    request.file
+}
+
+pub(super) fn diff_anchor(path: &str) -> Option<&str> {
+    let request = parse(path)?;
+    if !matches!(request.tab, ReviewTab::Files | ReviewTab::Update) {
+        return None;
+    }
+    if request.line.is_some() {
+        let (_, anchor) = path.split_once("&line=")?;
+        return Some(anchor);
+    }
+    Some("patch")
+}
+
 /// Resolve the submitted position using only the authorized PR and Git snapshot.
 /// No path, URL, branch or commit ID from the form is trusted for the header.
 pub(super) fn checked_note(
@@ -215,13 +235,14 @@ pub(super) fn page(f: &volume::Fence, path: &str, cookies: &[&str], owner: bool)
     else {
         return unavailable();
     };
-    let Some((chrome, mut scope)) =
+    let Some((mut chrome, mut scope)) =
         git_session::chrome(&repo.actor, &visible, slug, "", locale, ui::RepoTab::Pulls)
     else {
         return unavailable();
     };
     scope.features.compare = true;
     scope.branch = None;
+    chrome.diff_layout = frontend::diff_layout(cookies);
     let pull = repo_pages::pull(row);
     let replies: Vec<_> = comments.iter().map(repo_pages::pull_comment).collect();
     let can_comment = owner
@@ -308,6 +329,7 @@ pub(super) fn page(f: &volume::Fence, path: &str, cookies: &[&str], owner: bool)
                             selected: line,
                             comments: &replies,
                             can_comment,
+                            viewed: viewed::for_page(cookies, chrome.session.actor.name, path),
                         },
                     },
                     versions(),

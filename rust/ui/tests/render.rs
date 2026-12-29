@@ -5,7 +5,7 @@ fn session(role:Role)->Session<'static>{
     Session{actor:Account{name:"<script>alert(1)</script>",role},
         csrf:Csrf::from_session("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap()}
 }
-fn c<'a>(role:Role,repos:&'a[Slug<'a>])->Chrome<'a>{Chrome{locale:Locale::En,session:session(role),visible_repos:repos,query:"",notice:None}}
+fn c<'a>(role:Role,repos:&'a[Slug<'a>])->Chrome<'a>{Chrome{locale:Locale::En,diff_layout:Default::default(),session:session(role),visible_repos:repos,query:"",notice:None}}
 #[test] fn exact_login_contract(){
     for l in [Locale::Ru,Locale::En]{
         let page=login(l,Some(Notice{text:r#"<img src=x onerror=alert(1)> & "bad""#,russian_fallback:false}));
@@ -227,7 +227,7 @@ fn pull_file_tabs_keep_only_the_selected_versions_inline_notes() {
                 files: Some(&files), selected: 0, patch: Some(patch),
             },
             head_current: true,
-            lines: ReviewLines { selected: Some(line), comments: &comments, can_comment: true },
+            lines: ReviewLines { selected: Some(line), comments: &comments, can_comment: true, viewed: [0; 32] },
         },
         Versions { selected, updates: &[Update{tip:source,source:true,resolution:false};2] },
     ).unwrap();

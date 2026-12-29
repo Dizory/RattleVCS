@@ -35,6 +35,7 @@ fn page_with_plan(
     };
     let csrf = Csrf::from_session("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap();
     let chrome = Chrome {
+        diff_layout: Default::default(),
         session: Session { actor, csrf },
         locale,
         visible_repos: if visible { &slugs } else { &[] },

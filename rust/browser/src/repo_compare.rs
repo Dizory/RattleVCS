@@ -92,6 +92,10 @@ pub(super) fn return_target(src: &str) -> bool {
         && parse(src.split_once('?').map(|(_, q)| q)).is_some()
 }
 
+pub(super) fn diff_return(query: Option<&str>) -> bool {
+    parse(query).is_some_and(|request| request.expected.is_some())
+}
+
 type Refs = [(String, String)];
 
 fn pair<'a>(
@@ -321,11 +325,12 @@ fn response(
     else {
         return unavailable();
     };
-    let Some((chrome, scope)) =
+    let Some((mut chrome, scope)) =
         git_session::chrome(&repo.actor, &visible, slug, "", locale, ui::RepoTab::Pulls)
     else {
         return unavailable();
     };
+    chrome.diff_layout = frontend::diff_layout(cookies);
     if req.draft.is_some() && repo.actor.access < 2 {
         return not_found();
     }

@@ -21,6 +21,15 @@ Open a commit in the primary repository's branch history to compare it with
 its first parent. Choose a file to see the changed lines, turn on line
 wrapping or follow the first added line to the source at that revision.
 
+Select **Unified** or **Split** above a text diff. The browser remembers
+this choice across commits, file versions, branch comparisons and PRs.
+Split view puts the previous version on the left and the new version on
+the right. Highlights within a line help identify small edits. Use the
+arrows beside a hunk to jump between changes and **Unchanged lines** to
+expand nearby context. On wide screens, the button beside the filename
+toggles the file list. If the two columns exceed the preview size limit,
+the file opens in unified view with the same line links.
+
 Open **File history** from a file or its diff to see changes to that exact
 path in the 20 most recent first-parent commits. Choose a subject to open
 the corresponding patch or **View file** to read that version. If the branch
@@ -47,6 +56,13 @@ and replies. **Commits** lists up to 20 commits unique to the selected
 head. **Changed files** lists up to 256 files and previews the selected
 patch. Copy the file link from the address bar. Changing the language
 keeps that file selected.
+
+In **All changes**, mark a file **Viewed** to count it toward your
+progress. The adjacent arrow jumps to the next unviewed file and wraps
+to the start of the list. Select **Viewed** again to clear the mark.
+These are personal bookmarks for one version of a PR. This browser
+keeps the eight most recently marked versions in a cookie, separately
+keyed by account. They do not affect approval, comments or merging.
 
 Select an added or deleted line number to discuss a change. Each side
 has its own replies. A dot marks a line with comments. The count next to
@@ -197,19 +213,22 @@ through and finishes with `git fsck --strict`.
 
 With the Python `playwright` package and its Chromium installed, run
 `python3 -IB scripts/verify-native-ui.py` for an offline browser check.
-It renders 68 fixtures in two languages at five viewport widths. Chromium
+It renders the fixtures in two languages at five viewport widths. Chromium
 receives the native HTML, CSS and bundled fonts through request interception.
 The checks cover keyboard navigation, the branch menu, clone URL, scoped
 tokens, hidden discussions, merge visibility, search links, a 128 KiB
 source preview with 4096 lines and commit views for text, binary files,
 initial commits and empty changes. They also cover file history, navigation
 between revisions, unchanged files, branch comparisons, PR forms, restored
-drafts, list filters, comment links and Markdown task lists. Ten additional runs follow the
+drafts, list filters, comment links, Markdown task lists, both diff layouts
+and expanding context from the keyboard. Ten additional runs follow the
 links from a search result through history and the patch to an exact line.
 The browser test leaves form submission and server login to integration tests.
 The Docker check runs [a separate HTTP test](scripts/verify-native-pull-open.py)
 in its isolated proxy network. It signs in, pushes a branch with stock Git,
-submits a stale form, opens a PR and posts a comment. It tests fast-forward
+submits a stale form, opens a PR and posts a comment. It checks that changing
+the diff layout returns to the same file, PR version and line, and that
+viewed files are tracked per revision. It tests fast-forward
 and a divergent merge with independent edits to the same file. It compares
 the result against `git merge-tree --write-tree`, checks both parents and
 the message, and runs `git fsck --strict --full`. It also covers conflicts,

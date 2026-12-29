@@ -39,7 +39,7 @@ pub struct Ticket(Bytes<43>);
 impl Ticket {
  pub fn text(&self)->&str{str::from_utf8(&self.0.0).expect("canonical URL token")}
 }
-pub enum Header { Install(Ticket), Clear, Locale(rv_ui::Locale) }
+pub enum Header { Install(Ticket), Clear, Locale(rv_ui::Locale), DiffLayout(rv_ui::commit::Layout), Viewed(super::viewed::Cookie) }
 pub struct Brake {
  all:std::collections::VecDeque<Instant>,
  names:std::collections::VecDeque<(String,std::collections::VecDeque<Instant>)>,
