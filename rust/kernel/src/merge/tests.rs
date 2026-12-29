@@ -450,6 +450,26 @@ fn previous_side_is_the_unique_best_ancestor_and_order_is_preserved() {
 }
 
 #[test]
+fn branch_update_preserves_the_approved_clean_tree_and_swaps_only_the_parents() {
+    let mut store = Store::default();
+    let base = store.file_tree("profile.ini", b"width = 1\r\n# sizes\r\nheight = 2");
+    let left = store.file_tree("profile.ini", b"width = 3\r\n# sizes\r\nheight = 2");
+    let right = store.file_tree("profile.ini", b"width = 1\r\n# sizes\r\nheight = 4");
+    let (ancestor, target, source) = store.editor_fork(base, left, right);
+    let forward = store.run(target, source).unwrap();
+    let update = store.run(target, source).unwrap().onto_source();
+    assert_eq!(update.ancestor, ancestor);
+    assert_eq!(update.parents, [source, target]);
+    assert_eq!(forward.parents, [target, source]);
+    assert_eq!(update.tree, forward.tree);
+    assert_eq!(update.additions, forward.additions);
+    let commit = update.commit("reviewer", 45, "Update branch", "").unwrap();
+    let raw = &commit.additions[&commit.commit];
+    let expected = format!("tree {}\nparent {}\nparent {}\n", hex(forward.tree), hex(source), hex(target));
+    assert!(raw.windows(expected.len()).any(|part| part == expected.as_bytes()));
+}
+
+#[test]
 fn never_guess_a_root_or_reinterpret_fast_forwards() {
     let mut store = Store::default();
     let t = store.files(&[]);

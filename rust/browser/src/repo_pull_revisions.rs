@@ -48,16 +48,19 @@ fn parse(path: &str) -> Option<Request<'_>> {
             line = Some(selected);
             (ReviewTab::Files, Some(selected.index()))
         }
+        ("incoming", None) => (ReviewTab::Incoming, None),
         ("updates", None) if revision.is_some() => (ReviewTab::Update, None),
-        ("files" | "updates", Some(query)) if segment == "files" || revision.is_some() => {
+        ("files" | "updates" | "incoming", Some(query))
+            if segment != "updates" || revision.is_some() =>
+        {
             let n = copy_lease::decimal(query.strip_prefix("file=")?)?;
             if !(1..=256).contains(&n) {
                 return None;
             }
-            let tab = if segment == "files" {
-                ReviewTab::Files
-            } else {
-                ReviewTab::Update
+            let tab = match segment {
+                "files" => ReviewTab::Files,
+                "incoming" => ReviewTab::Incoming,
+                _ => ReviewTab::Update,
             };
             (tab, Some((n - 1) as usize))
         }
@@ -91,7 +94,10 @@ pub(super) fn viewed_index(path: &str) -> Option<usize> {
 
 pub(super) fn diff_anchor(path: &str) -> Option<&str> {
     let request = parse(path)?;
-    if !matches!(request.tab, ReviewTab::Files | ReviewTab::Update) {
+    if !matches!(
+        request.tab,
+        ReviewTab::Files | ReviewTab::Update | ReviewTab::Incoming
+    ) {
         return None;
     }
     if request.line.is_some() {
@@ -248,6 +254,7 @@ pub(super) fn page(f: &volume::Fence, path: &str, cookies: &[&str], owner: bool)
     let pull = repo_pages::pull(row);
     let replies: Vec<_> = comments.iter().map(repo_pages::pull_comment).collect();
     let can_comment = owner
+        && matches!(tab, ReviewTab::Commits | ReviewTab::Files)
         && row.publication == pr::Publication::None
         && f.maintenance().is_some_and(|h| h.pr_open());
     // A prior revision may still accept line replies. An overall decision
@@ -256,7 +263,6 @@ pub(super) fn page(f: &volume::Fence, path: &str, cookies: &[&str], owner: bool)
         && verified
         && row.state == pr::State::Open
         && row.count < 128
-        && tab != ReviewTab::Update
         && source != target
         && revision == history.last().map(|v| v.number)
         && match repo.branches() {
@@ -288,6 +294,9 @@ pub(super) fn page(f: &volume::Fence, path: &str, cookies: &[&str], owner: bool)
     let (mode, base_name, head_name, target, source) = match tab {
         ReviewTab::Commits => (CompareMode::History, &row.target, witness, target, source),
         ReviewTab::Files => (CompareMode::Changes, &row.target, witness, target, source),
+        // Show only target-side changes since the fork. Never offer to
+        // open a reverse PR, mark files viewed or comment on this diff.
+        ReviewTab::Incoming => (CompareMode::Changes, witness, &row.target, source, target),
         ReviewTab::Update => {
             let Some(index) = revision.and_then(|n| n.checked_sub(1)) else {
                 return bad_view();
@@ -350,7 +359,11 @@ pub(super) fn page(f: &volume::Fence, path: &str, cookies: &[&str], owner: bool)
                             comments: &replies,
                             can_comment,
                             can_review: can_review && report.head_current,
-                            can_manage: repo.actor.access >= 2,
+                            can_manage: repo.actor.access >= 2
+                                && (tab != ReviewTab::Incoming
+                                    || (owner
+                                        && verified
+                                        && f.maintenance().is_some_and(|h| h.pr_merge_commit()))),
                             viewed: viewed::for_page(cookies, chrome.session.actor.name, path),
                         },
                     },
@@ -398,11 +411,18 @@ mod tests {
             "/r/demo/pulls/42/commits",
             "/r/demo/pulls/42/files",
             "/r/demo/pulls/42/files?file=256",
+            "/r/demo/pulls/42/incoming",
+            "/r/demo/pulls/42/incoming?file=256",
         ] {
             let req = parse(path).unwrap();
             assert_eq!(req.slug, "demo");
             assert_eq!(req.revision, None);
             assert_eq!(req.file, path.contains('?').then_some(255));
+            if path.contains("/incoming") {
+                assert_eq!(viewed_index(path), None);
+                assert_eq!(diff_anchor(path), Some("patch"));
+                assert_eq!(req.tab, ReviewTab::Incoming);
+            }
             assert_eq!(frontend::target(path), path);
             assert_eq!(
                 owned_fd::lane(path, "GET"),
@@ -440,6 +460,10 @@ mod tests {
             "1/commits?oid=abc",
             "2147483648/files",
             "1/files?file=1#patch",
+            "1/incoming?file=1&line=R1",
+            "1/incoming?file=0",
+            "1/incoming?head=main",
+            "1/incoming?file=1&file=2",
         ] {
             let path = format!("/r/demo/pulls/{suffix}");
             assert!(parse(&path).is_none(), "{suffix}");
@@ -454,6 +478,8 @@ mod tests {
             ("32/files", 32, ReviewTab::Files, None),
             ("1/updates", 1, ReviewTab::Update, None),
             ("2/updates?file=3", 2, ReviewTab::Update, Some(2)),
+            ("1/incoming", 1, ReviewTab::Incoming, None),
+            ("2/incoming?file=3", 2, ReviewTab::Incoming, Some(2)),
             ("1/files?file=256", 1, ReviewTab::Files, Some(255)),
             ("2/files?file=1&line=R1", 2, ReviewTab::Files, Some(0)),
         ] {
@@ -473,6 +499,7 @@ mod tests {
             "a/files",
             "1/revisions/2/files",
             "1/updates?file=1&line=R1",
+            "1/incoming?file=1&line=R1",
             "1/files?file=1&line=R01",
             "1/commits?file=1",
         ] {

@@ -130,7 +130,11 @@ fn scoped_merge_requires_live_ancestry_and_a_writer_and_shows_the_result(){
     for (field,val) in [("id","42"),("slug","field-work"),("expected_source",a.as_str()),("expected_target",b.as_str())]{
         assert!(page.contains(&format!(r#"name="{field}" value="{val}""#)));
     }
-    let disabled=|q:PullDetail<'_>|assert!(!review(c(Role::Writer,&repos),q).unwrap().contains("pulls/merge"));
+    let disabled=|q:PullDetail<'_>|{
+        let body=review(c(Role::Writer,&repos),q).unwrap();
+        assert!(!body.contains("pulls/merge") && !body.contains("pulls/update-branch"));
+    };
+    assert!(!page.contains("pulls/update-branch"));
     assert!(!review(c(Role::Reader,&repos),v).unwrap().contains("pulls/merge"));
     disabled(PullDetail{permission:Permission::Viewer,..v});
     disabled(PullDetail{actions:Actions::default(),..v});
@@ -141,7 +145,7 @@ fn scoped_merge_requires_live_ancestry_and_a_writer_and_shows_the_result(){
         disabled(PullDetail{comparison,..v});
     }
     let problem=render(PullDetail{comparison:Compare{merge_conflict:true,status:Merge::Stale,..x},..v});
-    let updates=[Update{tip:b,source:false,resolution:false},Update{tip:a,source:true,resolution:false}];
+    let updates=[Update{tip:b,source:false,kind:UpdateKind::Push},Update{tip:a,source:true,kind:UpdateKind::Push}];
     let updated=render(PullDetail{comparison:Compare{
         versions:Versions{updates:&updates,selected:None},status:Merge::Stale,..x},..v});
     assert!(updated.contains(r#"href="/r/field-work/pulls/42/revisions/2""#));
@@ -164,6 +168,21 @@ fn scoped_merge_requires_live_ancestry_and_a_writer_and_shows_the_result(){
     let revised_three_way=render(PullDetail{comparison:Compare{versions,..three},..approved});
     assert!(revised_three_way.contains(r#"name="revision" value="2""#));
     assert!(clean.contains(r#"action="/r/field-work/pulls/merge-commit" method="post""#));
+    assert!(clean.contains(r#"action="/r/field-work/pulls/update-branch" method="post""#));
+    assert_eq!(clean.matches(r#"name="pr-confirmation""#).count(),2);
+    let form=clean.split_once(r#"id="pull-update-branch""#).unwrap().1.split_once("</form>").unwrap().0;
+    for (field,oid) in [("source",a),("target",b),("ancestor",ancestor),("tree",tree)]{
+        assert!(form.contains(&format!(r#"name="expected_{field}" value="{}""#,oid.as_str())));
+    }
+    assert!(form.contains("The target stays unchanged"));
+    assert!(!form.contains("name=\"subject\"")&&!form.contains("name=\"description\""));
+    let changed = Versions { selected:Some(1), updates:&[Update{tip:a,source:true,kind:UpdateKind::BranchUpdate}] };
+    let synced=render(PullDetail{comparison:Compare{versions:changed,..x},..v});
+    assert!(synced.contains("Branch updated") && synced.contains("Review the new version before merging."));
+    assert!(synced.contains("pulls/merge") && !synced.contains("pulls/update-branch"));
+    let stale=render(PullDetail{comparison:Compare{versions:changed,merge_conflict:true,update_conflict:true,..x},..v});
+    assert!(stale.contains("Branch update stopped.") && stale.contains("/pulls/42/revisions/1"));
+    assert!(!stale.contains("pulls/update-branch")&&!stale.contains("pulls/merge"));
     assert!(clean.contains("&lt;/textarea&gt;&lt;b&gt;escaped&lt;/b&gt;"));
     assert!(!clean.contains(r#"action="/r/field-work/pulls/merge""#));
     for (field,val) in [("expected_ancestor",ancestor.as_str()),("expected_tree",tree.as_str())]{
@@ -172,6 +191,8 @@ fn scoped_merge_requires_live_ancestry_and_a_writer_and_shows_the_result(){
     let paths=[Conflict{path:"a <file>",reason:Some(ConflictReason::Binary),comparison_file:None}];
     for comparison in [Compare{merge_base:None,..three},Compare{merge_tree:None,..three},
         Compare{merge_base:Some(a),..three},Compare{behind:Some(0),..three},Compare{ahead:None,..three},
+        Compare{versions:Versions{updates:&updates,selected:Some(1)},..three},
+        Compare{versions:Versions{updates:&updates,selected:None},..three},
         Compare{current_target:None,..three},Compare{current_source:Some(b),..three},
         Compare{conflicts:&paths,..three},Compare{conflict_count:Some(1),..three},
         Compare{merge_conflict:true,..three},Compare{status:Merge::Unsupported,..three}]{
@@ -229,7 +250,7 @@ fn pull_file_tabs_keep_only_the_selected_versions_inline_notes() {
             head_current: true,
             lines: ReviewLines { can_review: true, selected: Some(line), comments: &comments, can_comment: true, can_manage: true, viewed: [0; 32] },
         },
-        Versions { selected, updates: &[Update{tip:source,source:true,resolution:false};2] },
+        Versions { selected, updates: &[Update{tip:source,source:true,kind:UpdateKind::Push};2] },
     ).unwrap();
     let original = render(ReviewTab::Files, None);
     assert!(original.contains("Original note"));

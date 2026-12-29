@@ -202,8 +202,11 @@ def activity(card, action, number=1):
         data["seen"] = value(match[0], "seen")
         if 'name="return_revision"' in match[0]:
             data["return_revision"] = value(match[0], "return_revision")
-    if action == "merge":
+    if action in ("merge", "update-branch"):
         for key in ("expected_source", "expected_target"):
+            data[key] = value(match[0], key)
+    if action == "update-branch":
+        for key in ("expected_ancestor", "expected_tree"):
             data[key] = value(match[0], key)
     if 'name="revision"' in match[0]:
         data["revision"] = value(match[0], "revision")
@@ -792,6 +795,7 @@ def divergent(client, git, folder):
     git("commit", "-qam", "Competing width")
     git("push", "-q", "origin", "HEAD:refs/heads/feature/conflict")
     location, card = compose(client, "feature/conflict", "integration", 4)
+    check('id="pull-update-branch"' not in card, "conflicts require a separate resolution")
     check('class="conflict-list"' in card and "spec.txt" in card and 'id="pull-merge' not in card
           and "git switch feature/conflict" in card, "conflict path and local instructions")
     client.page(path, dict(fields, id="4", expected_source=git("rev-parse", "HEAD"), expected_target=result), 409)
@@ -1211,6 +1215,112 @@ def refreshed_merge(client, git, updated, endpoint, first, refs):
     print("Re-reviewed both branches on the same PR. Git verified the updated merge, resolution and fast-forward.")
 
 
+def verify_branch_update(git, commit, source, target):
+    git("fetch", "-q", "origin", "feature/sync")
+    check(git("rev-parse", "FETCH_HEAD") == commit, "updated source can be fetched")
+    check(git("show", "-s", "--format=%P", commit) == source + " " + target, "update parent order")
+    check(git("show", "-s", "--format=%T", commit) == git("merge-tree", "--write-tree", source, target),
+          "updated source has stock Git's clean merge tree")
+    check(git("show", "-s", "--format=%s", commit) == "Update branch for pull request #8" and
+          git("show", "-s", "--format=%an %cn", commit) == "owner owner", "update author and subject")
+    check(git("show", commit + ":spec.txt") == "width = 3\r\n# размеры\r\nheight = 4",
+          "both independent edits and CRLF preserved")
+    git("fsck", "--strict", "--full")
+
+
+def branch_update_journey(client, git, folder):
+    # Reuse the two parents of the earlier Git-verified merge on fresh refs.
+    target, source = git("show", "-s", "--format=%P", heads(git)["integration"]).split()
+    git("push", "-q", "origin", source + ":refs/heads/feature/sync")
+    git("push", "-q", "origin", target + ":refs/heads/sync-base")
+    location, card = compose(client, "feature/sync", "sync-base", 8)
+    path, fields = activity(card, "update-branch", 8)
+    incoming = client.page(location + "/incoming")
+    check("Incoming changes" in incoming and "target-only.txt" in incoming and "source-only.txt" not in incoming
+          and "width = <mark>3</mark>" in incoming and "height = 2" in incoming
+          and f'href="{location}#pull-update-branch"' in incoming, "incoming diff is the target since the fork")
+    check("target-only.txt" in client.page(location + "/incoming?file=2")
+          and not any(mark in incoming for mark in ("pr-review-form", "compare-create", "review-viewed",
+                                                    'id="pull-update-branch"', 'id="pull-merge-commit"', "pr-line-form")),
+          "preview has its own file selection and no writes")
+    for suffix in ("?file=3", "?file=1&line=R1"):
+        client.page(location + "/incoming" + suffix, status=400)
+    check("revision" not in fields and fields["expected_source"] == source and fields["expected_target"] == target
+          and fields["expected_tree"] == git("merge-tree", "--write-tree", source, target)
+          and fields["expected_ancestor"] == git("merge-base", source, target), "exact clean plan")
+    before = heads(git)
+    client.page(path, fields, 400, origin="https://other.example.org")
+    client.page(path, dict(fields, csrf="q"*43), 403)
+    client.page(path, dict(fields, subject="Other operation"), 400)
+    client.page(REPO + "/pulls/merge-commit", fields, 400)
+    for key in ("expected_source", "expected_target", "expected_ancestor", "expected_tree"):
+        refused = client.page(path, dict(fields, **{key: "9"*40}), 409)
+        check("Branch update stopped." in refused and 'id="pull-update-branch"' not in refused
+              and 'id="pull-merge-commit"' not in refused, "stale update form has no active confirmation")
+    check(heads(git) == before, "invalid updates never move either branch")
+    first = location + "/revisions/1"
+    for _ in range(2):
+        check(client.page(path, fields, 303) == first, "first update and exact retry")
+    updated = heads(git)["feature/sync"]
+    check(heads(git) == {**before, "feature/sync": updated}, "only the source moved")
+    verify_branch_update(git, updated, source, target)
+    first_card = client.page(first)
+    check("Branch updated" in first_card and 'id="pull-state">Open' in first_card
+          and 'id="pull-update-branch"' not in first_card and "target-only.txt" in client.page(first + "/updates")
+          and "source-only.txt" in client.page(first + "/files"), "fresh version with incoming changes")
+    merge, pinned = activity(first_card, "merge", 8)
+    client.page(merge, {k: v for k, v in pinned.items() if k != "revision"}, 409)
+    git("switch", "-q", "-c", "sync-base", target)
+    (folder / "sync.txt").write_text("New base note\n")
+    git("add", "sync.txt")
+    git("commit", "-qm", "Second target update")
+    git("push", "-q", "origin", "HEAD:refs/heads/sync-base")
+    second = location + "/revisions/2"
+    before = heads(git)
+    client.page(path, fields, 409)
+    client.page(merge, pinned, 409)
+    pinned_incoming = client.page(location + "/incoming")
+    next_incoming = client.page(second + "/incoming")
+    check("target-only.txt" in pinned_incoming and "sync.txt" not in pinned_incoming
+          and "#pull-update-branch" not in pinned_incoming and "sync.txt" in next_incoming
+          and "target-only.txt" not in next_incoming and f'href="{second}#pull-update-branch"' in next_incoming,
+          "incoming preview is pinned to each review, with a confirmation link only on the latest")
+    _, revised = activity(client.page(second), "update-branch", 8)
+    check(revised["revision"] == "2" and revised["expected_source"] == updated and
+          revised["expected_target"] == before["sync-base"], "new approval targets the reviewed revision")
+    client.page(path, dict(revised, revision="1"), 409)
+    check(heads(git) == before, "a stale retry cannot rewind the source or merge the PR")
+    for _ in range(2):
+        check(client.page(path, revised, 303) == location + "/revisions/3", "versioned source update")
+    last = heads(git)["feature/sync"]
+    check(heads(git) == {**before, "feature/sync": last}, "target unchanged by repeated source update")
+    verify_branch_update(git, last, updated, before["sync-base"])
+    print("Updated the source twice, checked both Git trees and parent order. Target and PR stayed open for review.")
+
+
+def finish_branch_update(client, git):
+    location = REPO + "/pulls/8"
+    version = location + "/revisions/3"
+    before = heads(git)
+    source, target = before["feature/sync"], before["sync-base"]
+    previous = git("rev-parse", source + "^1")
+    verify_branch_update(git, source, previous, target)
+    check("sync.txt" in client.page(version + "/updates") and "sync.txt" not in client.page(version + "/files")
+          and "source-only.txt" in client.page(location + "/files"), "review history survives replacement")
+    merge, fields = activity(client.page(version), "merge", 8)
+    check(fields["expected_source"] == source and fields["expected_target"] == target and fields["revision"] == "3",
+          "final confirmation binds the post-update pair")
+    for _ in range(2):
+        check(client.page(merge, fields, 303) == location, "separate confirmed merge after source updates")
+    check(heads(git) == {**before, "sync-base": source} and 'id="pull-state">Merged' in client.page(location),
+          "only explicit merge advances the target and closes the PR")
+    history = client.page(location + "/revisions/2/incoming")
+    check("target-only.txt" in client.page(location + "/incoming") and "sync.txt" in history
+          and "#pull-update-branch" not in history and f'href="{location}/revisions/2"' in history,
+          "the merged target still witnesses the pinned incoming history")
+    print("Confirmed the updated pull request after replacement. Stock Git verified both refs.")
+
+
 def run(ip, password, folder):
     client = Client(ip)
     client.page("/login", {"username": "owner", "password": password}, 303)
@@ -1361,6 +1471,7 @@ def run(ip, password, folder):
     print("Confirmed a browser fast-forward. Stock Git fetched the reviewed commit and the source branch stayed intact.")
     divergent(client, git, folder)
     resolution_journey(client, git)
+    branch_update_journey(client, git, folder)
 
 
 def after_restart(ip, password):
@@ -1377,6 +1488,7 @@ def after_restart(ip, password):
         git = git_client(ip, pat(client), folder)
         verify_refs(git, confirmation["expected_target"], confirmation["expected_source"])
         finish_resolution(client, git)
+        finish_branch_update(client, git)
         reopened_commit(client, git, folder)
         # A later push must neither rewrite the historical review nor
         # allow a repeat of the original confirmation to rewind the branch.

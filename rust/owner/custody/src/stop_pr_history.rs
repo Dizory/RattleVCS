@@ -42,7 +42,7 @@ impl History{
  }
  fn reviewed_source(&self,number:u32,row:&Row)->io::Result<Oid>{
   match self.resolutions.get(&number){
-   Some(receipt) if receipt.matches(row)=>Ok(receipt.value),
+   Some(receipt) if receipt.txn.action==crate::browser_pr::SourceAction::Resolve&&receipt.matches(row)=>Ok(receipt.value),
    Some(_)=>Err(bad()),
    None=>Ok(row.from),
   }
@@ -112,7 +112,7 @@ mod tests{
  #[test]fn resolution_requires_chronological_receipt_and_keeps_the_reviewed_pair(){
   let mut h=History::default();
   let mut r=row();r.merged=Some([3;20]);
-  let receipt=ResolutionReceipt{txn:crate::ledger::ResolutionTxn{number:1,base:[1;20],revision:None},branch:"topic".into(),from:[2;20],value:[3;20]};
+  let receipt=ResolutionReceipt{txn:crate::ledger::ResolutionTxn{action:crate::browser_pr::SourceAction::Resolve,number:1,base:[1;20],revision:None},branch:"topic".into(),from:[2;20],value:[3;20]};
   let mut advanced=prior();
   advanced.insert("topic".into(),[3;20]);
   assert!(h.published(1,ATTEMPT,"main",Some([1;20]),[3;20],[3;20],Some(b'p'),&r,&advanced).is_err());
@@ -126,6 +126,21 @@ mod tests{
   let cancelled=crate::ledger::PrTxn{number:1,attempt:"bcdefghijklmnopqrstuvw".into(),three_way:false,revision:None};
   h.cancelled(&cancelled,"main",[1;20],[3;20],&r,&advanced).unwrap();
   h.published(1,ATTEMPT,"main",Some([1;20]),[3;20],[3;20],Some(b'p'),&r,&advanced).unwrap();
+  assert_eq!(h.len(),1);
+ }
+ #[test]fn clean_update_requires_a_new_review_for_the_final_merge(){
+  let mut h=History::default();
+  let mut row=row();row.merged=Some([3;20]);
+  let receipt=ResolutionReceipt{
+   txn:crate::ledger::ResolutionTxn{action:crate::browser_pr::SourceAction::Update,number:1,base:[1;20],revision:None},
+   branch:"topic".into(),from:[2;20],value:[3;20]
+  };
+  h.resolution(receipt,Some(b'p'),&row,&prior()).unwrap();
+  let mut advanced=prior();
+  advanced.insert("topic".into(),[3;20]);
+  assert!(h.published(1,ATTEMPT,"main",Some([1;20]),[3;20],[3;20],Some(b'p'),&row,&advanced).is_err());
+  let txn=crate::ledger::PrTxn{number:1,attempt:ATTEMPT.into(),three_way:false,revision:Some(1)};
+  h.versioned_merge(&txn,"main",[1;20],[3;20],[3;20],Some(b'p'),&row,&advanced).unwrap();
   assert_eq!(h.len(),1);
  }
  #[test]fn versioned_cancel_can_be_followed_by_a_new_attempt_at_updated_tips(){

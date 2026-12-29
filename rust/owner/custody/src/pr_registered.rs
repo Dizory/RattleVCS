@@ -3,7 +3,7 @@
 use super::{core::{self,Core},files::Id,finish,graph,ledger::{Journal,NamedRecovery,PrLatest,PrPhase,PrTxn,ResolutionTxn},
             now,open_guard,packed::PackedObjects,policy::Policy,pr_sql as sql,refs,Admission,Anchor,Oid,PublishGate};
 use sql::V::{T,N};
-use super::browser_pr::{Approval, Merge, MergeCommit, Outcome, Resolve};
+use super::browser_pr::{Approval, Merge, MergeCommit, Outcome, Resolve, SourceAction, UpdateBranch};
 use std::time::{Duration,Instant};
 const WRITE:i64=256;
 const MERGE:i64=512;
@@ -45,7 +45,7 @@ fn same_pending(p:&sql::Pending,r:&PrLatest)->bool{
 }
 fn db_tip(row:&sql::Row,r:&PrLatest)->bool{
  row.source!=row.target&&row.target==r.branch&&(r.txn.revision.is_some()||row.base==r.old&&match &r.resolved{
-  Some(receipt)=>!r.txn.three_way&&receipt.matches(row)&&receipt.value==r.source&&r.source==r.value,
+  Some(receipt)=>receipt.txn.action==SourceAction::Resolve&&!r.txn.three_way&&receipt.matches(row)&&receipt.value==r.source&&r.source==r.value,
   None=>row.from==r.source,
  })
 }
@@ -216,22 +216,51 @@ fn browser_live(claim:&Admission,gate:&PublishGate<'_>,session:&super::browser_p
  Some(ok)
 }
 
-/// Publish the recomputed resolution to the source branch only. The callback
-/// applies the same source ref update to the running host's shared Git cache.
-pub fn resolve_browser_pr(claim:&Admission,gate:&PublishGate<'_>,bytes:&[u8],pack_pin:[u8;32],
-                         grant_live:&dyn Fn()->bool,until:Instant,
-                         landed:impl FnOnce(&str,Oid,Oid)->bool)->Outcome{
- let Some(request)=Resolve::decode(bytes) else{return Outcome::Denied};
+struct SourceRequest<'a> {
+    pair: Merge<'a>,
+    ancestor: &'a str,
+    tree: &'a str,
+    // None means a clean, automatic update. A resolution frame always
+    // provides at least one explicitly submitted replacement.
+    replacements: Option<Vec<&'a str>>,
+}
+
+impl<'a> SourceRequest<'a> {
+    fn decode(action: SourceAction, bytes: &'a [u8]) -> Option<Self> {
+        match action {
+            SourceAction::Resolve => {
+                let Resolve { pair, ancestor, tree, replacements } = Resolve::decode(bytes)?;
+                Some(Self { pair, ancestor, tree, replacements: Some(replacements) })
+            }
+            SourceAction::Update => {
+                let UpdateBranch { pair, ancestor, tree } = UpdateBranch::decode(bytes)?;
+                Some(Self { pair, ancestor, tree, replacements: None })
+            }
+        }
+    }
+
+    fn action(&self) -> SourceAction {
+        if self.replacements.is_some() { SourceAction::Resolve } else { SourceAction::Update }
+    }
+}
+
+/// The owner recomputes the reviewed tree and publishes only the source
+/// branch. The callback advances the same ref in the running Git cache.
+pub fn change_browser_pr_source(claim:&Admission,gate:&PublishGate<'_>,action:SourceAction,bytes:&[u8],pack_pin:[u8;32],
+                                grant_live:&dyn Fn()->bool,until:Instant,
+                                landed:impl FnOnce(&str,Oid,Oid)->bool)->Outcome{
+ let Some(request)=SourceRequest::decode(action,bytes) else{return Outcome::Denied};
  let (Some(from),Some(base))=(core::oid(request.pair.expected_source.as_bytes()),core::oid(request.pair.expected_target.as_bytes()))
   else{return Outcome::Denied};
  if !grant_live()||Instant::now()>=until{return Outcome::Denied}
  let until=until.min(Instant::now()+Duration::from_secs(30));
  let number=request.pair.number;
- match resolve(claim,gate,&request,from,base,pack_pin,grant_live,until).unwrap_or(PrReply::Unavailable){
+ match change_source(claim,gate,&request,from,base,pack_pin,grant_live,until).unwrap_or(PrReply::Unavailable){
   PrReply::Done{number:n,ref_after:Some((branch,new)),..} if n==number&&new!=from&&new!=base=>{
    if !landed(&branch,from,new){return Outcome::Uncertain}
    match browser_live(claim,gate,&request.pair.session,grant_live){
-    Some(true)=>Outcome::Resolved(n),Some(false)=>Outcome::Denied,None=>Outcome::Uncertain,
+    Some(true)=>match action{SourceAction::Resolve=>Outcome::Resolved(n),SourceAction::Update=>Outcome::Updated(n)},
+    Some(false)=>Outcome::Denied,None=>Outcome::Uncertain,
    }
   },
   PrReply::Existing(n) if n==number=>Outcome::Existing(n),
@@ -244,11 +273,12 @@ pub fn resolve_browser_pr(claim:&Admission,gate:&PublishGate<'_>,bytes:&[u8],pac
  }
 }
 
-fn resolve(claim:&Admission,gate:&PublishGate<'_>,request:&Resolve<'_>,from:Oid,base:Oid,
+fn change_source(claim:&Admission,gate:&PublishGate<'_>,request:&SourceRequest<'_>,from:Oid,base:Oid,
            pack_pin:[u8;32],grant_live:&dyn Fn()->bool,until:Instant)->Option<PrReply>{
  gate.verify(claim).ok()?;
  let slug=claim.slug();
  let number=request.pair.number;
+ let action=request.action();
  let revision=request.pair.revision;
  let session=&request.pair.session;
  let actor=session.username;
@@ -279,7 +309,7 @@ fn resolve(claim:&Admission,gate:&PublishGate<'_>,request:&Resolve<'_>,from:Oid,
   let current_rev=current.revision(&row);
   if row.status!="open"{return Some(PrReply::Stale);}
   match current.versioned_resolution(number,rev){
-   Some((original,target,result)) if (original,target)==(from,base)&&live_pair==Some((result,base))&&
+   Some((kind,original,target,result)) if kind==action&&(original,target)==(from,base)&&live_pair==Some((result,base))&&
       current_rev.is_some_and(|p|rev.checked_add(1)==Some(p.number)&&(p.source,p.target)==(result,base))=>Some(result),
    Some(_)=>return Some(PrReply::Stale),
    None if live_pair==Some((from,base))&&current_rev.is_some_and(|p|(p.number,p.source,p.target)==(rev,from,base))=>None,
@@ -288,19 +318,31 @@ fn resolve(claim:&Admission,gate:&PublishGate<'_>,request:&Resolve<'_>,from:Oid,
  }else{
   if row.from!=from||row.base!=base{return Some(PrReply::Stale);}
   if let Some(receipt)=current.resolution(number){
-   if !receipt.matches(&row)||!(row.status=="open"||row.status=="merged"&&row.merged==Some(receipt.value)){
+   if receipt.txn.action!=action||!receipt.matches(&row)||!(row.status=="open"||row.status=="merged"&&row.merged==Some(receipt.value)){
+    return Some(PrReply::Stale);
+   }
+   if action==SourceAction::Update && (row.status!="open"||live_pair!=Some((receipt.value,base))||
+      !current.revision(&row).is_some_and(|p|p.number==1&&(p.source,p.target)==(receipt.value,base))){
     return Some(PrReply::Stale);
    }
    Some(receipt.value)
-  }else if row.status=="open"&&live_pair==Some((from,base)){None}
+  }else if row.status=="open"&&live_pair==Some((from,base))&&
+      (action==SourceAction::Resolve||current.revision(&row).is_none()){None}
   else{return Some(PrReply::Stale);}
  };
  let roots:Vec<_>=if replay.is_some(){vec![base,from]}else{current.snap.refs.values().map(|r|r.value).collect()};
- let Ok(plan)=graph::prepare_resolution(&j,roots.into_iter(),base,from) else{return Some(PrReply::Stale);};
- if core::hex(&plan.ancestor)!=request.ancestor{return Some(PrReply::Stale);}
- let Ok(plan)=plan.resolve(&request.replacements) else{return Some(PrReply::Stale);};
+ let plan=if let Some(edits)=&request.replacements{
+  let Ok(plan)=graph::prepare_resolution(&j,roots.into_iter(),base,from) else{return Some(PrReply::Stale);};
+  if core::hex(&plan.ancestor)!=request.ancestor{return Some(PrReply::Stale);}
+  let Ok(plan)=plan.resolve(edits) else{return Some(PrReply::Stale);};
+  plan
+ }else{
+  let Ok(plan)=graph::prepare_merge(&j,roots.into_iter(),base,from) else{return Some(PrReply::Stale);};
+  if core::hex(&plan.ancestor)!=request.ancestor{return Some(PrReply::Stale);}
+  plan.onto_source()
+ };
  if core::hex(&plan.tree)!=request.tree{return Some(PrReply::Stale);}
- let subject=super::browser_pr::resolution_subject(number);
+ let subject=action.subject(number);
  if let Some(result)=replay{
   let record=graph::resolution_record(&j,from,result).ok()?;
   if record.source!=base||record.tree!=plan.tree||record.browser_actor()!=Some(actor)||
@@ -321,7 +363,7 @@ fn resolve(claim:&Admission,gate:&PublishGate<'_>,request:&Resolve<'_>,from:Oid,
  if !permitted(&db)?{return Some(PrReply::Denied);}
  if Instant::now()>=until{return Some(PrReply::Busy);}
  let outcome=(||{
-  let txn=ResolutionTxn{number,base,revision};
+  let txn=ResolutionTxn{action,number,base,revision};
   let mut stage=j.prepare_resolution(&current,&row.source,result,txn).ok()?;
   let (receipt,phase)=j.latest_resolution().ok()??;
   if phase!=PrPhase::Staged||receipt.txn!=txn||receipt.branch!=row.source||receipt.from!=from||receipt.value!=result{return None;}
@@ -460,7 +502,7 @@ fn registered(claim:&Admission,gate:&PublishGate<'_>,caller:Caller<'_>,input:PrC
      if current.versioned_merge(number).is_some(){return Some(PrReply::Stale);}
      let allow_resolved=matches!(&caller,Caller::Browser{resolved_live:Some(_),approval:None,..});
      let resolved=match current.resolution(number){
-      Some(receipt) if allow_resolved&&receipt.matches(&row)&&receipt.value==from=>true,
+      Some(receipt) if allow_resolved&&receipt.txn.action==SourceAction::Resolve&&receipt.matches(&row)&&receipt.value==from=>true,
       Some(_)=>return Some(PrReply::Stale),
       None=>false,
      };

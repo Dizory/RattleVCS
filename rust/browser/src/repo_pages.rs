@@ -12,6 +12,7 @@ pub struct Features{
  pub discussion_actions:discussion::Actions,
  pub pr_actions:pr::Actions,
  pub merge_conflict:bool,
+ pub update_conflict:bool,
  pub large:bool,
  pub large_pr:bool,
  pub discussions:bool,
@@ -73,7 +74,7 @@ pub(super) fn render_with_review(a:&facts::Actor,slug:&str,loc:ui::Locale,data:&
  let merged=match &row.merged{Some(s)=>Some(code::Oid::from_git(s)?),None=>None};
  let merge=features.pr_actions.merge&&!features.large&&!features.peer_read&&!features.merge_conflict;
  let actions=pr::Actions{merge,..features.pr_actions};
- let comparison=pr::Compare{merge_conflict:features.merge_conflict,reviewers:&row.candidates,..comparison};
+ let comparison=pr::Compare{merge_conflict:features.merge_conflict,update_conflict:features.update_conflict,reviewers:&row.candidates,..comparison};
  pr::review(c,pr::PullDetail{repo:r,permission:permitted,pull:pull(row),source_oid:Some(src),target_oid:Some(dst),merged_oid:merged,merged_by:row.merged_by.as_deref(),description:&row.body,
  publication:row.publication,comparison,comments:&v,comments_truncated:false,after:after.map(|id|u64::from(id.get()).try_into().expect("nonzero")),actions}).ok()
  },_=>None}

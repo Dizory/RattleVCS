@@ -7,7 +7,8 @@ pub(super) fn confirmation(c: Chrome<'_>, s: PullDetail<'_>, src: Oid<'_>, dst: 
     let (Some(ancestor), Some(tree)) = (x.merge_base, x.merge_tree) else {
         return String::new();
     };
-    if src == dst
+    if x.versions.selected.unwrap_or(0) != x.versions.latest()
+        || src == dst
         || s.pull.source == s.pull.target
         || [src, dst].contains(&ancestor)
         || [src, dst, ancestor].contains(&tree)
@@ -26,9 +27,10 @@ pub(super) fn confirmation(c: Chrome<'_>, s: PullDetail<'_>, src: Oid<'_>, dst: 
     let p = s.pull;
     let slug = s.repo.slug;
     let url = base(slug);
-    let mut fields =
-        csrf(c.session.csrf) + &hidden("slug", slug.0) + &hidden("id", &p.id.to_string())
-            + &revision_field(x.versions.selected);
+    let mut fields = csrf(c.session.csrf)
+        + &hidden("slug", slug.0)
+        + &hidden("id", &p.id.to_string())
+        + &revision_field(x.versions.selected);
     for (name, id) in [
         ("expected_source", src),
         ("expected_target", dst),
@@ -48,8 +50,9 @@ pub(super) fn confirmation(c: Chrome<'_>, s: PullDetail<'_>, src: Oid<'_>, dst: 
     let source = format!(r#"<code class="compare-name">{}</code>"#, escape(p.source));
     let effect = l.tr("pull.merge_destination").replace("{target}", &target);
     let keep = l.tr("pull.ff_keep").replace("{source}", &source);
+    let incoming = review_url(&link(slug, p.id), x.versions.selected) + "/incoming";
     format!(
-        r#"<details class="pr-create-merge">
+        r#"<details class="pr-create-merge" name="pr-confirmation">
         <summary class="btn btn-primary"><span>{} {}</span><span>{} {}</span></summary>
         <form id="pull-merge-commit" action="{url}/merge-commit" method="post">{fields}
           <label for="pr-subject">{}</label>
@@ -58,6 +61,15 @@ pub(super) fn confirmation(c: Chrome<'_>, s: PullDetail<'_>, src: Oid<'_>, dst: 
           <textarea name="description" rows="2" maxlength="256" id="pr-description">{}</textarea>
           <p id="pr-merge-effect">{effect} {keep}</p>
           <button type="submit" class="btn btn-primary" aria-describedby="pr-merge-effect">{}</button>
+        </form></details>
+        <details class="pr-branch-update" name="pr-confirmation">
+        <summary class="btn"><span>{} {}</span><span>{} {}</span></summary>
+        <form id="pull-update-branch" action="{url}/update-branch" method="post">{fields}
+          <div class="pr-update-flow">{} <span>{target} <code title="{}">{}</code></span>
+            <span>{} {source} <code title="{}">{}</code></span></div>
+          <p id="pr-update-effect">{}</p>
+          <a href="{incoming}">{}</a>
+          <button type="submit" class="btn btn-primary" aria-describedby="pr-update-effect">{}</button>
         </form></details>"#,
         icon("merged"),
         l.tr("pull.merge_commit"),
@@ -67,7 +79,20 @@ pub(super) fn confirmation(c: Chrome<'_>, s: PullDetail<'_>, src: Oid<'_>, dst: 
         escape(&subject),
         l.tr("pull.merge_description"),
         escape(p.title),
-        l.tr("pull.ff_confirm")
+        l.tr("pull.ff_confirm"),
+        icon("branch"),
+        l.tr("pull.branch_update"),
+        icon("close"),
+        l.tr("pull.merge_cancel"),
+        l.tr("pull.branch_update_from"),
+        dst.as_str(),
+        dst.short(8),
+        l.tr("pull.branch_update_into"),
+        src.as_str(),
+        src.short(8),
+        l.tr("pull.branch_update_effect"),
+        l.tr("pull.branch_update_diff"),
+        l.tr("pull.branch_update_confirm"),
     )
 }
 

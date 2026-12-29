@@ -21,8 +21,8 @@ VIEWS = (
     "tokens", "tokens-issued", "tokens-scoped", "code-tree", "code-file",
     "code-markdown", "pull-list", "pull-detail", "pull-stale", "pull-draft-recovery", *REVIEW_DIALOGS, "pull-review", "pull-moved", "pull-merged",
     "pull-three-way", "pull-conflicts", "pull-merge-limited", "pull-commit-result",
-    "pull-refresh", "pull-updated", "pull-update",
-    "pull-resolvable", "pull-resolved", "resolve-edit", "resolve-invalid", "resolve-preview", "resolve-stale",
+    "pull-refresh", "pull-updated", "pull-update", "pull-incoming",
+    "pull-resolvable", "pull-resolved", "pull-synced", "resolve-edit", "resolve-invalid", "resolve-preview", "resolve-stale",
     "pull-commits", "pull-files", "pull-files-old", *PR_LINE_VIEWS, "pull-lost", "issue-list",
     "issue-detail", "discussion-list", "discussion-detail", "discussion-hidden",
     "issue-filtered", "issue-no-results", "pull-filtered", "discussion-filtered",
@@ -35,7 +35,7 @@ VIEWS = (
     "file-compare", "file-compare-binary", "file-compare-same", "file-compare-reverse",
 )
 SPLIT_VIEWS = ("commit-diff", "commit-context", "commit-root", *PR_LINE_VIEWS,
-               "pull-update", "branch-compare", "file-compare", "file-compare-reverse")
+               "pull-update", "pull-incoming", "branch-compare", "file-compare", "file-compare-reverse")
 WIDTHS = (320, 390, 768, 1024, 1440)
 CSP = ("default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self'; "
        "frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
@@ -1014,8 +1014,10 @@ def check_view(page, lang, view):
     assert page.locator("select[name=locale]").input_value() == lang
     assert page.locator(".token-secret").count() == int(view == "tokens-issued")
     assert page.locator('form[action="/pulls/merge"]').count() == int(view == "pull-detail")
-    assert page.locator('form[action="/r/field-work/pulls/merge"]').count() == int(view in ("pull-review", "pull-resolved"))
+    assert page.locator('form[action="/r/field-work/pulls/merge"]').count() == int(view in ("pull-review", "pull-resolved", "pull-synced"))
     assert page.locator('form[action="/r/field-work/pulls/merge-commit"]').count() == int(
+        view in ("pull-three-way", "pull-updated"))
+    assert page.locator('form[action="/r/field-work/pulls/update-branch"]').count() == int(
         view in ("pull-three-way", "pull-updated"))
     assert page.locator('form[action="/r/field-work/pulls/resolve"]').count() == int(
         view in ("resolve-edit", "resolve-invalid", "resolve-preview"))
@@ -1032,6 +1034,22 @@ def check_view(page, lang, view):
             "Отзыв не отправлен" if lang == "ru" else "Review not submitted")
     if view == "pull-resolvable":
         assert page.locator(".pr-open-resolver").get_attribute("href") == "/r/field-work/pulls/42/conflicts"
+    if view == "pull-incoming":
+        root = "/r/field-work/pulls/42/revisions/1"
+        incoming = page.locator(".pr-incoming")
+        assert incoming.is_visible() and incoming.locator(".compare-name").first.inner_text() == "main"
+        assert incoming.locator(".compare-name").last.inner_text().startswith("feature/")
+        assert incoming.locator("a").get_attribute("href") == root + "#pull-update-branch"
+        assert page.locator(".pr-tabs a[aria-current]").get_attribute("href") == root + "/files"
+        assert not page.locator(".pr-inline, #pr-review-form, .review-nums a, .compare-create, .review-viewed").count()
+        assert page.locator(".review-row.plus").count()
+        assert page.locator('a[href="' + root + '/incoming?file=2#patch"]').count()
+    if view == "pull-synced":
+        assert page.locator(".pr-version-history small").text_content() == (
+            "Ветка обновлена" if lang == "ru" else "Branch updated")
+        assert page.locator("#pull-merge input[name=expected_source]").input_value() == "5"*40
+        assert page.locator("#pull-merge input[name=revision]").input_value() == "1"
+        assert not page.locator(".pr-resolution, #pull-update-branch, #pull-merge-commit").count()
     if view == "pull-resolved":
         assert "5"*40 in page.locator(".pr-resolution a").get_attribute("href")
         assert page.locator("#pull-merge input[name=expected_source]").input_value() == "5"*40
@@ -1162,9 +1180,31 @@ def check_view(page, lang, view):
         merge = page.locator("#pull-merge-commit")
         toggle = page.locator(".pr-create-merge summary")
         assert page.locator(".comparison-note.ready").is_visible()
+        update = page.locator("#pull-update-branch")
+        branch = page.locator(".pr-branch-update summary")
         assert not merge.is_visible() and toggle.is_visible()
+        assert not update.is_visible() and branch.is_visible()
+        branch.press("Enter")
+        assert update.is_visible() and not toggle.is_visible()
+        assert update.get_attribute("method") == "post"
+        for field, digit in (("source", "1"), ("target", "2"), ("ancestor", "3"), ("tree", "4")):
+            assert update.locator(f"input[name=expected_{field}]").input_value() == digit * 40
+        assert not update.locator("input[name=subject], textarea").count()
+        if view == "pull-updated":
+            assert update.locator("input[name=revision]").input_value() == "2"
+        else:
+            assert not update.locator("input[name=revision]").count()
+        prefix = "/r/field-work/pulls/42" + ("/revisions/2" if view == "pull-updated" else "")
+        assert update.locator("a").get_attribute("href") == prefix + "/incoming"
+        page.keyboard.press("Tab")
+        assert update.locator("a:focus").count()
+        page.keyboard.press("Tab")
+        assert update.locator("button:focus").count()
+        branch.press("Space")
+        assert not update.is_visible() and toggle.is_visible()
         toggle.press("Enter")
         assert merge.is_visible() and merge.get_attribute("method") == "post"
+        assert not branch.is_visible()
         for field, digit in (("source", "1"), ("target", "2"), ("ancestor", "3"), ("tree", "4")):
             assert merge.locator(f"input[name=expected_{field}]").input_value() == digit * 40
         expected = "Слияние запроса #42 из ветки feature/work" if lang == "ru" else "Merge pull request #42 from feature/work"
@@ -1512,7 +1552,7 @@ def main():
                         check_members(page, view, width)
                     elif view in REVIEW_DIALOGS:
                         check_review_dialog(page, lang, view, width)
-                    elif view in ("pull-review", "pull-three-way", "pull-updated"):
+                    elif view in ("pull-review", "pull-synced", "pull-three-way", "pull-updated"):
                         toggle = page.locator(".pr-fast-forward summary, .pr-create-merge summary")
                         toggle.press("Enter")
                         assert toggle.evaluate("""el => {
@@ -1525,6 +1565,19 @@ def main():
                                  ok.bottom <= cancel.top || cancel.bottom <= ok.top);
                         }"""), width
                         toggle.press("Enter")
+                        if view in ("pull-three-way", "pull-updated"):
+                            branch = page.locator(".pr-branch-update summary")
+                            branch.press("Enter")
+                            assert branch.evaluate("""el => {
+                                const cancel = el.getBoundingClientRect();
+                                const ok = document.querySelector('#pull-update-branch button').getBoundingClientRect();
+                                const h = innerWidth <= 784 ? 44 : 32;
+                                return ok.height >= h && cancel.height >= h && ok.left >= 0 && cancel.right <= innerWidth &&
+                                    document.documentElement.scrollWidth <= innerWidth + 1 &&
+                                    (ok.right <= cancel.left || cancel.right <= ok.left ||
+                                     ok.bottom <= cancel.top || cancel.bottom <= ok.top);
+                            }"""), width
+                            branch.press("Enter")
                     elif view == "commit-diff":
                         check_commit_layout(page, width)
                     elif view == "file-blame":

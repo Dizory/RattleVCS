@@ -47,7 +47,7 @@ pub fn recv_stream(channel:&UnixDatagram)->io::Result<TcpStream>{
 #[derive(Copy,Clone,Debug,Eq,PartialEq)]pub enum Lane{Gate,Nested,Stopped}
 pub fn pull_review(op:&str)->bool{
  op.rsplit_once('/').is_some_and(|(path,part)|{
-  (matches!(part,"commits"|"files")&&pull_snapshot(path).is_some())||
+  (matches!(part,"commits"|"files"|"incoming")&&pull_snapshot(path).is_some())||
   (part=="updates"&&review_card(path).is_some())
  })
 }
@@ -132,7 +132,7 @@ pub fn lane<'a>(path:&'a str,method:&str)->Option<(Lane,Option<&'a str>)>{
  let (name,op)=rest.split_once('/').unwrap_or((rest,""));if !slug(name)||p.ends_with('/'){return None}
  if op=="search" && (method=="GET" || (method=="POST" && !q)){return Some((Lane::Nested,Some(name)))}
  if op=="history" && method=="GET" && q{return Some((Lane::Nested,Some(name)))}
- if matches!(op,"pulls/create"|"pulls/merge"|"pulls/merge-commit"|"pulls/resolve"|"pulls/comment"|"pulls/close"){return (method=="POST"&&!q).then_some((Lane::Nested,Some(name)))}
+ if matches!(op,"pulls/create"|"pulls/merge"|"pulls/merge-commit"|"pulls/update-branch"|"pulls/resolve"|"pulls/comment"|"pulls/close"){return (method=="POST"&&!q).then_some((Lane::Nested,Some(name)))}
  if op.starts_with("pulls/")&&op.ends_with("/conflicts"){return (method=="GET"&&!q&&conflict_number(op).is_some()).then_some((Lane::Nested,Some(name)))}
  if pull_review(op){return (method=="GET").then_some((Lane::Nested,Some(name)))}
  if op.starts_with("pulls/")&&op.contains("/revisions/"){

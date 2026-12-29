@@ -285,8 +285,65 @@ impl<'a> MergeCommit<'a> {
 pub const RESOLVE_LIMIT: usize = 9 * 1024;
 const RESOLVE: &[u8] = b"RVPR1";
 
-pub fn resolution_subject(number: u32) -> String {
-    format!("Resolve conflicts in pull request #{number}")
+/// Clean updates and manual resolutions both advance the PR's source.
+/// A different wire tag and a fixed subject keep the operations distinct.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SourceAction {
+    Resolve,
+    Update,
+}
+
+impl SourceAction {
+    pub fn subject(self, number: u32) -> String {
+        match self {
+            Self::Resolve => format!("Resolve conflicts in pull request #{number}"),
+            Self::Update => format!("Update branch for pull request #{number}"),
+        }
+    }
+}
+
+const UPDATE_BRANCH: &[u8] = b"RVPU1";
+
+pub struct UpdateBranch<'a> {
+    pub pair: Merge<'a>,
+    pub ancestor: &'a str,
+    pub tree: &'a str,
+}
+
+impl<'a> UpdateBranch<'a> {
+    fn valid(&self) -> bool {
+        Approval {
+            ancestor: self.ancestor,
+            tree: self.tree,
+            subject: &SourceAction::Update.subject(self.pair.number),
+            description: "",
+        }.valid(&self.pair)
+    }
+
+    pub fn encode(&self) -> Option<Vec<u8>> {
+        if !self.valid() {
+            return None;
+        }
+        let mut bytes = UPDATE_BRANCH.to_vec();
+        bytes.extend_from_slice(&self.pair.encode()?);
+        bytes.extend_from_slice(self.ancestor.as_bytes());
+        bytes.extend_from_slice(self.tree.as_bytes());
+        (bytes.len() <= LIMIT).then_some(bytes)
+    }
+
+    pub fn decode(bytes: &'a [u8]) -> Option<Self> {
+        if bytes.len() > LIMIT {
+            return None;
+        }
+        let (raw, tree) = bytes.strip_prefix(UPDATE_BRANCH)?.split_last_chunk::<40>()?;
+        let (raw, ancestor) = raw.split_last_chunk::<40>()?;
+        let request = Self {
+            pair: Merge::decode(raw)?,
+            ancestor: std::str::from_utf8(ancestor).ok()?,
+            tree: std::str::from_utf8(tree).ok()?,
+        };
+        request.valid().then_some(request)
+    }
 }
 
 pub struct Resolve<'a> {
@@ -301,7 +358,7 @@ impl<'a> Resolve<'a> {
         let header = Approval {
             ancestor: self.ancestor,
             tree: self.tree,
-            subject: &resolution_subject(self.pair.number),
+            subject: &SourceAction::Resolve.subject(self.pair.number),
             description: "",
         };
         self.pair.valid()
@@ -369,6 +426,7 @@ pub enum Outcome {
     Existing(u32),
     Merged(u32),
     Resolved(u32),
+    Updated(u32),
     Stale,
     Denied,
     Busy,
@@ -389,6 +447,7 @@ impl Outcome {
             Self::Limit => (8, 0),
             Self::Merged(n) => (9, n),
             Self::Resolved(n) => (10, n),
+            Self::Updated(n) => (11, n),
         };
         let [a, b, c, d] = n.to_be_bytes();
         [kind, a, b, c, d]
@@ -407,6 +466,7 @@ impl Outcome {
             (8, 0) => Self::Limit,
             (9, 1..=2147483647) => Self::Merged(n),
             (10, 1..=2147483647) => Self::Resolved(n),
+            (11, 1..=2147483647) => Self::Updated(n),
             _ => return None,
         })
     }
@@ -603,6 +663,48 @@ mod tests {
     }
 
     #[test]
+    fn updating_a_branch_requires_its_own_exact_reviewed_plan() {
+        let (csrf, source, target, ancestor, tree) = (
+            "x".repeat(43), "1".repeat(40), "2".repeat(40), "3".repeat(40), "4".repeat(40),
+        );
+        let mut op = UpdateBranch {
+            pair: Merge {
+                session: Session { digest: &[0;32], username: "user", csrf: &csrf },
+                number: 17,
+                revision: None,
+                expected_source: &source,
+                expected_target: &target,
+            },
+            ancestor: &ancestor,
+            tree: &tree,
+        };
+        for revision in [None, Some(1), Some(31)] {
+            op.pair.revision = revision;
+            let mut raw = op.encode().unwrap();
+            let decoded = UpdateBranch::decode(&raw).unwrap();
+            assert_eq!(decoded.pair.revision,revision);
+            assert_eq!(decoded.pair.expected_source,source);
+            assert_eq!(decoded.pair.expected_target,target);
+            assert_eq!(decoded.ancestor,ancestor);
+            assert_eq!(decoded.tree,tree);
+            assert!(Open::decode(&raw).is_none());
+            assert!(Merge::decode(&raw).is_none());
+            assert!(MergeCommit::decode(&raw).is_none());
+            assert!(Resolve::decode(&raw).is_none());
+            assert!(UpdateBranch::decode(&op.pair.encode().unwrap()).is_none());
+            for n in 0..raw.len(){
+                assert!(UpdateBranch::decode(&raw[..n]).is_none());
+            }
+            raw.push(b'a');
+            assert!(UpdateBranch::decode(&raw).is_none());
+        }
+        for invalid in [&source, &target, &ancestor, &"0".repeat(40)] {
+            op.tree = invalid;
+            assert!(op.encode().is_none());
+        }
+    }
+
+    #[test]
     fn only_numbered_success_frames_can_redirect() {
         use Outcome::*;
         for out in [
@@ -610,6 +712,7 @@ mod tests {
             Existing(2147483647),
             Merged(7),
             Resolved(7),
+            Updated(17),
             Stale,
             Denied,
             Busy,
@@ -626,6 +729,8 @@ mod tests {
             &[9, 0, 0, 0, 0],
             &[10, 0, 0, 0, 0],
             &[10, 128, 0, 0, 0],
+            &[11, 0, 0, 0, 0],
+            &[11, 128, 0, 0, 0],
             b"D",
             b"RVB1",
             &[0; 6],

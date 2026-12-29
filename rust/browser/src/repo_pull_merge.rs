@@ -2,9 +2,22 @@
 //! A scoped confirmation names a PR and its exact reviewed tips. Only the
 //! owner resolves branches, checks ancestry and publishes the update.
 use super::*;
-use browser_pr::{Approval, Merge, MergeCommit, Outcome, Session};
+use browser_pr::{Approval, Merge, MergeCommit, Outcome, Session, UpdateBranch};
 use rv_git::ReadError;
 use std::os::unix::net::UnixDatagram;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Action {
+    FastForward,
+    MergeCommit,
+    UpdateBranch,
+}
+
+enum Confirmation {
+    FastForward,
+    MergeCommit(Commit),
+    UpdateBranch { ancestor: String, tree: String },
+}
 
 struct Form {
     number: u32,
@@ -12,7 +25,7 @@ struct Form {
     csrf: String,
     source: String,
     target: String,
-    commit: Option<Commit>,
+    confirmation: Confirmation,
 }
 
 struct Commit {
@@ -22,7 +35,7 @@ struct Commit {
     description: String,
 }
 
-fn parse_form(slug: &str, raw: &[u8], create_commit: bool) -> Option<Form> {
+fn parse_form(slug: &str, raw: &[u8], action: Action) -> Option<Form> {
     let mut fields = [const { None }; 10];
     for pair in raw.split(|&b| b == b'&') {
         let i = pair.iter().position(|&b| b == b'=')?;
@@ -32,10 +45,10 @@ fn parse_form(slug: &str, raw: &[u8], create_commit: bool) -> Option<Form> {
             b"id" => (2, 10),
             b"expected_source" => (3, 40),
             b"expected_target" => (4, 40),
-            b"expected_ancestor" if create_commit => (5, 40),
-            b"expected_tree" if create_commit => (6, 40),
-            b"subject" if create_commit => (7, 512),
-            b"description" if create_commit => (8, 1024),
+            b"expected_ancestor" if action != Action::FastForward => (5, 40),
+            b"expected_tree" if action != Action::FastForward => (6, 40),
+            b"subject" if action == Action::MergeCommit => (7, 512),
+            b"description" if action == Action::MergeCommit => (8, 1024),
             b"revision" => (9, 2),
             _ => return None,
         };
@@ -44,7 +57,18 @@ fn parse_form(slug: &str, raw: &[u8], create_commit: bool) -> Option<Form> {
             return None;
         }
     }
-    let [csrf, repo, id, source, target, ancestor, tree, subject, description, revision] = fields;
+    let [
+        csrf,
+        repo,
+        id,
+        source,
+        target,
+        ancestor,
+        tree,
+        subject,
+        description,
+        revision,
+    ] = fields;
     let revision = match revision {
         Some(raw) => Some(repo_pull_versions::number(&raw)?),
         None => None,
@@ -61,33 +85,40 @@ fn parse_form(slug: &str, raw: &[u8], create_commit: bool) -> Option<Form> {
     {
         return None;
     }
-    let commit = if create_commit {
+    let confirmation = if action == Action::FastForward {
+        Confirmation::FastForward
+    } else {
         let (ancestor, tree) = (ancestor?, tree?);
-        let subject = subject?.trim().to_owned();
-        let description = field(&description?, true)?.trim().to_owned();
         if !rv_git::hex_id(ancestor.as_bytes())
             || !rv_git::hex_id(tree.as_bytes())
             || ancestor == tree
             || [&source, &target]
                 .iter()
                 .any(|id| **id == ancestor || **id == tree)
-            || subject.is_empty()
-            || subject.chars().count() > 128
-            || description.chars().count() > 256
-            || subject
-                .chars()
-                .any(|c| c.is_control() || (!printable::ok(c) && !separator(c)))
         {
             return None;
         }
-        Some(Commit {
-            ancestor,
-            tree,
-            subject,
-            description,
-        })
-    } else {
-        None
+        if action == Action::UpdateBranch {
+            Confirmation::UpdateBranch { ancestor, tree }
+        } else {
+            let subject = subject?.trim().to_owned();
+            let description = field(&description?, true)?.trim().to_owned();
+            if subject.is_empty()
+                || subject.chars().count() > 128
+                || description.chars().count() > 256
+                || subject
+                    .chars()
+                    .any(|c| c.is_control() || (!printable::ok(c) && !separator(c)))
+            {
+                return None;
+            }
+            Confirmation::MergeCommit(Commit {
+                ancestor,
+                tree,
+                subject,
+                description,
+            })
+        }
     };
     Some(Form {
         number,
@@ -95,7 +126,7 @@ fn parse_form(slug: &str, raw: &[u8], create_commit: bool) -> Option<Form> {
         csrf,
         source,
         target,
-        commit,
+        confirmation,
     })
 }
 
@@ -106,7 +137,9 @@ fn prepare(
     v: &Form,
 ) -> Result<Vec<u8>, ReadError> {
     let repo = repo_pull_open::writer(f, slug, digest, &v.csrf)?;
-    if v.revision.is_some() && !repo.previews_merges() {
+    if (v.revision.is_some() || matches!(v.confirmation, Confirmation::UpdateBranch { .. }))
+        && !repo.previews_merges()
+    {
         return Err(ReadError::Denied);
     }
     let pair = Merge {
@@ -120,8 +153,8 @@ fn prepare(
         expected_source: &v.source,
         expected_target: &v.target,
     };
-    match &v.commit {
-        Some(commit) => MergeCommit {
+    match &v.confirmation {
+        Confirmation::MergeCommit(commit) => MergeCommit {
             pair,
             approval: Approval {
                 ancestor: &commit.ancestor,
@@ -131,7 +164,13 @@ fn prepare(
             },
         }
         .encode(),
-        None => pair.encode(),
+        Confirmation::UpdateBranch { ancestor, tree } => UpdateBranch {
+            pair,
+            ancestor,
+            tree,
+        }
+        .encode(),
+        Confirmation::FastForward => pair.encode(),
     }
     .ok_or(ReadError::Invalid)
 }
@@ -142,11 +181,11 @@ pub(super) fn merge(
     slug: &str,
     raw: &[u8],
     cookies: &[&str],
-    create_commit: bool,
+    action: Action,
 ) -> Reply {
     if slug != f.slug
         || !f.maintenance().is_some_and(|h| {
-            if create_commit {
+            if action != Action::FastForward {
                 h.pr_merge_commit()
             } else {
                 h.pr_merge()
@@ -161,7 +200,7 @@ pub(super) fn merge(
         None => return bad_head(),
     };
     let l = browser_discussion::locale(cookies);
-    let Some(v) = parse_form(slug, raw, create_commit) else {
+    let Some(v) = parse_form(slug, raw, action) else {
         return bad_view();
     };
     let mut packet = match prepare(f, slug, &digest, &v) {
@@ -176,20 +215,48 @@ pub(super) fn merge(
     packet.fill(0);
     let url = format!("/r/{slug}/pulls/{}", v.number);
     match outcome {
-        Outcome::Merged(n)|Outcome::Existing(n) if n==v.number => (303,url),
+        Outcome::Updated(n) | Outcome::Existing(n)
+            if n == v.number && action == Action::UpdateBranch =>
+        {
+            (303, format!("{url}/revisions/{}", v.revision.unwrap_or(0) + 1))
+        }
+        Outcome::Merged(n) | Outcome::Existing(n)
+            if n == v.number && action != Action::UpdateBranch =>
+        {
+            (303, url)
+        }
         Outcome::Stale => {
             // Re-read the current state and session. Never re-submit with
             // different OIDs from the reviewed pair, even on an exact retry.
-            let flags=repo_pages::Features{discussions:true,merge_conflict:true,..Default::default()};
-            match repo_pages::page(f,&url,cookies,flags) {
-                (200, body)=>(409,body),
-                other=>other,
+            let flags = repo_pages::Features {
+                discussions: true,
+                merge_conflict: true,
+                update_conflict: action == Action::UpdateBranch,
+                ..Default::default()
+            };
+            match repo_pages::page(f, &url, cookies, flags) {
+                (200, body) => (409, body),
+                other => other,
             }
         }
         Outcome::Denied => browser_denied_lang(l),
-        Outcome::Busy => answer(503,l.t("Сервер занят. Откройте запрос позже и проверьте его состояние.","Server busy. Reopen the pull request later to check its status.")),
+        Outcome::Busy => answer(503, l.t(
+            "Сервер занят. Откройте запрос позже и проверьте его состояние.",
+            "Server busy. Reopen the pull request later to check its status.",
+        )),
+        Outcome::Limit => answer(409, l.t(
+            "Достигнут лимит записей репозитория. Ветки не изменились.",
+            "The repository write limit was reached. Neither branch changed.",
+        )),
         Outcome::Unavailable => unavailable(),
-        _ => answer(503,l.t("Сервер не подтвердил слияние. Проверьте запрос и целевую ветку перед повторной отправкой.","Could not confirm the merge. Check the pull request and target branch before retrying.")),
+        _ if action == Action::UpdateBranch => answer(503, l.t(
+            "Не удалось подтвердить обновление. Проверьте исходную ветку перед повтором.",
+            "Could not confirm the update. Check the source branch before trying again.",
+        )),
+        _ => answer(503, l.t(
+            "Сервер не подтвердил слияние. Проверьте запрос и целевую ветку перед повторной отправкой.",
+            "Could not confirm the merge. Check the pull request and target branch before retrying.",
+        )),
     }
 }
 
@@ -198,7 +265,11 @@ mod tests {
     use super::*;
     #[test]
     fn only_a_scoped_post_can_reach_merge() {
-        for url in ["/r/project/pulls/merge", "/r/project/pulls/merge-commit"] {
+        for url in [
+            "/r/project/pulls/merge",
+            "/r/project/pulls/merge-commit",
+            "/r/project/pulls/update-branch",
+        ] {
             assert_eq!(
                 owned_fd::lane(url, "POST"),
                 Some((owned_fd::Lane::Nested, Some("project")))
@@ -223,15 +294,20 @@ mod tests {
             "c".repeat(40),
             "d".repeat(40)
         );
-        let read = |s: &str| parse_form("project", s.as_bytes(), true);
-        let change = read(&raw).unwrap().commit.unwrap();
-        assert_eq!(read(&format!("{raw}&revision=32")).unwrap().revision, Some(32));
+        let read = |s: &str| parse_form("project", s.as_bytes(), Action::MergeCommit);
+        let Confirmation::MergeCommit(change) = read(&raw).unwrap().confirmation else {
+            panic!("expected a two-parent merge");
+        };
+        assert_eq!(
+            read(&format!("{raw}&revision=32")).unwrap().revision,
+            Some(32)
+        );
         assert_eq!(
             (change.subject.as_str(), change.description.as_str()),
             ("Merge PR", "A\nB")
         );
         assert!(read(&pair).is_none());
-        assert!(parse_form("project", raw.as_bytes(), false).is_none());
+        assert!(parse_form("project", raw.as_bytes(), Action::FastForward).is_none());
         for bad in [
             raw.replace("Merge+PR", "+++"),
             raw.replace("Merge+PR", "A%0AB"),
@@ -246,8 +322,51 @@ mod tests {
         }
     }
     #[test]
+    fn updating_the_source_takes_the_exact_clean_plan_and_no_merge_message() {
+        let pair = format!(
+            "csrf={}&slug=project&id=27&expected_source={}&expected_target={}",
+            "X".repeat(43),
+            "a".repeat(40),
+            "b".repeat(40)
+        );
+        let plan = format!(
+            "{pair}&expected_ancestor={}&expected_tree={}",
+            "c".repeat(40),
+            "d".repeat(40)
+        );
+        let read = |s: &str| parse_form("project", s.as_bytes(), Action::UpdateBranch);
+        let form = read(&plan).unwrap();
+        assert!(matches!(
+            form.confirmation,
+            Confirmation::UpdateBranch { .. }
+        ));
+        assert_eq!(form.revision, None);
+        assert_eq!(
+            read(&format!("{plan}&revision=3")).unwrap().revision,
+            Some(3)
+        );
+        assert!(read(&pair).is_none());
+        assert!(parse_form("project", plan.as_bytes(), Action::MergeCommit).is_none());
+        assert!(parse_form("project", plan.as_bytes(), Action::FastForward).is_none());
+        for extra in [
+            "&subject=merge",
+            "&description=",
+            "&force=1",
+            "&source=main",
+            "&revision=0",
+            "&revision=02",
+            "&target=main",
+        ] {
+            assert!(read(&format!("{plan}{extra}")).is_none());
+        }
+        for replacement in ["a", "b", "c", "0"] {
+            assert!(read(&plan.replace(&"d".repeat(40), &replacement.repeat(40))).is_none());
+        }
+    }
+
+    #[test]
     fn merge_forms_bind_one_number_and_two_distinct_reviewed_tips() {
-        let form = |slug: &str, raw: &[u8]| parse_form(slug, raw, false);
+        let form = |slug: &str, raw: &[u8]| parse_form(slug, raw, Action::FastForward);
         let a = "a".repeat(40);
         let b = "b".repeat(40);
         let raw = format!(
@@ -256,7 +375,12 @@ mod tests {
         );
         let v = form("project", raw.as_bytes()).unwrap();
         assert_eq!(v.revision, None);
-        assert_eq!(form("project", format!("{raw}&revision=2").as_bytes()).unwrap().revision, Some(2));
+        assert_eq!(
+            form("project", format!("{raw}&revision=2").as_bytes())
+                .unwrap()
+                .revision,
+            Some(2)
+        );
         assert_eq!(
             (v.number, v.source.as_str(), v.target.as_str()),
             (27, a.as_str(), b.as_str())
@@ -278,11 +402,13 @@ mod tests {
             assert!(form("project", format!("{raw}{extra}").as_bytes()).is_none());
         }
         for bad in ["0", "01", "-1", "1+", "2147483648", ""] {
-            assert!(form(
-                "project",
-                raw.replace("id=27", &format!("id={bad}")).as_bytes()
-            )
-            .is_none());
+            assert!(
+                form(
+                    "project",
+                    raw.replace("id=27", &format!("id={bad}")).as_bytes()
+                )
+                .is_none()
+            );
         }
         for bad in [
             b,

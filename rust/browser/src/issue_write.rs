@@ -463,7 +463,7 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
    if result.0==200{*delivery=Delivery::Code}
    return result
   }
-  if matches!(op,"pulls/create"|"pulls/merge"|"pulls/merge-commit"|"pulls/resolve"|"pulls/comment"|"pulls/close"){
+  if matches!(op,"pulls/create"|"pulls/merge"|"pulls/merge-commit"|"pulls/update-branch"|"pulls/resolve"|"pulls/comment"|"pulls/close"){
    let Some(socket)=state.owner else{return not_found()};
    if method!="POST"||peer_read||repo!=route||slug!=f.slug{return not_found()}
    if origin!=Some(f.origin.as_str())||site!=Some("same-origin")||mode!=Some("navigate")||dest!=Some("document"){return untrusted()}
@@ -480,7 +480,9 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
    let Some(raw)=input_body(stream,initial,size)else{return bad_head()};
    return match op{
     "pulls/create"=>repo_pull_open::create(socket,f,slug,&raw,&cookies),
-    "pulls/merge"|"pulls/merge-commit"=>repo_pull_merge::merge(socket,f,slug,&raw,&cookies,op=="pulls/merge-commit"),
+    "pulls/merge"=>repo_pull_merge::merge(socket,f,slug,&raw,&cookies,repo_pull_merge::Action::FastForward),
+    "pulls/merge-commit"=>repo_pull_merge::merge(socket,f,slug,&raw,&cookies,repo_pull_merge::Action::MergeCommit),
+    "pulls/update-branch"=>repo_pull_merge::merge(socket,f,slug,&raw,&cookies,repo_pull_merge::Action::UpdateBranch),
     _=>repo_pull_activity::post(f,slug,op,&raw,&cookies),
    };
   }

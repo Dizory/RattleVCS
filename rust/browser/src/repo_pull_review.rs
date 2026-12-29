@@ -82,12 +82,14 @@ pub(super) fn page(
     // confirmation instead shows where to resume without a submit action.
     let expired = requested.is_some_and(|n| n != last);
     features.merge_conflict |= expired;
-    let resolved = latest.filter(|v| v.resolution);
+    let resolved = latest.filter(|v| v.kind == pr::UpdateKind::Resolution);
     let selected = latest.filter(|v| {
         !expired
             && (requested.is_some()
                 || row.state == pr::State::Merged
-                || (row.state == pr::State::Open && v.resolution && v.number > 1))
+                || (row.state == pr::State::Open
+                    && (v.kind == pr::UpdateKind::BranchUpdate
+                        || (v.kind == pr::UpdateKind::Resolution && v.number > 1))))
     });
     let overview;
     let reviews;

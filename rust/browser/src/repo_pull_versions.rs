@@ -4,6 +4,7 @@
 use super::*;
 use pr_revisions::{Change, Id};
 use rv_git::ReadError;
+use rv_ui::pr::UpdateKind;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Entry {
@@ -11,7 +12,7 @@ pub(super) struct Entry {
     pub source: String,
     pub target: String,
     pub source_changed: bool,
-    pub resolution: bool,
+    pub kind: UpdateKind,
 }
 
 pub(super) fn updates(entries: &[Entry]) -> Option<Vec<rv_ui::pr::Update<'_>>> {
@@ -25,7 +26,7 @@ pub(super) fn updates(entries: &[Entry]) -> Option<Vec<rv_ui::pr::Update<'_>>> {
                     &e.target
                 })?,
                 source: e.source_changed,
-                resolution: e.resolution,
+                kind: e.kind,
             })
         })
         .collect()
@@ -57,7 +58,8 @@ fn oid(hex: &str) -> Option<Id> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Push,
-    Resolve {
+    Source {
+        kind: UpdateKind,
         pr: u32,
         review: Option<u32>,
         base: Id,
@@ -110,12 +112,17 @@ fn movement(raw: &[u8]) -> Option<(Change<'_>, Kind)> {
         (1..=32).contains(&n).then_some(n)
     };
     let kind = match (&raw[..4], actor) {
-        (b"RPR1", 24) | (b"RPR2", 28) => {
+        (b"RPR1" | b"RPU1", 24) | (b"RPR2" | b"RPU2", 28) => {
             let base: Id = raw[167..187].try_into().ok()?;
             if [old, after, [0; 20]].contains(&base) {
                 return None;
             }
-            Kind::Resolve {
+            Kind::Source {
+                kind: if raw.starts_with(b"RPU") {
+                    UpdateKind::BranchUpdate
+                } else {
+                    UpdateKind::Resolution
+                },
                 pr,
                 review: if actor == 28 { Some(index()?) } else { None },
                 base,
@@ -133,7 +140,7 @@ fn movement(raw: &[u8]) -> Option<(Change<'_>, Kind)> {
 
 pub(super) fn versions(row: &repo_facts::Pull, records: &[Vec<u8>]) -> Option<Vec<Entry>> {
     let mut changes = Vec::new();
-    let mut resolved = Vec::new();
+    let mut edits = Vec::new();
     let mut merged = None;
     for raw in records {
         let (change, kind) = movement(raw)?;
@@ -146,11 +153,22 @@ pub(super) fn versions(row: &repo_facts::Pull, records: &[Vec<u8>]) -> Option<Ve
                 merged = Some((review, commit, change.before?, change.after));
                 break;
             }
-            Kind::Resolve { pr, review, base } if pr == row.id.get() => {
+            Kind::Source {
+                kind,
+                pr,
+                review,
+                base,
+            } if pr == row.id.get() => {
                 if change.branch != row.source {
                     return None;
                 }
-                resolved.push((review.unwrap_or(0), change.before?, base, change.after));
+                edits.push((
+                    review.unwrap_or(0),
+                    change.before?,
+                    base,
+                    change.after,
+                    kind,
+                ));
             }
             _ => (),
         }
@@ -167,10 +185,10 @@ pub(super) fn versions(row: &repo_facts::Pull, records: &[Vec<u8>]) -> Option<Ve
             source: rv_git::merge_hex(item.source),
             target: rv_git::merge_hex(item.target),
             source_changed: item.source != if i == 0 { from } else { pairs[i - 1].source },
-            resolution: false,
+            kind: UpdateKind::Push,
         })
         .collect();
-    for (previous, source, target, result) in resolved {
+    for (previous, source, target, result, kind) in edits {
         let i = previous as usize;
         let before = if i == 0 {
             (from, base)
@@ -180,16 +198,18 @@ pub(super) fn versions(row: &repo_facts::Pull, records: &[Vec<u8>]) -> Option<Ve
         let after = pairs.get(i)?;
         if before != (source, target)
             || (after.source, after.target) != (result, target)
-            || entries[i].resolution
+            || entries[i].kind != UpdateKind::Push
         {
             return None;
         }
-        entries[i].resolution = true;
+        entries[i].kind = kind;
     }
     if let Some((review, commit, old, result)) = merged {
         let (head, target) = pairs.last().map_or((from, base), |p| (p.source, p.target));
-        let legacy_resolution =
-            review.is_none() && !commit && entries.len() == 1 && entries[0].resolution;
+        let legacy_resolution = review.is_none()
+            && !commit
+            && entries.len() == 1
+            && entries[0].kind == UpdateKind::Resolution;
         if (!legacy_resolution && review != pairs.last().map(|p| p.number))
             || target != old
             || (head == result) == commit
@@ -251,7 +271,7 @@ mod tests {
                 raw[163..167].copy_from_slice(b"user");
                 167
             }
-            b"RPR1" | b"RPR2" => {
+            b"RPR1" | b"RPR2" | b"RPU1" | b"RPU2" => {
                 raw[167..187].fill(2);
                 187
             }
@@ -276,7 +296,8 @@ mod tests {
         ];
         let entries = versions(&row, &records).unwrap();
         assert_eq!(entries.len(), 2);
-        assert!(!entries[0].resolution && entries[1].resolution);
+        assert_eq!(entries[0].kind, UpdateKind::Push);
+        assert_eq!(entries[1].kind, UpdateKind::Resolution);
         assert_eq!(entries[0].source, rv_git::merge_hex([3; 20]));
         assert_eq!(entries[1].source, rv_git::merge_hex([4; 20]));
         row.state = pr::State::Merged;
@@ -288,7 +309,7 @@ mod tests {
         // A resolution for another PR still moved this branch, but must
         // never be displayed as this PR's own resolution.
         records[1][166] = 8;
-        assert!(!versions(&row, &records).unwrap()[1].resolution);
+        assert_eq!(versions(&row, &records).unwrap()[1].kind, UpdateKind::Push);
         records[1][166] = 7;
         for (index, byte) in [
             (1, 174),
@@ -315,14 +336,44 @@ mod tests {
         let mut row = pull();
         let published = versions(&row, &[other]).unwrap();
         assert_eq!(published.len(), 1);
-        assert!(!published[0].resolution);
+        assert_eq!(published[0].kind, UpdateKind::Push);
         row.state = pr::State::Merged;
         row.merged = Some(rv_git::merge_hex([3; 20]));
         let legacy = [
             record(b"RPR1", "work", 1, 3, 0),
             record(b"RPP1", "main", 2, 3, 0),
         ];
-        assert!(versions(&row, &legacy).unwrap()[0].resolution);
+        assert_eq!(
+            versions(&row, &legacy).unwrap()[0].kind,
+            UpdateKind::Resolution
+        );
+    }
+
+    #[test]
+    fn clean_source_updates_require_a_matching_pair_and_a_separate_versioned_merge() {
+        let mut row = pull();
+        let initial = record(b"RPU1", "work", 1, 3, 0);
+        let mut later = record(b"RPU2", "work", 3, 5, 2);
+        later[167..187].fill(4);
+        let mut records = vec![initial.clone(), record(b"RPB1", "main", 2, 4, 0), later];
+        let entries = versions(&row, &records).unwrap();
+        assert_eq!(entries[0].kind, UpdateKind::BranchUpdate);
+        assert_eq!(entries[1].kind, UpdateKind::Push);
+        assert!(!entries[1].source_changed);
+        assert_eq!(entries[2].kind, UpdateKind::BranchUpdate);
+        assert_eq!(entries[2].target, rv_git::merge_hex([4; 20]));
+        records[2][190] = 1;
+        assert!(versions(&row, &records).is_none());
+        records[2][190] = 2;
+        records[2][167] = 2;
+        assert!(versions(&row, &records).is_none());
+        row.state = pr::State::Merged;
+        row.merged = Some(rv_git::merge_hex([3; 20]));
+        assert!(versions(&row, &[initial.clone(), record(b"RPP1", "main", 2, 3, 0)]).is_none());
+        assert_eq!(
+            versions(&row, &[initial, record(b"RPP3", "main", 2, 3, 1)]).unwrap()[0].kind,
+            UpdateKind::BranchUpdate
+        );
     }
 
     #[test]
@@ -336,6 +387,8 @@ mod tests {
             "/files?file=1&line=R1",
             "/updates",
             "/updates?file=2",
+            "/incoming",
+            "/incoming?file=2",
             "/conflicts",
         ] {
             let url = format!("{base}{suffix}");

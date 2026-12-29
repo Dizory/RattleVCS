@@ -8,6 +8,7 @@ pub enum ReviewTab {
     Commits,
     Files,
     Update,
+    Incoming,
 }
 
 impl ReviewTab {
@@ -16,6 +17,7 @@ impl ReviewTab {
             Self::Commits => "/commits",
             Self::Files => "/files",
             Self::Update => "/updates",
+            Self::Incoming => "/incoming",
         }
     }
     fn label(self) -> &'static str {
@@ -23,6 +25,7 @@ impl ReviewTab {
             Self::Commits => "compare.commits",
             Self::Files => "pull.changed_files",
             Self::Update => "pull.update_only",
+            Self::Incoming => "pull.branch_incoming",
         }
     }
 }
@@ -46,7 +49,7 @@ pub(super) fn navigation(
 ) -> String {
     let reviewed = review_url(base, versions.selected);
     let active_tab = match active {
-        Some(ReviewTab::Update) => Some(ReviewTab::Files),
+        Some(ReviewTab::Update | ReviewTab::Incoming) => Some(ReviewTab::Files),
         tab => tab,
     };
     let mut html = format!(
@@ -148,8 +151,13 @@ fn history(
                 update.tip.as_str(),
                 update.tip.short(8)
             );
-            if update.resolution {
-                let _ = write!(html, r#"<small>{}</small>"#, l.tr("resolve.ready"));
+            let label = match update.kind {
+                UpdateKind::Resolution => Some("resolve.ready"),
+                UpdateKind::BranchUpdate => Some("pull.branch_updated"),
+                UpdateKind::Push => None,
+            };
+            if let Some(key) = label {
+                let _ = write!(html, r#"<small>{}</small>"#, l.tr(key));
             }
         }
         html.push_str("</a></li>");
@@ -199,15 +207,27 @@ fn scope(
     html + "</div>"
 }
 
+fn branch(name: &str, tip: Oid<'_>) -> String {
+    format!(
+        r#"<span><bdi class="compare-name">{}</bdi> <code title="{}">{}</code></span>"#,
+        escape(name),
+        tip.as_str(),
+        tip.short(8)
+    )
+}
+
+fn incoming(l: Locale, url: &str, p: Pull<'_>, data: &compare::Review<'_>) -> String {
+    format!(
+        r#"<div class="pr-scope pr-incoming"><div class="pr-pair"><span>{}</span>{}<span aria-hidden="true">→</span>{}</div>
+            <a class="btn" href="{url}">{}</a></div>"#,
+        l.tr("pull.branch_incoming"),
+        branch(p.target, data.head.tip),
+        branch(p.source, data.base.tip),
+        l.tr("pull.branch_back")
+    )
+}
+
 fn pair(l: Locale, p: Pull<'_>, data: &compare::Review<'_>) -> String {
-    let branch = |name: &str, tip: Oid<'_>| {
-        format!(
-            r#"<span><bdi class="compare-name">{}</bdi> <code title="{}">{}</code></span>"#,
-            escape(name),
-            tip.as_str(),
-            tip.short(8)
-        )
-    };
     format!(
         r#"<div class="pr-pair"><span>{}</span>{}<span aria-hidden="true">←</span>{}</div>"#,
         l.tr("pull.review_pair"),
@@ -282,13 +302,19 @@ pub fn versioned_revisions(
                 s.base.name == s.head.name
                     && witnessed(changed)
                     && active.is_some_and(|update| update.tip == s.head.tip)
+            } else if tab == ReviewTab::Incoming {
+                p.target == s.head.name
+                    && (p.source == s.base.name
+                        || (p.state == State::Merged && p.target == s.base.name))
             } else {
                 p.target == s.base.name && witnessed(p.source)
             };
             if s.mode != compare::Mode::Changes || !valid {
                 return Err(Denial::UnknownRepository);
             }
-            if tab != ReviewTab::Update && lines.comments.len() == p.comment_count as usize {
+            if matches!(tab, ReviewTab::Files | ReviewTab::Commits)
+                && lines.comments.len() == p.comment_count as usize
+            {
                 let pin = ReviewPin::new(
                     versions.selected.unwrap_or(0),
                     s.head.tip.as_str(),
@@ -310,7 +336,21 @@ pub fn versioned_revisions(
                     ));
                 }
             }
-            if active.is_some() && tab != ReviewTab::Commits {
+            if tab == ReviewTab::Incoming {
+                let back = if p.state == State::Open
+                    && head_current
+                    && lines.can_manage
+                    && c.session.actor.role != Role::Reader
+                    && versions.selected.unwrap_or(0) == versions.latest()
+                    && s.ahead > 0
+                    && s.behind > 0
+                {
+                    format!("{reviewed}#pull-update-branch")
+                } else {
+                    reviewed.clone()
+                };
+                body.push_str(&incoming(l, &back, p, &s));
+            } else if active.is_some() && tab != ReviewTab::Commits {
                 body.push_str(&scope(l, &reviewed, tab, changed, p, &s));
             } else {
                 body.push_str(&pair(l, p, &s));
@@ -335,11 +375,11 @@ pub fn versioned_revisions(
                     }
                     body.push_str("</section>");
                 }
-                ReviewTab::Files | ReviewTab::Update => {
+                ReviewTab::Files | ReviewTab::Update | ReviewTab::Incoming => {
                     if s.files.is_some_and(|files| !files.is_empty()) {
                         let _ = write!(return_to, "?file={}", s.selected + 1);
                     }
-                    // The single-push diff has a different base. Line anchors
+                    // Incoming and single-push diffs use different bases. Line anchors
                     // and comment forms belong only to the full PR comparison.
                     let notes = (tab == ReviewTab::Files)
                         .then(|| Annotations::new(c, slug, p, &s, lines, versions.selected))

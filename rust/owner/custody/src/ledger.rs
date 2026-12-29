@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Repo/DB/full-branch/parent-inode bound append-only journal. No valid
 //! terminal state inferred from tip equality; only a physical inode witness.
+use crate::browser_pr::SourceAction;
 use crate::{core::{self,Core},files::{self,bad,Id},policy::Policy,refs::{self,Fixture,Ref,Snapshot},safe_user,Oid,PackedObjects};
 use std::{collections::BTreeMap,fs::File,io::{self,Write},time::Instant};
 
@@ -31,8 +32,16 @@ impl PrTxn{
  }
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub(crate) struct ResolutionTxn{pub number:u32,pub base:Oid,pub revision:Option<u32>}
+pub(crate) struct ResolutionTxn{pub action:SourceAction,pub number:u32,pub base:Oid,pub revision:Option<u32>}
 impl ResolutionTxn{
+ // A clean branch update shares the source publication machinery, but it
+ // can neither consume a conflict receipt nor be replayed as a Git push.
+ fn tag(&self)->&'static [u8;4]{
+  match (self.action,self.revision.is_some()){
+   (SourceAction::Resolve,false)=>b"RPR1",(SourceAction::Resolve,true)=>b"RPR2",
+   (SourceAction::Update,false)=>b"RPU1",(SourceAction::Update,true)=>b"RPU2",
+  }
+ }
  fn encode(self)->io::Result<Vec<u8>>{
   if !(1..=2147483647).contains(&self.number)||self.base==[0;20]{return Err(bad());}
   let mut raw=self.number.to_be_bytes().to_vec();
@@ -40,9 +49,12 @@ impl ResolutionTxn{
   encode_revision(&mut raw,self.revision)?;
   Ok(raw)
  }
- fn from_bytes(raw:&[u8],versioned:bool)->io::Result<Self>{
-  let revision=decode_revision(raw,24,versioned)?;
-  let txn=Self{number:u32::from_be_bytes(raw[..4].try_into().unwrap()),base:raw[4..24].try_into().unwrap(),revision};
+ fn from_bytes(raw:&[u8],tag:&[u8])->io::Result<Self>{
+  let action=match tag{
+   b"RPR1"|b"RPR2"=>SourceAction::Resolve,b"RPU1"|b"RPU2"=>SourceAction::Update,_=>return Err(bad()),
+  };
+  let revision=decode_revision(raw,24,matches!(tag,b"RPR2"|b"RPU2"))?;
+  let txn=Self{action,number:u32::from_be_bytes(raw[..4].try_into().unwrap()),base:raw[4..24].try_into().unwrap(),revision};
   txn.encode()?;
   Ok(txn)
  }
@@ -69,7 +81,7 @@ impl Intent{
    Actor::Pr(p)=>(match (p.revision,p.three_way){
     (None,false)=>b"RPP1",(None,true)=>b"RPP2",(Some(_),false)=>b"RPP3",(Some(_),true)=>b"RPP4",
    },p.encode().expect("validated durable PR identity")),
-   Actor::Resolution(r)=>(if r.revision.is_some(){b"RPR2"}else{b"RPR1"},r.encode().expect("validated durable resolution identity")),
+   Actor::Resolution(r)=>(r.tag(),r.encode().expect("validated durable source update identity")),
   };
   let mut body=tag.to_vec();
   body.extend_from_slice(&self.n.to_be_bytes());
@@ -83,7 +95,7 @@ impl Intent{
   body
  }
  fn read(bytes:&[u8])->io::Result<Self>{
-  if bytes.len()!=RECORD||!matches!(&bytes[..4],b"RPB1"|b"RPP1"|b"RPP2"|b"RPP3"|b"RPP4"|b"RPR1"|b"RPR2"){return Err(bad());}
+  if bytes.len()!=RECORD||!matches!(&bytes[..4],b"RPB1"|b"RPP1"|b"RPP2"|b"RPP3"|b"RPP4"|b"RPR1"|b"RPR2"|b"RPU1"|b"RPU2"){return Err(bad());}
   let pr=bytes.starts_with(b"RPP");
   let n=u32::from_be_bytes(bytes[4..8].try_into().unwrap());
   let root=id(&bytes[8..24]);let db=id(&bytes[24..40]);let parent=id(&bytes[40..56]);
@@ -101,8 +113,8 @@ impl Intent{
   let actor=if pr{
    if old.is_none(){return Err(bad());}
    Actor::Pr(PrTxn::from_bytes(actor,matches!(&bytes[..4],b"RPP2"|b"RPP4"),matches!(&bytes[..4],b"RPP3"|b"RPP4"))?)
-  }else if bytes.starts_with(b"RPR"){
-   let txn=ResolutionTxn::from_bytes(actor,bytes.starts_with(b"RPR2"))?;
+  }else if bytes.starts_with(b"RPR")||bytes.starts_with(b"RPU"){
+   let txn=ResolutionTxn::from_bytes(actor,&bytes[..4])?;
    if old.map_or(true,|r|r.value==txn.base)||new.value==txn.base{return Err(bad());}
    Actor::Resolution(txn)
   }else{
@@ -180,10 +192,10 @@ impl Current{
  pub(crate) fn revision(&self,row:&crate::pr_sql::Row)->Option<crate::pr_revisions::Revision>{
   revision(row,&self.published)
  }
- pub(crate) fn versioned_resolution(&self,number:u32,revision:u32)->Option<(Oid,Oid,Oid)>{
+ pub(crate) fn versioned_resolution(&self,number:u32,revision:u32)->Option<(SourceAction,Oid,Oid,Oid)>{
   self.published.iter().find_map(|r| match r.actor{
    Actor::Resolution(txn) if txn.number==number&&txn.revision==Some(revision)=>
-    Some((r.old?.value,txn.base,r.new.value)),
+    Some((txn.action,r.old?.value,txn.base,r.new.value)),
    _=>None,
   })
  }
@@ -301,7 +313,7 @@ impl Journal<'_>{
   let from=r.old.ok_or_else(bad)?.value;
   let record=crate::graph::resolution_record(self,from,r.new.value)?;
   if record.source!=txn.base||
-     record.message!=rv_kernel::merge::commit_message(&crate::browser_pr::resolution_subject(txn.number),"").as_bytes()||
+     record.message!=rv_kernel::merge::commit_message(&txn.action.subject(txn.number),"").as_bytes()||
      record.browser_actor().is_none(){return Err(bad());}
   Ok(ResolutionReceipt{txn,branch:r.branch.clone(),from,value:r.new.value})
  }
@@ -335,7 +347,7 @@ impl Journal<'_>{
     let (prior,state)=self.select(n)?;
     if let Actor::Resolution(r)=prior.actor{
      if r.number==txn.number&&r.revision.is_none()&&state==Some(b'p'){
-      if resolved.is_some(){return Err(bad());}
+      if r.action!=SourceAction::Resolve||resolved.is_some(){return Err(bad());}
       resolved=Some(self.resolution_receipt(&prior,r)?);
      }
     }
@@ -670,7 +682,7 @@ mod resolution_tests{
   let reference=|value,inode|Ref{value:[value;20],inode:Id(1,inode),mtime:(8,0),loose:true};
   Intent{n:2,root:Id(1,2),db:Id(3,4),parent:Id(1,5),branch:"topic".into(),
    old:Some(reference(2,6)),new:reference(3,7),
-   actor:Actor::Resolution(ResolutionTxn{number:42,base:[1;20],revision:None}),packs:[9;32]}
+   actor:Actor::Resolution(ResolutionTxn{action:SourceAction::Resolve,number:42,base:[1;20],revision:None}),packs:[9;32]}
  }
  #[test]
  fn receipt_binds_the_original_pair_and_result_without_changing_record_size(){
@@ -695,11 +707,30 @@ mod resolution_tests{
   }
  }
  #[test]
+ fn update_receipts_bind_action_revision_and_parents(){
+  for (revision,tag,other) in [(None,b"RPU1",b"RPU2"),(Some(7),b"RPU2",b"RPU1")]{
+   let mut row=resolution();
+   let txn=ResolutionTxn{action:SourceAction::Update,number:42,base:[1;20],revision};
+   row.actor=Actor::Resolution(txn);
+   let mut raw=row.bytes();
+   assert_eq!(raw.len(),RECORD);
+   assert_eq!(&raw[..4],tag);
+   let restored=Intent::read(&raw).unwrap();
+   assert_eq!(restored.bytes(),raw);
+   assert!(matches!(restored.actor,Actor::Resolution(actual) if actual==txn));
+   raw[..4].copy_from_slice(other);
+   assert!(Intent::read(&raw).is_err());
+   raw[..4].copy_from_slice(tag);
+   raw[167..187].fill(2);
+   assert!(Intent::read(&raw).is_err());
+  }
+ }
+ #[test]
  fn versioned_actor_extensions_keep_receipts_fixed_width(){
   const REVISION:u32=17;
   let mut r=resolution();
   let original=r.bytes();
-  r.actor=Actor::Resolution(ResolutionTxn{number:42,base:[1;20],revision:Some(REVISION)});
+  r.actor=Actor::Resolution(ResolutionTxn{action:SourceAction::Resolve,number:42,base:[1;20],revision:Some(REVISION)});
   let versioned=r.bytes();
   assert_eq!(&versioned[..4],b"RPR2");
   assert_eq!(&versioned[163..187],&original[163..187]);
@@ -744,7 +775,7 @@ mod resolution_tests{
   let mut solved=resolution();
   solved.old=Some(reference(3,7));
   solved.new=reference(5,10);
-  solved.actor=Actor::Resolution(ResolutionTxn{number:42,base:[4;20],revision:Some(2)});
+  solved.actor=Actor::Resolution(ResolutionTxn{action:SourceAction::Resolve,number:42,base:[4;20],revision:Some(2)});
   let prior=vec![first,target,solved];
   assert_eq!(revision(&row,&prior[..2]),Some(crate::pr_revisions::Revision{number:2,source:[3;20],target:[4;20]}));
   assert_eq!(revision(&row,&prior),Some(crate::pr_revisions::Revision{number:3,source:[5;20],target:[4;20]}));

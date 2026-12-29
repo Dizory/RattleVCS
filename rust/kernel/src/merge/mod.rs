@@ -188,6 +188,13 @@ pub fn commit_message(subject: &str, description: &str) -> String {
 }
 
 impl Plan {
+    /// Use the same clean tree that was previewed for merging into the PR
+    /// target, but keep the source branch's current tip as first parent.
+    pub fn onto_source(mut self) -> Self {
+        self.parents.swap(0, 1);
+        self
+    }
+
     /// Both parents and the tree come exclusively from the verified plan.
     /// The caller supplies the authenticated username and the owner's clock.
     pub fn commit(

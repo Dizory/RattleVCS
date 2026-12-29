@@ -148,7 +148,12 @@ both branches have new commits, the comparison and PR form show whether the
 changes can be merged automatically. On the PR, review both tips and the
 merge base. Owners and writers with a contributor grant can confirm a merge.
 
-- **Diverged branches.** If the merge is clean, choose **Create merge commit**.
+- **Update the source first.** If the branches have diverged and the merge
+  is clean, choose **Update branch** and review the incoming changes. Select
+  **Confirm update** to merge the target into the source. The target stays
+  at its current commit and the PR stays open. The new version has its own
+  review summary. Use **Confirm merge** separately when ready.
+- **Merge directly.** If the merge is clean, choose **Create merge commit**.
   Edit the subject and optional description, then choose **Confirm merge**.
   The target receives a two-parent commit. Its first parent is the previous
   target and its second parent is the reviewed source. The result page

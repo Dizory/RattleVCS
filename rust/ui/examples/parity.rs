@@ -130,7 +130,7 @@ fn main() {
              &[RepositoryGrant{user:writer,grant:Grant::Viewer},RepositoryGrant{user:reader,grant:Grant::Contributor}]).unwrap(),
         "tokens"|"tokens-issued"|"tokens-scoped"=>tokens(c,&[Pat{id:PatId::from_store(args.get(2).map_or("Abcdefgh-ijkl_mnopqrsA",String::as_str)).unwrap(),label:"Tool <A> & CI",slug:shown[0],scope:Scope::Read,expires_at:args.get(3).map_or(4102444800,|x|x.parse().unwrap())}],
                if args[1]=="tokens-scoped"{&shown[..1]}else{&shown}, 0, (args[1]=="tokens-issued").then_some(IssuedPat("fixture<&>"))),
-        "pull-files"|"pull-files-old"|"pull-line"|"pull-line-merged"|"pull-commits"|"pull-lost"|"pull-update"|
+        "pull-files"|"pull-files-old"|"pull-line"|"pull-line-merged"|"pull-commits"|"pull-lost"|"pull-update"|"pull-incoming"|
         "pull-line-resolved"|"pull-line-reader"|"pull-line-starter"|
         "branch-compare"|"branch-tips"|"branch-single"|"branch-moved"|"branch-unrelated"|"branch-long"|"branch-binary"|"branch-equal"|"branch-new"|"branch-restored"|"branch-draft"|"branch-existing"=>{
             use compare::{Branch,Fork,Mode,Review,State};
@@ -141,7 +141,7 @@ fn main() {
             let fork=oid("3ef2ac31499801d78c89b9c9bcb4332de77cdedb");
             let old=oid("1b60d425307aabb0ff5469073f3cb870f33593fd");
             let long="feature/preview-measurements-and-plunge-depth-for-the-selected-part/feature-attributes";
-            let branch=if matches!(view,"branch-long"|"pull-update"){long}else{"feature/work"};
+            let branch=if matches!(view,"branch-long"|"pull-update"|"pull-incoming"){long}else{"feature/work"};
             let refs=["main",branch,"maintenance/rc2"];
             let base=Branch{name:"main",tip:b};
             let head=Branch{name:branch,tip:if view=="branch-equal"{b}else{a}};
@@ -212,8 +212,14 @@ fn main() {
                 let mut viewed=[0u8;32];
                 viewed[0]=match view{"pull-line"=>0b101,"pull-line-merged"=>0b111,_=>0};
                 let lines=pr::ReviewLines{can_review:!merged,selected,comments:&replies,can_comment:!merged,can_manage:actor.role==Role::Owner,viewed};
-                if view=="pull-update" {
-                    let updates=[pr::Update{tip:b,source:false,resolution:false},pr::Update{tip:a,source:true,resolution:true}];
+                if view=="pull-incoming" {
+                    let updates=[pr::Update{tip:b,source:false,kind:pr::UpdateKind::Push}];
+                    let incoming=Review{base:head,head:base,ahead:1,behind:2,..review};
+                    pr::versioned_revisions(c,repo,pull,pr::ReviewTab::Incoming,
+                        pr::Reviewed::Available{review:incoming,head_current:true,lines},
+                        pr::Versions{selected:Some(1),updates:&updates}).unwrap()
+                }else if view=="pull-update" {
+                    let updates=[pr::Update{tip:b,source:false,kind:pr::UpdateKind::Push},pr::Update{tip:a,source:true,kind:pr::UpdateKind::Resolution}];
                     let delta=Review{base:Branch{name:branch,tip:old},fork:Fork::Unique(old),behind:0,ahead:1,..review};
                     pr::versioned_revisions(c,repo,pull,pr::ReviewTab::Update,
                         pr::Reviewed::Available{review:delta,head_current:true,lines},
@@ -370,19 +376,22 @@ fn main() {
             pr::resolve::render(c,repo,pull,Editor{revision:None,source:src,target:dst,ancestor,files:&files,
                 choices:if args[1]=="resolve-edit"{&[]}else{&choices},stage}).unwrap()
         },
-        "pull-resolvable"|"pull-resolved"=>{
-            let ready=args[1]=="pull-resolved";
+        "pull-resolvable"|"pull-resolved"|"pull-synced"=>{
+            let synced=args[1]=="pull-synced";
+            let ready=synced || args[1]=="pull-resolved";
             let base=code::Oid::from_git("3333333333333333333333333333333333333333").unwrap();
             let result=code::Oid::from_git("5555555555555555555555555555555555555555").unwrap();
+            let updates=[pr::Update{tip:result,source:true,kind:pr::UpdateKind::BranchUpdate}];
             let paths=[pr::Conflict{path:"spec.txt",reason:Some(pr::ConflictReason::Overlap),comparison_file:Some(0)}];
             let comparison=pr::Compare{
                 status:if ready{pr::Merge::FastForward}else{pr::Merge::Conflicted},
                 current_source:Some(if ready{result}else{src}),current_target:Some(dst),merge_base:Some(if ready{dst}else{base}),
-                ahead:Some(2),behind:Some(if ready{0}else{1}),resolution:ready.then_some(result),
+                ahead:Some(2),behind:Some(if ready{0}else{1}),resolution:(ready&&!synced).then_some(result),
+                versions:if synced{pr::Versions{selected:Some(1),updates:&updates}}else{Default::default()},
                 can_resolve:!ready,conflicts:if ready{&[]}else{&paths},..Default::default()
             };
             pr::review(c,pr::PullDetail{repo,permission:code::Permission::Owner,
-                pull:pr::Pull{comment_count:0,..pulls[0]},source_oid:Some(src),target_oid:Some(dst),
+                pull:pr::Pull{comment_count:0,..pulls[0]},source_oid:Some(if synced{result}else{src}),target_oid:Some(dst),
                 merged_oid:None,merged_by:None,description,publication:pr::Publication::None,comparison,
                 comments:&[],comments_truncated:false,after:None,actions:pr::Actions{comment:true,close:true,merge:true,..Default::default()}}).unwrap()
         },
@@ -399,7 +408,7 @@ fn main() {
                 pr::Conflict{path:"assets/preview.png",reason:Some(pr::ConflictReason::Binary),comparison_file:Some(0)},
             ];
             let refresh=view=="pull-refresh";
-            let updates=[pr::Update{tip:dst,source:false,resolution:false},pr::Update{tip:src,source:true,resolution:false}];
+            let updates=[pr::Update{tip:dst,source:false,kind:pr::UpdateKind::Push},pr::Update{tip:src,source:true,kind:pr::UpdateKind::Push}];
             let comparison=pr::Compare{
                 versions:if refresh||view=="pull-updated" {
                     pr::Versions{selected:(!refresh).then_some(2),updates:&updates}
@@ -435,7 +444,7 @@ fn main() {
             let summary=pr::ReviewSummary::new(pull.author,Some(pin),&comments);
             let candidates=["owner","writer","reader",person,"contributor"].map(str::to_owned);
             let next=code::Oid::from_git("3333333333333333333333333333333333333333").unwrap();
-            let updates=[pr::Update{tip:next,source:true,resolution:false}];
+            let updates=[pr::Update{tip:next,source:true,kind:pr::UpdateKind::Push}];
             let comparison=pr::Compare{
                 versions:if past{pr::Versions{selected:None,updates:&updates}}else{Default::default()},
                 status:if past{pr::Merge::Stale}else{pr::Merge::FastForward},

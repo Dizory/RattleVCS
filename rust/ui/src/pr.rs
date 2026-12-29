@@ -89,6 +89,7 @@ pub struct Compare<'a>{
     pub reviewers:&'a [String],
     pub status:Merge,pub current_source:Option<Oid<'a>>,pub current_target:Option<Oid<'a>>,
     pub merge_conflict:bool,
+    pub update_conflict:bool,
     pub merge_tree:Option<Oid<'a>>,
     /// The owner's durable source update for this exact review, never a later push.
     pub resolution:Option<Oid<'a>>,
@@ -101,10 +102,17 @@ pub struct Compare<'a>{
     pub changes:Option<&'a [Change<'a>]>,pub changes_truncated:bool,pub patches_truncated:bool,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateKind {
+    Push,
+    Resolution,
+    BranchUpdate,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Update<'a> {
     pub tip: Oid<'a>,
     pub source: bool,
-    pub resolution: bool,
+    pub kind: UpdateKind,
 }
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -335,6 +343,9 @@ fn comparison(c:Chrome<'_>,s:PullDetail<'_>,native:Option<bool>)->String{
     let (mut title,mut copy,variant)=m.css_copy();
     if large{copy=match m{Merge::Ready=>"pull.ff_large",Merge::Diverged=>"pull.large_diverged",Merge::Stale=>"pull.stale_large",
         Merge::Merged if s.merged_oid.is_some()&&s.merged_oid==s.source_oid=>"pull.ff_large_finished",_=>copy}}
+    else if m==Merge::FastForward && still_reviewed && x.versions.active().is_some_and(|v|
+        v.kind==UpdateKind::BranchUpdate && v.source && Some(v.tip)==s.source_oid
+    ){title="pull.branch_updated";copy="pull.branch_updated_detail"}
     else if resolved.is_some(){title="resolve.ready";copy="resolve.ready_detail"}
     else if m==Merge::Merged&&s.merged_oid.is_some()&&s.merged_oid==x.resolution{copy="resolve.finished"}
     else if m==Merge::Merged&&s.merged_oid.is_some()&&s.source_oid.is_some()&&s.merged_oid!=s.source_oid{copy="pull.three_way_finished"}
@@ -545,8 +556,11 @@ fn detail_at(c:Chrome<'_>,s:PullDetail<'_>,activity:&str,reviews:&str,native_mer
         let _=write!(merged,r#"<p class="pr-merged-by">{} <bdi>{}</bdi></p>"#,l.tr("pull.merged_by"),escape(actor));
     }
     let notice=if s.comparison.merge_conflict{
+        let text=if s.comparison.update_conflict{"pull.branch_update_stale"}
+            else if p.state==State::Merged{"pull.merge_already_done"}else{"pull.merge_changed"};
+        let latest=(p.state==State::Open && versions.latest()>0).then_some(versions.latest());
         format!(r#"<div class="pr-merge-alert" role="alert">{} <a href="{}">{}</a></div>"#,
-            l.tr(if p.state==State::Merged{"pull.merge_already_done"}else{"pull.merge_changed"}),link(slug,p.id),l.tr("pull.open"))
+            l.tr(text),review_url(&link(slug,p.id),latest),l.tr("pull.open"))
     }else{String::new()};
     let description=if s.description.is_empty(){String::new()}else{fill(PULL_DETAIL_1,&[&comment_markdown::render(s.description,slug,"pulls",l)])};
     let body=h+&notice+&nav+reviews+&fill(PULL_DETAIL_4,&[&l.tr("pull.overview"),&refs,&merged,&description,&comparison(c,s,native_merge),&comments(c,s,activity)]);

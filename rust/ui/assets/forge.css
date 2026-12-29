@@ -2545,17 +2545,20 @@ textarea:hover { border-color: var(--muted); }
   line-height: 1.5; font-size: .9rem; color: var(--wb-text); background: var(--wb-raised);
 }
 .gh-app .pr-merge-alert a { text-decoration: underline; }
-.gh-app .pr-create-merge { width: 100%; min-width: 0; position: relative; }
-.gh-app .pr-create-merge .btn { font-size: .88rem; font-weight: 500; }
-.gh-app .pr-create-merge summary span { display: inline-flex; gap: .45rem; align-items: center; }
-.gh-app .pr-create-merge:not([open]) summary span:last-child,
-.gh-app .pr-create-merge[open] summary span:first-child { display: none; }
-.gh-app .pr-create-merge[open] summary {
+.gh-app :is(.pr-create-merge,.pr-branch-update) { min-width: 0; position: relative; }
+.gh-app :is(.pr-create-merge,.pr-branch-update)[open] { width: 100%; }
+.gh-app .pull-actions:has(.pr-branch-update[open]) .pr-create-merge,
+.gh-app .pr-create-merge[open] + .pr-branch-update { display: none; }
+.gh-app :is(.pr-create-merge,.pr-branch-update) .btn { font-size: .88rem; font-weight: 500; }
+.gh-app :is(.pr-create-merge,.pr-branch-update) summary span { display: inline-flex; gap: .45rem; align-items: center; }
+.gh-app :is(.pr-create-merge,.pr-branch-update):not([open]) summary span:last-child,
+.gh-app :is(.pr-create-merge,.pr-branch-update)[open] summary span:first-child { display: none; }
+.gh-app :is(.pr-create-merge,.pr-branch-update)[open] summary {
   position: absolute; inset-inline-end: 0; bottom: 0;
   color: var(--wb-text); background: var(--wb-surface); border-color: var(--wb-control);
 }
-.gh-app .pr-create-merge[open] summary:hover { background: var(--wb-hover); }
-.gh-app #pull-merge-commit {
+.gh-app :is(.pr-create-merge,.pr-branch-update)[open] summary:hover { background: var(--wb-hover); }
+.gh-app :is(#pull-merge-commit,#pull-update-branch) {
   display: grid; grid-template-columns: minmax(0, 1fr); gap: .38rem;
   margin: 0; font-size: .88rem; line-height: 1.5;
 }
@@ -2567,7 +2570,13 @@ textarea:hover { border-color: var(--muted); }
 .gh-app #pull-merge-commit textarea { resize: vertical; min-height: 4.25rem; }
 .gh-app #pull-merge-commit input + label { margin-top: .35rem; }
 .gh-app #pr-merge-effect { margin: .2rem 0 .45rem; color: var(--wb-muted); overflow-wrap: anywhere; }
-.gh-app #pull-merge-commit button { justify-self: start; max-width: calc(100% - 7rem); }
+.gh-app :is(#pull-merge-commit,#pull-update-branch) button { justify-self: start; max-width: calc(100% - 7rem); }
+.gh-app .pr-update-flow { display: flex; flex-wrap: wrap; align-items: baseline; gap: .35rem; }
+.gh-app .pr-update-flow span { min-width: 0; overflow-wrap: anywhere; }
+.gh-app .pr-update-flow code:not(.compare-name) { font: .78rem var(--mono); color: var(--wb-muted); }
+.gh-app #pr-update-effect { margin: .15rem 0 0; color: var(--wb-muted); }
+.gh-app #pull-update-branch a { justify-self: start; margin-bottom: .45rem; color: var(--gh-link); }
+.gh-app #pull-update-branch a:hover { text-decoration: underline; text-underline-offset: .15rem; }
 .gh-app .conflict-list code a { color: var(--gh-link); }
 .gh-app .conflict-list code a:hover { text-decoration: underline; }
 .gh-app .pr-limitation {
@@ -2595,13 +2604,13 @@ textarea:hover { border-color: var(--muted); }
   color: var(--wb-text); border: 1px solid var(--wb-rule); white-space: pre-wrap; overflow-wrap: anywhere;
 }
 @media (max-width: 49rem) {
-  .gh-app .pr-create-merge .btn { min-height: 2.75rem; }
+  .gh-app :is(.pr-create-merge,.pr-branch-update) .btn { min-height: 2.75rem; }
   .gh-app .pr-resolve { padding-inline: .8rem; }
 }
 @media (max-width: 24rem) {
-  .gh-app .pr-create-merge[open] .btn { padding-inline: .5rem; font-size: .84rem; }
-  .gh-app .pr-create-merge[open] summary svg { display: none; }
-  .gh-app #pull-merge-commit button { max-width: calc(100% - 5.4rem); }
+  .gh-app :is(.pr-create-merge,.pr-branch-update)[open] .btn { padding-inline: .5rem; font-size: .84rem; }
+  .gh-app :is(.pr-create-merge,.pr-branch-update)[open] summary svg { display: none; }
+  .gh-app :is(#pull-merge-commit,#pull-update-branch) button { max-width: calc(100% - 5.4rem); }
 }
 .gh-app .pr-fast-forward { width: 100%; min-width: 0; }
 .gh-app .pr-fast-forward .btn { font-size: .88rem; font-weight: 500; }
