@@ -173,13 +173,16 @@ fn query(db:&Db,slug:&str,p:Page,a:&Actor)->Option<Option<Data>>{
  },
  Page::Pulls(Some(id),..)|Page::PullFiles(id)=>{
  let (all_replies,c)=match p{Page::Pulls(_,c,_)=>(false,c),_=>(true,None)};
- let mut v=rows(db,format!("{PULL} WHERE p.slug=?1 AND p.number=?2 LIMIT 2\0").as_bytes(),&[T(slug),N(i64::from(id.get()))],1,get_pull)?;
- let Some(pull)=v.pop()else{return Some(None)};
+ let Some(pull)=pull_row(db,slug,i64::from(id.get()))?else{return Some(None)};
  let limit=if all_replies{128}else{PAGE+1};
  let mut replies=rows(db,b"SELECT number,author,body,created_at FROM main.pull_request_comments WHERE slug=?1 AND pr_number=?2 AND number>?3 ORDER BY number LIMIT ?4\0",&[T(slug),N(i64::from(id.get())),N(after(c)),N(limit as i64)],limit,get_comment)?;
  let next=if all_replies{None}else{take(&mut replies,|x|x.id)};Data::PullDetail(pull,replies,next)
  },
  _=>return None};Some(Some(data))
+}
+pub(super) fn pull_row(db:&Db,slug:&str,n:i64)->Option<Option<Pull>>{
+ let mut v=rows(db,format!("{PULL} WHERE p.slug=?1 AND p.number=?2 LIMIT 2\0").as_bytes(),&[T(slug),N(n)],1,get_pull)?;
+ Some(v.pop())
 }
 pub(super) fn read(f:&volume::Fence,slug:&str,p:Page,d:&[u8;32])->Option<Option<(Actor,Data)>>{
  let db=Db::open(f,false)?;db.check_schema(f,false)?;

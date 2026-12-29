@@ -18,6 +18,7 @@ VIEWS = (
     "tokens", "tokens-issued", "tokens-scoped", "code-tree", "code-file",
     "code-markdown", "pull-list", "pull-detail", "pull-stale", "pull-review", "pull-moved", "pull-merged",
     "pull-three-way", "pull-conflicts", "pull-merge-limited", "pull-commit-result",
+    "pull-refresh", "pull-updated", "pull-update",
     "pull-resolvable", "pull-resolved", "resolve-edit", "resolve-invalid", "resolve-preview", "resolve-stale",
     "pull-commits", "pull-files", "pull-files-old", "pull-line", "pull-line-merged", "pull-lost", "issue-list",
     "issue-detail", "discussion-list", "discussion-detail", "discussion-hidden",
@@ -789,7 +790,8 @@ def check_view(page, lang, view):
     assert page.locator(".token-secret").count() == int(view == "tokens-issued")
     assert page.locator('form[action="/pulls/merge"]').count() == int(view == "pull-detail")
     assert page.locator('form[action="/r/field-work/pulls/merge"]').count() == int(view in ("pull-review", "pull-resolved"))
-    assert page.locator('form[action="/r/field-work/pulls/merge-commit"]').count() == int(view == "pull-three-way")
+    assert page.locator('form[action="/r/field-work/pulls/merge-commit"]').count() == int(
+        view in ("pull-three-way", "pull-updated"))
     assert page.locator('form[action="/r/field-work/pulls/resolve"]').count() == int(
         view in ("resolve-edit", "resolve-invalid", "resolve-preview"))
     assert page.locator(".pr-open-resolver").count() == int(view == "pull-resolvable")
@@ -800,6 +802,28 @@ def check_view(page, lang, view):
     if view == "pull-resolved":
         assert "5"*40 in page.locator(".pr-resolution a").get_attribute("href")
         assert page.locator("#pull-merge input[name=expected_source]").input_value() == "5"*40
+    if view in ("pull-refresh", "pull-updated", "pull-update"):
+        root = "/r/field-work/pulls/42"
+        latest = root + "/revisions/2"
+        selected = root if view == "pull-refresh" else latest
+        menu = page.locator(".pr-version-history")
+        assert menu.locator("a").count() == 3 and menu.locator("a[aria-current]").count() == 1
+        hashes = menu.locator("code").all_text_contents()
+        assert hashes == (["dd62a9a3", "8cec33b6"] if view == "pull-update"
+                          else ["11111111", "22222222"]), hashes
+        assert page.locator(".pr-tabs a").evaluate_all("aa => aa.map(a => a.getAttribute('href'))") == [
+            selected, selected + "/commits", selected + "/files"]
+        if view == "pull-refresh":
+            assert page.locator(".compare-open").get_attribute("href") == latest
+        elif view == "pull-updated":
+            assert page.locator("#pull-merge-commit input[name=revision]").input_value() == "2"
+            assert page.locator("#pull-comment input[name=return_revision]").input_value() == "2"
+        else:
+            assert menu.locator("a").last.get_attribute("href") == root + "/files"
+            assert menu.locator("a").nth(1).get_attribute("href") == root + "/revisions/1/updates"
+            assert page.locator(".pr-scope-links a[aria-current]").get_attribute("href") == latest + "/updates"
+            assert page.locator(".pr-scope-links a").first.get_attribute("href") == latest + "/files"
+            assert page.locator(".review-row.plus").count() and not page.locator(".review-nums a, .pr-inline").count()
     content = page.locator("main").text_content()
     assert "must not leak" not in content
     if view in WORKLISTS:
@@ -869,7 +893,7 @@ def check_view(page, lang, view):
     elif view == "tokens-scoped":
         options = page.locator('form:has(input[value=write]) select[name=slug] option:enabled')
         assert options.evaluate_all("os => os.map(o => o.value)") == ["field-work"]
-    elif view == "pull-three-way":
+    elif view in ("pull-three-way", "pull-updated"):
         merge = page.locator("#pull-merge-commit")
         toggle = page.locator(".pr-create-merge summary")
         assert page.locator(".comparison-note.ready").is_visible()
@@ -1154,6 +1178,26 @@ def main():
                             return r.left >= 0 && r.right <= innerWidth && r.height >= (innerWidth <= 784 ? 44 : 34) &&
                                 parseInt(getComputedStyle(a).fontWeight) <= 500;
                         })"""), width
+                    if view in ("pull-refresh", "pull-updated", "pull-update"):
+                        if view != "pull-update":
+                            hashes = page.locator(".pr-ref-hashes summary").first
+                            assert hashes.locator("code").count() == (2 if view == "pull-refresh" else 1)
+                            hashes.press("Enter")
+                            assert page.locator("#pull-source-oid").is_visible()
+                            assert len(page.locator("#pull-source-oid").inner_text()) == 40
+                            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+                            hashes.press("Enter")
+                        picker = page.locator(".pr-version-history summary")
+                        picker.press("Enter")
+                        assert page.locator(".pr-version-history ul").is_visible()
+                        assert page.locator(".pr-version-history :is(summary, a), .pr-scope-links a").evaluate_all(
+                            """aa => aa.every(a => {
+                                const r = a.getBoundingClientRect();
+                                return r.left >= 0 && r.right <= innerWidth && r.height >= (innerWidth <= 784 ? 43 : 29)
+                                    && parseInt(getComputedStyle(a).fontWeight) <= 500;
+                            })"""), width
+                        picker.press("Enter")
+                        assert not page.locator(".pr-version-history ul").is_visible()
                     if view == "code-tree":
                         check_code_menu(page, width)
                     elif view == "code-file":
@@ -1175,7 +1219,7 @@ def main():
                             scroll.scrollLeft = 0;
                             return visible && ok();
                         }"""), width
-                    elif view in ("pull-review", "pull-three-way"):
+                    elif view in ("pull-review", "pull-three-way", "pull-updated"):
                         toggle = page.locator(".pr-fast-forward summary, .pr-create-merge summary")
                         toggle.press("Enter")
                         assert toggle.evaluate("""el => {

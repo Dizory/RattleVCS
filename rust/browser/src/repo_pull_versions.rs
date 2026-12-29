@@ -1,0 +1,363 @@
+// SPDX-License-Identifier: MIT
+//! Version links carry an ordinal only. Recover the exact Git pair from
+//! the opening row and this repository's own immutable publication history.
+use super::*;
+use pr_revisions::{Change, Id};
+use rv_git::ReadError;
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Entry {
+    pub number: u32,
+    pub source: String,
+    pub target: String,
+    pub source_changed: bool,
+    pub resolution: bool,
+}
+
+pub(super) fn updates(entries: &[Entry]) -> Option<Vec<rv_ui::pr::Update<'_>>> {
+    entries
+        .iter()
+        .map(|e| {
+            Some(rv_ui::pr::Update {
+                tip: rv_ui::code::Oid::from_git(if e.source_changed {
+                    &e.source
+                } else {
+                    &e.target
+                })?,
+                source: e.source_changed,
+                resolution: e.resolution,
+            })
+        })
+        .collect()
+}
+
+impl Entry {
+    pub fn select(&self, row: &mut repo_facts::Pull) {
+        // This is a private rendering copy. The SQL pins never move.
+        row.src.clone_from(&self.source);
+        row.dst.clone_from(&self.target);
+    }
+}
+
+pub(super) fn number(raw: &str) -> Option<u32> {
+    owned_fd::revision_number(raw)
+}
+
+fn oid(hex: &str) -> Option<Id> {
+    if !rv_git::hex_id(hex.as_bytes()) {
+        return None;
+    }
+    let mut id = [0; 20];
+    for (i, byte) in id.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok()?;
+    }
+    Some(id)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Push,
+    Resolve {
+        pr: u32,
+        review: Option<u32>,
+        base: Id,
+    },
+    Merge {
+        pr: u32,
+        review: Option<u32>,
+        commit: bool,
+    },
+}
+
+fn movement(raw: &[u8]) -> Option<(Change<'_>, Kind)> {
+    if raw.len() != 421 || raw[109] != 2 {
+        return None;
+    }
+    let before = match raw[56] {
+        0 if raw[57..109].iter().all(|&b| b == 0) => None,
+        1 | 2 => Some(raw[57..77].try_into().ok()?),
+        _ => return None,
+    };
+    let after: Id = raw[110..130].try_into().ok()?;
+    let len = u16::from_be_bytes(raw[195..197].try_into().ok()?) as usize;
+    let actor = raw[162] as usize;
+    if !(1..=192).contains(&len)
+        || !(1..=32).contains(&actor)
+        || raw[197 + len..389].iter().any(|&v| v != 0)
+        || raw[163 + actor..195].iter().any(|&v| v != 0)
+        || before == Some(after)
+        || after == [0; 20]
+        || before == Some([0; 20])
+    {
+        return None;
+    }
+    let branch = std::str::from_utf8(&raw[197..197 + len]).ok()?;
+    let change = Change {
+        branch,
+        before,
+        after,
+    };
+    if &raw[..4] == b"RPB1" {
+        return Some((change, Kind::Push));
+    }
+    let old = before?;
+    let pr = u32::from_be_bytes(raw[163..167].try_into().ok()?);
+    if !(1..=i32::MAX as u32).contains(&pr) {
+        return None;
+    }
+    let index = || {
+        let n = u32::from_be_bytes(raw[159 + actor..163 + actor].try_into().ok()?);
+        (1..=32).contains(&n).then_some(n)
+    };
+    let kind = match (&raw[..4], actor) {
+        (b"RPR1", 24) | (b"RPR2", 28) => {
+            let base: Id = raw[167..187].try_into().ok()?;
+            if [old, after, [0; 20]].contains(&base) {
+                return None;
+            }
+            Kind::Resolve {
+                pr,
+                review: if actor == 28 { Some(index()?) } else { None },
+                base,
+            }
+        }
+        (b"RPP1" | b"RPP2", 26) | (b"RPP3" | b"RPP4", 30) => Kind::Merge {
+            pr,
+            review: if actor == 30 { Some(index()?) } else { None },
+            commit: matches!(&raw[..4], b"RPP2" | b"RPP4"),
+        },
+        _ => return None,
+    };
+    Some((change, kind))
+}
+
+fn versions(row: &repo_facts::Pull, records: &[Vec<u8>]) -> Option<Vec<Entry>> {
+    let mut changes = Vec::new();
+    let mut resolved = Vec::new();
+    let mut merged = None;
+    for raw in records {
+        let (change, kind) = movement(raw)?;
+        match kind {
+            Kind::Merge { pr, review, commit } if pr == row.id.get() => {
+                if change.branch != row.target || change.after != oid(row.merged.as_ref()?)? {
+                    return None;
+                }
+                // Later pushes must never become part of the merged review.
+                merged = Some((review, commit, change.before?, change.after));
+                break;
+            }
+            Kind::Resolve { pr, review, base } if pr == row.id.get() => {
+                if change.branch != row.source {
+                    return None;
+                }
+                resolved.push((review.unwrap_or(0), change.before?, base, change.after));
+            }
+            _ => (),
+        }
+        changes.push(change);
+    }
+    let from = oid(&row.src)?;
+    let base = oid(&row.dst)?;
+    let pairs = pr_revisions::history(&row.source, &row.target, from, base, &changes)?;
+    let mut entries: Vec<_> = pairs
+        .iter()
+        .enumerate()
+        .map(|(i, item)| Entry {
+            number: item.number,
+            source: rv_git::merge_hex(item.source),
+            target: rv_git::merge_hex(item.target),
+            source_changed: item.source != if i == 0 { from } else { pairs[i - 1].source },
+            resolution: false,
+        })
+        .collect();
+    for (previous, source, target, result) in resolved {
+        let i = previous as usize;
+        let before = if i == 0 {
+            (from, base)
+        } else {
+            (pairs.get(i - 1)?.source, pairs[i - 1].target)
+        };
+        let after = pairs.get(i)?;
+        if before != (source, target)
+            || (after.source, after.target) != (result, target)
+            || entries[i].resolution
+        {
+            return None;
+        }
+        entries[i].resolution = true;
+    }
+    if let Some((review, commit, old, result)) = merged {
+        let (head, target) = pairs.last().map_or((from, base), |p| (p.source, p.target));
+        let legacy_resolution =
+            review.is_none() && !commit && entries.len() == 1 && entries[0].resolution;
+        if (!legacy_resolution && review != pairs.last().map(|p| p.number))
+            || target != old
+            || (head == result) == commit
+        {
+            return None;
+        }
+    } else if row.merged.is_some() {
+        // A pre-enrollment merge cannot acquire reviews from subsequent pushes.
+        return Some(Vec::new());
+    }
+    Some(entries)
+}
+
+/// Caller holds the publication gate acquired with the authorized PR page.
+pub(super) fn history(f: &volume::Fence, row: &repo_facts::Pull) -> Result<Vec<Entry>, ReadError> {
+    let lease = f.maintenance().ok_or(ReadError::Unavailable)?;
+    let records = lease.published_moves(f).ok_or(ReadError::Unavailable)?;
+    versions(row, &records).ok_or(ReadError::Stale)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rv_ui::pr;
+
+    fn pull() -> repo_facts::Pull {
+        repo_facts::Pull {
+            id: 7.try_into().unwrap(),
+            source: "work".into(),
+            target: "main".into(),
+            src: rv_git::merge_hex([1; 20]),
+            dst: rv_git::merge_hex([2; 20]),
+            title: "Changes".into(),
+            author: "writer".into(),
+            body: String::new(),
+            created: 1,
+            count: 0,
+            merged: None,
+            merged_by: None,
+            state: pr::State::Open,
+            publication: pr::Publication::None,
+        }
+    }
+
+    fn record(tag: &[u8; 4], branch: &str, old: u8, new: u8, n: u32) -> Vec<u8> {
+        let mut raw = vec![0; 421];
+        raw[..4].copy_from_slice(tag);
+        raw[56] = 2;
+        raw[57..77].fill(old);
+        raw[109] = 2;
+        raw[110..130].fill(new);
+        raw[196] = branch.len() as u8;
+        raw[197..197 + branch.len()].copy_from_slice(branch.as_bytes());
+        raw[163..167].copy_from_slice(&7u32.to_be_bytes());
+        let end = match tag {
+            b"RPB1" => {
+                raw[163..167].copy_from_slice(b"user");
+                167
+            }
+            b"RPR1" | b"RPR2" => {
+                raw[167..187].fill(2);
+                187
+            }
+            _ => {
+                raw[167..189].fill(b'x');
+                189
+            }
+        };
+        if n != 0 {
+            raw[end..end + 4].copy_from_slice(&n.to_be_bytes());
+        }
+        raw[162] = (end - 163) as u8 + if n != 0 { 4 } else { 0 };
+        raw
+    }
+
+    #[test]
+    fn exact_resolution_and_merge_reviews_survive_later_pushes() {
+        let mut row = pull();
+        let mut records = vec![
+            record(b"RPB1", "work", 1, 3, 0),
+            record(b"RPR2", "work", 3, 4, 1),
+        ];
+        let entries = versions(&row, &records).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert!(!entries[0].resolution && entries[1].resolution);
+        assert_eq!(entries[0].source, rv_git::merge_hex([3; 20]));
+        assert_eq!(entries[1].source, rv_git::merge_hex([4; 20]));
+        row.state = pr::State::Merged;
+        row.merged = Some(rv_git::merge_hex([4; 20]));
+        records.push(record(b"RPP3", "main", 2, 4, 2));
+        records.push(record(b"RPB1", "main", 4, 5, 0));
+        records.push(record(b"RPB1", "work", 4, 6, 0));
+        assert_eq!(versions(&row, &records).unwrap(), entries);
+        // A resolution for another PR still moved this branch, but must
+        // never be displayed as this PR's own resolution.
+        records[1][166] = 8;
+        assert!(!versions(&row, &records).unwrap()[1].resolution);
+        records[1][166] = 7;
+        for (index, byte) in [
+            (1, 174),
+            (1, 190),
+            (1, 58),
+            (2, 57),
+            (2, 192),
+            (2, 199),
+            (2, 110),
+        ] {
+            records[index][byte] ^= 1;
+            assert!(
+                versions(&row, &records).is_none(),
+                "record {index} byte {byte}"
+            );
+            records[index][byte] ^= 1;
+        }
+    }
+
+    #[test]
+    fn an_unrelated_resolution_is_only_an_ordinary_branch_update() {
+        let mut other = record(b"RPR1", "work", 1, 3, 0);
+        other[166] = 8;
+        let mut row = pull();
+        let published = versions(&row, &[other]).unwrap();
+        assert_eq!(published.len(), 1);
+        assert!(!published[0].resolution);
+        row.state = pr::State::Merged;
+        row.merged = Some(rv_git::merge_hex([3; 20]));
+        let legacy = [
+            record(b"RPR1", "work", 1, 3, 0),
+            record(b"RPP1", "main", 2, 3, 0),
+        ];
+        assert!(versions(&row, &legacy).unwrap()[0].resolution);
+    }
+
+    #[test]
+    fn only_a_canonical_numbered_card_or_tab_can_cross_the_primary_route() {
+        let base = "/r/demo/pulls/4/revisions/3";
+        for suffix in [
+            "",
+            "?after=20",
+            "/commits",
+            "/files",
+            "/files?file=1&line=R1",
+            "/updates",
+            "/updates?file=2",
+            "/conflicts",
+        ] {
+            let url = format!("{base}{suffix}");
+            assert_eq!(
+                owned_fd::lane(&url, "GET"),
+                Some((owned_fd::Lane::Nested, Some("demo")))
+            );
+            assert!(owned_fd::lane(&url, "POST").is_none());
+            assert!(!owned_fd::peer_read(&url, "GET", "demo"));
+            assert_eq!(frontend::target(&url), url);
+        }
+        for suffix in [
+            "03",
+            "0",
+            "33",
+            "1?file=1",
+            "+1",
+            "1/other",
+            "3/revisions/3",
+            "3/conflicts?q=1",
+        ] {
+            let url = format!("/r/demo/pulls/4/revisions/{suffix}");
+            assert!(owned_fd::lane(&url, "GET").is_none());
+            assert_eq!(frontend::target(&url), "/");
+        }
+    }
+}

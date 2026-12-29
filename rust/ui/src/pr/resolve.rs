@@ -37,6 +37,7 @@ pub enum Stage<'a> {
 }
 
 pub struct Editor<'a> {
+    pub revision: Option<u32>,
     pub source: Oid<'a>,
     pub target: Oid<'a>,
     pub ancestor: Oid<'a>,
@@ -243,6 +244,7 @@ fn form_fields(
     editor: &Editor<'_>,
 ) {
     out.push_str(&csrf(c.session.csrf));
+    out.push_str(&revision_field(editor.revision));
     for (name, value) in [
         ("slug", r.slug.0),
         ("id", &p.id.to_string()),
@@ -279,7 +281,7 @@ pub fn render(
         return Err(Denial::UnknownRepository);
     }
     let l = c.locale;
-    let pull = link(r.slug, p.id);
+    let original = link(r.slug, p.id);
     let form = base(r.slug) + "/resolve";
     let back = l.tr("resolve.back");
     if matches!(editor.stage, Stage::Preview { results, .. } if results.len() != editor.files.len())
@@ -288,6 +290,17 @@ pub fn render(
     }
     let editing = matches!(editor.stage, Stage::Edit | Stage::Invalid(_));
     let stale = matches!(editor.stage, Stage::Stale);
+    let pull = if stale {
+        original
+    } else {
+        review_url(&original, editor.revision)
+    };
+    let version = editor.revision.map_or_else(String::new, |number| {
+        format!(
+            r#" <span class="pr-diff-version">{}</span>"#,
+            tabs::revision_label(l, Some(number))
+        )
+    });
     let (stage, heading) = match editor.stage {
         Stage::Edit => ("edit", "resolve.title"),
         Stage::Invalid(_) => ("invalid", "resolve.title"),
@@ -299,7 +312,7 @@ pub fn render(
         <header class="resolve-heading">
           <a class="resolve-back" href="{pull}">{back}</a>
           <h1 id="resolve-title">{}</h1>
-          <p class="resolve-pull"><span>#{}</span> {}</p>
+          <p class="resolve-pull"><span>#{}</span> {}{version}</p>
           <div class="resolve-direction">
             <span><span>{}</span> <code class="compare-name" dir="auto">{}</code></span>
             <span aria-hidden="true">←</span>

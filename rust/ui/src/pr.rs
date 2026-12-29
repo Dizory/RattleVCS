@@ -9,7 +9,7 @@ pub mod resolve;
 pub use line::{Line,ReviewLines};
 pub(crate) use line::Annotations;
 mod tabs;
-pub use tabs::{Reviewed,ReviewTab,revisions};
+pub use tabs::{Reviewed,ReviewTab,revisions,versioned_revisions};
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum State{Open,Closed,Merged}
@@ -77,6 +77,7 @@ pub struct PullList<'a>{
 }
 #[derive(Clone,Copy,Default)]
 pub struct Compare<'a>{
+    pub versions:Versions<'a>,
     pub status:Merge,pub current_source:Option<Oid<'a>>,pub current_target:Option<Oid<'a>>,
     pub merge_conflict:bool,
     pub merge_tree:Option<Oid<'a>>,
@@ -89,6 +90,36 @@ pub struct Compare<'a>{
     pub conflict_reason:Option<ConflictReason>,pub conflicts_truncated:bool,
     pub ahead:Option<u32>,pub behind:Option<u32>,pub commits:&'a [Commit<'a>],pub commits_truncated:bool,
     pub changes:Option<&'a [Change<'a>]>,pub changes_truncated:bool,pub patches_truncated:bool,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Update<'a> {
+    pub tip: Oid<'a>,
+    pub source: bool,
+    pub resolution: bool,
+}
+
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Versions<'a> {
+    pub selected: Option<u32>,
+    pub updates: &'a [Update<'a>],
+}
+
+impl<'a> Versions<'a> {
+    fn latest(&self) -> u32 {
+        self.updates.len().min(32) as u32
+    }
+
+    fn active(&self) -> Option<Update<'a>> {
+        self.updates.get(self.selected?.checked_sub(1)? as usize).copied()
+    }
+}
+
+fn review_url(base: &str, revision: Option<u32>) -> String {
+    revision.map_or_else(|| base.to_owned(), |id| format!("{base}/revisions/{id}"))
+}
+
+fn revision_field(revision: Option<u32>) -> String {
+    revision.map_or_else(String::new, |id| hidden("revision", &id.to_string()))
 }
 #[derive(Clone,Copy)]
 pub struct PullDetail<'a>{
@@ -169,11 +200,19 @@ fn trail(l:Locale,slug:Slug<'_>,id:std::num::NonZeroU64)->String{
     let row=format!("<li>{}</li>",items[0])+&items[1..].iter().map(|x|fill(REPO_BREADCRUMB_6,&[&icon("chevron"),x])).collect::<String>();
     fill(REPO_BREADCRUMB_7,&[&format!(r#" lang="{}""#,l.code()),&l.tr("repo.breadcrumb"),&row])
 }
-fn git_ref(l:Locale,source:bool,branch:&str,oid:Option<Oid<'_>>,current:Option<Oid<'_>>)->String{
+fn git_ref(l:Locale,source:bool,branch:&str,oid:Option<Oid<'_>>,current:Option<Oid<'_>>,versioned:bool)->String{
     let key=if source{"source"}else{"target"};
     let before=oid.map_or_else(||fill(PULL_REF_1,&[&l.tr("pull.not_set")]),|x|fill(PULL_REF_0,&[key,x.as_str()]));
     let active=current.filter(|x|Some(*x)!=oid).map_or_else(String::new,|x|fill(PULL_REF_2,&[&l.tr("pull.current_tip"),x.as_str()]));
-    fill(PULL_REF_3,&[&l.tr(if source{"code.source_branch"}else{"pull.target_branch"}),key,&escape(branch),&before,&active])
+    let hashes=if let Some(previous)=oid.filter(|_|versioned){
+        let latest=current.filter(|new|*new!=previous).map_or_else(String::new,|new|{
+            format!(r#"<span aria-hidden="true">→</span><span class="sr-only">{}</span><code>{}</code>"#,
+                l.tr("pull.current_tip"),new.short(8))
+        });
+        format!(r#"<details class="pr-ref-hashes"><summary title="{}"><code>{}</code>{latest}{}</summary><div>{before}{active}</div></details>"#,
+            l.tr("pull.revision_hashes"),previous.short(8),icon("down"))
+    }else{before+&active};
+    fill(PULL_REF_3,&[&l.tr(if source{"code.source_branch"}else{"pull.target_branch"}),key,&escape(branch),&hashes,""])
 }
 fn diff_lines(v:&str)->String{
     let mut in_hunk=false;
@@ -247,7 +286,8 @@ fn confirm_fast_forward(c:Chrome<'_>,s:PullDetail<'_>,src:Oid<'_>,dst:Oid<'_>)->
     let slug=s.repo.slug;
     let url=base(slug);
     let fields=csrf(c.session.csrf)+&hidden("slug",slug.0)+&hidden("id",&s.pull.id.to_string())
-        +&hidden("expected_source",src.as_str())+&hidden("expected_target",dst.as_str());
+        +&hidden("expected_source",src.as_str())+&hidden("expected_target",dst.as_str())
+        +&revision_field(s.comparison.versions.selected);
     let source=format!(r#"<code class="compare-name">{}</code>"#,escape(s.pull.source));
     let keep=l.tr("pull.ff_keep").replace("{source}",&source);
     format!(r#"<details class="pr-fast-forward">
@@ -272,7 +312,8 @@ fn comparison(c:Chrome<'_>,s:PullDetail<'_>,native:Option<bool>)->String{
     // Fail closed on absent current tips; never manufacture a "reviewed" OID.
     let still_reviewed=s.source_oid.is_some()&&s.target_oid.is_some()&&s.source_oid==x.current_source&&s.target_oid==x.current_target;
     let resolved=x.resolution.filter(|&o|native.is_some()&&!large&&s.repo.features.compare&&
-        m==Merge::FastForward&&Some(o)==x.current_source&&s.source_oid.is_some()&&s.source_oid!=Some(o)&&
+        m==Merge::FastForward&&Some(o)==x.current_source&&s.source_oid.is_some()&&
+        (s.source_oid!=Some(o)||x.versions.selected.is_some())&&
         s.target_oid.is_some()&&s.target_oid==x.current_target&&Some(o)!=s.target_oid&&
         x.merge_base==s.target_oid&&x.behind==Some(0)&&x.ahead.is_some_and(|n|n>0));
     if (m.ready()||m==Merge::FastForward)&&!still_reviewed&&resolved.is_none(){m=Merge::Stale}
@@ -283,7 +324,10 @@ fn comparison(c:Chrome<'_>,s:PullDetail<'_>,native:Option<bool>)->String{
     else if m==Merge::Merged&&s.merged_oid.is_some()&&s.merged_oid==x.resolution{copy="resolve.finished"}
     else if m==Merge::Merged&&s.merged_oid.is_some()&&s.source_oid.is_some()&&s.merged_oid!=s.source_oid{copy="pull.three_way_finished"}
     let open=on&&p.state==State::Open&&writable(c,s.permission);
-    if m==Merge::Stale&&open&&s.repo.features.compare&&!large&&native_merge{copy="pull.stale_reopen"}
+    let update=x.versions.latest()>0&&x.versions.selected.is_none()&&m==Merge::Stale
+        &&native.is_some()&&s.repo.features.compare&&!large;
+    if update{copy="pull.revision_stale"}
+    else if m==Merge::Stale&&open&&s.repo.features.compare&&!large&&native_merge&&x.versions.latest()==0{copy="pull.stale_reopen"}
     let id=p.id.to_string();let slug=s.repo.slug.0;let token=csrf(c.session.csrf);
     let editable=native_merge&&!large&&open&&s.repo.features.compare&&s.publication==Publication::None&&
         matches!(m,Merge::Conflicted|Merge::Unsupported)&&still_reviewed&&!x.merge_conflict&&
@@ -305,13 +349,21 @@ fn comparison(c:Chrome<'_>,s:PullDetail<'_>,native:Option<bool>)->String{
     let close=if open&&s.publication!=Publication::Pending&&s.actions.close{fill(PULL_COMPARE_1,&[&token,slug,&id,&l.tr("pull.close")])}else{String::new()};
     let actions=if merge.is_empty()&&close.is_empty(){String::new()}else{fill(PULL_COMPARE_2,&[&merge,&close])};
     let mut review=String::new();
-    if s.repo.features.compare&&!large{
+    if update {
+        let url=review_url(&link(s.repo.slug,p.id),Some(x.versions.latest()));
+        let _=write!(review,r#"<a class="btn btn-primary compare-open" href="{url}">{} {}</a>"#,
+            icon("compare"),l.tr("pull.revision_review"));
+    }else if s.repo.features.compare&&!large{
         if m==Merge::Closed && native.is_some(){
             let url=link(s.repo.slug,p.id)+"/files";
             let _=write!(review,r#"<a class="btn compare-open" href="{url}">{} {}</a>"#,icon("file"),l.tr("pull.changed_files"));
         }else if m==Merge::Merged{
             let url=code::repo_url(s.repo.slug,p.target,"");
             let _=write!(review,r#"<a class="btn compare-open" href="{}">{} {}</a>"#,escape(&url),icon("branch"),l.tr("pull.open_target"));
+        }else if x.versions.selected.is_some() {
+            let url=review_url(&link(s.repo.slug,p.id),x.versions.selected);
+            let _=write!(review,r#"<a class="btn compare-open" href="{url}/files">{} {}</a>"#,
+                icon("file"),l.tr("pull.changed_files"));
         }else if let (Some(base),Some(head))=(s.target_oid,resolved.or(s.source_oid)){
             let link=|base,head|compare::pinned(s.repo.slug,compare::Branch{name:p.target,tip:base},
                 compare::Branch{name:p.source,tip:head},compare::Mode::Changes);
@@ -358,7 +410,7 @@ fn comparison(c:Chrome<'_>,s:PullDetail<'_>,native:Option<bool>)->String{
             escape(&href),l.tr("resolve.view_commit"),result.short(10));
     }
     if editable {
-        let url=link(s.repo.slug,p.id);
+        let url=review_url(&link(s.repo.slug,p.id),x.versions.selected);
         let _=write!(evidence,r#"<a class="btn btn-primary pr-open-resolver" href="{url}/conflicts">{} {}</a>"#,
             icon("file"),l.tr("resolve.open"));
     }
@@ -374,12 +426,13 @@ fn comments(c:Chrome<'_>,s:PullDetail<'_>,activity:&str)->String{
         let (attrs,permalink)=list_search::Section::Pulls.comment_link(l,&base,r.number);
         fill(PULL_COMMENTS_0,&[&attrs,&permalink,
             &escape(if r.author.is_empty(){l.text("pull.no_author")}else{r.author}),&time(r.created),"",
-            &line::comment(l,s.repo,&base,r.body)])
+            &line::comment(l,s.repo,&base,r.body,s.comparison.versions.latest()>0)])
     }).collect::<String>();
-    let previous=list_search::Section::Pulls.earlier(l,&base,s.comments.first().map(|v|v.number));
+    let discussion=if p.state==State::Open {review_url(&base,s.comparison.versions.selected)} else {base};
+    let previous=list_search::Section::Pulls.earlier(l,&discussion,s.comments.first().map(|v|v.number));
     let list=if !rows.is_empty(){format!(r#"{previous}<ol class="comment-list">{rows}</ol>"#)}
         else if activity.is_empty(){empty(l,"comment","pull.comments_empty","pull.comments_empty_hint")}else{String::new()};
-    let pager=pager(l,&link(s.repo.slug,p.id),s.after,true);
+    let pager=pager(l,&discussion,s.after,true);
     let clipped=if s.comments_truncated&&pager.is_empty(){fill(PULL_COMMENTS_1,&[&l.tr("pull.comments_truncated")])}else{String::new()};
     let form=if enabled(s.repo)&&p.state==State::Open&&s.publication==Publication::None&&s.actions.comment{
         fill(PULL_COMMENTS_2,&[&csrf(c.session.csrf),s.repo.slug.0,&p.id.to_string(),&l.tr("pull.comment"),"1000",
@@ -413,7 +466,8 @@ fn review_actions(c:Chrome<'_>,s:PullDetail<'_>)->String{
     let mut html=String::from(r#"<div class="pr-response">"#);
     let can_post=comment && s.pull.comment_count<128;
     if can_post {
-        let _=write!(html,r#"<form id="pull-comment" action="{url}/comment" method="post">{fields}{}
+        let back=s.comparison.versions.selected.map_or_else(String::new,|n|hidden("return_revision",&n.to_string()));
+        let _=write!(html,r#"<form id="pull-comment" action="{url}/comment" method="post">{fields}{back}{}
             <label for="pr-response-text">{}</label>
             <textarea name="body" id="pr-response-text" rows="4" maxlength="1000" required aria-describedby="pr-comment-limit"></textarea>
             <small id="pr-comment-limit">{}</small></form>"#,
@@ -448,10 +502,14 @@ fn detail_at(c:Chrome<'_>,s:PullDetail<'_>,activity:&str,native_merge:Option<boo
     let p=s.pull;let slug=s.repo.slug;let l=c.locale;
     if !c.visible_repos.contains(&slug){return Err(Denial::UnknownRepository)}
     let h=heading(l,s.repo,p);
+    let url=link(slug,p.id);
+    let versions=s.comparison.versions;
     let nav=if native_merge.is_some() && s.repo.features.compare && !s.repo.features.large {
-        tabs::nav(l,slug,p,None)
+        tabs::navigation(l,&url,p,None,versions)
     }else{outline(l)};
-    let refs=git_ref(l,true,p.source,s.source_oid,s.comparison.current_source)+&git_ref(l,false,p.target,s.target_oid,s.comparison.current_target);
+    let versioned=versions.latest()>0;
+    let refs=git_ref(l,true,p.source,s.source_oid,s.comparison.current_source,versioned)
+        +&git_ref(l,false,p.target,s.target_oid,s.comparison.current_target,versioned);
     let mut merged=s.merged_oid.map_or_else(String::new,|o|{
         let value=if let (Some(_), State::Merged, Some(tip))=(native_merge,p.state,s.comparison.result_tip) {
             let url=commit::url(slug,p.target,tip,o);
@@ -469,5 +527,11 @@ fn detail_at(c:Chrome<'_>,s:PullDetail<'_>,activity:&str,native_merge:Option<boo
     let description=if s.description.is_empty(){String::new()}else{fill(PULL_DETAIL_1,&[&comment_markdown::render(s.description,slug,"pulls",l)])};
     let body=h+&notice+&nav+&fill(PULL_DETAIL_4,&[&l.tr("pull.overview"),&refs,&merged,&description,&comparison(c,s,native_merge),&comments(c,s,activity)]);
     let t=if p.title.is_empty(){l.text("repo.pull")}else{p.title};
-    Ok(document(l,t,&shell_at(c,Active::Repos,Some(RepoChrome{active:RepoTab::Pulls,detail:true,..s.repo}),&body,Some(&link(slug,p.id)))))
+    let mut return_to=if p.state==State::Open {review_url(&url,versions.selected)} else {url};
+    if p.state==State::Open && versions.selected.is_some() {
+        if let Some(first)=s.comments.first().map(|v|v.number.get()).filter(|&n|n>1){
+            let _=write!(return_to,"?after={}",first-1);
+        }
+    }
+    Ok(document(l,t,&shell_at(c,Active::Repos,Some(RepoChrome{active:RepoTab::Pulls,detail:true,..s.repo}),&body,Some(&return_to))))
 }

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Open, discuss, close and merge fast-forward and divergent PRs on a fresh native browser store.
+"""Open, discuss, re-review, close and merge PRs on a fresh native browser store.
 Run only in the isolated Docker test proxy namespace. The single-use login
 is read from stdin. Never print HTTP content, tokens or Git diagnostics.
 """
@@ -68,9 +68,13 @@ def activity(card, action, number=1):
     check(data["slug"] == "sandbox" and data["id"] == str(number), "repository and pull number")
     if action == "comment":
         data["seen"] = value(match[0], "seen")
+        if 'name="return_revision"' in match[0]:
+            data["return_revision"] = value(match[0], "return_revision")
     if action == "merge":
         for key in ("expected_source", "expected_target"):
             data[key] = value(match[0], key)
+    if 'name="revision"' in match[0]:
+        data["revision"] = value(match[0], "revision")
     return match[1], data
 
 
@@ -331,6 +335,7 @@ def divergent(client, git, folder):
     git("push", "-q", "origin", "HEAD:refs/heads/feature/later")
     location, card = compose(client, "feature/later", "integration", 5)
     path, fields = confirmation(card, 5)
+    review_note(client, location, None, "Original dimensions", 1)
     (folder / "later").write_text("two\n")
     git("commit", "-qam", "Another push")
     git("push", "-q", "origin", "HEAD:refs/heads/feature/later")
@@ -338,7 +343,66 @@ def divergent(client, git, folder):
     card = client.page(path, fields, 409)
     check('class="pr-merge-alert"' in card and 'id="pull-merge' not in card and heads(git) == before,
           "source moved after preview")
+    first = location + "/revisions/1"
+    check(f'href="{first}"' in card and "Review updates" in card, "same PR offers an explicit review")
+    changed = client.page(first)
+    check(f'href="{first}/commits"' in changed and f'href="{first}/files"' in changed,
+          "updated review tabs retain their version")
+    _, latest = confirmation(changed, 5)
+    check(latest.get("revision") == "1" and latest["expected_source"] == before["feature/later"],
+          "first review names the pushed tip")
+    client.page(path, {k: v for k, v in latest.items() if k != "revision"}, 409)
+    client.page(path, dict(latest, revision="01"), 400)
+    client.page(path, dict(latest, revision="2"), 409)
+    review_note(client, first, "1", "Updated dimensions", 2)
+    reply, common = activity(client.page(first), "comment", 5)
+    check(common.get("return_revision") == "1" and "revision" not in common, "shared discussion in a version")
+    for _ in range(2):
+        check(client.page(reply, dict(common, body="Checked the drawing"), 303) == first + "#pull-comment-3",
+              "posting and retrying a conversation reply keeps the selected version")
+    continued = client.page(first + "?after=1")
+    check("Original dimensions" not in continued and "Updated dimensions" in continued and
+          "Checked the drawing" in continued and f'name="return_to" value="{first}?after=1"' in continued,
+          "versioned conversation supports pagination and language changes")
+    check_revisions(client, location)
     print("Conflict and changed tips refused. Both refs remained unchanged.")
+
+
+def review_note(client, location, revision, body, number):
+    line = location + "/files?file=1&line=R1"
+    form = re.search(r'<form [^>]*id="pr-line-comment"[^>]*>.*?</form>', client.page(line), re.S)
+    check(form, "versioned line form")
+    fields = {k: value(form[0], k) for k in ("slug", "csrf", "id", "seen", "review")}
+    fields["body"] = body
+    path = REPO + "/pulls/comment"
+    if revision:
+        fields["revision"] = value(form[0], "revision")
+        check(fields["revision"] == revision, "comment pinned to selected version")
+        client.page(path, dict(fields, revision="32"), 409)
+    for _ in range(2):
+        check(client.page(path, fields, 303) == line + "#pr-note-" + str(number), "stable per-version thread")
+
+
+def check_revisions(client, location):
+    suffix = "/files?file=1&line=R1"
+    first = location + "/revisions/1"
+    old, new = client.page(location + suffix), client.page(first + suffix)
+    check("Original dimensions" in old and "Updated dimensions" not in old and
+          "Updated dimensions" in new and "Original dimensions" not in new, "line threads never migrate")
+    check("Another push" not in client.page(location + "/commits") and
+          "Another push" in client.page(first + "/commits"), "each comparison keeps its own commits")
+    check('name="return_to" value="' + html.escape(first + suffix) + '"' in new, "locale keeps review and line")
+    delta = client.page(first + "/updates?file=1")
+    check(f'href="{first}/updates"' in new and f'href="{first}/files"' in delta and
+          "<code>-one</code>" in delta and "<code>+two</code>" in delta and 'name="review"' not in delta and
+          "Updated dimensions" not in delta and "&amp;line=" not in delta,
+          "one source push shows its own before and after without full-review threads")
+    check(f'href="{location}/files"' in delta and f'href="{location}/updates"' not in delta,
+          "original comparison has no previous push")
+    card = client.page(location)
+    check("Checked the drawing" in card, "general comments stay visible on the PR")
+    for base in (location, first):
+        check('href="' + html.escape(base + suffix) + '#R1"' in card, "permanent discussion link")
 
 
 def editor_form(client, location):
@@ -352,6 +416,8 @@ def editor_form(client, location):
     check('name="return_to" value="' + link + '"' in page, "locale returns to editor")
     fields = {k: value(page, k) for k in ("csrf", "slug", "id", "expected_source", "expected_target",
                                          "expected_ancestor")}
+    if 'name="revision"' in page:
+        fields["revision"] = value(page, "revision")
     fields.update(step="preview", choice_1="both", text_1="", choice_2="manual",
                   text_2="width = 5  <&>", choice_3="source", text_3="", done_1="1", done_2="1")
     return fields
@@ -504,6 +570,10 @@ def reopened_commit(client, git, folder):
     check("source-only.txt" in files and "follow-up" not in files and
           "Later source push" not in client.page(location + "/commits"), "review after source advance")
     old_pr = REPO + "/pulls/4"
+    updated = REPO + "/pulls/5"
+    check_revisions(client, updated)
+    endpoint, first = confirmation(client.page(updated + "/revisions/1"), 5)
+    post, reply = activity(client.page(updated + "/revisions/1"), "comment", 5)
     resolve = REPO + "/pulls/resolve"
     draft = editor_form(client, old_pr)
     preview = client.page(resolve, draft)
@@ -513,6 +583,8 @@ def reopened_commit(client, git, folder):
     git("commit", "-qam", "Later target push")
     latest = git("rev-parse", "HEAD")
     git("push", "-q", "origin", "HEAD:refs/heads/integration")
+    check(client.page(post, dict(reply, body="The target has moved"), 303) == updated + "#pull-comment-4",
+          "a push while composing keeps the comment and returns to the current PR")
     refs = heads(git)
     for submitted in (draft, commit):
         stale = client.page(resolve, submitted, 409)
@@ -524,7 +596,71 @@ def reopened_commit(client, git, folder):
     check(html.escape(link) in card and "Слияние чертежей" in client.page(link), "older result remains navigable")
     check(client.page(REPO + "/pulls/merge-commit", fields, 303) == location and heads(git) == refs,
           "exact repeat after both tips have moved cannot rewind target")
+    refreshed_merge(client, git, updated, endpoint, first, refs)
     print("Merge, Git fetch, conflict paths and reviewed revisions persisted across a verified restart.")
+
+
+def refreshed_merge(client, git, updated, endpoint, first, refs):
+    # The source moved before replacement. The target moved after it.
+    for page in [client.page(endpoint, first, 409), client.page(updated + "/revisions/1", status=409)]:
+        check('id="pull-merge-' not in page and updated + "/revisions/2" in page, "old confirmation stays stale")
+    current = updated + "/revisions/2"
+    check("The target has moved" in client.page(current), "later reviews share the conversation")
+    delta = client.page(current + "/updates")
+    check("target-only.txt" in delta and "New integration work" in delta and "<code>+two</code>" not in delta,
+          "a target update shows only changes on the target branch")
+    _, second = confirmation(client.page(current), 5)
+    target, source = refs["integration"], refs["feature/later"]
+    check(second.get("revision") == "2" and second["expected_source"] == source and
+          second["expected_target"] == target, "both branches re-reviewed")
+    check(second["expected_tree"] == git("merge-tree", "--write-tree", target, source), "updated merge tree")
+    client.page(endpoint, dict(second, revision="1"), 409)
+    client.page(endpoint, dict(second, expected_target=first["expected_target"]), 409)
+    check(heads(git) == refs, "mismatched version and pins do not change Git")
+    for _ in range(2):
+        check(client.page(endpoint, second, 303) == updated, "merge within the same pull request")
+    git("fetch", "-q", "origin", "integration")
+    merged = git("rev-parse", "FETCH_HEAD")
+    check(git("show", "-s", "--format=%P", merged) == target + " " + source and
+          git("show", "-s", "--format=%T", merged) == second["expected_tree"], "reviewed parent order and tree")
+    check(heads(git) == dict(refs, integration=merged), "only the target advanced")
+    check_revisions(client, updated)
+    check("Updated dimensions" not in client.page(current + "/files?file=1&line=R1"),
+          "a target update creates a separate review")
+
+    # The same target also moved twice for a different PR with conflicts.
+    location = REPO + "/pulls/4"
+    draft = editor_form(client, location + "/revisions/2")
+    check(draft.get("revision") == "2" and draft["expected_target"] == merged, "current editor pair")
+    resolve = REPO + "/pulls/resolve"
+    preview = client.page(resolve, draft)
+    check(value(preview, "revision") == "2", "preview retains the review version")
+    submit = dict(draft, step="commit", expected_tree=value(preview, "expected_tree"))
+    client.page(resolve, dict(submit, revision="1"), 409)
+    for _ in range(2):
+        check(client.page(resolve, submit, 303) == location, "versioned source resolution")
+    git("fetch", "-q", "origin", "feature/conflict")
+    result = git("rev-parse", "FETCH_HEAD")
+    check(git("show", "-s", "--format=%P", result) == refs["feature/conflict"] + " " + merged and
+          git("show", "-s", "--format=%T", result) == submit["expected_tree"], "reviewed resolution commit")
+    check(heads(git) == {**refs, "integration": merged, "feature/conflict": result}, "PR remains open")
+    card = client.page(location)
+    merge, fields = activity(card, "merge", 4)
+    check(fields.get("revision") == "3" and fields["expected_source"] == result and
+          fields["expected_target"] == merged, "separate confirmation of the reviewed result")
+    client.page(merge, dict(fields, revision="2"), 409)
+    for _ in range(2):
+        check(client.page(merge, fields, 303) == location, "versioned fast-forward")
+    check(client.page(endpoint, second, 303) == updated, "prior receipt remains idempotent")
+    check(heads(git) == {**refs, "integration": result, "feature/conflict": result}, "repeat cannot rewind target")
+    check(current + "/files" in client.page(updated), "later pushes cannot change the merged review")
+    check("New integration work" in client.page(current + "/updates"),
+          "the reviewed target push survives merge and further target advances")
+    check("target-only.txt" in client.page(location + "/revisions/3/updates"),
+          "a resolution also has its own source update")
+    client.page(updated + "/revisions/3/files", status=404)
+    git("fsck", "--strict", "--full")
+    print("Re-reviewed both branches on the same PR. Git verified the updated merge, resolution and fast-forward.")
 
 
 def run(ip, password, folder):

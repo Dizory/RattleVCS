@@ -16,7 +16,7 @@ fn page(
     choices: &[Choice<'_>],
     visible: bool,
 ) -> Result<String, Denial> {
-    page_with_plan(locale, stage, choices, visible, true)
+    page_with_plan(locale, stage, choices, visible, true, None)
 }
 
 fn page_with_plan(
@@ -25,6 +25,7 @@ fn page_with_plan(
     choices: &[Choice<'_>],
     visible: bool,
     with_plan: bool,
+    revision: Option<u32>,
 ) -> Result<String, Denial> {
     let slug = Slug::from_catalog("sample").unwrap();
     let slugs = [slug];
@@ -87,6 +88,7 @@ fn page_with_plan(
         repo,
         pull,
         Editor {
+            revision,
             source: Oid::from_git(SOURCE).unwrap(),
             target: Oid::from_git(TARGET).unwrap(),
             ancestor: Oid::from_git(ANCESTOR).unwrap(),
@@ -111,6 +113,19 @@ const CHOICES: [Choice<'_>; 3] = [
         text: "",
     },
 ];
+
+#[test]
+fn editor_keeps_its_review_version_through_confirmation() {
+    let html = page_with_plan(Locale::En, Stage::Edit, &[], true, true, Some(2)).unwrap();
+    assert!(html.contains(r#"name="revision" value="2""#));
+    assert!(html.contains(r#"href="/r/sample/pulls/17/revisions/2""#));
+    assert!(html.contains(r#"name="return_to" value="/r/sample/pulls/17/revisions/2/conflicts""#));
+
+    let stale = page_with_plan(Locale::Ru, Stage::Stale, &[], true, false, Some(2)).unwrap();
+    assert!(stale.contains("Версия 2"));
+    assert!(stale.contains(r#"href="/r/sample/pulls/17""#));
+    assert!(!stale.contains(r#"name="revision""#));
+}
 
 #[test]
 fn edit_renders_required_controls_and_escaped_context() {
@@ -203,7 +218,7 @@ fn invalid_and_stale_views_preserve_user_text_without_offering_commit() {
 
 #[test]
 fn stale_view_recovers_numbered_manual_edits_without_the_plan() {
-    let html = page_with_plan(Locale::En, Stage::Stale, &CHOICES, true, false).unwrap();
+    let html = page_with_plan(Locale::En, Stage::Stale, &CHOICES, true, false, None).unwrap();
     assert!(html.contains("<h3>Conflict 1</h3>"));
     assert!(html.contains("<h3>Conflict 2</h3>"));
     assert!(!html.contains("<h3>Conflict 3</h3>"));

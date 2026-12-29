@@ -106,7 +106,7 @@ fn main() {
              &[RepositoryGrant{user:writer,grant:Grant::Viewer},RepositoryGrant{user:reader,grant:Grant::Contributor}]).unwrap(),
         "tokens"|"tokens-issued"|"tokens-scoped"=>tokens(c,&[Pat{id:PatId::from_store(args.get(2).map_or("Abcdefgh-ijkl_mnopqrsA",String::as_str)).unwrap(),label:"Tool <A> & CI",slug:shown[0],scope:Scope::Read,expires_at:args.get(3).map_or(4102444800,|x|x.parse().unwrap())}],
                if args[1]=="tokens-scoped"{&shown[..1]}else{&shown}, 0, (args[1]=="tokens-issued").then_some(IssuedPat("fixture<&>"))),
-        "pull-files"|"pull-files-old"|"pull-line"|"pull-line-merged"|"pull-commits"|"pull-lost"|
+        "pull-files"|"pull-files-old"|"pull-line"|"pull-line-merged"|"pull-commits"|"pull-lost"|"pull-update"|
         "branch-compare"|"branch-tips"|"branch-single"|"branch-moved"|"branch-unrelated"|"branch-long"|"branch-binary"|"branch-equal"|"branch-new"|"branch-restored"|"branch-draft"|"branch-existing"=>{
             use compare::{Branch,Fork,Mode,Review,State};
             let text=|ru,en|if l==Locale::Ru{ru}else{en};
@@ -116,7 +116,7 @@ fn main() {
             let fork=oid("3ef2ac31499801d78c89b9c9bcb4332de77cdedb");
             let old=oid("1b60d425307aabb0ff5469073f3cb870f33593fd");
             let long="feature/preview-measurements-and-plunge-depth-for-the-selected-part/feature-attributes";
-            let branch=if view=="branch-long"{long}else{"feature/work"};
+            let branch=if matches!(view,"branch-long"|"pull-update"){long}else{"feature/work"};
             let refs=["main",branch,"maintenance/rc2"];
             let base=Branch{name:"main",tip:b};
             let head=Branch{name:branch,tip:if view=="branch-equal"{b}else{a}};
@@ -163,7 +163,7 @@ fn main() {
             if view.starts_with("pull-"){
                 let tab=if view=="pull-commits"{pr::ReviewTab::Commits}else{pr::ReviewTab::Files};
                 let merged=binary||view=="pull-line-merged";
-                let pull=pr::Pull{state:if merged{pr::State::Merged}else{pr::State::Open},..pulls[0]};
+                let pull=pr::Pull{source:branch,state:if merged{pr::State::Merged}else{pr::State::Open},..pulls[0]};
                 let selected=match view{
                     "pull-line"=>pr::Line::parse("file=1&line=R3"),
                     "pull-line-merged"=>pr::Line::parse("file=1&line=L2"),
@@ -177,8 +177,16 @@ fn main() {
                         else {"[src/report.rs:+3](/r/field-work/pulls/42/files?file=1&line=R3#R3)\n\nWill the unit change for dimensions in inches?"}}
                 ];
                 let lines=pr::ReviewLines{selected,comments:&replies,can_comment:!merged};
-                let detail=if view=="pull-lost"{pr::Reviewed::Missing}else{pr::Reviewed::Available{review,head_current:!binary,lines}};
-                pr::revisions(c,repo,pull,tab,detail).unwrap()
+                if view=="pull-update" {
+                    let updates=[pr::Update{tip:b,source:false,resolution:false},pr::Update{tip:a,source:true,resolution:true}];
+                    let delta=Review{base:Branch{name:branch,tip:old},fork:Fork::Unique(old),behind:0,ahead:1,..review};
+                    pr::versioned_revisions(c,repo,pull,pr::ReviewTab::Update,
+                        pr::Reviewed::Available{review:delta,head_current:true,lines},
+                        pr::Versions{selected:Some(2),updates:&updates}).unwrap()
+                }else{
+                    let detail=if view=="pull-lost"{pr::Reviewed::Missing}else{pr::Reviewed::Available{review,head_current:!binary,lines}};
+                    pr::revisions(c,repo,pull,tab,detail).unwrap()
+                }
             }else{
             let state=match view{
                 "branch-single"=>State::Single{branch:base,can_push:true},
@@ -320,7 +328,7 @@ fn main() {
                 "resolve-stale"=>Stage::Stale,"resolve-invalid"=>Stage::Invalid(pr::resolve::Problem::Block(1)),_=>Stage::Edit,
             };
             let pull=pr::Pull{source:"feature/really-long-branch-name-that-needs-more-space-on-narrow-screens",..pulls[0]};
-            pr::resolve::render(c,repo,pull,Editor{source:src,target:dst,ancestor,files:&files,
+            pr::resolve::render(c,repo,pull,Editor{revision:None,source:src,target:dst,ancestor,files:&files,
                 choices:if args[1]=="resolve-edit"{&[]}else{&choices},stage}).unwrap()
         },
         "pull-resolvable"|"pull-resolved"=>{
@@ -339,7 +347,7 @@ fn main() {
                 merged_oid:None,merged_by:None,description,publication:pr::Publication::None,comparison,
                 comments:&[],comments_truncated:false,after:None,actions:pr::Actions{comment:true,close:true,merge:true,..Default::default()}}).unwrap()
         },
-        "pull-three-way"|"pull-conflicts"|"pull-merge-limited"|"pull-commit-result"=>{
+        "pull-three-way"|"pull-conflicts"|"pull-merge-limited"|"pull-commit-result"|"pull-refresh"|"pull-updated"=>{
             let done=args[1]=="pull-commit-result";
             let conflict=args[1]=="pull-conflicts";
             let limited=args[1]=="pull-merge-limited";
@@ -351,15 +359,20 @@ fn main() {
                 pr::Conflict{path:"tests/fixture <file> & data",reason:Some(pr::ConflictReason::ModifyDelete),comparison_file:Some(2)},
                 pr::Conflict{path:"assets/preview.png",reason:Some(pr::ConflictReason::Binary),comparison_file:Some(0)},
             ];
+            let refresh=view=="pull-refresh";
+            let updates=[pr::Update{tip:dst,source:false,resolution:false},pr::Update{tip:src,source:true,resolution:false}];
             let comparison=pr::Compare{
-                status:if limited{pr::Merge::Unsupported}else if conflict{pr::Merge::Conflicted}else{pr::Merge::ThreeWay},
+                versions:if refresh||view=="pull-updated" {
+                    pr::Versions{selected:(!refresh).then_some(2),updates:&updates}
+                }else{pr::Versions::default()},
+                status:if refresh{pr::Merge::Stale}else if limited{pr::Merge::Unsupported}else if conflict{pr::Merge::Conflicted}else{pr::Merge::ThreeWay},
                 limitation:limited.then_some(pr::Conflict{path:"config/<data> & options.ini",reason:Some(pr::ConflictReason::Ambiguous),comparison_file:None}),
                 current_source:Some(src),current_target:Some(dst),merge_base:Some(ancestor),ahead:Some(2),behind:Some(1),
                 merge_tree:(!conflict&&!limited).then_some(tree),conflicts:if conflict{&paths}else{&[]},..Default::default()
             };
             pr::review(c,pr::PullDetail{repo,permission:code::Permission::Owner,
                 pull:pr::Pull{comment_count:0,state:if done{pr::State::Merged}else{pr::State::Open},..pulls[0]},
-                source_oid:Some(src),target_oid:Some(dst),merged_oid:done.then_some(result),merged_by:done.then_some("reviewer"),
+                source_oid:Some(if refresh{ancestor}else{src}),target_oid:Some(dst),merged_oid:done.then_some(result),merged_by:done.then_some("reviewer"),
                 description,publication:pr::Publication::None,
                 comparison:if done{pr::Compare{result_tip:Some(result),..Default::default()}}else{comparison},
                 comments:&[],comments_truncated:false,after:None,actions:pr::Actions{comment:true,close:true,merge:true,..Default::default()}}).unwrap()

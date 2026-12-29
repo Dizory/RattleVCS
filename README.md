@@ -43,7 +43,7 @@ longer possible. An existing open request for that pair takes you to its
 card. Creating a request leaves both branches unchanged.
 
 In the primary repository, **Conversation** shows the description, state
-and replies. **Commits** lists up to 20 commits unique to the original
+and replies. **Commits** lists up to 20 commits unique to the selected
 head. **Changed files** lists up to 256 files and previews the selected
 patch. Copy the file link from the address bar. Changing the language
 keeps that file selected.
@@ -59,10 +59,25 @@ The line link is part of the comment text in Markdown. The form shows
 the remaining character and byte limits after accounting for the link.
 Line comments and general replies share the same per-request limit.
 
-The commit list and patches use the original revisions even after closure
-or merge. After a merge the target branch can prove both revisions. The
-history walk covers up to 512 distinct commits across both branches. The
-page explains when a revision is unavailable or the preview exceeds a limit.
+#### Reviewing a new push
+
+When either branch advances in the ordinary native repository, choose
+**Review updates** on the open PR. The PR number and discussion stay the
+same. Each published branch update has a version, even if a single push
+added several commits. The menu shows which branch changed and its new
+commit. Choose **At opening** to return to the initial comparison.
+
+In **Changed files**, switch between **All changes** for that version and
+**This update** for just the files changed by that push on that branch.
+Use **All changes** to comment. Line links keep the version, file and side
+they were written against. The original `/files` and `/commits` links
+continue to show the opening comparison. The same links under
+`/revisions/2` show version 2. Its `/updates` view is read-only.
+
+After a merge, the last version stays fixed even if the branches move
+again. The target can prove both revisions. The history walk covers up
+to 512 distinct commits across both branches. The page explains when a
+revision is unavailable or the preview exceeds a limit.
 
 #### Merging branches
 
@@ -98,9 +113,10 @@ custom merge rules or size limits prevent editing in the browser.
 
 Repeating a confirmed operation opens its result. If a branch moves before
 saving, the server refuses a stale draft (HTTP 409). Copy your edits from
-the page and review the current tips. After an external update to either
-branch, including a local resolution, close the old PR and open a new one
-for the revised pair.
+the page, return to the same PR and choose **Review updates**. This also
+works after pushing a local resolution. Only the current pair can be
+confirmed. If the publication history cannot prove the changes, compare
+the current heads and open a new PR after closing the old one.
 
 The ordinary Dokploy Docker profile enables browser merge commits where
 the existing merge grants are live. See the [startup and compatibility

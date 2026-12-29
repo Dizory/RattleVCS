@@ -32,6 +32,8 @@ pub use cold_collab::{CollabQuery, CollabReply};
 pub use cold_mcp_acl::{ColdError,ColdRead,ColdMcpTrust,OWNER_WRITE,API_WRITE};
 pub use admission::{RosterMember,RosterSelector};
 mod pr_sql;
+#[path="../../../pr_revisions.rs"]
+mod pr_revisions;
 #[path="../../../browser_pr.rs"]
 pub mod browser_pr;
 mod pr_registered;
@@ -366,14 +368,17 @@ fn publish(
     // pin here, not accept the just-opened snapshot across the call seam.
     if expected_pack.is_some_and(|expected|expected!=packs.pin()){return Some(FixtureOutcome::Refused);}
     let journal=ledger::Journal{f:&target,guest:&guest,policy:&branch_policy,packs:&packs,until};
-    // A previous PR operation may have committed the SQLite intent but
-    // died after the ref rename. The Git lane never settles that RPP1
-    // independently or moves a ref until explicit joint reconciliation.
-    if pending_pr_guard(claim)!=Some(true){return Some(FixtureOutcome::Uncertain);}
+    // A previous PR operation may have committed its SQLite intent before
+    // a crash. Only joint recovery may settle an interrupted PR publication.
+    let snapshot=open_guard(anchor,false)?;
+    snapshot.signed_id()?;
+    if pr_sql::pending(&snapshot,claim.slug())?.is_some()||
+       journal.validate_reviewed(&snapshot,claim.slug()).is_err(){return Some(FixtureOutcome::Uncertain);}
     let current=match journal.recover(false){
         Ok(Ok(c))=>c,
         Ok(Err(_))|Err(_)=>return Some(FixtureOutcome::Uncertain),
     };
+    finish(anchor,snapshot)?;
     if !claim.followup_main()&&current.replay(branch,old,new,user){
         return Some(if ordinary_permit(anchor,slug,user,digest,until)?{FixtureOutcome::AlreadyDurable}else{FixtureOutcome::Denied});
     }
@@ -496,6 +501,7 @@ fn checked_registered(claim:&Admission,gate:&PublishGate<'_>,deadline:Instant)->
         };
         let j=ledger::Journal{f:&target,guest:&guest,policy:&policy,packs:&packs,until};
         let snapshot=open_guard(&anchor,false)?;
+        if j.validate_reviewed(&snapshot,claim.slug()).is_err(){return Some((NamedRecovery::Ambiguous,false));}
         let result=match j.recover(false){
             Ok(Ok(current))=>(NamedRecovery::Ready(current.snap.ready()),current.consumed<ledger::LIMIT),
             Ok(Err(e))=>(e,false),Err(_)=>(NamedRecovery::Ambiguous,false),

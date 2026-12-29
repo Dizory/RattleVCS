@@ -20,6 +20,7 @@ struct Selection {
 
 pub(super) struct Form {
     pub number: u32,
+    pub revision: Option<u32>,
     pub action: Action,
     pub csrf: String,
     pub source: String,
@@ -43,7 +44,8 @@ impl Form {
         for part in raw.split(|b| *b == b'&') {
             let at = part.iter().position(|b| *b == b'=')?;
             let key = std::str::from_utf8(&part[..at]).ok()?;
-            if fields.len() >= 64 || key.is_empty() || key.len() > 18 {
+            // Nine fixed fields including revision, 24 choice/text pairs, eight files.
+            if fields.len() >= 65 || key.is_empty() || key.len() > 18 {
                 return None;
             }
             let limit = if key.starts_with("text_") { 32768 } else { 63 };
@@ -54,6 +56,10 @@ impl Form {
         }
         let csrf = fields.remove("csrf")?;
         let number = u32::try_from(copy_lease::decimal(&fields.remove("id")?)?).ok()?;
+        let revision = match fields.remove("revision") {
+            Some(raw) => Some(repo_pull_versions::number(&raw)?),
+            None => None,
+        };
         if fields.remove("slug")? != slug
             || !(1..=i32::MAX as u32).contains(&number)
             || csrf.len() != 43
@@ -111,6 +117,7 @@ impl Form {
         }
         Some(Self {
             number,
+            revision,
             action,
             csrf,
             source,
@@ -190,6 +197,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn versioned_confirmations_fit_all_files_and_blocks() {
+        let raw = fields().replace("preview", "commit");
+        let mut full = format!("{raw}&revision=31&expected_tree={}", "d".repeat(40));
+        for n in 2..=24 {
+            full.push_str(&format!("&choice_{n}=target&text_{n}="));
+        }
+        for n in 2..=8 {
+            full.push_str(&format!("&done_{n}=1"));
+        }
+        assert_eq!(parse(&full).unwrap().revision, Some(31));
+        for bad in ["0", "01", "33", "1&revision=1"] {
+            assert!(parse(&full.replace("revision=31", &format!("revision={bad}"))).is_none());
+        }
+    }
     #[test]
     fn exact_choices_are_required_for_every_region_and_file() {
         let raw = fields();

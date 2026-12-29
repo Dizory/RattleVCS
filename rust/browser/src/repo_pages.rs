@@ -80,14 +80,22 @@ pub(super) fn render_with_review(a:&facts::Actor,slug:&str,loc:ui::Locale,data:&
 }
 
 pub fn page(f:&volume::Fence,path:&str,cookies:&[&str],features:Features)->Reply{
- let Some((slug,selection))=facts::parse(path)else{return not_found()};
+ let (path,revision,after)=match owned_fd::review_path(path){
+  Some((base,n,after)) if !features.peer_read&&!features.large=>(base,Some(n),after),
+  Some(_)=>return not_found(),None=>(path,None,None),
+ };
+ let Some((slug,mut selection))=facts::parse(path)else{return not_found()};
+ if let (Some(n),facts::Page::Pulls(Some(_),cursor,_))=(after,&mut selection){
+  *cursor=std::num::NonZeroU32::new(n);
+ }
  if matches!(selection,facts::Page::Discussions(..)|facts::Page::Audit(..))&&!features.discussions{return not_found()}
  let l=browser_discussion::locale(cookies);
  let loc=if l.ru{ui::Locale::Ru}else{ui::Locale::En};
  let d=match human_auth::cookie(cookies){Some(Some(v))=>v,Some(None)=>return not_found(),None=>return bad_head()};
  if !features.peer_read&&!features.large&&slug==f.slug&&matches!(selection,facts::Page::Pulls(Some(_),..)){
-  return repo_pull_review::page(f,slug,&d,selection,loc,features)
+  return repo_pull_review::page(f,slug,&d,selection,loc,features,revision)
  }
+ if revision.is_some(){return not_found()}
  // This only runs with the existing approved enclosure. In hot profiles
  // hold the owner's real gate until after final authorization.
  let Some(h)=f.maintenance()else{return unavailable()};

@@ -20,6 +20,8 @@ struct Form {
     csrf: String,
     action: Action,
     review: Option<rv_ui::pr::Line>,
+    revision: Option<u32>,
+    return_revision: Option<u32>,
 }
 
 fn form(slug: &str, op: &str, raw: &[u8]) -> Option<Form> {
@@ -31,6 +33,8 @@ fn form(slug: &str, op: &str, raw: &[u8]) -> Option<Form> {
     };
     let (mut repo, mut id, mut csrf, mut body, mut seen) = (None, None, None, None, None);
     let mut review = None;
+    let mut revision = None;
+    let mut return_revision = None;
     for pair in raw.split(|b| *b == b'&') {
         let eq = pair.iter().position(|b| *b == b'=')?;
         let value = &pair[eq + 1..];
@@ -45,6 +49,12 @@ fn form(slug: &str, op: &str, raw: &[u8]) -> Option<Form> {
             }
             b"review" if comment && review.is_none() => {
                 review = Some(rv_ui::pr::Line::parse(&unquote(value, 24)?)?);
+            }
+            b"revision" if comment && revision.is_none() => {
+                revision = Some(repo_pull_versions::number(&unquote(value, 2)?)?);
+            }
+            b"return_revision" if comment && return_revision.is_none() => {
+                return_revision = Some(repo_pull_versions::number(&unquote(value, 2)?)?);
             }
             b"body" if comment && body.is_none() => {
                 // Native form submission expands LF to CRLF. Count the stored text.
@@ -64,7 +74,11 @@ fn form(slug: &str, op: &str, raw: &[u8]) -> Option<Form> {
         }
     }
     let number = id?;
-    if repo? != slug || !(1..=MAX_NUMBER).contains(&number) {
+    if repo? != slug
+        || !(1..=MAX_NUMBER).contains(&number)
+        || (revision.is_some() && review.is_none())
+        || (return_revision.is_some() && review.is_some())
+    {
         return None;
     }
     let action = if comment {
@@ -81,12 +95,14 @@ fn form(slug: &str, op: &str, raw: &[u8]) -> Option<Form> {
         csrf: csrf?,
         action,
         review,
+        revision,
+        return_revision,
     })
 }
 
 #[derive(PartialEq, Eq, Debug)]
 enum Outcome {
-    Commented(i64),
+    Commented(i64, Option<u32>),
     Closed,
     Denied,
     Resolved,
@@ -123,7 +139,7 @@ fn apply(
     let n = form.number;
     let key = [T(slug), N(n)];
     // The preview read released its gate. The write transaction must still
-    // see the exact pair whose patch supplied the comment's permalink.
+    // see the original immutable PR pair, even for a recorded revision.
     if let Some((source, target)) = reviewed {
         if db.number(b"SELECT count(*) FROM main.pull_requests WHERE slug=?1 AND number=?2 AND source_oid=?3 AND target_oid=?4\0",
             &[T(slug),N(n),T(&source),T(&target)])?!=1 {
@@ -142,6 +158,17 @@ fn apply(
     let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs()).ok()?;
     let (event, success) = match &form.action {
         Action::Comment { seen, body } => {
+            // A conversation reply is shared by every version. Return to the
+            // selected comparison only while it is still the latest one.
+            let back = if let Some(version) = form.return_revision {
+                let row = repo_facts::pull_row(&db, slug, n)??;
+                repo_pull_versions::history(f, &row)
+                    .ok()
+                    .and_then(|history| history.last().map(|v| v.number))
+                    .filter(|&n| n == version)
+            } else {
+                None
+            };
             let count = db.number(
                 b"SELECT count(*) FROM main.pull_request_comments WHERE slug=?1 AND pr_number=?2\0",
                 &key,
@@ -160,7 +187,7 @@ fn apply(
                         return None;
                     }
                     human_auth::finish(f, db)?;
-                    return Some(Outcome::Commented(repeated));
+                    return Some(Outcome::Commented(repeated, back));
                 }
             }
             if count >= MAX_COMMENTS
@@ -185,7 +212,10 @@ fn apply(
                 WHERE slug=?1 AND number=?2 AND status='open'\0",
                 &[T(slug), N(n), N(now)],
             )?;
-            (HumanEvent::PullReply(n, number), Outcome::Commented(number))
+            (
+                HumanEvent::PullReply(n, number),
+                Outcome::Commented(number, back),
+            )
         }
         Action::Close => {
             db.exec(b"UPDATE main.pull_requests SET status='closed',closed_by=?3,updated_at=max(updated_at,?4) \
@@ -207,13 +237,30 @@ fn apply(
     Some(success)
 }
 
-fn location(slug: &str, number: i64, reply: i64) -> String {
+fn location(slug: &str, number: i64, reply: i64, revision: Option<u32>) -> String {
     let mut path = format!("/r/{slug}/pulls/{number}");
+    if let Some(revision) = revision {
+        path.push_str(&format!("/revisions/{revision}"));
+    }
     if reply > repo_facts::PAGE as i64 {
         // Keep the new comment on screen with the preceding conversation.
         path.push_str(&format!("?after={}", reply - repo_facts::PAGE as i64));
     }
     path + &format!("#pull-comment-{reply}")
+}
+
+fn review_location(
+    slug: &str,
+    number: i64,
+    line: rv_ui::pr::Line,
+    revision: Option<u32>,
+    reply: i64,
+) -> String {
+    let mut path = format!("/r/{slug}/pulls/{number}");
+    if let Some(revision) = revision {
+        path.push_str(&format!("/revisions/{revision}"));
+    }
+    path + &format!("/files?{}#pr-note-{reply}", line.query())
 }
 
 pub(super) fn post(f: &volume::Fence, slug: &str, op: &str, raw: &[u8], cookies: &[&str]) -> Reply {
@@ -237,7 +284,14 @@ pub(super) fn post(f: &volume::Fence, slug: &str, op: &str, raw: &[u8], cookies:
             return bad_view();
         };
         let (prefix, src, dst) =
-            match repo_pull_revisions::checked_note(f, &session, &form.csrf, form.number, line) {
+            match repo_pull_revisions::checked_note(
+                f,
+                &session,
+                &form.csrf,
+                form.number,
+                line,
+                form.revision,
+            ) {
                 Ok(data) => data,
                 Err(ReadError::Denied) => return browser_denied_lang(l),
                 Err(ReadError::Unavailable) => return unavailable(),
@@ -264,14 +318,10 @@ pub(super) fn post(f: &volume::Fence, slug: &str, op: &str, raw: &[u8], cookies:
         reviewed = Some((src, dst));
     }
     match apply(f, &session, &form, reviewed) {
-        Some(Outcome::Commented(reply)) => {
+        Some(Outcome::Commented(reply, back)) => {
             let path = match form.review {
-                None => location(slug, form.number, reply),
-                Some(line) => format!(
-                    "/r/{slug}/pulls/{}/files?{}#pr-note-{reply}",
-                    form.number,
-                    line.query()
-                ),
+                None => location(slug, form.number, reply, back),
+                Some(line) => review_location(slug, form.number, line, form.revision, reply),
             };
             (303, path)
         }
@@ -397,16 +447,112 @@ mod tests {
         assert!(body(&"%E2%9C%93".repeat(682)).is_some());
         assert!(body(&"%E2%9C%93".repeat(683)).is_none());
         assert_eq!(
-            location("project", 1, 20),
+            location("project", 1, 20, None),
             "/r/project/pulls/1#pull-comment-20"
         );
         assert_eq!(
-            location("project", 1, 21),
+            location("project", 1, 21, None),
             "/r/project/pulls/1?after=1#pull-comment-21"
         );
         assert_eq!(
-            location("project", 1, 128),
+            location("project", 1, 128, None),
             "/r/project/pulls/1?after=108#pull-comment-128"
         );
+    }
+
+    #[test]
+    fn a_conversation_return_keeps_the_version_and_the_comment_cursor() {
+        let body = b"slug=project&id=14&csrf=c&seen=20&body=text&return_revision=2";
+        let post = form("project", "pulls/comment", body).unwrap();
+        assert_eq!(
+            (post.review, post.revision, post.return_revision),
+            (None, None, Some(2))
+        );
+        let next = location("project", 14, 21, post.return_revision);
+        assert_eq!(
+            next,
+            "/r/project/pulls/14/revisions/2?after=1#pull-comment-21"
+        );
+        let path = next.split_once('#').unwrap().0;
+        assert_eq!(
+            owned_fd::review_path(path),
+            Some(("/r/project/pulls/14", 2, Some(1)))
+        );
+        assert_eq!(
+            owned_fd::lane(path, "GET"),
+            Some((owned_fd::Lane::Nested, Some("project")))
+        );
+        assert_eq!(frontend::target(path), path);
+        for invalid in [
+            "after=0",
+            "after=01",
+            "after=2147483648",
+            "after=1&after=2",
+            "file=3",
+            "",
+        ] {
+            let url = format!("/r/project/pulls/14/revisions/2?{invalid}");
+            assert!(owned_fd::lane(&url, "GET").is_none());
+            assert_eq!(frontend::target(&url), "/");
+        }
+        assert!(owned_fd::lane(path, "POST").is_none());
+        for extra in [
+            "&return_revision=2",
+            "&review=file%3D2%26line%3DL18",
+            "&revision=1",
+        ] {
+            assert!(form(
+                "project",
+                "pulls/comment",
+                &[body.as_slice(), extra.as_bytes()].concat()
+            )
+            .is_none());
+        }
+    }
+
+    #[test]
+    fn only_inline_comments_accept_a_canonical_revision() {
+        let reply = "slug=project&id=14&csrf=c&seen=0&body=text";
+        let note = format!("{reply}&review=file%3D2%26line%3DL18");
+        let parse = |tail: &str| {
+            form(
+                "project",
+                "pulls/comment",
+                format!("{note}{tail}").as_bytes(),
+            )
+        };
+        assert_eq!(parse("").unwrap().revision, None);
+        let versioned = parse("&revision=32").unwrap();
+        assert_eq!(versioned.revision, Some(32));
+        let line = versioned.review.unwrap();
+        assert_eq!(
+            review_location("project", 14, line, versioned.revision, 20),
+            "/r/project/pulls/14/revisions/32/files?file=2&line=L18#pr-note-20"
+        );
+        assert_eq!(
+            review_location("project", 14, line, None, 20),
+            "/r/project/pulls/14/files?file=2&line=L18#pr-note-20"
+        );
+        for tail in [
+            "&revision=0",
+            "&revision=01",
+            "&revision=33",
+            "&revision=",
+            "&revision=1&revision=2",
+        ] {
+            assert!(parse(tail).is_none());
+        }
+        assert!(form(
+            "project",
+            "pulls/comment",
+            format!("{reply}&revision=1").as_bytes(),
+        )
+        .is_none());
+        assert!(form(
+            "project",
+            "pulls/close",
+            b"slug=project&id=14&csrf=c&revision=1",
+        )
+        .is_none());
     }
 }

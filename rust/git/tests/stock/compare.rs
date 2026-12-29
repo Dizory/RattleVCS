@@ -102,6 +102,35 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn converged_review_has_no_changes_and_still_needs_both_witnesses() {
+    let f = Fixture::new();
+    let reviewed = f.id("main~1");
+    f.push(&reviewed, "topic");
+    let prepare = |target, source| {
+        rv_git::prepare_pull_review(
+            File::open(&f.repo).unwrap(),
+            MARKER,
+            BranchPin {
+                name: target,
+                tip: &reviewed,
+            },
+            BranchPin {
+                name: source,
+                tip: &reviewed,
+            },
+            Changes,
+            None,
+            Instant::now() + Duration::from_secs(5),
+        )
+    };
+    let data = f.finish(prepare("main", "topic").unwrap(), true).unwrap();
+    assert_eq!((data.ahead, data.behind), (0, 0));
+    assert!(data.files.unwrap().is_empty());
+    assert!(matches!(prepare("archive", "topic"), Err(ReadError::Stale)));
+    assert!(matches!(prepare("main", "archive"), Err(ReadError::Stale)));
+}
+
+#[test]
 fn reviewed_pair_survives_fast_forward_and_later_commits_but_not_lost_reachability() {
     let f = Fixture::new();
     let base = f.id("archive");
@@ -308,12 +337,11 @@ fn all_parents_and_multiple_best_bases_match_git() {
         f.prepare("orphan", "archive", Changes, Some(0)),
         Err(ReadError::Invalid)
     ));
-    assert!(
-        !f.compare("orphan", "archive", Tips)
-            .files
-            .unwrap()
-            .is_empty()
-    );
+    assert!(!f
+        .compare("orphan", "archive", Tips)
+        .files
+        .unwrap()
+        .is_empty());
 }
 
 #[test]

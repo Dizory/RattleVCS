@@ -8,6 +8,7 @@ use std::os::unix::net::UnixDatagram;
 
 struct Form {
     number: u32,
+    revision: Option<u32>,
     csrf: String,
     source: String,
     target: String,
@@ -22,7 +23,7 @@ struct Commit {
 }
 
 fn parse_form(slug: &str, raw: &[u8], create_commit: bool) -> Option<Form> {
-    let mut fields = [const { None }; 9];
+    let mut fields = [const { None }; 10];
     for pair in raw.split(|&b| b == b'&') {
         let i = pair.iter().position(|&b| b == b'=')?;
         let (index, max) = match &pair[..i] {
@@ -35,6 +36,7 @@ fn parse_form(slug: &str, raw: &[u8], create_commit: bool) -> Option<Form> {
             b"expected_tree" if create_commit => (6, 40),
             b"subject" if create_commit => (7, 512),
             b"description" if create_commit => (8, 1024),
+            b"revision" => (9, 2),
             _ => return None,
         };
         let value = browser_issue::unquote(&pair[i + 1..], max)?;
@@ -42,7 +44,11 @@ fn parse_form(slug: &str, raw: &[u8], create_commit: bool) -> Option<Form> {
             return None;
         }
     }
-    let [csrf, repo, id, source, target, ancestor, tree, subject, description] = fields;
+    let [csrf, repo, id, source, target, ancestor, tree, subject, description, revision] = fields;
+    let revision = match revision {
+        Some(raw) => Some(repo_pull_versions::number(&raw)?),
+        None => None,
+    };
     let (csrf, source, target) = (csrf?, source?, target?);
     let number = u32::try_from(copy_lease::decimal(&id?)?).ok()?;
     if repo? != slug
@@ -85,6 +91,7 @@ fn parse_form(slug: &str, raw: &[u8], create_commit: bool) -> Option<Form> {
     };
     Some(Form {
         number,
+        revision,
         csrf,
         source,
         target,
@@ -99,6 +106,9 @@ fn prepare(
     v: &Form,
 ) -> Result<Vec<u8>, ReadError> {
     let repo = repo_pull_open::writer(f, slug, digest, &v.csrf)?;
+    if v.revision.is_some() && !repo.previews_merges() {
+        return Err(ReadError::Denied);
+    }
     let pair = Merge {
         session: Session {
             digest,
@@ -106,6 +116,7 @@ fn prepare(
             csrf: &v.csrf,
         },
         number: v.number,
+        revision: v.revision,
         expected_source: &v.source,
         expected_target: &v.target,
     };
@@ -214,6 +225,7 @@ mod tests {
         );
         let read = |s: &str| parse_form("project", s.as_bytes(), true);
         let change = read(&raw).unwrap().commit.unwrap();
+        assert_eq!(read(&format!("{raw}&revision=32")).unwrap().revision, Some(32));
         assert_eq!(
             (change.subject.as_str(), change.description.as_str()),
             ("Merge PR", "A\nB")
@@ -243,6 +255,8 @@ mod tests {
             "T".repeat(43)
         );
         let v = form("project", raw.as_bytes()).unwrap();
+        assert_eq!(v.revision, None);
+        assert_eq!(form("project", format!("{raw}&revision=2").as_bytes()).unwrap().revision, Some(2));
         assert_eq!(
             (v.number, v.source.as_str(), v.target.as_str()),
             (27, a.as_str(), b.as_str())
@@ -254,6 +268,10 @@ mod tests {
             "&source=topic",
             "&agent=me",
             "&force=1",
+            "&revision=0",
+            "&revision=33",
+            "&revision=01",
+            "&revision=1&revision=1",
             "&csrf=other",
             "&",
         ] {

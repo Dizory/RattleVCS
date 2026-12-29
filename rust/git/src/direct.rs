@@ -315,7 +315,9 @@ pub fn prepare_comparison(
 
 /// Read the immutable commit pair of an authorized PR. Names here are
 /// reachability witnesses supplied by the stored PR. After a fast-forward
-/// the target alone can witness both sides. No fallback to a newer tip.
+/// the target alone can witness both sides. The tips of a later review
+/// may also coincide if the changes have already landed. In that case
+/// both witnesses are still checked, and the change set is empty.
 pub fn prepare_pull_review(
     root: File,
     registration: &[u8],
@@ -327,7 +329,6 @@ pub fn prepare_pull_review(
 ) -> Result<PreparedComparison, ReadError> {
     if !matches!(mode, crate::CompareMode::History | crate::CompareMode::Changes)
         || (mode == crate::CompareMode::History && file.is_some())
-        || base.tip == head.tip
     {
         return Err(ReadError::Invalid);
     }

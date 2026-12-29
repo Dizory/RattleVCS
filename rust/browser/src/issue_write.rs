@@ -13,6 +13,9 @@ mod repo_pull_merge;
 mod repo_pull_review;
 mod repo_pull_resolve;
 mod repo_pull_revisions;
+mod repo_pull_versions;
+#[path="../../pr_revisions.rs"]
+mod pr_revisions;
 mod repo_pull_activity;
 #[path="../../browser_pr.rs"]
 mod browser_pr;
@@ -480,10 +483,10 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
    if method!="GET"{return method_denied()}
    if mode!=Some("navigate")||dest!=Some("document")||!matches!(site,Some("none")|Some("same-origin")){return untrusted()}
    if !initial.is_empty()||ct.is_some()||len.is_some_and(|s|s!="0"){return bad_head()}
-   if let Some(number)=owned_fd::conflict_number(op){
+   if let Some((number,revision))=owned_fd::conflict_number(op){
     if state.owner.is_none()||peer_read||repo!=route||slug!=f.slug{return not_found()}
     *delivery=Delivery::Resolution;
-    return repo_pull_resolve::page(f,slug,number,&cookies)
+    return repo_pull_resolve::page(f,slug,number,revision,&cookies)
    }
    if owned_fd::pull_review(op){
     if peer_read||slug!=f.slug{return not_found()}
@@ -492,6 +495,7 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
     return result
    }
    let primary=op.starts_with("pulls/")&&state.owner.is_some()&&!peer_read&&slug==f.slug;
+   if owned_fd::review_card(op).is_some()&&(!primary||owned_fd::review_path(path).is_none()){return not_found()}
    let activity=primary&&f.maintenance().is_some_and(|h|h.pr_open());
    let merge=primary&&f.maintenance().is_some_and(|h|h.pr_merge());
    let pr_actions=rv_ui::pr::Actions{comment:activity,close:activity,merge,..Default::default()};

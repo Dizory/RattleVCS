@@ -23,6 +23,7 @@ fn render(
     repo: &git_session::Repository<'_>,
     slug: &str,
     row: &repo_facts::Pull,
+    revision: Option<u32>,
     locale: ui::Locale,
     files: &[ConflictFile],
     ancestor: &str,
@@ -66,6 +67,7 @@ fn render(
         .collect();
     let choices = data.map(Form::choices).unwrap_or_default();
     let editor = Editor {
+        revision,
         source: Oid::from_git(&row.src).ok_or(ReadError::Invalid)?,
         target: Oid::from_git(&row.dst).ok_or(ReadError::Invalid)?,
         ancestor: Oid::from_git(ancestor).ok_or(ReadError::Invalid)?,
@@ -97,6 +99,7 @@ fn prepare(
     f: &volume::Fence,
     slug: &str,
     number: u32,
+    revision: Option<u32>,
     digest: &[u8; 32],
     locale: ui::Locale,
     data: Option<&Form>,
@@ -104,8 +107,8 @@ fn prepare(
 ) -> Result<Step, ReadError> {
     let number = std::num::NonZeroU32::new(number).ok_or(ReadError::Invalid)?;
     let selection = repo_facts::Page::Pulls(Some(number), None, Default::default());
-    let (repo, record) = git_session::Repository::pull_page(f, slug, digest, selection)?;
-    let repo_facts::Data::PullDetail(row, _, _) = &record else {
+    let (repo, mut record) = git_session::Repository::pull_page(f, slug, digest, selection)?;
+    let repo_facts::Data::PullDetail(row, _, _) = &mut record else {
         return Err(ReadError::Denied);
     };
     if !repo.previews_merges()
@@ -115,8 +118,18 @@ fn prepare(
     {
         return Err(ReadError::Denied);
     }
+    if let Some(n) = revision {
+        let history = repo_pull_versions::history(f, row)?;
+        let selected = history
+            .iter()
+            .find(|r| r.number == n)
+            .ok_or(ReadError::Stale)?;
+        selected.select(row);
+    }
     let show = |files: &[ConflictFile], ancestor: &str, stage: Stage<'_>| {
-        let reply = render(&repo, slug, row, locale, files, ancestor, data, stage)?;
+        let reply = render(
+            &repo, slug, row, revision, locale, files, ancestor, data, stage,
+        )?;
         match repo.authorized() {
             Some(true) if repo.previews_merges() => Ok(Step::Show(reply)),
             Some(_) => Err(ReadError::Denied),
@@ -204,6 +217,7 @@ fn prepare(
                 csrf: &v.csrf,
             },
             number: number.get(),
+            revision,
             expected_source: &row.src,
             expected_target: &row.dst,
         },
@@ -218,6 +232,7 @@ fn serve(
     f: &volume::Fence,
     slug: &str,
     number: u32,
+    revision: Option<u32>,
     cookies: &[&str],
     post: Option<(&UnixDatagram, &Form)>,
 ) -> Reply {
@@ -233,7 +248,7 @@ fn serve(
     let locale = if l.ru { ui::Locale::Ru } else { ui::Locale::En };
     let mut refused = false;
     loop {
-        let mut packet = match prepare(f, slug, number, &digest, locale, post.map(|p| p.1), refused) {
+        let mut packet = match prepare(f, slug, number, revision, &digest, locale, post.map(|p| p.1), refused) {
             Ok(Step::Show(reply)) => return reply,
             Ok(Step::Submit(bytes)) if !refused && post.is_some() => bytes,
             Err(ReadError::Denied) => return browser_denied_lang(l),
@@ -288,8 +303,14 @@ fn serve(
     }
 }
 
-pub(super) fn page(f: &volume::Fence, slug: &str, number: u32, cookies: &[&str]) -> Reply {
-    serve(f, slug, number, cookies, None)
+pub(super) fn page(
+    f: &volume::Fence,
+    slug: &str,
+    number: u32,
+    revision: Option<u32>,
+    cookies: &[&str],
+) -> Reply {
+    serve(f, slug, number, revision, cookies, None)
 }
 
 pub(super) fn post(
@@ -305,7 +326,14 @@ pub(super) fn post(
     let Some(data) = Form::parse(slug, raw) else {
         return bad_view();
     };
-    serve(f, slug, data.number, cookies, Some((socket, &data)))
+    serve(
+        f,
+        slug,
+        data.number,
+        data.revision,
+        cookies,
+        Some((socket, &data)),
+    )
 }
 
 #[cfg(test)]

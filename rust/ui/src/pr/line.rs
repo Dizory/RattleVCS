@@ -80,6 +80,20 @@ impl Line {
         path: &str,
         patch: commit::Patch<'_>,
     ) -> Option<String> {
+        self.versioned_prefix(slug, id, path, patch, None)
+    }
+
+    pub fn versioned_prefix(
+        self,
+        slug: Slug<'_>,
+        id: NonZeroU64,
+        path: &str,
+        patch: commit::Patch<'_>,
+        revision: Option<u32>,
+    ) -> Option<String> {
+        if revision.is_some_and(|number| !(1..=32).contains(&number)) {
+            return None;
+        }
         let commit::Patch::Text { before, after } = patch else {
             return None;
         };
@@ -89,7 +103,7 @@ impl Line {
         };
         let preview = commit::Preview::annotated(Locale::En, before, after, &notes, self.file);
         preview.line_end?;
-        Some(self.prefix(&link(slug, id), path))
+        Some(self.prefix(&review_url(&link(slug, id), revision), path))
     }
 }
 
@@ -109,13 +123,39 @@ fn reference<'a>(base: &str, text: &'a str) -> Option<(Line, &'a str, &'a str)> 
         .then_some((line, caption, body))
 }
 
-pub(super) fn comment(l: Locale, repo: RepoChrome<'_>, base: &str, text: &str) -> String {
+fn comment_revision(base: &str, text: &str) -> Option<u32> {
+    let (_, target) = text.split_once("](")?;
+    let (version, _) = target
+        .strip_prefix(base)?
+        .strip_prefix("/revisions/")?
+        .split_once('/')?;
+    let number: u32 = version.parse().ok()?;
+    ((1..=32).contains(&number) && version == number.to_string()).then_some(number)
+}
+
+pub(super) fn comment(
+    l: Locale,
+    repo: RepoChrome<'_>,
+    base: &str,
+    text: &str,
+    versioned: bool,
+) -> String {
     let render = |s| comment_markdown::render(s, repo.slug, "pulls", l);
     if repo.features.compare && !repo.features.large {
-        if let Some((line, caption, body)) = reference(base, text) {
+        let revision = comment_revision(base, text);
+        let reviewed = review_url(base, revision);
+        if let Some((line, caption, body)) = reference(&reviewed, text) {
+            let version = if versioned || revision.is_some() {
+                format!(
+                    r#"<span class="pr-diff-version">{}</span>"#,
+                    tabs::revision_label(l, revision)
+                )
+            } else {
+                String::new()
+            };
             return format!(
-                r#"<a class="pr-diff-link" href="{}">{}<bdi>{}</bdi></a>{}"#,
-                escape(&line.url(base)),
+                r#"<a class="pr-diff-link" href="{}">{}<bdi>{}</bdi>{version}</a>{}"#,
+                escape(&line.url(&reviewed)),
                 icon("file"),
                 escape(caption),
                 render(body)
@@ -148,8 +188,10 @@ impl Annotations {
         p: Pull<'_>,
         review: &compare::Review<'_>,
         data: ReviewLines<'_>,
+        revision: Option<u32>,
     ) -> Result<Self, Denial> {
         let base = link(slug, p.id);
+        let reviewed = review_url(&base, revision);
         let mut result = Self {
             selected: data.selected,
             can_comment: p.state == State::Open && data.can_comment && p.comment_count < 128,
@@ -157,7 +199,7 @@ impl Annotations {
         };
         let mut replies = vec![];
         for comment in data.comments.iter().take(128) {
-            if let Some((line, _, body)) = reference(&base, comment.body) {
+            if let Some((line, _, body)) = reference(&reviewed, comment.body) {
                 *result.by_file.entry(line.file).or_default() += 1;
                 *result.by_line.entry(line).or_default() += 1;
                 if Some(line) == result.selected {
@@ -178,7 +220,7 @@ impl Annotations {
             return Err(Denial::UnknownRepository);
         }
         let l = c.locale;
-        let cancel = format!("{base}/files?file={}#{}", line.file, line.tag());
+        let cancel = format!("{reviewed}/files?file={}#{}", line.file, line.tag());
         let title = l.named(
             if line.added {
                 "pull.line_added"
@@ -224,7 +266,7 @@ impl Annotations {
             html.push_str("</ol>");
         }
         if result.can_comment {
-            let prefix = line.prefix(&base, file.path);
+            let prefix = line.prefix(&reviewed, file.path);
             let chars = 1000 - prefix.chars().count();
             let bytes = 2048 - prefix.len();
             let limit = l
@@ -234,7 +276,7 @@ impl Annotations {
             let _ = write!(
                 html,
                 r#"<form class="pr-response" id="pr-line-comment" method="post" action="{}/pulls/comment">
-              {}{}{}{}{}
+              {}{}{}{}{}{}
               <label class="sr-only" for="pr-line-body">{title}</label>
               <textarea name="body" id="pr-line-body" rows="3" maxlength="{chars}" required aria-describedby="pr-line-limit" placeholder="{}"></textarea>
               <div class="pr-inline-actions"><small id="pr-line-limit">{limit}</small><button type="submit" class="btn btn-primary">{}</button></div>
@@ -245,6 +287,7 @@ impl Annotations {
                 hidden("id", &p.id.to_string()),
                 hidden("seen", &p.comment_count.to_string()),
                 hidden("review", &line.query()),
+                revision_field(revision),
                 l.tr("pull.line_write"),
                 l.tr("pull.add_comment")
             );
@@ -312,6 +355,22 @@ mod tests {
             assert!(reference(base, &malformed).is_none(), "{malformed}");
         }
         assert!(line.prefix(base, "a]\n(b").starts_with("[file 2:-17]"));
+    }
+
+    #[test]
+    fn a_line_reference_belongs_to_one_review_version() {
+        let line = Line::parse("file=2&line=R17").unwrap();
+        let base = "/r/project/pulls/42";
+        let selected = review_url(base, Some(2));
+        let body = line.prefix(&selected, "src/doc") + "Updated";
+        assert_eq!(comment_revision(base, &body), Some(2));
+        assert!(reference(&selected, &body).is_some());
+        assert!(reference(&review_url(base, Some(1)), &body).is_none());
+        assert!(reference(base, &body).is_none());
+        for invalid in ["0", "02", "+2", "33", "2?"] {
+            let forged = body.replace("/revisions/2/", &format!("/revisions/{invalid}/"));
+            assert!(comment_revision(base, &forged).is_none());
+        }
     }
     #[test]
     fn comment_markers_and_locale_do_not_move_the_preview_boundary() {

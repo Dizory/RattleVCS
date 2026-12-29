@@ -44,10 +44,10 @@ fn same_pending(p:&sql::Pending,r:&PrLatest)->bool{
  p.dev.as_deref()==Some(&r.witness.0.to_string())&&p.ino.as_deref()==Some(&r.witness.1.to_string())
 }
 fn db_tip(row:&sql::Row,r:&PrLatest)->bool{
- row.source!=row.target&&row.target==r.branch&&row.base==r.old&&match &r.resolved{
+ row.source!=row.target&&row.target==r.branch&&(r.txn.revision.is_some()||row.base==r.old&&match &r.resolved{
   Some(receipt)=>!r.txn.three_way&&receipt.matches(row)&&receipt.value==r.source&&r.source==r.value,
   None=>row.from==r.source,
- }
+ })
 }
 pub fn reconcile_pr_registered(claim:&Admission,gate:&PublishGate<'_>,stop:Instant)->Option<()>{
  gate.verify(claim).ok()?;
@@ -58,15 +58,16 @@ pub fn reconcile_pr_registered(claim:&Admission,gate:&PublishGate<'_>,stop:Insta
  let j=Journal{f:&f,guest:&core,policy:&branch,packs:&packs,until:stop};
  let db=open_guard(&anchor,true)?;
  db.signed_id()?;
+ j.validate_reviewed(&db,claim.slug()).ok()?;
  let latest=j.latest_pr().ok()?;
  let pending=sql::pending(&db,claim.slug())?;
  if let Some((receipt,phase))=j.latest_resolution().ok()?{
   if latest.is_some()||pending.is_some(){return None;}
   let row=sql::row(&db,claim.slug(),receipt.txn.number)??;
-  if !receipt.matches(&row)||!matches!(row.status.as_str(),"open"|"closed")||
-     j.snapshot().ok()?.tip(&row.target)?.value!=row.base{return None;}
+  if (receipt.txn.revision.is_none()&&!receipt.matches(&row))||!matches!(row.status.as_str(),"open"|"closed")||
+     j.snapshot().ok()?.tip(&row.target)?.value!=receipt.txn.base{return None;}
   let landed=phase==PrPhase::Landed;
-  let recovered=j.recover(!landed).ok()?.ok()?;
+  let recovered=j.recover_reviewed(!landed,&db,claim.slug()).ok()?.ok()?;
   if recovered.snap.tip(&row.source)?.value!=if landed{receipt.value}else{receipt.from}{return None;}
  }
  match (latest,pending){
@@ -84,13 +85,13 @@ pub fn reconcile_pr_registered(claim:&Admission,gate:&PublishGate<'_>,stop:Insta
    }else if !matches!(recorded.status.as_str(),"open"|"closed"){return None;}
    // recover(true) only when the latest exact PR entry is a recorded
    // pre-rename attempt. It never advances the actual target ref.
-   let recovered=j.recover(!published).ok()?.ok()?;
+   let recovered=j.recover_reviewed(!published,&db,claim.slug()).ok()?.ok()?;
    let expected=if published{r.value}else{r.old};
    if recovered.snap.tip(&r.branch).map(|x|x.value)!=Some(expected){return None;}
    if let Some(p)=pending{
     let event=sql::outbox(&db,claim.slug(),&p)?;
     sql::release(&db,claim.slug(),&p,&event,published)?;
-    if (r.txn.three_way||r.resolved.is_some())&&!published{
+    if (r.txn.revision.is_some()||r.txn.three_way||r.resolved.is_some())&&!published{
      cancel_reviewed(&j,&db,claim.slug(),&p,&recorded)?;
     }else{sql::complete(&db,claim.slug(),&p,&recorded,published)?;}
    }
@@ -102,16 +103,17 @@ pub fn reconcile_pr_registered(claim:&Admission,gate:&PublishGate<'_>,stop:Insta
 }
 
 fn cancel_reviewed(j:&Journal<'_>,db:&super::Db,slug:&str,p:&sql::Pending,row:&sql::Row)->Option<()>{
+ j.validate_reviewed(db,slug).ok()?;
  let disk=j.latest_pr().ok()??;
  let snap=j.snapshot().ok()?;
- if (!disk.txn.three_way&&disk.resolved.is_none())||disk.phase!=PrPhase::Aborted||!same_pending(p,&disk)||!db_tip(row,&disk)||
-    !snap.locks.is_empty()||snap.tip(&row.source)?.value!=disk.source||snap.tip(&row.target)?.value!=row.base{return None;}
+ if (disk.txn.revision.is_none()&&!disk.txn.three_way&&disk.resolved.is_none())||disk.phase!=PrPhase::Aborted||!same_pending(p,&disk)||!db_tip(row,&disk)||
+    !snap.locks.is_empty()||snap.tip(&row.source)?.value!=disk.source||snap.tip(&row.target)?.value!=disk.old{return None;}
  sql::cancel_reviewed(db,slug,p)
 }
 
 enum Caller<'a>{
  Agent{token:&'a [u8],audience:PrAudience},
- Browser{request:super::browser_pr::Session<'a>,grant_live:&'a dyn Fn()->bool,merge:bool,resolved_live:Option<&'a dyn Fn()->bool>,approval:Option<Approval<'a>>},
+ Browser{request:super::browser_pr::Session<'a>,grant_live:&'a dyn Fn()->bool,merge:bool,resolved_live:Option<&'a dyn Fn()->bool>,approval:Option<Approval<'a>>,revision:Option<u32>},
 }
 impl Caller<'_>{
  fn authorized(&self,db:&super::Db,slug:&str,who:&Option<PrPrincipal>,scope:i64)->Option<bool>{
@@ -151,7 +153,7 @@ pub fn open_browser_pr(claim:&Admission,gate:&PublishGate<'_>,bytes:&[u8],pack_p
   else{return Outcome::Denied};
  if !grant_live()||Instant::now()>=until{return Outcome::Denied}
  let input=PrCall::Open{source:request.source.into(),target:request.target.into(),from,base,title:request.title.into(),body:request.body.into()};
- match registered(claim,gate,Caller::Browser{request:request.session(),grant_live,merge:false,resolved_live:None,approval:None},input,pack_pin,until){
+ match registered(claim,gate,Caller::Browser{request:request.session(),grant_live,merge:false,resolved_live:None,approval:None,revision:None},input,pack_pin,until){
   PrReply::Done{number,ref_after:None,..}=>Outcome::Opened(number),
   PrReply::Existing(number)=>Outcome::Existing(number),
   PrReply::Stale=>Outcome::Stale,
@@ -183,13 +185,15 @@ fn merge_reviewed(claim:&Admission,gate:&PublishGate<'_>,request:Merge<'_>,appro
  let (Some(from),Some(base))=(core::oid(request.expected_source.as_bytes()),core::oid(request.expected_target.as_bytes()))
   else{return Outcome::Denied};
  if !grant_live()||Instant::now()>=until{return Outcome::Denied}
- let caller=Caller::Browser{request:request.session,grant_live,merge:true,resolved_live,approval};
+ if request.revision.is_some()&&approval.is_none()&&!resolved_live.is_some_and(|live|live()){return Outcome::Denied;}
+ let caller=Caller::Browser{request:request.session,grant_live,merge:true,resolved_live,approval,revision:request.revision};
  let input=PrCall::Merge{number:request.number,from,base};
  match registered(claim,gate,caller,input,pack_pin,until){
   PrReply::Done{number,ref_after:Some((branch,new)),..} if number==request.number&&new!=base&&(new!=from)==approval.is_some()=>{
    if !landed(&branch,base,new){return Outcome::Uncertain}
    // A revoked session must not suppress a committed ref in the Git cache.
-   let live=browser_live(claim,gate,&request.session,grant_live);
+   let live=browser_live(claim,gate,&request.session,&||grant_live()&&
+    (request.revision.is_none()||approval.is_some()||resolved_live.is_some_and(|live|live())));
    match live{Some(true)=>Outcome::Merged(number),Some(false)=>Outcome::Denied,None=>Outcome::Uncertain}
   },
   PrReply::Existing(n) if n==request.number=>Outcome::Existing(n),
@@ -245,6 +249,7 @@ fn resolve(claim:&Admission,gate:&PublishGate<'_>,request:&Resolve<'_>,from:Oid,
  gate.verify(claim).ok()?;
  let slug=claim.slug();
  let number=request.pair.number;
+ let revision=request.pair.revision;
  let session=&request.pair.session;
  let actor=session.username;
  let permitted=|db:&super::Db|Some(grant_live()&&sql::browser_writer(db,slug,session)?);
@@ -256,36 +261,48 @@ fn resolve(claim:&Admission,gate:&PublishGate<'_>,request:&Resolve<'_>,from:Oid,
  if packs.pin()!=pack_pin{return None;}
  packs.retain_merge_reads();
  let j=Journal{f:&f,guest:&core,policy:&policy,packs:&packs,until};
- if pending_pr_guard(claim)!=Some(true){return Some(PrReply::Uncertain);}
+ let db=open_guard(&anchor,true)?;
+ db.signed_id()?;
+ if sql::pending(&db,slug)?.is_some(){return Some(PrReply::Uncertain);}
+ j.validate_reviewed(&db,slug).ok()?;
  let current=match j.recover(false).ok()?{
   Ok(st)=>st,Err(NamedRecovery::PreparedNeedsCleanup|NamedRecovery::Ambiguous)=>return Some(PrReply::Uncertain),
   Err(_)=>return None,
  };
  if !current.stock_witness{return Some(PrReply::Busy);}
- let db=open_guard(&anchor,true)?;
- db.signed_id()?;
  if !permitted(&db)?{return Some(PrReply::Denied);}
- if sql::pending(&db,slug)?.is_some(){return Some(PrReply::Uncertain);}
  let Some(row)=sql::row(&db,slug,number)? else{return Some(PrReply::Denied);};
- if row.source==row.target||row.from!=from||row.base!=base||from==base||sql::has_intent(&db,slug,number)?||
+ if row.source==row.target||from==base||sql::has_intent(&db,slug,number)?||
     !policy.good(&row.source,until).ok()?||!policy.good(&row.target,until).ok()?{return Some(PrReply::Stale);}
- let receipt=current.resolution(number);
- if let Some(receipt)=receipt{
-  if !receipt.matches(&row)||!(row.status=="open"||row.status=="merged"&&row.merged==Some(receipt.value)){
-   return Some(PrReply::Stale);
+ let live_pair=current.snap.tip(&row.source).zip(current.snap.tip(&row.target)).map(|(src,dst)|(src.value,dst.value));
+ let replay=if let Some(rev)=revision{
+  let current_rev=current.revision(&row);
+  if row.status!="open"{return Some(PrReply::Stale);}
+  match current.versioned_resolution(number,rev){
+   Some((original,target,result)) if (original,target)==(from,base)&&live_pair==Some((result,base))&&
+      current_rev.is_some_and(|p|rev.checked_add(1)==Some(p.number)&&(p.source,p.target)==(result,base))=>Some(result),
+   Some(_)=>return Some(PrReply::Stale),
+   None if live_pair==Some((from,base))&&current_rev.is_some_and(|p|(p.number,p.source,p.target)==(rev,from,base))=>None,
+   None=>return Some(PrReply::Stale),
   }
- }else if row.status!="open"||current.snap.tip(&row.source).map(|r|r.value)!=Some(from)||
-          current.snap.tip(&row.target).map(|r|r.value)!=Some(base){
-  return Some(PrReply::Stale);
- }
- let roots:Vec<_>=if receipt.is_some(){vec![base,from]}else{current.snap.refs.values().map(|r|r.value).collect()};
+ }else{
+  if row.from!=from||row.base!=base{return Some(PrReply::Stale);}
+  if let Some(receipt)=current.resolution(number){
+   if !receipt.matches(&row)||!(row.status=="open"||row.status=="merged"&&row.merged==Some(receipt.value)){
+    return Some(PrReply::Stale);
+   }
+   Some(receipt.value)
+  }else if row.status=="open"&&live_pair==Some((from,base)){None}
+  else{return Some(PrReply::Stale);}
+ };
+ let roots:Vec<_>=if replay.is_some(){vec![base,from]}else{current.snap.refs.values().map(|r|r.value).collect()};
  let Ok(plan)=graph::prepare_resolution(&j,roots.into_iter(),base,from) else{return Some(PrReply::Stale);};
  if core::hex(&plan.ancestor)!=request.ancestor{return Some(PrReply::Stale);}
  let Ok(plan)=plan.resolve(&request.replacements) else{return Some(PrReply::Stale);};
  if core::hex(&plan.tree)!=request.tree{return Some(PrReply::Stale);}
  let subject=super::browser_pr::resolution_subject(number);
- if let Some(receipt)=receipt{
-  let record=graph::resolution_record(&j,from,receipt.value).ok()?;
+ if let Some(result)=replay{
+  let record=graph::resolution_record(&j,from,result).ok()?;
   if record.source!=base||record.tree!=plan.tree||record.browser_actor()!=Some(actor)||
      record.message!=rv_kernel::merge::commit_message(&subject,"").as_bytes(){return Some(PrReply::Stale);}
   if !permitted(&db)?{return Some(PrReply::Denied);}
@@ -304,18 +321,21 @@ fn resolve(claim:&Admission,gate:&PublishGate<'_>,request:&Resolve<'_>,from:Oid,
  if !permitted(&db)?{return Some(PrReply::Denied);}
  if Instant::now()>=until{return Some(PrReply::Busy);}
  let outcome=(||{
-  let txn=ResolutionTxn{number,base};
+  let txn=ResolutionTxn{number,base,revision};
   let mut stage=j.prepare_resolution(&current,&row.source,result,txn).ok()?;
   let (receipt,phase)=j.latest_resolution().ok()??;
-  if phase!=PrPhase::Staged||receipt.txn!=txn||!receipt.matches(&row)||receipt.value!=result{return None;}
+  if phase!=PrPhase::Staged||receipt.txn!=txn||receipt.branch!=row.source||receipt.from!=from||receipt.value!=result{return None;}
+  j.validate_reviewed(&db,slug).ok()?;
   gate.verify(claim).ok()?;db.signed_id()?;
   finish(&anchor,db)?;
   barrier("before-rename")?;
   let guard=open_guard(&anchor,true)?;
   guard.signed_id()?;
   let observed=sql::row(&guard,slug,number)??;
-  if observed.status!="open"||observed.target!=row.target||!receipt.matches(&observed)||
+  if observed.status!="open"||observed.source!=row.source||observed.target!=row.target||
+     observed.from!=row.from||observed.base!=row.base||
      sql::pending(&guard,slug)?.is_some()||sql::has_intent(&guard,slug,number)?{return None;}
+  j.validate_reviewed(&guard,slug).ok()?;
   gate.verify(claim).ok()?;
   f.no_merge_overrides().ok()?;
   proof.recheck(f.objects(),f.mid,from,result,&packs,until).ok()?;
@@ -351,7 +371,10 @@ fn registered(claim:&Admission,gate:&PublishGate<'_>,caller:Caller<'_>,input:PrC
   // A later tool invocation may not finalize or advance a prior
   // transaction by interpreting an unmatched ref witness. Recover under
   // the admitted owner explicitly before normal requests resume.
-  if pending_pr_guard(claim)!=Some(true){return Some(PrReply::Uncertain);}
+  let db=open_guard(&anchor,true)?;
+  db.signed_id()?;
+  if sql::pending(&db,slug)?.is_some(){return Some(PrReply::Uncertain);}
+  j.validate_reviewed(&db,slug).ok()?;
   let current=match j.recover(false).ok()?{
    Ok(st)=>st,Err(NamedRecovery::PreparedNeedsCleanup|NamedRecovery::Ambiguous)=>return Some(PrReply::Uncertain),
    Err(_)=>return None,
@@ -359,9 +382,6 @@ fn registered(claim:&Admission,gate:&PublishGate<'_>,caller:Caller<'_>,input:PrC
   // Until copy enrollment has a separately authenticated database-only
   // checkpoint, do not invalidate the stricter pristine-census rule.
   if !current.stock_witness{return Some(PrReply::Busy);}
-  let db=open_guard(&anchor,true)?;
-  db.signed_id()?;
-  if sql::pending(&db,slug)?.is_some(){return Some(PrReply::Uncertain);}
   let scope=if matches!(&input,PrCall::Merge{..}){MERGE}else{WRITE};
   let who=match &caller{
    Caller::Agent{token,audience}=>match sql::agent(&db,slug,token,*audience,scope)?{
@@ -425,18 +445,30 @@ fn registered(claim:&Admission,gate:&PublishGate<'_>,caller:Caller<'_>,input:PrC
    PrCall::Merge{number,from,base}=>{
     let author=caller.author(&who)?;
     let actor=author.name();
-    let approval=match &caller{Caller::Browser{approval,..}=>*approval,Caller::Agent{..}=>None};
+    let (approval,revision)=match &caller{Caller::Browser{approval,revision,..}=>(*approval,*revision),Caller::Agent{..}=>(None,None)};
     let Some(row)=sql::row(&db,slug,number)? else{return Some(PrReply::Denied);};
-    let allow_resolved=matches!(&caller,Caller::Browser{resolved_live:Some(_),approval:None,..});
-    let resolved=match current.resolution(number){
-     Some(receipt) if allow_resolved&&receipt.matches(&row)&&receipt.value==from=>true,
-     Some(_)=>return Some(PrReply::Stale),
-     None=>false,
+    let (resolved,expected_source,expected_target)=if let Some(revision)=revision{
+     if row.status=="merged"{
+      let Some((recorded,three_way,old,result))=current.versioned_merge(number) else{return Some(PrReply::Stale);};
+      if recorded!=revision||three_way!=approval.is_some()||row.merged!=Some(result){return Some(PrReply::Stale);}
+      (approval.is_none(),from,old)
+     }else{
+      let Some(p)=current.revision(&row).filter(|p|p.number==revision) else{return Some(PrReply::Stale);};
+      (approval.is_none(),p.source,p.target)
+     }
+    }else{
+     if current.versioned_merge(number).is_some(){return Some(PrReply::Stale);}
+     let allow_resolved=matches!(&caller,Caller::Browser{resolved_live:Some(_),approval:None,..});
+     let resolved=match current.resolution(number){
+      Some(receipt) if allow_resolved&&receipt.matches(&row)&&receipt.value==from=>true,
+      Some(_)=>return Some(PrReply::Stale),
+      None=>false,
+     };
+     (resolved,if resolved{from}else{row.from},row.base)
     };
-    let expected_source=if resolved{from}else{row.from};
     if resolved&&!caller.merge_authorized(&db,slug,&who,true)?{return Some(PrReply::Denied);}
     // An exact browser replay only reopens the finished card.
-    if matches!(&caller,Caller::Browser{..})&&row.status=="merged"&&expected_source==from&&row.base==base&&
+    if matches!(&caller,Caller::Browser{..})&&row.status=="merged"&&expected_source==from&&expected_target==base&&
        row.merged_by.is_some()&&!sql::has_intent(&db,slug,number)?{
      if let Some(a)=approval{
       let result=row.merged?;
@@ -455,7 +487,7 @@ fn registered(claim:&Admission,gate:&PublishGate<'_>,caller:Caller<'_>,input:PrC
      finish(&anchor,db)?;
      return Some(PrReply::Existing(number))
     }
-    if row.status!="open"||expected_source!=from||row.base!=base||
+    if row.status!="open"||expected_source!=from||expected_target!=base||
        sql::has_intent(&db,slug,number)?||row.source==row.target||from==base{return Some(PrReply::Bad);}
     let (Some(src),Some(dst))=(current.snap.tip(&row.source),current.snap.tip(&row.target))
       else{return Some(PrReply::Bad)};
@@ -484,7 +516,7 @@ fn registered(claim:&Admission,gate:&PublishGate<'_>,caller:Caller<'_>,input:PrC
     if j.snapshot().ok()?!=current.snap{return Some(PrReply::Bad);}
     if !caller.merge_authorized(&db,slug,&who,resolved)?{return Some(PrReply::Denied)}
     if Instant::now()>=until{return Some(PrReply::Busy)}
-    let txn=PrTxn{number,attempt:sql::attempt()?,three_way:approval.is_some()};
+    let txn=PrTxn{number,attempt:sql::attempt()?,three_way:approval.is_some(),revision};
     let Some(event)=sql::plan_event(&db,slug,author,sql::Kind::Merged,number,ts)? else{return Some(PrReply::Queue);};
     if let Some(objects)=objects.as_ref(){
      gate.verify(claim).ok()?;
@@ -505,6 +537,7 @@ fn registered(claim:&Admission,gate:&PublishGate<'_>,caller:Caller<'_>,input:PrC
      let Id(dev,ino)=stage.witness();
      let disk=j.latest_pr().ok()??;
      if disk.phase!=PrPhase::Staged||disk.txn!=txn||!db_tip(&row,&disk)||disk.witness!=Id(dev,ino)||disk.value!=result{return None;}
+     j.validate_reviewed(&db,slug).ok()?;
      gate.verify(claim).ok()?;db.signed_id()?;
      // The complete Git intent can be cancelled even if the owner stops
      // before the first database write. No rollback journal spans staging.
@@ -524,12 +557,13 @@ fn registered(claim:&Admission,gate:&PublishGate<'_>,caller:Caller<'_>,input:PrC
      guard.signed_id()?;
      let observed=sql::row(&guard,slug,number)??;
      if observed.status!="open"||observed.source!=row.source||observed.target!=row.target||
-       observed.from!=row.from||observed.base!=base||sql::pending(&guard,slug)??!=p||
+       observed.from!=row.from||observed.base!=row.base||sql::pending(&guard,slug)??!=p||
        sql::outbox(&guard,slug,&p)?!=eid{return None;}
+     j.validate_reviewed(&guard,slug).ok()?;
      let cancel=||{
       stage.cancel().ok()?;
       sql::release(&guard,slug,&p,&eid,false)?;
-      if txn.three_way||resolved{cancel_reviewed(&j,&guard,slug,&p,&row)?;}else{sql::complete(&guard,slug,&p,&row,false)?;}
+      if txn.revision.is_some()||txn.three_way||resolved{cancel_reviewed(&j,&guard,slug,&p,&row)?;}else{sql::complete(&guard,slug,&p,&row,false)?;}
       Some(())
      };
      if subscribed(&guard)?||!caller.merge_authorized(&guard,slug,&who,resolved)?{
@@ -551,6 +585,7 @@ fn registered(claim:&Admission,gate:&PublishGate<'_>,caller:Caller<'_>,input:PrC
      stage.durable().ok()?;
      let landed=j.latest_pr().ok()??;
      if landed.phase!=PrPhase::Landed||landed.txn!=txn||!db_tip(&row,&landed)||!same_pending(&p,&landed){return None;}
+     j.validate_reviewed(&guard,slug).ok()?;
      sql::release(&guard,slug,&p,&eid,true)?;
      sql::complete(&guard,slug,&p,&row,true)?;
      gate.verify(claim).ok()?;guard.signed_id()?;

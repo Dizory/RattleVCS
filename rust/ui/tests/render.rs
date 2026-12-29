@@ -141,11 +141,28 @@ fn scoped_merge_requires_live_ancestry_and_a_writer_and_shows_the_result(){
         disabled(PullDetail{comparison,..v});
     }
     let problem=render(PullDetail{comparison:Compare{merge_conflict:true,status:Merge::Stale,..x},..v});
+    let updates=[Update{tip:b,source:false,resolution:false},Update{tip:a,source:true,resolution:false}];
+    let updated=render(PullDetail{comparison:Compare{
+        versions:Versions{updates:&updates,selected:None},status:Merge::Stale,..x},..v});
+    assert!(updated.contains(r#"href="/r/field-work/pulls/42/revisions/2""#));
+    assert!(updated.contains("Review updates"));
+    assert!(updated.contains(r#"href="/r/field-work/pulls/42/files""#));
+    assert!(!updated.contains("close this request") && !updated.contains(r#"id="pull-merge""#));
+    assert!(!page.contains("pr-version-history") && !page.contains(r#"name="revision""#));
+    let versions=Versions{updates:&updates,selected:Some(2)};
+    let revised=render(PullDetail{comparison:Compare{versions,..x},..v});
+    assert!(revised.contains(r#"name="revision" value="2""#));
+    assert!(revised.contains(r#"name="return_to" value="/r/field-work/pulls/42/revisions/2""#));
+    assert!(revised.contains(r#"href="/r/field-work/pulls/42/revisions/2/commits""#));
+    assert!(revised.contains(r#"href="/r/field-work/pulls/42/revisions/1/files""#));
+    disabled(PullDetail{comparison:Compare{versions,current_source:Some(b),..x},..v});
     let ancestor=Oid::from_git("3333333333333333333333333333333333333333").unwrap();
     let tree=Oid::from_git("4444444444444444444444444444444444444444").unwrap();
     let three=Compare{status:Merge::ThreeWay,merge_base:Some(ancestor),merge_tree:Some(tree),behind:Some(1),..x};
     let approved=PullDetail{pull:Pull{title:"</textarea><b>escaped</b>",..p},comparison:three,..v};
     let clean=render(approved);
+    let revised_three_way=render(PullDetail{comparison:Compare{versions,..three},..approved});
+    assert!(revised_three_way.contains(r#"name="revision" value="2""#));
     assert!(clean.contains(r#"action="/r/field-work/pulls/merge-commit" method="post""#));
     assert!(clean.contains("&lt;/textarea&gt;&lt;b&gt;escaped&lt;/b&gt;"));
     assert!(!clean.contains(r#"action="/r/field-work/pulls/merge""#));
@@ -173,6 +190,60 @@ fn scoped_merge_requires_live_ancestry_and_a_writer_and_shows_the_result(){
     r.features.compare=true;r.features.large=true;r.features.large_pr=true;
     disabled(PullDetail{repo:r,..v});
 }
+
+#[test]
+fn pull_file_tabs_keep_only_the_selected_versions_inline_notes() {
+    use rv_ui::{code::Oid, pr::*};
+    let repos = [slug("project")];
+    let mut repo = repo(repos[0]);
+    repo.features.compare = true;
+    let pull = Pull {
+        id: 42.try_into().unwrap(), author: "writer", created: 0, title: "Changes",
+        source: "work", target: "main", state: State::Open, body: "", comment_count: 2,
+    };
+    let target = Oid::from_git("1111111111111111111111111111111111111111").unwrap();
+    let source = Oid::from_git("2222222222222222222222222222222222222222").unwrap();
+    let files = [commit::Change { path: "doc.txt", before: None, after: Some(0o100644) }];
+    let patch = commit::Patch::Text { before: "", after: "added\n" };
+    let line = Line::parse("file=1&line=R1").unwrap();
+    let comment = |number, body| Comment {
+        number: std::num::NonZeroU32::new(number).unwrap(),
+        author: "writer",
+        created: 0,
+        body,
+    };
+    let original = line.checked_prefix(repo.slug, pull.id, "doc.txt", patch).unwrap() + "Original note";
+    let revised = line.versioned_prefix(repo.slug, pull.id, "doc.txt", patch, Some(2)).unwrap() + "Updated note";
+    let comments = [comment(1, &original), comment(2, &revised)];
+    let render = |tab, selected| versioned_revisions(
+        c(Role::Writer, &repos), repo, pull, tab,
+        Reviewed::Available {
+            review: compare::Review {
+                pull: compare::Pull::None,
+                base: compare::Branch { name: pull.target, tip: target },
+                head: compare::Branch { name: pull.source, tip: source },
+                mode: compare::Mode::Changes, fork: compare::Fork::Unique(target),
+                ahead: 1, behind: 0, merge: None, commits: &[],
+                files: Some(&files), selected: 0, patch: Some(patch),
+            },
+            head_current: true,
+            lines: ReviewLines { selected: Some(line), comments: &comments, can_comment: true },
+        },
+        Versions { selected, updates: &[Update{tip:source,source:true,resolution:false};2] },
+    ).unwrap();
+    let original = render(ReviewTab::Files, None);
+    assert!(original.contains("Original note"));
+    assert!(!original.contains("Updated note") && !original.contains(r#"name="revision""#));
+    let revised = render(ReviewTab::Files, Some(2));
+    assert!(revised.contains("Updated note") && !revised.contains("Original note"));
+    assert!(revised.contains(r#"name="revision" value="2""#));
+    assert!(revised.contains(r#"name="return_to" value="/r/project/pulls/42/revisions/2/files?file=1&amp;line=R1""#));
+    assert!(revised.contains(r##"href="/r/project/pulls/42/revisions/2/files?file=1#R1""##));
+    let old = render(ReviewTab::Commits, Some(1));
+    assert!(old.contains(r#"href="/r/project/pulls/42">"#));
+    assert!(old.contains(r#"href="/r/project/pulls/42/revisions/1/files""#));
+}
+
 #[test] fn pr_form_only_for_same_reviewed_refs_and_enabled_authorized_route(){
     use rv_ui::{code::{Oid,Permission},pr::*};
     let repos=[slug("field-work")];let mut r=repo(repos[0]);let a=Oid::from_git("1111111111111111111111111111111111111111").unwrap();

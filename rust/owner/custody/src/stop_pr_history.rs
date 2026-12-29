@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! A historical terminal PR is not inferred from tip equality. Require a
-//! unique exact RPP1/RPP2 report plus matching finalized SQL row and source/target
-//! tips from chronological replay. A prior RPR1 can advance the source tip
-//! used for the fast-forward without changing that row.
+//! unique exact RPP report plus matching SQL row and source/target tips
+//! from chronological replay. A prior resolution can advance the source
+//! without changing the opening pair in that row.
 use crate::{files::bad,ledger::ResolutionReceipt,pr_sql::Row,Oid};
 use std::{collections::{BTreeMap,BTreeSet},io};
 #[derive(Clone,Debug,PartialEq,Eq)]
@@ -22,6 +22,24 @@ impl History{
   if terminal==Some(b'p'){self.resolutions.insert(number,receipt);}
   Ok(())
  }
+ // The ledger has already checked the immutable opening pair and the exact
+ // revision against its successful prefix. Cross-check the reconstructed live
+ // tips and uniqueness here, including when a later attempt merged the PR.
+ pub(crate) fn versioned_resolution(&self,receipt:&ResolutionReceipt,terminal:Option<u8>,row:&Row,prior:&BTreeMap<String,Oid>)->io::Result<()>{
+  if prior.get(&row.source)!=Some(&receipt.from)||prior.get(&row.target)!=Some(&receipt.txn.base)||
+     self.numbers.contains_key(&receipt.txn.number)||!matches!(terminal,Some(b'p'|b'a')){return Err(bad());}
+  Ok(())
+ }
+ pub(crate) fn versioned_merge(&mut self,txn:&crate::ledger::PrTxn,branch:&str,old:Oid,source:Oid,new:Oid,
+                              terminal:Option<u8>,row:&Row,prior:&BTreeMap<String,Oid>)->io::Result<()>{
+  if prior.get(&row.source)!=Some(&source)||prior.get(branch)!=Some(&old)||
+     self.numbers.contains_key(&txn.number)||self.attempts.contains(&txn.attempt){return Err(bad());}
+  match terminal{
+   Some(b'a')=>{self.attempts.insert(txn.attempt.clone());Ok(())},
+   Some(b'p')=>self.record(txn.number,&txn.attempt,new,row),
+   _=>Err(bad()),
+  }
+ }
  fn reviewed_source(&self,number:u32,row:&Row)->io::Result<Oid>{
   match self.resolutions.get(&number){
    Some(receipt) if receipt.matches(row)=>Ok(receipt.value),
@@ -39,12 +57,16 @@ impl History{
   Ok(())
  }
  pub(crate) fn published(&mut self,number:u32,attempt:&str,branch:&str,old:Option<Oid>,source:Oid,new:Oid,terminal:Option<u8>,row:&Row,prior:&BTreeMap<String,Oid>)->io::Result<()>{
-  let author=row.merged_by.as_ref().filter(|s|!s.is_empty()).ok_or_else(bad)?;
   if terminal!=Some(b'p')||number==0||attempt.len()!=22||!attempt.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'-'|b'_'))||
     row.source==row.target||row.target!=branch||self.reviewed_source(number,row)?!=source||Some(row.base)!=old||row.status!="merged"||row.merged!=Some(new)||
     (self.is_resolved(number)&&new!=source)||old==Some(new)||old==Some(source)||source==[0;20]||new==[0;20]||old==Some([0;20])||
     prior.get(&row.source).copied()!=Some(source)||prior.get(branch).copied()!=old||
     self.numbers.contains_key(&number)||self.attempts.contains(attempt){return Err(bad());}
+  self.record(number,attempt,new,row)
+ }
+ fn record(&mut self,number:u32,attempt:&str,new:Oid,row:&Row)->io::Result<()>{
+  let author=row.merged_by.as_ref().filter(|s|!s.is_empty()).ok_or_else(bad)?;
+  if row.status!="merged"||row.merged!=Some(new){return Err(bad());}
   self.numbers.insert(number,Verified{attempt:attempt.to_owned(),source:row.source.clone(),target:row.target.clone(),from:row.from,base:row.base,result:new,merged_by:author.clone()});
   self.attempts.insert(attempt.to_owned());Ok(())
  }
@@ -59,7 +81,7 @@ mod tests{
  #[test]fn a_merge_commit_is_distinct_from_both_reviewed_tips(){
   let mut h=History::default();
   let mut r=row();r.merged=Some([3;20]);
-  let mut txn=crate::ledger::PrTxn{number:1,attempt:ATTEMPT.into(),three_way:true};
+  let mut txn=crate::ledger::PrTxn{number:1,attempt:ATTEMPT.into(),three_way:true,revision:None};
   h.cancelled(&txn,"main",[1;20],[2;20],&r,&prior()).unwrap();
   assert_eq!(h.len(),0);
   assert!(h.cancelled(&txn,"main",[1;20],[2;20],&r,&prior()).is_err());
@@ -90,7 +112,7 @@ mod tests{
  #[test]fn resolution_requires_chronological_receipt_and_keeps_the_reviewed_pair(){
   let mut h=History::default();
   let mut r=row();r.merged=Some([3;20]);
-  let receipt=ResolutionReceipt{txn:crate::ledger::ResolutionTxn{number:1,base:[1;20]},branch:"topic".into(),from:[2;20],value:[3;20]};
+  let receipt=ResolutionReceipt{txn:crate::ledger::ResolutionTxn{number:1,base:[1;20],revision:None},branch:"topic".into(),from:[2;20],value:[3;20]};
   let mut advanced=prior();
   advanced.insert("topic".into(),[3;20]);
   assert!(h.published(1,ATTEMPT,"main",Some([1;20]),[3;20],[3;20],Some(b'p'),&r,&advanced).is_err());
@@ -101,9 +123,26 @@ mod tests{
   assert!(h.resolution(receipt,Some(b'p'),&r,&prior()).is_err());
   assert_eq!(h.len(),0);
   assert!(h.published(1,ATTEMPT,"main",Some([1;20]),[3;20],[3;20],Some(b'p'),&r,&prior()).is_err());
-  let cancelled=crate::ledger::PrTxn{number:1,attempt:"bcdefghijklmnopqrstuvw".into(),three_way:false};
+  let cancelled=crate::ledger::PrTxn{number:1,attempt:"bcdefghijklmnopqrstuvw".into(),three_way:false,revision:None};
   h.cancelled(&cancelled,"main",[1;20],[3;20],&r,&advanced).unwrap();
   h.published(1,ATTEMPT,"main",Some([1;20]),[3;20],[3;20],Some(b'p'),&r,&advanced).unwrap();
   assert_eq!(h.len(),1);
  }
+ #[test]fn versioned_cancel_can_be_followed_by_a_new_attempt_at_updated_tips(){
+  let mut h=History::default();
+  let mut r=row();
+  r.merged=Some([5;20]);
+  let mut txn=crate::ledger::PrTxn{number:1,attempt:ATTEMPT.into(),three_way:false,revision:Some(2)};
+  let before=BTreeMap::from([("topic".into(),[3;20]),("main".into(),[4;20])]);
+  h.versioned_merge(&txn,"main",[4;20],[3;20],[3;20],Some(b'a'),&r,&before).unwrap();
+  assert!(h.versioned_merge(&txn,"main",[4;20],[3;20],[3;20],Some(b'a'),&r,&before).is_err());
+  let mut after=before.clone();
+  after.insert("topic".into(),[5;20]);
+  txn.attempt="bcdefghijklmnopqrstuvw".into();
+  txn.revision=Some(3);
+  assert!(h.versioned_merge(&txn,"main",[4;20],[5;20],[5;20],Some(b'p'),&r,&before).is_err());
+  h.versioned_merge(&txn,"main",[4;20],[5;20],[5;20],Some(b'p'),&r,&after).unwrap();
+  assert_eq!(h.len(),1);
+ }
+
 }

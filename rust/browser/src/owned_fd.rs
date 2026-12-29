@@ -46,12 +46,41 @@ pub fn recv_stream(channel:&UnixDatagram)->io::Result<TcpStream>{
 /// browser's hot gate. Unsupported families never inherit Git/MCP trust.
 #[derive(Copy,Clone,Debug,Eq,PartialEq)]pub enum Lane{Gate,Nested,Stopped}
 pub fn pull_review(op:&str)->bool{
- op.strip_prefix("pulls/").and_then(|s|s.split_once('/')).is_some_and(|(_,part)|matches!(part,"commits"|"files"))
+ op.rsplit_once('/').is_some_and(|(path,part)|{
+  (matches!(part,"commits"|"files")&&pull_snapshot(path).is_some())||
+  (part=="updates"&&review_card(path).is_some())
+ })
 }
-pub fn conflict_number(op:&str)->Option<u32>{
- let raw=op.strip_prefix("pulls/")?.strip_suffix("/conflicts")?;
- if raw.len()>10||raw.starts_with('0')||!raw.bytes().all(|b|b.is_ascii_digit()){return None}
- raw.parse::<u32>().ok().filter(|n|(1..=2147483647).contains(n))
+fn bounded_number(raw:&str,max:u32)->Option<u32>{
+ if raw.is_empty()||raw.len()>10||raw.starts_with('0')||!raw.bytes().all(|b|b.is_ascii_digit()){return None}
+ raw.parse::<u32>().ok().filter(|n|(1..=max).contains(n))
+}
+pub fn revision_number(raw:&str)->Option<u32>{bounded_number(raw,32)}
+fn pull_snapshot(op:&str)->Option<(u32,Option<u32>)>{
+ let raw=op.strip_prefix("pulls/")?;
+ let (pull,revision)=match raw.split_once("/revisions/"){
+  Some((pull,index))=>(pull,Some(revision_number(index)?)),
+  None=>(raw,None),
+ };
+ Some((bounded_number(pull,i32::MAX as u32)?,revision))
+}
+pub fn review_card(op:&str)->Option<(u32,u32)>{
+ let (pull,revision)=pull_snapshot(op)?;
+ Some((pull,revision?))
+}
+/// A versioned conversation accepts only its own canonical comment cursor.
+pub fn review_path(path:&str)->Option<(&str,u32,Option<u32>)>{
+ let (bare,after)=match path.split_once('?'){
+  None=>(path,None),
+  Some((bare,q))=>(bare,Some(bounded_number(q.strip_prefix("after=")?,i32::MAX as u32)?)),
+ };
+ let (name,op)=bare.strip_prefix("/r/")?.split_once('/')?;
+ if !slug(name){return None}
+ let (_,revision)=review_card(op)?;
+ Some((bare.rsplit_once("/revisions/")?.0,revision,after))
+}
+pub fn conflict_number(op:&str)->Option<(u32,Option<u32>)>{
+ pull_snapshot(op.strip_suffix("/conflicts")?)
 }
 fn slug(s:&str)->bool{!s.is_empty()&&s.len()<=63&&!s.starts_with('-')&&!s.ends_with('-')&&s.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||b==b'-')}
 pub fn lane<'a>(path:&'a str,method:&str)->Option<(Lane,Option<&'a str>)>{
@@ -70,6 +99,9 @@ pub fn lane<'a>(path:&'a str,method:&str)->Option<(Lane,Option<&'a str>)>{
  if matches!(op,"pulls/create"|"pulls/merge"|"pulls/merge-commit"|"pulls/resolve"|"pulls/comment"|"pulls/close"){return (method=="POST"&&!q).then_some((Lane::Nested,Some(name)))}
  if op.starts_with("pulls/")&&op.ends_with("/conflicts"){return (method=="GET"&&!q&&conflict_number(op).is_some()).then_some((Lane::Nested,Some(name)))}
  if pull_review(op){return (method=="GET").then_some((Lane::Nested,Some(name)))}
+ if op.starts_with("pulls/")&&op.contains("/revisions/"){
+  return (method=="GET"&&review_path(path).is_some()).then_some((Lane::Nested,Some(name)))
+ }
  if op=="compare" && method=="GET"{return Some((Lane::Nested,Some(name)))}
  if q && method=="GET" && op.strip_prefix("commit/").is_some_and(|id|
   id.len()==40 && id.bytes().all(|b|b.is_ascii_digit()||matches!(b,b'a'..=b'f')) && id.bytes().any(|b|b!=b'0')
@@ -88,7 +120,7 @@ pub fn peer_read(path:&str,method:&str,name:&str)->bool{
  if member!=name{return false}
  let bare=path.split('?').next().unwrap_or("");
  let Some(after)=bare.strip_prefix("/r/").and_then(|p|p.strip_prefix(name))else{return false};
- if after.strip_prefix('/').is_some_and(|op|pull_review(op)||conflict_number(op).is_some()){return false}
+ if after.strip_prefix('/').is_some_and(|op|pull_review(op)||conflict_number(op).is_some()||review_card(op).is_some()){return false}
  after.is_empty()||matches!(after.strip_prefix('/').and_then(|p|p.split('/').next()),Some("issues"|"discussions"|"pulls"))
 }
 #[cfg(test)]mod tests{

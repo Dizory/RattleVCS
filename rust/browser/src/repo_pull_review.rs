@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
-//! Attach live, read-only ancestry to the primary repository's open PR.
-//! Recorded tips are a statement about what was reviewed. A moved or
-//! missing branch must not silently replace that statement.
+//! A push never substitutes a new tip into an old confirmation. Each review
+//! uses the opening pair or a numbered snapshot witnessed by the owner.
 use super::*;
 use rv_git::{BranchPin, CompareMode, MergeBase, MergePreview, MergeReason, ReadError};
 use rv_ui::{
@@ -51,23 +50,59 @@ pub(super) fn page(
     selection: repo_facts::Page,
     loc: rv_ui::Locale,
     mut features: repo_pages::Features,
+    requested: Option<u32>,
 ) -> Reply {
-    let (repo, data) = match git_session::Repository::pull_page(f, slug, digest, selection) {
+    let (repo, mut data) = match git_session::Repository::pull_page(f, slug, digest, selection) {
         Ok(value) => value,
         Err(ReadError::Denied) => return not_found(),
         Err(_) => return unavailable(),
     };
-    let repo_facts::Data::PullDetail(row, _, _) = &data else {
+    let repo_facts::Data::PullDetail(row, _, _) = &mut data else {
         return not_found();
     };
     let mut preview = pr::Compare::default();
+    let versions = match repo_pull_versions::history(f, row) {
+        Ok(v) => v,
+        Err(_) if requested.is_none() => Vec::new(),
+        Err(ReadError::Stale) => return not_found(),
+        Err(_) => return unavailable(),
+    };
+    let latest = versions.last();
+    let last = latest.map_or(0, |v| v.number);
+    if requested.is_some_and(|n| n > last) {
+        return not_found();
+    }
+    // Historical commits and files are immutable. Reopening an older
+    // confirmation instead shows where to resume without a submit action.
+    let expired = requested.is_some_and(|n| n != last);
+    features.merge_conflict |= expired;
+    let resolved = latest.filter(|v| v.resolution);
+    let selected = latest.filter(|v| {
+        !expired
+            && (requested.is_some()
+                || row.state == pr::State::Merged
+                || (row.state == pr::State::Open && v.resolution && v.number > 1))
+    });
+    let Some(updates) = repo_pull_versions::updates(&versions) else {
+        return unavailable();
+    };
+    preview.versions = pr::Versions {
+        selected: selected.map(|v| v.number),
+        updates: &updates,
+    };
+    if let Some(version) = selected {
+        version.select(row);
+    }
+    let repo_facts::Data::PullDetail(row, _, _) = &data else {
+        return not_found();
+    };
     let refs;
     let history;
     let conflicts;
     let merge_commit = repo.previews_merges();
     if let (pr::State::Merged, Some(result)) = (row.state, row.merged.as_deref()) {
-        if merge_commit && f.maintenance().and_then(|h|h.resolution_published(f,row,result))==Some(true) {
-            preview.resolution=Oid::from_git(result);
+        if resolved.is_some_and(|v| v.source == result) {
+            preview.resolution = Oid::from_git(result);
         }
         // Only link through a current first-parent witness. An ordinary
         // later push does not make the reviewed merge commit disappear.
@@ -105,18 +140,19 @@ pub(super) fn page(
         preview.current_target = current(&row.target);
         let original = preview.current_source.map(|o| o.as_str()) == Some(row.src.as_str());
         let target_unchanged = preview.current_target.map(|o| o.as_str()) == Some(row.dst.as_str());
-        // SQL intentionally preserves the first pair and its line discussions.
-        // Only a published receipt for *this* pair can admit the source commit
-        // produced by the editor. An ordinary Git push always goes stale.
-        if !original && target_unchanged && merge_commit {
+        // A published resolution on the original pair also has an existing
+        // unversioned confirmation. Further pushes never inherit that exception.
+        if target_unchanged && merge_commit && !expired {
             preview.resolution = preview.current_source.filter(|tip| {
-                f.maintenance().and_then(|h|h.resolution_published(f,row,tip.as_str()))==Some(true)
+                resolved.is_some_and(|v| {
+                    v.source == tip.as_str() && (selected.is_some() || v.number == 1)
+                })
             });
         }
-        if !target_unchanged || (!original && preview.resolution.is_none()) {
+        if expired || !target_unchanged || (!original && preview.resolution.is_none()) {
             preview.status = Merge::Stale;
         } else {
-            let source = preview.resolution.map(|id|id.as_str()).unwrap_or(&row.src);
+            let source = preview.resolution.map(|id| id.as_str()).unwrap_or(&row.src);
             let compare = |mode| {
                 repo.compare(
                     BranchPin {
@@ -184,20 +220,30 @@ pub(super) fn page(
             }
         }
     }
-    if preview.resolution.is_some() && row.state == pr::State::Open &&
-        (preview.status != Merge::FastForward || preview.merge_base != preview.current_target) {
+    if preview.resolution.is_some()
+        && row.state == pr::State::Open
+        && (preview.status != Merge::FastForward || preview.merge_base != preview.current_target)
+    {
         preview.status = Merge::Stale;
         preview.resolution = None;
     }
-    let text_candidate = preview.status==Merge::Conflicted ||
-        preview.limitation.is_some_and(|p|matches!(p.reason,Some(pr::ConflictReason::Ambiguous)));
-    if text_candidate && merge_commit && features.pr_actions.merge && repo.actor.access>=2
-        && repo.actor.role != rv_ui::Role::Reader {
+    let text_candidate = preview.status == Merge::Conflicted
+        || preview
+            .limitation
+            .is_some_and(|p| matches!(p.reason, Some(pr::ConflictReason::Ambiguous)));
+    if text_candidate
+        && merge_commit
+        && features.pr_actions.merge
+        && repo.actor.access >= 2
+        && repo.actor.role != rv_ui::Role::Reader
+    {
         // The entire set must be resolvable. A mixed text/binary change, an
         // unsupported attribute or a size limit must never offer a partial editor.
         match repo.resolution(row) {
-            Ok((plan,true)) if Some(rv_git::merge_hex(plan.ancestor).as_str()) ==
-                preview.merge_base.map(|id|id.as_str()) => {
+            Ok((plan, true))
+                if Some(rv_git::merge_hex(plan.ancestor).as_str())
+                    == preview.merge_base.map(|id| id.as_str()) =>
+            {
                 preview.can_resolve = true;
             }
             Err(ReadError::Denied) => return not_found(),
@@ -205,7 +251,11 @@ pub(super) fn page(
         }
     }
     features.pr_actions.merge &= f.maintenance().is_some_and(|h| {
-        if preview.status == Merge::ThreeWay || preview.resolution.is_some() || preview.can_resolve {
+        if selected.is_some()
+            || preview.status == Merge::ThreeWay
+            || preview.resolution.is_some()
+            || preview.can_resolve
+        {
             h.pr_merge_commit()
         } else {
             h.pr_merge()
@@ -220,7 +270,7 @@ pub(super) fn page(
         return unavailable();
     }
     match repo.authorized() {
-        Some(true) => (200, page),
+        Some(true) => (if expired { 409 } else { 200 }, page),
         Some(false) => not_found(),
         None => unavailable(),
     }

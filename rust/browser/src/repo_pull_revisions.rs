@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Immutable review pages. The URL names a PR, a one-based file index and
-//! optionally one changed line. Only the authorized row supplies Git IDs.
+//! optionally one recorded revision and one changed line. The authorized row
+//! and verified revision history supply Git IDs.
 use super::*;
 use rv_git::{BranchPin, CompareMode, ReadError};
 use rv_ui::{
@@ -14,6 +15,7 @@ use rv_ui::{
 struct Request<'a> {
     slug: &'a str,
     selection: repo_facts::Page,
+    revision: Option<u32>,
     tab: ReviewTab,
     file: Option<usize>,
     line: Option<pr::Line>,
@@ -24,7 +26,16 @@ fn parse(path: &str) -> Option<Request<'_>> {
         .split_once('?')
         .map_or((path, None), |(p, q)| (p, Some(q)));
     let (parent, segment) = path.rsplit_once('/')?;
-    let (slug, selection) = repo_facts::parse(parent)?;
+    let ((slug, selection), revision) = match repo_facts::parse(parent) {
+        Some(parsed) => (parsed, None),
+        None => {
+            let (pull, version) = parent.rsplit_once("/revisions/")?;
+            (
+                repo_facts::parse(pull)?,
+                Some(repo_pull_versions::number(version)?),
+            )
+        }
+    };
     let repo_facts::Page::Pulls(Some(number), None, _) = selection else {
         return None;
     };
@@ -37,12 +48,18 @@ fn parse(path: &str) -> Option<Request<'_>> {
             line = Some(selected);
             (ReviewTab::Files, Some(selected.index()))
         }
-        ("files", Some(query)) => {
+        ("updates", None) if revision.is_some() => (ReviewTab::Update, None),
+        ("files" | "updates", Some(query)) if segment == "files" || revision.is_some() => {
             let n = copy_lease::decimal(query.strip_prefix("file=")?)?;
             if !(1..=256).contains(&n) {
                 return None;
             }
-            (ReviewTab::Files, Some((n - 1) as usize))
+            let tab = if segment == "files" {
+                ReviewTab::Files
+            } else {
+                ReviewTab::Update
+            };
+            (tab, Some((n - 1) as usize))
         }
         _ => return None,
     };
@@ -53,6 +70,7 @@ fn parse(path: &str) -> Option<Request<'_>> {
         } else {
             selection
         },
+        revision,
         tab,
         file,
         line,
@@ -71,6 +89,7 @@ pub(super) fn checked_note(
     csrf: &str,
     number: i64,
     line: pr::Line,
+    revision: Option<u32>,
 ) -> Result<(String, String, String), ReadError> {
     let slug = f.slug.as_str();
     let id = number
@@ -89,14 +108,20 @@ pub(super) fn checked_note(
     if row.state != pr::State::Open || row.publication != pr::Publication::None {
         return Err(ReadError::Stale);
     }
+    let history = if revision.is_some() {
+        repo_pull_versions::history(f, &row)?
+    } else {
+        Vec::new()
+    };
+    let (source, target) = review_pair(&row, &history, revision).ok_or(ReadError::Stale)?;
     let report = repo.pull_review(
         BranchPin {
             name: &row.target,
-            tip: &row.dst,
+            tip: target,
         },
         BranchPin {
             name: &row.source,
-            tip: &row.src,
+            tip: source,
         },
         CompareMode::Changes,
         Some(line.index()),
@@ -113,7 +138,7 @@ pub(super) fn checked_note(
         .ok_or(ReadError::Invalid)?;
     let slug = ui::Slug::from_catalog(slug).ok_or(ReadError::Denied)?;
     let prefix = line
-        .checked_prefix(slug, repo_pages::pull(&row).id, &file.path, patch)
+        .versioned_prefix(slug, repo_pages::pull(&row).id, &file.path, patch, revision)
         .ok_or(ReadError::Invalid)?;
     match repo.authorized() {
         Some(true) => Ok((prefix, row.src, row.dst)),
@@ -122,10 +147,25 @@ pub(super) fn checked_note(
     }
 }
 
+fn review_pair<'a>(
+    row: &'a repo_facts::Pull,
+    history: &'a [repo_pull_versions::Entry],
+    revision: Option<u32>,
+) -> Option<(&'a str, &'a str)> {
+    match revision {
+        None => Some((&row.src, &row.dst)),
+        Some(number) => history
+            .iter()
+            .find(|entry| entry.number == number)
+            .map(|entry| (entry.source.as_str(), entry.target.as_str())),
+    }
+}
+
 pub(super) fn page(f: &volume::Fence, path: &str, cookies: &[&str], owner: bool) -> Reply {
     let Some(Request {
         slug,
         selection,
+        revision,
         tab,
         file,
         line,
@@ -148,6 +188,18 @@ pub(super) fn page(f: &volume::Fence, path: &str, cookies: &[&str], owner: bool)
     };
     let repo_facts::Data::PullDetail(row, comments, _) = &data else {
         return not_found();
+    };
+    let history = match repo_pull_versions::history(f, row) {
+        Ok(history) => history,
+        Err(_) if revision.is_none() => Vec::new(),
+        Err(ReadError::Denied) => return not_found(),
+        Err(_) => return unavailable(),
+    };
+    let Some((source, target)) = review_pair(row, &history, revision) else {
+        return not_found();
+    };
+    let Some(updates) = repo_pull_versions::updates(&history) else {
+        return unavailable();
     };
     let locale = if browser_discussion::locale(cookies).ru {
         ui::Locale::Ru
@@ -175,8 +227,14 @@ pub(super) fn page(f: &volume::Fence, path: &str, cookies: &[&str], owner: bool)
     let can_comment = owner
         && row.publication == pr::Publication::None
         && f.maintenance().is_some_and(|h| h.pr_open());
-    let render =
-        |state| pr::revisions(chrome, scope, pull, tab, state).map_err(|_| ReadError::Unavailable);
+    let versions = || pr::Versions {
+        selected: revision,
+        updates: &updates,
+    };
+    let render = |state| {
+        pr::versioned_revisions(chrome, scope, pull, tab, state, versions())
+            .map_err(|_| ReadError::Unavailable)
+    };
     // Both FF and a two-parent commit make the reviewed source reachable
     // from the target. The reader still proves both exact pins on every GET.
     let witness = if row.state == pr::State::Merged && row.merged.is_some() {
@@ -184,34 +242,61 @@ pub(super) fn page(f: &volume::Fence, path: &str, cookies: &[&str], owner: bool)
     } else {
         &row.source
     };
-    let mode = match tab {
-        ReviewTab::Commits => CompareMode::History,
-        ReviewTab::Files => CompareMode::Changes,
+    // A single update compares that branch immediately before and after
+    // one publication. Use the same reachability proof as the full review.
+    let (mode, base_name, head_name, target, source) = match tab {
+        ReviewTab::Commits => (CompareMode::History, &row.target, witness, target, source),
+        ReviewTab::Files => (CompareMode::Changes, &row.target, witness, target, source),
+        ReviewTab::Update => {
+            let Some(index) = revision.and_then(|n| n.checked_sub(1)) else {
+                return bad_view();
+            };
+            let previous = (index > 0).then_some(index);
+            let Some((old_source, old_target)) = review_pair(row, &history, previous) else {
+                return not_found();
+            };
+            if source != old_source {
+                (CompareMode::Changes, witness, witness, old_source, source)
+            } else {
+                (
+                    CompareMode::Changes,
+                    &row.target,
+                    &row.target,
+                    old_target,
+                    target,
+                )
+            }
+        }
     };
     let result = repo
         .pull_review(
             BranchPin {
-                name: &row.target,
-                tip: &row.dst,
+                name: base_name,
+                tip: target,
             },
             BranchPin {
-                name: witness,
-                tip: &row.src,
+                name: head_name,
+                tip: source,
             },
             mode,
             file,
         )
         .and_then(|report| {
+            if tab == ReviewTab::Update
+                && !matches!(&report.merge_base, rv_git::MergeBase::Unique(id) if id == target)
+            {
+                return Err(ReadError::Stale);
+            }
             let branch = Branch {
-                name: &row.target,
-                tip: Oid::from_git(&row.dst).ok_or(ReadError::Unavailable)?,
+                name: base_name,
+                tip: Oid::from_git(target).ok_or(ReadError::Unavailable)?,
             };
             let head = Branch {
-                name: witness,
-                tip: Oid::from_git(&row.src).ok_or(ReadError::Unavailable)?,
+                name: head_name,
+                tip: Oid::from_git(source).ok_or(ReadError::Unavailable)?,
             };
             repo_compare::with_review(&report, branch, head, Mode::Changes, file, |review| {
-                pr::revisions(
+                pr::versioned_revisions(
                     chrome,
                     scope,
                     pull,
@@ -225,6 +310,7 @@ pub(super) fn page(f: &volume::Fence, path: &str, cookies: &[&str], owner: bool)
                             can_comment,
                         },
                     },
+                    versions(),
                 )
                 .map_err(|_| {
                     if line.is_some() {
@@ -271,6 +357,7 @@ mod tests {
         ] {
             let req = parse(path).unwrap();
             assert_eq!(req.slug, "demo");
+            assert_eq!(req.revision, None);
             assert_eq!(req.file, path.contains('?').then_some(255));
             assert_eq!(frontend::target(path), path);
             assert_eq!(
@@ -313,6 +400,41 @@ mod tests {
             let path = format!("/r/demo/pulls/{suffix}");
             assert!(parse(&path).is_none(), "{suffix}");
             assert_ne!(frontend::target(&path), path);
+        }
+    }
+
+    #[test]
+    fn revision_urls_accept_only_canonical_versions_and_tab_options() {
+        for (path, revision, tab, file) in [
+            ("1/commits", 1, ReviewTab::Commits, None),
+            ("32/files", 32, ReviewTab::Files, None),
+            ("1/updates", 1, ReviewTab::Update, None),
+            ("2/updates?file=3", 2, ReviewTab::Update, Some(2)),
+            ("1/files?file=256", 1, ReviewTab::Files, Some(255)),
+            ("2/files?file=1&line=R1", 2, ReviewTab::Files, Some(0)),
+        ] {
+            let path = format!("/r/demo/pulls/42/revisions/{path}");
+            let req = parse(&path).unwrap();
+            assert_eq!(req.revision, Some(revision));
+            assert_eq!(req.tab, tab);
+            assert_eq!(req.file, file);
+            assert!(return_target(&path));
+        }
+        assert!(return_target("/r/revisions/pulls/42/files"));
+        for path in [
+            "0/files",
+            "01/files",
+            "33/files",
+            "+1/files",
+            "a/files",
+            "1/revisions/2/files",
+            "1/updates?file=1&line=R1",
+            "1/files?file=1&line=R01",
+            "1/commits?file=1",
+        ] {
+            assert!(!return_target(&format!(
+                "/r/demo/pulls/42/revisions/{path}"
+            )));
         }
     }
 }

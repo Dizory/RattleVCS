@@ -27,7 +27,8 @@ pub(super) fn confirmation(c: Chrome<'_>, s: PullDetail<'_>, src: Oid<'_>, dst: 
     let slug = s.repo.slug;
     let url = base(slug);
     let mut fields =
-        csrf(c.session.csrf) + &hidden("slug", slug.0) + &hidden("id", &p.id.to_string());
+        csrf(c.session.csrf) + &hidden("slug", slug.0) + &hidden("id", &p.id.to_string())
+            + &revision_field(x.versions.selected);
     for (name, id) in [
         ("expected_source", src),
         ("expected_target", dst),

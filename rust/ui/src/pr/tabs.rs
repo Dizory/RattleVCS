@@ -7,6 +7,7 @@ use super::*;
 pub enum ReviewTab {
     Commits,
     Files,
+    Update,
 }
 
 impl ReviewTab {
@@ -14,12 +15,14 @@ impl ReviewTab {
         match self {
             Self::Commits => "/commits",
             Self::Files => "/files",
+            Self::Update => "/updates",
         }
     }
     fn label(self) -> &'static str {
         match self {
             Self::Commits => "compare.commits",
             Self::Files => "pull.changed_files",
+            Self::Update => "pull.update_only",
         }
     }
 }
@@ -34,8 +37,18 @@ pub enum Reviewed<'a> {
     Limited,
 }
 
-pub(super) fn nav(l: Locale, slug: Slug<'_>, p: Pull<'_>, active: Option<ReviewTab>) -> String {
-    let base = link(slug, p.id);
+pub(super) fn navigation(
+    l: Locale,
+    base: &str,
+    p: Pull<'_>,
+    active: Option<ReviewTab>,
+    versions: Versions<'_>,
+) -> String {
+    let reviewed = review_url(base, versions.selected);
+    let active_tab = match active {
+        Some(ReviewTab::Update) => Some(ReviewTab::Files),
+        tab => tab,
+    };
     let mut html = format!(
         r#"<nav class="pr-tabs" aria-label="{}">"#,
         l.tr("pull.review_nav")
@@ -45,14 +58,20 @@ pub(super) fn nav(l: Locale, slug: Slug<'_>, p: Pull<'_>, active: Option<ReviewT
         (Some(ReviewTab::Commits), "commit"),
         (Some(ReviewTab::Files), "file"),
     ] {
-        let href = tab.map_or("", ReviewTab::path);
+        let href = match tab {
+            Some(tab) => reviewed.clone() + tab.path(),
+            None if p.state == State::Open && versions.selected == Some(versions.latest()) => {
+                reviewed.clone()
+            }
+            None => base.to_owned(),
+        };
         let label = l.tr(tab.map_or("pull.review_discussion", ReviewTab::label));
-        let current = if tab == active {
+        let current = if tab == active_tab {
             r#" aria-current="page""#
         } else {
             ""
         };
-        let _ = write!(html, r#"<a href="{base}{href}"{current}>{}"#, icon(symbol));
+        let _ = write!(html, r#"<a href="{href}"{current}>{}"#, icon(symbol));
         if tab == Some(ReviewTab::Files) {
             let _ = write!(
                 html,
@@ -64,7 +83,120 @@ pub(super) fn nav(l: Locale, slug: Slug<'_>, p: Pull<'_>, active: Option<ReviewT
         }
         html.push_str("</a>");
     }
-    html + "</nav>"
+    html.push_str("</nav>");
+    if versions.latest() == 0 {
+        return html;
+    }
+    let menu = history(l, base, p, active, versions);
+    format!(r#"<div class="pr-version-nav">{html}{menu}</div>"#)
+}
+
+pub(super) fn revision_label(l: Locale, revision: Option<u32>) -> String {
+    revision.map_or_else(
+        || l.tr("pull.revision_original"),
+        |number| l.named("pull.revision_number", "{number}", &number.to_string()),
+    )
+}
+
+fn history(
+    l: Locale,
+    base: &str,
+    p: Pull<'_>,
+    tab: Option<ReviewTab>,
+    versions: Versions<'_>,
+) -> String {
+    let label = revision_label(l, versions.selected);
+    let mut html = format!(
+        r#"<details class="pr-version-history"><summary title="{}">{} {label} {}</summary><ul aria-label="{}">"#,
+        l.tr("pull.revision_history"),
+        icon("commit"),
+        icon("down"),
+        l.tr("pull.revision_history")
+    );
+    if p.state == State::Closed {
+        let _ = write!(
+            html,
+            r#"<li class="pr-version-note">{}</li>"#,
+            l.tr("pull.revision_closed")
+        );
+    }
+    for version in (0..=versions.latest()).rev() {
+        let revision = (version > 0).then_some(version);
+        let listed = review_url(base, revision);
+        let url = match tab {
+            Some(ReviewTab::Update) if revision.is_none() => listed + ReviewTab::Files.path(),
+            Some(tab) => listed + tab.path(),
+            None if p.state == State::Open && version == versions.latest() => listed,
+            None => listed + ReviewTab::Files.path(),
+        };
+        let (current, mark) = if versions.selected == revision {
+            (r#" aria-current="true""#, icon("check"))
+        } else {
+            ("", String::new())
+        };
+        let _ = write!(
+            html,
+            r#"<li><a href="{url}"{current}><span>{mark}</span><span>{}</span>"#,
+            revision_label(l, revision)
+        );
+        if let Some(number) = revision {
+            let update = versions.updates[(number - 1) as usize];
+            let branch = escape(if update.source { p.source } else { p.target });
+            let _ = write!(
+                html,
+                r#"<bdi title="{branch}">{branch}</bdi><code title="{}">{}</code>"#,
+                update.tip.as_str(),
+                update.tip.short(8)
+            );
+            if update.resolution {
+                let _ = write!(html, r#"<small>{}</small>"#, l.tr("resolve.ready"));
+            }
+        }
+        html.push_str("</a></li>");
+    }
+    html + "</ul></details>"
+}
+
+fn scope(
+    l: Locale,
+    url: &str,
+    tab: ReviewTab,
+    branch: &str,
+    p: Pull<'_>,
+    data: &compare::Review<'_>,
+) -> String {
+    let mut html = String::from(r#"<div class="pr-scope"><div class="pr-scope-links">"#);
+    for (view, key) in [
+        (ReviewTab::Files, "pull.update_all"),
+        (ReviewTab::Update, "pull.update_only"),
+    ] {
+        let active = if view == tab {
+            r#" aria-current="page""#
+        } else {
+            ""
+        };
+        let _ = write!(
+            html,
+            r#"<a href="{url}{}"{active}>{}</a>"#,
+            view.path(),
+            l.tr(key)
+        );
+    }
+    html.push_str("</div>");
+    if tab == ReviewTab::Update {
+        let _ = write!(
+            html,
+            r#"<div class="pr-pair"><bdi class="compare-name">{}</bdi><code title="{}">{}</code> → <code title="{}">{}</code></div>"#,
+            escape(branch),
+            data.base.tip.as_str(),
+            data.base.tip.short(8),
+            data.head.tip.as_str(),
+            data.head.tip.short(8)
+        );
+    } else {
+        html.push_str(&pair(l, p, data));
+    }
+    html + "</div>"
 }
 
 fn pair(l: Locale, p: Pull<'_>, data: &compare::Review<'_>) -> String {
@@ -93,15 +225,32 @@ pub fn revisions(
     tab: ReviewTab,
     data: Reviewed<'_>,
 ) -> Result<String, Denial> {
+    versioned_revisions(c, repo, p, tab, data, Versions::default())
+}
+
+/// Render the selected immutable version and its associated inline comments.
+pub fn versioned_revisions(
+    c: Chrome<'_>,
+    repo: RepoChrome<'_>,
+    p: Pull<'_>,
+    tab: ReviewTab,
+    data: Reviewed<'_>,
+    versions: Versions<'_>,
+) -> Result<String, Denial> {
     let slug = repo.slug;
     if !c.visible_repos.contains(&slug) || repo.features.large || !repo.features.compare {
         return Err(Denial::UnknownRepository);
     }
     let l = c.locale;
     let url = link(slug, p.id);
-    let path = url.clone() + tab.path();
+    let active = versions.active();
+    if active.is_none() && (versions.selected.is_some() || tab == ReviewTab::Update) {
+        return Err(Denial::UnknownRepository);
+    }
+    let reviewed = review_url(&url, versions.selected);
+    let path = reviewed.clone() + tab.path();
     let mut return_to = path.clone();
-    let mut body = heading(l, repo, p) + &nav(l, slug, p, Some(tab));
+    let mut body = heading(l, repo, p) + &navigation(l, &url, p, Some(tab), versions);
     match data {
         Reviewed::Missing | Reviewed::Limited => {
             let key = if matches!(data, Reviewed::Missing) {
@@ -121,14 +270,29 @@ pub fn revisions(
             head_current,
             lines,
         } => {
-            if s.mode != compare::Mode::Changes
-                || p.target != s.base.name
-                || (s.head.name != p.source
-                    && !(p.state == State::Merged && s.head.name == p.target))
-            {
+            let witnessed = |branch: &str| {
+                s.head.name == branch || (p.state == State::Merged && s.head.name == p.target)
+            };
+            let changed = if active.is_some_and(|update| update.source) {
+                p.source
+            } else {
+                p.target
+            };
+            let valid = if tab == ReviewTab::Update {
+                s.base.name == s.head.name
+                    && witnessed(changed)
+                    && active.is_some_and(|update| update.tip == s.head.tip)
+            } else {
+                p.target == s.base.name && witnessed(p.source)
+            };
+            if s.mode != compare::Mode::Changes || !valid {
                 return Err(Denial::UnknownRepository);
             }
-            body.push_str(&pair(l, p, &s));
+            if active.is_some() && tab != ReviewTab::Commits {
+                body.push_str(&scope(l, &reviewed, tab, changed, p, &s));
+            } else {
+                body.push_str(&pair(l, p, &s));
+            }
             match tab {
                 ReviewTab::Commits => {
                     let _ = write!(
@@ -149,12 +313,16 @@ pub fn revisions(
                     }
                     body.push_str("</section>");
                 }
-                ReviewTab::Files => {
+                ReviewTab::Files | ReviewTab::Update => {
                     if s.files.is_some_and(|files| !files.is_empty()) {
                         let _ = write!(return_to, "?file={}", s.selected + 1);
                     }
-                    let notes = Annotations::new(c, slug, p, &s, lines)?;
-                    if let Some(line) = notes.selected {
+                    // The single-push diff has a different base. Line anchors
+                    // and comment forms belong only to the full PR comparison.
+                    let notes = (tab == ReviewTab::Files)
+                        .then(|| Annotations::new(c, slug, p, &s, lines, versions.selected))
+                        .transpose()?;
+                    if let Some(line) = notes.as_ref().and_then(|n| n.selected) {
                         return_to = format!("{path}?{}", line.query());
                     }
                     body.push_str(&compare::changes(
@@ -163,7 +331,7 @@ pub fn revisions(
                         &s,
                         &path,
                         head_current,
-                        Some(&notes),
+                        notes.as_ref(),
                     )?);
                 }
             }

@@ -8,6 +8,7 @@ pub const LIMIT: usize = 5120;
 const OPEN: &[u8] = b"RVPO1";
 const MERGE: &[u8] = b"RVPM1";
 const MERGE_COMMIT: &[u8] = b"RVPM2";
+const REVIEWED_PAIR: &[u8] = b"RVPM3";
 #[path = "merge_message.rs"]
 mod message;
 
@@ -138,6 +139,9 @@ impl<'a> Open<'a> {
 pub struct Merge<'a> {
     pub session: Session<'a>,
     pub number: u32,
+    /// Omitted for the original pair. New reviews always name both exact
+    /// commit IDs as well as a positive, PR-local journal revision.
+    pub revision: Option<u32>,
     pub expected_source: &'a str,
     pub expected_target: &'a str,
 }
@@ -146,6 +150,7 @@ impl<'a> Merge<'a> {
     fn valid(&self) -> bool {
         self.session.valid()
             && (1..=2147483647).contains(&self.number)
+            && self.revision.is_none_or(|n| (1..=32).contains(&n))
             && [self.expected_source, self.expected_target]
                 .iter()
                 .all(|id| oid(id) && id.as_bytes().iter().any(|b| *b != b'0'))
@@ -156,7 +161,13 @@ impl<'a> Merge<'a> {
         if !self.valid() {
             return None;
         }
-        let mut buf = MERGE.to_vec();
+        let mut buf = if let Some(revision) = self.revision {
+            let mut raw = REVIEWED_PAIR.to_vec();
+            raw.extend_from_slice(&revision.to_be_bytes());
+            raw
+        } else {
+            MERGE.to_vec()
+        };
         buf.extend_from_slice(self.session.digest);
         buf.extend_from_slice(&self.number.to_be_bytes());
         buf.extend_from_slice(self.expected_source.as_bytes());
@@ -168,7 +179,12 @@ impl<'a> Merge<'a> {
     }
 
     pub fn decode(bytes: &'a [u8]) -> Option<Self> {
-        let data = bytes.strip_prefix(MERGE)?;
+        let (revision, data) = if let Some(raw) = bytes.strip_prefix(REVIEWED_PAIR) {
+            let (n, data) = raw.split_first_chunk::<4>()?;
+            (Some(u32::from_be_bytes(*n)), data)
+        } else {
+            (None, bytes.strip_prefix(MERGE)?)
+        };
         let (digest, data) = data.split_first_chunk::<32>()?;
         let (number, data) = data.split_first_chunk::<4>()?;
         let (source, data) = data.split_first_chunk::<40>()?;
@@ -185,6 +201,7 @@ impl<'a> Merge<'a> {
                 csrf: std::str::from_utf8(csrf).ok()?,
             },
             number: u32::from_be_bytes(*number),
+            revision,
             expected_source: std::str::from_utf8(source).ok()?,
             expected_target: std::str::from_utf8(target).ok()?,
         };
@@ -445,6 +462,7 @@ mod tests {
                 csrf: &csrf,
             },
             number: 73,
+            revision: None,
             expected_source: &a,
             expected_target: &b,
         };
@@ -452,6 +470,8 @@ mod tests {
         assert!(Open::decode(&buf).is_none());
         let decoded = Merge::decode(&buf).unwrap();
         assert_eq!(decoded.number, 73);
+        assert_eq!(decoded.revision, None);
+        assert!(buf.starts_with(MERGE));
         assert_eq!(decoded.expected_source, a);
         assert_eq!(decoded.expected_target, b);
         assert_eq!(decoded.session.username, "reviewer_1");
@@ -461,6 +481,25 @@ mod tests {
         }
         buf.push(b'a');
         assert!(Merge::decode(&buf).is_none());
+        for index in [1, 32] {
+            message.revision = Some(index);
+            let current = message.encode().unwrap();
+            assert!(current.starts_with(REVIEWED_PAIR));
+            let decoded = Merge::decode(&current).unwrap();
+            assert_eq!(decoded.revision, Some(index));
+            assert_eq!(decoded.encode().unwrap(), current);
+            for n in 0..current.len() {
+                assert!(Merge::decode(&current[..n]).is_none());
+            }
+            for invalid in [0u32, 33, u32::MAX] {
+                let mut broken = current.clone();
+                broken[5..9].copy_from_slice(&invalid.to_be_bytes());
+                assert!(Merge::decode(&broken).is_none());
+                message.revision = Some(invalid);
+                assert!(message.encode().is_none());
+            }
+        }
+        message.revision = None;
         message.number = 0;
         assert!(message.encode().is_none());
         message.number = 1;
@@ -486,6 +525,7 @@ mod tests {
                 csrf: &csrf,
             },
             number: 17,
+            revision: None,
             expected_source: &a,
             expected_target: &b,
         };
@@ -507,6 +547,8 @@ mod tests {
         }
         raw.push(0);
         assert!(MergeCommit::decode(&raw).is_none());
+        frame.pair.revision = Some(3);
+        assert_eq!(MergeCommit::decode(&frame.encode().unwrap()).unwrap().pair.revision, Some(3));
         frame.approval.ancestor = &a;
         assert!(frame.encode().is_none());
         frame.approval.ancestor = &c;
@@ -525,6 +567,7 @@ mod tests {
             pair: Merge {
                 session: Session { digest: &[0;32], username: "user", csrf: &csrf },
                 number: 2,
+                revision: None,
                 expected_source: &source,
                 expected_target: &target,
             },
@@ -533,6 +576,9 @@ mod tests {
             replacements: vec!["\tПривет\n", "", "  sum();  "],
         };
         let mut bytes = request.encode().unwrap();
+        request.pair.revision = Some(2);
+        assert_eq!(Resolve::decode(&request.encode().unwrap()).unwrap().pair.revision, Some(2));
+        request.pair.revision = None;
         assert_eq!(Resolve::decode(&bytes).unwrap().replacements, request.replacements);
         assert!(Open::decode(&bytes).is_none());
         assert!(Merge::decode(&bytes).is_none());

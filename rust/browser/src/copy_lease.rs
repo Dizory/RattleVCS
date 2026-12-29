@@ -2,12 +2,12 @@
 //! Exclusive OFFLINE maintenance owner; no active native holder is reused.
 #[path="../../owner/host_layout.rs"]
 mod host_layout;
-mod resolution;
+mod reviews;
 use super::*;
 use std::fs::{File,Metadata,OpenOptions};
 use std::io::{Read,Write};
 use std::os::fd::{AsRawFd,FromRawFd};
-use std::os::unix::{fs::{MetadataExt,OpenOptionsExt,FileExt},net::UnixStream};
+use std::os::unix::{fs::{MetadataExt,OpenOptionsExt},net::UnixStream};
 use std::path::{Path,PathBuf};
 
 const STABLE:&str=".rv-native-catalogue-plan";
