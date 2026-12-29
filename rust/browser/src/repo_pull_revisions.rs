@@ -329,6 +329,7 @@ pub(super) fn page(f: &volume::Fence, path: &str, cookies: &[&str], owner: bool)
                             selected: line,
                             comments: &replies,
                             can_comment,
+                            can_manage: repo.actor.access >= 2,
                             viewed: viewed::for_page(cookies, chrome.session.actor.name, path),
                         },
                     },

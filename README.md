@@ -65,15 +65,32 @@ keeps the eight most recently marked versions in a cookie, separately
 keyed by account. They do not affect approval, comments or merging.
 
 Select an added or deleted line number to discuss a change. Each side
-has its own replies. A dot marks a line with comments. The count next to
-a filename shows the number of comments on that file's lines. Open a
-reply number to read the full text in **Conversation**. The link at the
+has its own replies. A blue dot marks an open conversation and a green
+check marks a resolved one. The number beside a filename counts messages
+on its lines. Select a reply number to read the full text in
+**Conversation**. The link at the
 start of the comment goes back to the original line. After closure or
 merge, the thread stays readable while the reviewed patch is available.
 
 The line link is part of the comment text in Markdown. The form shows
 the remaining character and byte limits after accounting for the link.
-Line comments and general replies share the same per-request limit.
+Each general comment, line reply and explicit status change uses one of
+the 128 entries available per pull request.
+
+#### Resolving line conversations
+
+In **Conversation**, expand the summary to see how many conversations are
+open in each revision. **Go to first open conversation** takes you to the
+line. In **Changed files**, expand the count above the patch for a preview
+of each thread. **Unresolved only** hides resolved conversations. The
+arrow skips them and jumps to the next open thread across files in this
+revision.
+
+The person who started the thread and contributors with write access can
+choose **Resolve conversation** or **Reopen conversation** on an open PR.
+Replying to a resolved thread reopens it. All participants see the same
+state, including after a server restart. Each thread stays on its original
+revision, file and side of the diff. Open conversations do not block merging.
 
 #### Reviewing a new push
 
@@ -220,15 +237,17 @@ tokens, hidden discussions, merge visibility, search links, a 128 KiB
 source preview with 4096 lines and commit views for text, binary files,
 initial commits and empty changes. They also cover file history, navigation
 between revisions, unchanged files, branch comparisons, PR forms, restored
-drafts, list filters, comment links, Markdown task lists, both diff layouts
-and expanding context from the keyboard. Ten additional runs follow the
+drafts, list filters, comment links, Markdown task lists, both diff layouts,
+line conversation controls for readers and writers, and expanding context
+from the keyboard. Ten additional runs follow the
 links from a search result through history and the patch to an exact line.
 The browser test leaves form submission and server login to integration tests.
 The Docker check runs [a separate HTTP test](scripts/verify-native-pull-open.py)
 in its isolated proxy network. It signs in, pushes a branch with stock Git,
 submits a stale form, opens a PR and posts a comment. It checks that changing
 the diff layout returns to the same file, PR version and line, and that
-viewed files are tracked per revision. It tests fast-forward
+viewed files are tracked per revision. It resolves and reopens threads,
+checks the summary across two pages of replies, and tests fast-forward
 and a divergent merge with independent edits to the same file. It compares
 the result against `git merge-tree --write-tree`, checks both parents and
 the message, and runs `git fsck --strict --full`. It also covers conflicts,

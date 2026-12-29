@@ -599,6 +599,17 @@ impl CommentRows<'_> {
         let with_words = filter.field == Field::Comments && filter.words().next().is_some();
         let mut hit = None;
         let decided = self.first(kind, parent, Number::MIN, |row| {
+            // Resolution records are timeline activity. Do not treat their
+            // control header as comment text, or the actor as a commenter.
+            let reply = if kind == Kind::Pull {
+                let body = text(row, 2, 2048)?;
+                if pr::reserved_reply(&body) {
+                    return Some(None);
+                }
+                Some(body)
+            } else {
+                None
+            };
             if has_exclusions || commenter.is_some() {
                 let author = text(row, 1, 64)?;
                 if filter
@@ -616,7 +627,7 @@ impl CommentRows<'_> {
                 return Some(None);
             }
             if with_words {
-                let body = text(row, 2, 2048)?.to_lowercase();
+                let body = reply.or_else(|| text(row, 2, 2048))?.to_lowercase();
                 if !filter.words().all(|word| body.contains(word)) {
                     return Some(None);
                 }

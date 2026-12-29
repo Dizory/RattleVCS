@@ -18,8 +18,9 @@ pub enum Page {
     Discussions(Option<Number>, Option<Number>, Option<Number>, ListQuery),
     Audit(Option<Number>),
     Pulls(Option<Number>, Option<Number>, ListQuery),
-    // Only the files tab uses the full, bounded set to index line comments.
+    // Both views index the bounded reply history under one publication gate.
     PullFiles(Number),
+    PullOverview(Number, Option<Number>),
 }
 
 pub fn parse(input: &str) -> Option<(&str, Page)> {
@@ -171,14 +172,22 @@ fn query(db:&Db,slug:&str,p:Page,a:&Actor)->Option<Option<Data>>{
  let (items,next,search)=list_search::select(rows,query,c,&a.name,false,list_search::CommentRows{db,slug})?;
  Data::PullList(items,next,search)
  },
- Page::Pulls(Some(id),..)|Page::PullFiles(id)=>{
- let (all_replies,c)=match p{Page::Pulls(_,c,_)=>(false,c),_=>(true,None)};
+ Page::Pulls(Some(id),..)|Page::PullFiles(id)|Page::PullOverview(id,_)=>{
  let Some(pull)=pull_row(db,slug,i64::from(id.get()))?else{return Some(None)};
+ // Keep older, over-limit conversations paginated without guessing their state.
+ let (all_replies,c)=match p{
+    Page::Pulls(_,c,_) => (false,c),
+    Page::PullOverview(_,c) if pull.count>128 => (false,c),
+    _ => (true,None)
+ };
  let limit=if all_replies{128}else{PAGE+1};
- let mut replies=rows(db,b"SELECT number,author,body,created_at FROM main.pull_request_comments WHERE slug=?1 AND pr_number=?2 AND number>?3 ORDER BY number LIMIT ?4\0",&[T(slug),N(i64::from(id.get())),N(after(c)),N(limit as i64)],limit,get_comment)?;
+ let mut replies=pull_comments(db,slug,i64::from(id.get()),c,limit)?;
  let next=if all_replies{None}else{take(&mut replies,|x|x.id)};Data::PullDetail(pull,replies,next)
  },
  _=>return None};Some(Some(data))
+}
+pub(super) fn pull_comments(db:&Db,slug:&str,n:i64,c:Option<Number>,limit:usize)->Option<Vec<Comment>>{
+ rows(db,b"SELECT number,author,body,created_at FROM main.pull_request_comments WHERE slug=?1 AND pr_number=?2 AND number>?3 ORDER BY number LIMIT ?4\0",&[T(slug),N(n),N(after(c)),N(limit as i64)],limit,get_comment)
 }
 pub(super) fn pull_row(db:&Db,slug:&str,n:i64)->Option<Option<Pull>>{
  let mut v=rows(db,format!("{PULL} WHERE p.slug=?1 AND p.number=?2 LIMIT 2\0").as_bytes(),&[T(slug),N(n)],1,get_pull)?;

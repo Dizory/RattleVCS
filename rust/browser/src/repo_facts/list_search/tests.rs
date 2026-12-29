@@ -461,6 +461,48 @@ fn comment_count_and_exact_field_operators_follow_search_grammar() {
 }
 
 #[test]
+fn pull_search_indexes_people_and_replies_without_control_records() {
+    use Val::{Num, Text};
+    let db = test_db();
+    db.control(b"CREATE TABLE main.pull_request_comments(slug,pr_number,number,author,body)\0")
+        .unwrap();
+    let prefix = "[file.txt:+1](/r/sample/pulls/3/files?file=1&line=R1#R1)\n\n";
+    let first = format!("{prefix}Please check the width");
+    let action = pr::thread_event(prefix, pr::ThreadAction::Resolve, 1);
+    for (number, name, body) in [(1, "viewer", first), (2, "editor", action)] {
+        db.exec(
+            b"INSERT INTO main.pull_request_comments VALUES('sample',3,?1,?2,?3)\0",
+            &[Num(number), Text(name), Text(&body)],
+        )
+        .unwrap();
+    }
+    let choose = |q| {
+        super::select(
+            vec![pull(3, "feature", "main", pr::State::Open, 2)],
+            query(q, ""),
+            None,
+            "viewer",
+            false,
+            CommentRows {
+                db: &db,
+                slug: "sample",
+            },
+        )
+        .unwrap()
+    };
+    for q in [
+        "in:comments rv-thread",
+        "in:comments resolved",
+        "commenter:editor",
+    ] {
+        assert!(choose(q).0.is_empty(), "{q}");
+    }
+    let (page, _, search) = choose("in:comments width -commenter:editor");
+    assert_eq!(ids(&page), [3]);
+    assert_eq!(search.comment_hits[&3].0, 1);
+}
+
+#[test]
 fn first_matching_comment_per_record_is_projected_only_on_the_visible_page() {
     use Val::{Num, Text};
     let db = test_db();

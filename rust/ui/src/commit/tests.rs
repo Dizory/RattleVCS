@@ -116,3 +116,123 @@ fn split_does_not_change_raw_code_or_activate_html() {
         assert!(view.html.contains("<mark>new</mark>"));
     }
 }
+
+#[test]
+fn conversation_navigation_uses_exact_anchors_and_wraps_in_both_layouts() {
+    let line = |query| pr::Line::parse(query).unwrap();
+    let deleted = line("file=1&line=L2");
+    let resolved = line("file=1&line=R2");
+    let later = line("file=2&line=R1");
+    let mut notes = pr::Annotations::default();
+    for (pos, replies) in [
+        (deleted, 3),
+        (resolved, 5),
+        (line("file=1&line=R3"), 1),      // Unchanged.
+        (line("file=1&line=R100000"), 1), // Missing line.
+        (line("file=2&line=L1"), 1),      // File was added.
+        (later, 2),
+        (line("file=3&line=R1"), 1), // File isn't in the comparison.
+    ] {
+        notes.by_line.insert(pos, replies);
+    }
+    notes.resolved.insert(resolved);
+    notes
+        .subjects
+        .insert(resolved, "<script>old & new</script>".into());
+    let files = [
+        Change {
+            path: "src/<quoted>.rs",
+            before: Some(0o100644),
+            after: Some(0o100644),
+        },
+        Change {
+            path: "tests/new.rs",
+            before: None,
+            after: Some(0o100644),
+        },
+    ];
+    let slug = Slug::from_catalog("demo").unwrap();
+    let oid = Oid::from_git("1111111111111111111111111111111111111111").unwrap();
+    let token = "A".repeat(43);
+    let return_to = "/r/demo/pulls/42/revisions/3/files";
+    for layout in [Layout::Unified, Layout::Split] {
+        for (index, current, next, patch) in [
+            (
+                0,
+                deleted,
+                later,
+                Patch::Text {
+                    before: "keep\nold\nkeep after\n",
+                    after: "keep\nnew\nkeep after\n",
+                },
+            ),
+            (
+                1,
+                later,
+                deleted,
+                Patch::Text {
+                    before: "",
+                    after: "new\n",
+                },
+            ),
+        ] {
+            notes.selected = Some(current);
+            let header = r#"<section class="pr-inline"><header><h3>Sample</h3>"#;
+            notes.thread_header_end = header.len();
+            notes.thread = format!("{header}</header></section>");
+            let html = super::patch(
+                Locale::En,
+                &Files {
+                    slug,
+                    branch: "topic",
+                    tip: oid,
+                    revision: oid,
+                    files: &files,
+                    selected: index,
+                    patch: Some(patch),
+                    source_links: false,
+                    controls: Controls {
+                        layout,
+                        token: Csrf::from_session(&token).unwrap(),
+                        return_to,
+                    },
+                    annotations: Some(&notes),
+                },
+                &files[index],
+                patch,
+                return_to,
+            )
+            .unwrap();
+            let href = format!("?{}#{}", escape(&next.query()), next.tag());
+            assert!(html.contains(&format!(r#"id="{}" aria-current="true""#, current.tag())));
+            assert_eq!(
+                html.matches(&format!(r#"class="pr-thread-next" href="{href}""#))
+                    .count(),
+                2
+            );
+            assert!(html.contains(&format!(
+                r#"<h3>Sample</h3><a class="pr-thread-next" href="{href}""#
+            )));
+            let nav = html
+                .split_once(r#"<nav class="pr-thread-nav""#)
+                .unwrap()
+                .1
+                .split_once("</nav>")
+                .unwrap()
+                .0;
+            assert!(nav.contains(r#"href="?file=1&amp;line=R2#R2""#));
+            assert!(nav.contains("src/&lt;quoted&gt;.rs"));
+            assert!(nav.contains("tests/new.rs"));
+            assert!(nav.contains(r#"aria-current="location""#));
+            if index == 0 {
+                assert!(nav.contains("2 of 3 open"));
+                assert!(nav.contains("Unresolved only"));
+                assert!(nav.contains("&lt;script&gt;old &amp; new&lt;/script&gt;"));
+                assert!(!nav.contains("<script>"));
+                assert!(!nav.contains("R100000") && !nav.contains("file=1&amp;line=R3"));
+                assert!(html.contains(r#"class="pr-annotated is-resolved""#));
+            }
+            assert!(!nav.contains("file=3") && !nav.contains("file=2&amp;line=L1"));
+        }
+    }
+}

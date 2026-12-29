@@ -3,6 +3,7 @@
 //! These are schema-6 collaboration writes. They never touch Git refs.
 //! The hot owner gate covers authorization, the row, the event and COMMIT.
 use super::*;
+use rv_ui::pr::{self, ThreadAction};
 use Val::{Num as N, Text as T};
 
 const MAX_COMMENTS: i64 = 128;
@@ -11,7 +12,15 @@ const MAX_NUMBER: i64 = i32::MAX as i64;
 
 #[derive(Debug, PartialEq, Eq)]
 enum Action {
-    Comment { seen: i64, body: String },
+    Comment {
+        seen: i64,
+        body: String,
+    },
+    Thread {
+        seen: i64,
+        action: ThreadAction,
+        last: u32,
+    },
     Close,
 }
 
@@ -35,6 +44,8 @@ fn form(slug: &str, op: &str, raw: &[u8]) -> Option<Form> {
     let mut review = None;
     let mut revision = None;
     let mut return_revision = None;
+    let mut thread = None;
+    let mut last = None;
     for pair in raw.split(|b| *b == b'&') {
         let eq = pair.iter().position(|b| *b == b'=')?;
         let value = &pair[eq + 1..];
@@ -56,12 +67,28 @@ fn form(slug: &str, op: &str, raw: &[u8]) -> Option<Form> {
             b"return_revision" if comment && return_revision.is_none() => {
                 return_revision = Some(repo_pull_versions::number(&unquote(value, 2)?)?);
             }
+            b"thread" if comment && thread.is_none() => {
+                thread = Some(match unquote(value, 7)?.as_str() {
+                    "resolve" => ThreadAction::Resolve,
+                    "reopen" => ThreadAction::Reopen,
+                    _ => return None,
+                });
+            }
+            b"last" if comment && last.is_none() => {
+                let id = copy_lease::decimal(&unquote(value, 10)?)?;
+                last = Some(
+                    u32::try_from(id)
+                        .ok()
+                        .filter(|&n| (1..=i32::MAX as u32).contains(&n))?,
+                );
+            }
             b"body" if comment && body.is_none() => {
                 // Native form submission expands LF to CRLF. Count the stored text.
                 let clean = unquote(value, 3048)?
                     .replace("\r\n", "\n")
                     .replace('\r', "\n");
                 if clean.len() > 2048
+                    || pr::reserved_reply(&clean)
                     || clean
                         .chars()
                         .all(|c| separator(c) || matches!(c, '\t' | '\n'))
@@ -86,7 +113,13 @@ fn form(slug: &str, op: &str, raw: &[u8]) -> Option<Form> {
         if seen > MAX_COMMENTS {
             return None;
         }
-        Action::Comment { seen, body: body? }
+        match (body, thread, last) {
+            (Some(body), None, None) => Action::Comment { seen, body },
+            (None, Some(action), Some(last)) if review.is_some() => {
+                Action::Thread { seen, action, last }
+            }
+            _ => return None,
+        }
     } else {
         Action::Close
     };
@@ -110,11 +143,36 @@ enum Outcome {
     Queue,
 }
 
+struct Reviewed {
+    prefix: String,
+    source: String,
+    target: String,
+}
+
+fn transition(
+    state: &pr::ThreadState<'_>,
+    actor: &str,
+    can_manage: bool,
+    action: ThreadAction,
+    last: u32,
+) -> Result<Option<i64>, Outcome> {
+    if actor != state.starter && !can_manage {
+        return Err(Outcome::Denied);
+    }
+    if state.last_author == actor && state.last_action == Some((action, last)) {
+        return Ok(Some(i64::from(state.last)));
+    }
+    if last != state.last || state.resolved == (action == ThreadAction::Resolve) {
+        return Err(Outcome::Resolved);
+    }
+    Ok(None)
+}
+
 fn apply(
     f: &volume::Fence,
     session: &[u8; 32],
     form: &Form,
-    reviewed: Option<(String, String)>,
+    reviewed: Option<Reviewed>,
 ) -> Option<Outcome> {
     let slug = f.slug.as_str();
     let lease = f.maintenance()?;
@@ -132,17 +190,17 @@ fn apply(
     // As in the original Forge, readers with repository access may comment.
     // Only owners and writers with a contributor grant may close.
     let write = matches!(form.action, Action::Close);
-    let authorized = || browser_issue::authorize_write(&db, slug, session, &form.csrf, write);
-    let Some(actor) = authorized()? else {
+    let authorized = |write| browser_issue::authorize_write(&db, slug, session, &form.csrf, write);
+    let Some(actor) = authorized(write)? else {
         return Some(Outcome::Denied);
     };
     let n = form.number;
     let key = [T(slug), N(n)];
     // The preview read released its gate. The write transaction must still
     // see the original immutable PR pair, even for a recorded revision.
-    if let Some((source, target)) = reviewed {
+    if let Some(Reviewed { source, target, .. }) = &reviewed {
         if db.number(b"SELECT count(*) FROM main.pull_requests WHERE slug=?1 AND number=?2 AND source_oid=?3 AND target_oid=?4\0",
-            &[T(slug),N(n),T(&source),T(&target)])?!=1 {
+            &[T(slug),N(n),T(source),T(target)])?!=1 {
             return Some(Outcome::Resolved)
         }
     }
@@ -156,8 +214,9 @@ fn apply(
         return Some(Outcome::Resolved);
     }
     let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs()).ok()?;
+    let mut require_write = write;
     let (event, success) = match &form.action {
-        Action::Comment { seen, body } => {
+        Action::Comment { seen, .. } | Action::Thread { seen, .. } => {
             // A conversation reply is shared by every version. Return to the
             // selected comparison only while it is still the latest one.
             let back = if let Some(version) = form.return_revision {
@@ -176,20 +235,54 @@ fn apply(
             if *seen > count {
                 return Some(Outcome::Resolved);
             }
-            if *seen < count {
-                // Only deduplicate identical replies by this user submitted after
-                // the form was rendered. An intervening reply by a colleague is fine.
-                let repeated=db.number(b"SELECT coalesce(min(number),0) FROM (SELECT number,author,body \
+            let body = match &form.action {
+                Action::Comment { body, .. } => {
+                    // Deduplicate this actor's identical replies submitted after the form.
+                    if *seen < count {
+                        let repeated=db.number(b"SELECT coalesce(min(number),0) FROM (SELECT number,author,body \
                     FROM main.pull_request_comments WHERE slug=?1 AND pr_number=?2 ORDER BY number LIMIT -1 OFFSET ?3) \
                     WHERE author=?4 AND body=?5\0",&[T(slug),N(n),N(*seen),T(&actor),T(body)])?;
-                if repeated > 0 {
-                    if repeated > MAX_NUMBER {
-                        return None;
+                        if repeated > 0 {
+                            if repeated > MAX_NUMBER {
+                                return None;
+                            }
+                            human_auth::finish(f, db)?;
+                            return Some(Outcome::Commented(repeated, back));
+                        }
                     }
-                    human_auth::finish(f, db)?;
-                    return Some(Outcome::Commented(repeated, back));
+                    std::borrow::Cow::Borrowed(body.as_str())
                 }
-            }
+                Action::Thread { action, last, .. } => {
+                    if count > MAX_COMMENTS {
+                        return Some(Outcome::Limit);
+                    }
+                    let prefix = &reviewed.as_ref()?.prefix;
+                    let id = std::num::NonZeroU64::new(n.try_into().ok()?)?;
+                    let notes =
+                        repo_facts::pull_comments(&db, slug, n, None, MAX_COMMENTS as usize)?;
+                    let notes: Vec<_> = notes.iter().map(repo_pages::pull_comment).collect();
+                    let slug = rv_ui::Slug::from_catalog(slug)?;
+                    let Some(state) =
+                        pr::thread_state(slug, id, form.review?, form.revision, &notes)
+                    else {
+                        return Some(Outcome::Resolved);
+                    };
+                    require_write = state.starter != actor;
+                    let can_manage =
+                        require_write && authorized(true)?.as_deref() == Some(actor.as_str());
+                    match transition(&state, &actor, can_manage, *action, *last) {
+                        Ok(Some(repeated)) => {
+                            human_auth::finish(f, db)?;
+                            return Some(Outcome::Commented(repeated, back));
+                        }
+                        Ok(None) => {
+                            std::borrow::Cow::Owned(pr::thread_event(prefix, *action, *last))
+                        }
+                        Err(outcome) => return Some(outcome),
+                    }
+                }
+                Action::Close => unreachable!(),
+            };
             if count >= MAX_COMMENTS
                 || db.number(b"SELECT count(*) FROM main.pull_request_comments\0", &[])? >= MAX_ALL
             {
@@ -206,7 +299,7 @@ fn apply(
                 return Some(Outcome::Limit);
             }
             db.exec(b"INSERT INTO main.pull_request_comments(slug,pr_number,number,author,body,created_at) \
-                VALUES(?1,?2,?3,?4,?5,?6)\0",&[T(slug),N(n),N(number),T(&actor),T(body),N(now)])?;
+                VALUES(?1,?2,?3,?4,?5,?6)\0",&[T(slug),N(n),N(number),T(&actor),T(&body),N(now)])?;
             db.exec(
                 b"UPDATE main.pull_requests SET updated_at=max(updated_at,?3) \
                 WHERE slug=?1 AND number=?2 AND status='open'\0",
@@ -230,7 +323,7 @@ fn apply(
         return Some(Outcome::Queue);
     }
     human_auth::check_pages(&db)?;
-    if !lease.pr_open() || authorized()?.as_deref() != Some(actor.as_str()) {
+    if !lease.pr_open() || authorized(require_write)?.as_deref() != Some(actor.as_str()) {
         return Some(Outcome::Denied);
     }
     human_auth::finish(f, db)?;
@@ -280,9 +373,6 @@ pub(super) fn post(f: &volume::Fence, slug: &str, op: &str, raw: &[u8], cookies:
     let mut reviewed = None;
     if let Some(line) = form.review {
         use rv_git::ReadError;
-        let Action::Comment { body, .. } = &mut form.action else {
-            return bad_view();
-        };
         let (prefix, src, dst) =
             match repo_pull_revisions::checked_note(
                 f,
@@ -304,18 +394,24 @@ pub(super) fn post(f: &volume::Fence, slug: &str, op: &str, raw: &[u8], cookies:
                     ),
                 ),
             };
-        let text = prefix + body.as_str();
-        let Some(combined) = field(&text, true).filter(|s| s.len() <= 2048) else {
-            return answer(
-                400,
-                l.t(
-                    "Сократите комментарий с учётом ссылки на строку.",
-                    "Shorten the comment to allow room for the line link.",
-                ),
-            );
-        };
-        *body = combined;
-        reviewed = Some((src, dst));
+        if let Action::Comment { body, .. } = &mut form.action {
+            let text = format!("{prefix}{body}");
+            let Some(combined) = field(&text, true).filter(|s| s.len() <= 2048) else {
+                return answer(
+                    400,
+                    l.t(
+                        "Сократите комментарий с учётом ссылки на строку.",
+                        "Shorten the comment to allow room for the line link.",
+                    ),
+                );
+            };
+            *body = combined;
+        }
+        reviewed = Some(Reviewed {
+            prefix,
+            source: src,
+            target: dst,
+        });
     }
     match apply(f, &session, &form, reviewed) {
         Some(Outcome::Commented(reply, back)) => {
@@ -361,6 +457,101 @@ pub(super) fn post(f: &volume::Fence, slug: &str, op: &str, raw: &[u8], cookies:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_thread_action_requires_an_exact_inline_form() {
+        let fields = "slug=project&id=14&csrf=c&seen=20&review=file%3D2%26line%3DL18";
+        let parse = |tail: &str| {
+            form(
+                "project",
+                "pulls/comment",
+                format!("{fields}&{tail}").as_bytes(),
+            )
+        };
+        let resolved = parse("thread=resolve&last=10&revision=2").unwrap();
+        assert_eq!(resolved.revision, Some(2));
+        assert_eq!(
+            resolved.action,
+            Action::Thread {
+                seen: 20,
+                action: ThreadAction::Resolve,
+                last: 10,
+            }
+        );
+        assert!(parse("thread=reopen&last=1").is_some());
+        for invalid in [
+            "last=10",
+            "thread=resolve",
+            "thread=open&last=10",
+            "thread=resolve&last=0",
+            "thread=resolve&last=01",
+            "thread=resolve&last=2147483648",
+            "thread=resolve&last=10&last=10",
+            "thread=resolve&thread=reopen&last=10",
+            "thread=resolve&last=10&body=text",
+            "thread=resolve&last=10&return_revision=2",
+            "body=%3C%21--+rv-thread%3Aresolve",
+        ] {
+            assert!(parse(invalid).is_none(), "{invalid}");
+        }
+        let without_line = b"slug=project&id=14&csrf=c&seen=20&thread=resolve&last=10";
+        assert!(form("project", "pulls/comment", without_line).is_none());
+        assert!(form("project", "pulls/close", without_line).is_none());
+    }
+
+    #[test]
+    fn a_thread_transition_requires_the_starter_or_writer_and_current_last_note() {
+        let state = |last, resolved, last_author, last_action| pr::ThreadState {
+            starter: "reader",
+            last,
+            resolved,
+            last_author,
+            last_action,
+        };
+        let open = state(4, false, "reader", None);
+        assert_eq!(
+            transition(&open, "reader", false, ThreadAction::Resolve, 4),
+            Ok(None)
+        );
+        assert_eq!(
+            transition(&open, "writer", true, ThreadAction::Resolve, 4),
+            Ok(None)
+        );
+        assert_eq!(
+            transition(&open, "viewer", false, ThreadAction::Resolve, 4),
+            Err(Outcome::Denied)
+        );
+        assert_eq!(
+            transition(&open, "reader", false, ThreadAction::Reopen, 4),
+            Err(Outcome::Resolved)
+        );
+        assert_eq!(
+            transition(&open, "reader", false, ThreadAction::Resolve, 3),
+            Err(Outcome::Resolved)
+        );
+        let closed = state(7, true, "writer", Some((ThreadAction::Resolve, 4)));
+        assert_eq!(
+            transition(&closed, "writer", true, ThreadAction::Resolve, 4),
+            Ok(Some(7))
+        );
+        assert_eq!(
+            transition(&closed, "writer", false, ThreadAction::Resolve, 4),
+            Err(Outcome::Denied)
+        );
+        assert_eq!(
+            transition(&closed, "reader", false, ThreadAction::Resolve, 4),
+            Err(Outcome::Resolved)
+        );
+        assert_eq!(
+            transition(&closed, "reader", false, ThreadAction::Resolve, 7),
+            Err(Outcome::Resolved)
+        );
+        assert_eq!(
+            transition(&closed, "reader", false, ThreadAction::Reopen, 7),
+            Ok(None)
+        );
+    }
+
     #[test]
     fn comment_and_close_have_exact_different_fields_and_scoped_routes() {
         let close = b"slug=project&id=14&csrf=c";

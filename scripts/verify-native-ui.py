@@ -13,6 +13,7 @@ from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1] / "rust"
 ORIGIN = "https://rv.invalid"
+PR_LINE_VIEWS = ("pull-line", "pull-line-merged", "pull-line-resolved", "pull-line-reader", "pull-line-starter")
 VIEWS = (
     "login", "login-error", "repos", "repos-search", "accounts", "repo-settings",
     "tokens", "tokens-issued", "tokens-scoped", "code-tree", "code-file",
@@ -20,7 +21,7 @@ VIEWS = (
     "pull-three-way", "pull-conflicts", "pull-merge-limited", "pull-commit-result",
     "pull-refresh", "pull-updated", "pull-update",
     "pull-resolvable", "pull-resolved", "resolve-edit", "resolve-invalid", "resolve-preview", "resolve-stale",
-    "pull-commits", "pull-files", "pull-files-old", "pull-line", "pull-line-merged", "pull-lost", "issue-list",
+    "pull-commits", "pull-files", "pull-files-old", *PR_LINE_VIEWS, "pull-lost", "issue-list",
     "issue-detail", "discussion-list", "discussion-detail", "discussion-hidden",
     "issue-filtered", "issue-no-results", "pull-filtered", "discussion-filtered",
     "search-results", "search-stale", "search-path", "code-dense",
@@ -31,7 +32,7 @@ VIEWS = (
     "file-blame", "file-blame-long", "file-blame-limit",
     "file-compare", "file-compare-binary", "file-compare-same", "file-compare-reverse",
 )
-SPLIT_VIEWS = ("commit-diff", "commit-context", "commit-root", "pull-line", "pull-line-merged",
+SPLIT_VIEWS = ("commit-diff", "commit-context", "commit-root", *PR_LINE_VIEWS,
                "pull-update", "branch-compare", "file-compare", "file-compare-reverse")
 WIDTHS = (320, 390, 768, 1024, 1440)
 CSP = ("default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self'; "
@@ -488,7 +489,7 @@ def check_diff_controls(page, lang, split):
 
 def check_viewed_files(page, lang, view):
     form = page.locator(".review-viewed")
-    if view not in ("pull-files", "pull-files-old", "pull-line", "pull-line-merged"):
+    if view not in ("pull-files", "pull-files-old", *PR_LINE_VIEWS):
         assert not page.locator(".review-viewed, .review-progress, .review-next-file").count()
         return
     done = {"pull-line": 2, "pull-line-merged": 3}.get(view, 0)
@@ -917,10 +918,10 @@ def check_view(page, lang, view):
         assert page.locator(".compare-link").get_attribute("href").startswith("/r/field-work/compare")
     if view in ("issue-detail", "discussion-detail", "pull-detail"):
         check_comment(page, view)
-    if view in ("pull-commits", "pull-files", "pull-files-old", "pull-line", "pull-line-merged", "pull-lost",
+    if view in ("pull-commits", "pull-files", "pull-files-old", *PR_LINE_VIEWS, "pull-lost",
                 "pull-review", "pull-merged", "pull-moved", "pull-three-way", "pull-conflicts", "pull-merge-limited", "pull-commit-result"):
         root = "/r/field-work/pulls/42"
-        selected = "/commits" if view == "pull-commits" else "/files" if view in ("pull-files", "pull-files-old", "pull-line", "pull-line-merged", "pull-lost") else ""
+        selected = "/commits" if view == "pull-commits" else "/files" if view in ("pull-files", "pull-files-old", *PR_LINE_VIEWS, "pull-lost") else ""
         assert page.locator(".pr-tabs a").evaluate_all("aa => aa.map(a => a.getAttribute('href'))") == [
             root, root + "/commits", root + "/files"]
         assert page.locator('.pr-tabs [aria-current="page"]').get_attribute("href") == root + selected
@@ -940,28 +941,60 @@ def check_view(page, lang, view):
             assert page.locator(".review-open").count() == int(not old)
             assert page.locator(".review-history").count() == int(not old)
             assert page.locator("a.review-step").first.get_attribute("href") == root + f"/files?file={3-n}#patch"
-        elif view in ("pull-line", "pull-line-merged"):
-            active = view == "pull-line"
-            line = "R3" if active else "L2"
+        elif view in PR_LINE_VIEWS:
+            active = view != "pull-line-merged"
+            resolved = view == "pull-line-resolved"
+            line = "L2" if view in ("pull-line-merged", "pull-line-starter") else "R3"
             query = f"file=1&line={line}"
             assert page.locator('input[name=return_to]').first.input_value() == root + "/files?" + query
             assert page.locator(".pr-file-notes").inner_text() == "2"
             assert page.locator(".pr-annotated").count() == 2
             assert page.locator(f"#{line} .pr-annotated").get_attribute("href") == f"?{query}#{line}"
-            assert page.locator(".pr-inline-list li").count() == 1
+            assert page.locator(".pr-inline-list li").count() == (2 if resolved else 1)
+            assert page.locator(f'#{line}[aria-current=true]').count() == 1
+            assert page.locator(".pr-inline").get_attribute("data-thread-state") == ("resolved" if resolved else "open")
+            state = page.locator(".pr-thread-state")
+            can_manage = active and view != "pull-line-reader"
+            assert state.count() == int(can_manage)
+            if can_manage:
+                assert state.get_attribute("action") == root.rsplit("/", 1)[0] + "/comment"
+                assert state.locator('[name=review]').input_value() == query
+                assert state.locator('[name=last]').input_value() == ("24" if resolved else "2" if line=="L2" else "23")
+                assert state.locator("button").get_attribute("value") == ("reopen" if resolved else "resolve")
+            nav = page.locator(".pr-thread-nav")
+            nav.locator("summary").press("Enter")
+            assert nav.locator("li:visible").count() == 2
+            assert nav.locator("li a[aria-current]").get_attribute("href") == f"?{query}#{line}"
+            assert nav.locator(".pr-thread-excerpt").first.inner_text() == "Width only <old>"
+            assert not nav.locator("old,script").count()
+            next_line = "R3" if line=="L2" else "L2"
+            assert nav.locator(".pr-thread-next").get_attribute("href") == f"?file=1&line={next_line}#{next_line}"
+            assert nav.locator(".pr-thread-filter").count() == int(resolved)
+            if resolved:
+                assert page.locator("#R3 .pr-annotated.is-resolved").count() == 1
+                assert page.locator("#pr-note-24 .pr-thread-change").inner_text() == (
+                    "Обсуждение закрыто" if lang=="ru" else "Conversation resolved")
+                assert "rv-thread:" not in page.locator("main").text_content()
+                nav.locator("input").press("Space")
+                assert nav.locator("li:visible").count() == 1 and not nav.locator("li.is-resolved").is_visible()
+                nav.locator("input").press("Space")
+                assert not page.locator("#pr-line-body").is_visible()
+                page.locator(".pr-thread-reply summary").press("Enter")
+            nav.locator("summary").press("Enter")
             assert page.locator(".pr-line-dismiss").get_attribute("href") == root + f"/files?file=1#{line}"
             assert page.locator("#pr-line-comment").count() == int(active)
-            if active:
+            if line == "R3":
                 assert page.locator("#pr-note-23 a").get_attribute("href") == root + "?after=22#pull-comment-23"
+            else:
+                assert "Width only <old>" in page.locator("#pr-note-2").inner_text()
+                assert not page.locator("#pr-note-2 old").count()
+            if active:
                 assert page.locator("#pr-line-comment").get_attribute("action") == "/r/field-work/pulls/comment"
                 assert page.locator("#pr-line-comment [name=review]").input_value() == query
                 assert not page.locator("#pr-line-comment").evaluate("f => f.checkValidity()")
                 page.locator("#pr-line-body").fill("Review <test>")
                 page.keyboard.press("Tab")
                 assert page.locator("#pr-line-comment button").evaluate("b => document.activeElement === b && b.form.checkValidity()")
-            else:
-                assert "Width only <old>" in page.locator("#pr-note-2").inner_text()
-                assert not page.locator("#pr-note-2 old").count()
         elif view == "pull-lost":
             assert page.locator('.pr-merge-alert a').get_attribute("href") == root
             assert not page.locator("#patch, .review-layout").count()
@@ -1313,7 +1346,7 @@ def main():
                         check_search_layout(page, width)
                     elif view in ("branch-compare", "branch-long"):
                         check_branch_layout(page, width)
-                    elif view in ("pull-line", "pull-line-merged"):
+                    elif view in PR_LINE_VIEWS:
                         assert page.locator(".pr-inline").evaluate("""pane => {
                             const scroll = pane.closest('.review-scroll');
                             const ok = () => {

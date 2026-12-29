@@ -301,8 +301,17 @@ def deleted_line_note(client, location, comparison):
     fields["body"] = "Review the previous width"
     check(client.page(REPO + "/pulls/comment", fields, 303) == focus + "#pr-note-1",
           "deleted line comment returns to its thread")
-    check(fields["body"] in client.page(focus) and fields["body"] not in client.page(tab + "&line=R1"),
+    previous = client.page(focus)
+    added = client.page(tab + "&line=R1")
+    # The navigator previews this comment above both sides of the patch.
+    # Its actual reply and state controls belong to the deleted line alone.
+    check(fields["body"] in previous and 'id="pr-note-1"' in previous and
+          line_thread(previous, "open", action="resolve")["review"] == "file=2&line=L1" and
+          fields["body"] not in line_thread(added, "new") and 'id="pr-note-1"' not in added,
           "deleted and added lines have separate threads")
+    check('class="pr-thread-excerpt" dir="auto">' + fields["body"] + '</span>' in added and
+          'class="pr-thread-next" href="?file=2&amp;line=L1#L1"' in added,
+          "a different line can jump to the previewed conversation")
 
 
 def check_line_history(client, location):
@@ -313,6 +322,81 @@ def check_line_history(client, location):
     thread = client.page(focus)
     check('id="pr-note-1"' in thread and 'id="pr-line-comment"' not in thread and
           "Post-review change" not in thread, "preserved read-only thread on the original line")
+
+
+def line_thread(page, state, *, action=None):
+    match = re.search(r'<section class="pr-inline"[^>]*>.*?</section>', page, re.S)
+    check(match and f'data-thread-state="{state}"' in match[0].split(">", 1)[0],
+          f"line conversation is {state}")
+    section = match[0]
+    controls = re.findall(r'<form class="pr-thread-state"[^>]*>.*?</form>', section, re.S)
+    if action is None:
+        check(not controls, "line conversation has no state controls")
+        return section
+    check(len(controls) == 1, "line conversation has one state control")
+    form = controls[0]
+    check(f'action="{REPO}/pulls/comment"' in form and 'method="post"' in form and
+          re.search(rf'<button (?=[^>]*type="submit")(?=[^>]*name="thread")(?=[^>]*value="{action}")', form),
+          f"line conversation offers {action}")
+    keys = ["slug", "csrf", "id", "seen", "review", "last"]
+    if 'name="revision"' in form:
+        keys.append("revision")
+    return {**{key: value(form, key) for key in keys}, "thread": action}
+
+
+def transition(client, focus, fields, number):
+    endpoint = REPO + "/pulls/comment"
+    anchor = f"{focus}#pr-note-{number}"
+    for _ in range(2):
+        check(client.page(endpoint, fields, 303) == anchor, "state change and retry keep the selected line")
+
+
+def check_thread_lifecycle(client, location, original_note):
+    focus = location + "/files?file=1&line=R2"
+    endpoint = REPO + "/pulls/comment"
+    resolve = line_thread(client.page(focus), "open", action="resolve")
+    check(resolve["last"] == "1" and resolve["review"] == "file=1&line=R2" and
+          "revision" not in resolve, "original discussion control binds to its latest reply")
+    empty = location + "/files?file=1&line=R1"
+    line_thread(client.page(empty), "new")
+    client.page(endpoint, dict(resolve, review="file=1&line=R1"), 409)
+    client.page(endpoint, dict(resolve, csrf="t" * 43), 403)
+    client.page(endpoint, resolve, 400, origin="https://other.example.org")
+    for invalid in ({"last": "0"}, {"last": "01"}, {"thread": "close"}, {"body": "extra"}):
+        client.page(endpoint, dict(resolve, **invalid), 400)
+    client.page(endpoint, dict(original_note, body="<!-- rv-thread:resolve -->"), 400)
+    general_path, general = activity(client.page(location), "comment", 2)
+    client.page(general_path, dict(general, body="<!-- rv-thread:resolve -->"), 400)
+
+    transition(client, focus, resolve, 2)
+    reopen = line_thread(client.page(focus), "resolved", action="reopen")
+    check(reopen["last"] == "2" and reopen["seen"] == "2", "an idempotent resolve stores one reply")
+    transition(client, focus, reopen, 3)
+    resolve_again = line_thread(client.page(focus), "open", action="resolve")
+    check(resolve_again["last"] == "3" and resolve_again["seen"] == "3", "reopen stores one reply")
+    client.page(endpoint, dict(resolve_again, last="2"), 409)
+    transition(client, focus, resolve_again, 4)
+
+    page = client.page(focus)
+    line_thread(page, "resolved", action="reopen")
+    form = re.search(r'<form [^>]*id="pr-line-comment"[^>]*>.*?</form>', page, re.S)
+    check(form, "a resolved conversation accepts a new reply")
+    reply = {key: value(form[0], key) for key in ("slug", "csrf", "id", "seen", "review")}
+    reply["body"] = "One more measurement"
+    check(client.page(endpoint, reply, 303) == focus + "#pr-note-5", "new reply returns to its line")
+    last = line_thread(client.page(focus), "open", action="resolve")
+    check(last["last"] == "5" and last["seen"] == "5", "a new reply reopens the discussion")
+    transition(client, focus, last, 6)
+    return line_thread(client.page(focus), "resolved", action="reopen")
+
+
+def check_merged_thread(client, location):
+    focus = location + "/files?file=1&line=R2"
+    section = line_thread(client.page(focus), "resolved")
+    check("Height &lt;tag&gt;" in section and "One more measurement" in section and
+          section.count('id="pr-note-6"') == 1, "merged discussion preserves replies and final state")
+    check("rv-thread:" not in section and "rv-thread:" not in client.page(location),
+          "stored state markers are not exposed in either discussion view")
 
 
 def merged_card(client, location, tip):
@@ -550,10 +634,10 @@ def divergent(client, git, folder):
     print("Conflict and changed tips refused. Both refs remained unchanged.")
 
 
-def review_note(client, location, revision, body, number):
-    line = location + "/files?file=1&line=R1"
-    form = re.search(r'<form [^>]*id="pr-line-comment"[^>]*>.*?</form>', client.page(line), re.S)
-    check(form, "versioned line form")
+def review_note(client, location, revision, body, number, *, line="R1"):
+    focus = f"{location}/files?file=1&line={line}"
+    form = re.search(r'<form [^>]*id="pr-line-comment"[^>]*>.*?</form>', client.page(focus), re.S)
+    check(form, "review line form")
     fields = {k: value(form[0], k) for k in ("slug", "csrf", "id", "seen", "review")}
     fields["body"] = body
     path = REPO + "/pulls/comment"
@@ -562,7 +646,7 @@ def review_note(client, location, revision, body, number):
         check(fields["revision"] == revision, "comment pinned to selected version")
         client.page(path, dict(fields, revision="32"), 409)
     for _ in range(2):
-        check(client.page(path, fields, 303) == line + "#pr-note-" + str(number), "stable per-version thread")
+        check(client.page(path, fields, 303) == f"{focus}#pr-note-{number}", "stable review thread link")
 
 
 def check_revisions(client, location):
@@ -585,6 +669,24 @@ def check_revisions(client, location):
     check("Checked the drawing" in card, "general comments stay visible on the PR")
     for base in (location, first):
         check('href="' + html.escape(base + suffix) + '#R1"' in card, "permanent discussion link")
+
+
+def check_versioned_thread(client, location):
+    suffix = "/files?file=1&line=R1"
+    focus = location + "/revisions/1" + suffix
+    endpoint = REPO + "/pulls/comment"
+    resolve = line_thread(client.page(focus), "open", action="resolve")
+    check(resolve.get("revision") == "1" and resolve["last"] == "2" and resolve["seen"] == "4",
+          "versioned thread binds its own last reply independently of the PR-wide reply count")
+    client.page(endpoint, {key: val for key, val in resolve.items() if key != "revision"}, 409)
+    transition(client, focus, resolve, 5)
+    reopen = line_thread(client.page(focus), "resolved", action="reopen")
+    check(reopen.get("revision") == "1" and reopen["last"] == "5", "reopen stays bound to its version")
+    transition(client, focus, reopen, 6)
+    resolve = line_thread(client.page(focus), "open", action="resolve")
+    transition(client, focus, resolve, 7)
+    original = line_thread(client.page(location + suffix), "open", action="resolve")
+    check("revision" not in original and original["last"] == "1", "versioned actions leave the original thread open")
 
 
 def check_version_diff_views(client, location):
@@ -791,6 +893,7 @@ def reopened_commit(client, git, folder):
     git("push", "-q", "origin", "HEAD:refs/heads/integration")
     check(client.page(post, dict(reply, body="The target has moved"), 303) == updated + "#pull-comment-4",
           "a push while composing keeps the comment and returns to the current PR")
+    check_versioned_thread(client, updated)
     refs = heads(git)
     for submitted in (draft, commit):
         stale = client.page(resolve, submitted, 409)
@@ -831,6 +934,10 @@ def refreshed_merge(client, git, updated, endpoint, first, refs):
           git("show", "-s", "--format=%T", merged) == second["expected_tree"], "reviewed parent order and tree")
     check(heads(git) == dict(refs, integration=merged), "only the target advanced")
     check_revisions(client, updated)
+    versioned = updated + "/revisions/1/files?file=1&line=R1"
+    section = line_thread(client.page(versioned), "resolved")
+    check("Updated dimensions" in section and 'id="pr-note-7"' in section,
+          "merged versioned thread remains resolved and readable")
     check("Updated dimensions" not in client.page(current + "/files?file=1&line=R1"),
           "a target update creates a separate review")
 
@@ -968,6 +1075,7 @@ def run(ip, password, folder):
     check_diff_views(client, REPO + "/pulls/1", path, base, first, second)
     check_right_diff_column(client, location)
     comment, note = line_note(client, location)
+    saved_reopen = check_thread_lifecycle(client, location, note)
     merge, fields = activity(card, "merge", 2)
     check('class="pr-fast-forward"' in card and fields["expected_source"] == second
           and fields["expected_target"] == base, "pinned merge confirmation")
@@ -985,8 +1093,10 @@ def run(ip, password, folder):
     check(client.page(merge, fields, 303) == location, "repeat confirmation returns existing merge")
     merged_card(client, location, second)
     client.page(comment, dict(note, body="late reply"), 409)
+    client.page(comment, saved_reopen, 409)
     check_line_history(client, location)
-    print("Line comment returned to the reviewed patch. Its permalink survived the merge.")
+    check_merged_thread(client, location)
+    print("Resolved and reopened a line discussion, then verified its resolved state and permalink after merge.")
     print("Confirmed a browser fast-forward. Stock Git fetched the reviewed commit and the source branch stayed intact.")
     divergent(client, git, folder)
     resolution_journey(client, git)
@@ -998,6 +1108,7 @@ def after_restart(ip, password):
     card = client.page(REPO + "/pulls/1")
     merge, confirmation = activity(card, "merge")
     merged_card(client, REPO + "/pulls/2", confirmation["expected_source"])
+    check_merged_thread(client, REPO + "/pulls/2")
     with tempfile.TemporaryDirectory(prefix="rv-pr-fetch-") as directory:
         folder = Path(directory)
         git = git_client(ip, pat(client), folder)
@@ -1028,6 +1139,27 @@ def after_restart(ip, password):
         check(m and m[0] in comparison, "same branch tip after restart")
     comment, reply = activity(card, "comment")
     check('id="pull-comment-1"' in card and reply["seen"] == "1", "reply persisted across restart")
+    focus = REPO + "/pulls/1/files?file=1&line=R2"
+    review_note(client, REPO + "/pulls/1", None, "Keep this measurement", 2, line="R2")
+    resolve = line_thread(client.page(focus), "open", action="resolve")
+    # Replies in the general timeline do not supersede the latest line note.
+    # The state change is on page two and must also update page one's overview.
+    for number in range(3, 21):
+        body = dict(reply, seen=str(number - 1), body=f"General feedback {number}")
+        check(client.page(comment, body, 303).endswith(f"#pull-comment-{number}"),
+              "conversation pagination setup")
+    transition(client, focus, resolve, 21)
+    first_page = client.page(REPO + "/pulls/1")
+    last_page = client.page(REPO + "/pulls/1?after=20")
+    check('id="pull-comment-20"' in first_page and 'id="pull-comment-21"' not in first_page and
+          'id="pull-comment-20"' not in last_page and 'id="pull-comment-21"' in last_page,
+          "the paginated timeline keeps its comment boundaries")
+    for page in (first_page, last_page):
+        check('class="pr-thread-overview"' in page and "0 of 1 open" in page and
+              f'href="{html.escape(focus)}#R2"' in page and "rv-thread:" not in page,
+              "every page reflects the state of the complete conversation")
+    print("Both timeline pages show the resolution after intervening general replies.")
+    reopen = line_thread(client.page(focus), "resolved", action="reopen")
     close, fields = activity(card, "close")
     client.page(close, dict(fields, csrf="t" * 43), 403)
     client.page(close, dict(fields, body="wrong form"), 400)
@@ -1036,6 +1168,10 @@ def after_restart(ip, password):
     client.page(close, fields, 409)
     client.page(merge, confirmation, 409)
     client.page(comment, dict(reply, body="late reply"), 409)
+    client.page(comment, reopen, 409)
+    section = line_thread(client.page(focus), "resolved")
+    check("Keep this measurement" in section and 'id="pr-line-comment"' not in section,
+          "closed PR preserves the conversation without forms")
     closed = client.page(location)
     check('id="pull-comment-1"' in closed and "Review &lt;tag&gt;" in closed and "Pull request closed" in closed,
           "history visible after closing")

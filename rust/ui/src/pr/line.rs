@@ -3,8 +3,19 @@
 //! link. Only canonical self-links into this PR's recorded patch are
 //! interpreted here. They are user content and never an authorization fact.
 use super::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
+
+mod overview;
+mod state;
+pub use overview::ThreadOverview;
+pub use state::{ThreadAction, ThreadState, reserved_reply, thread_event, thread_state};
+
+pub(crate) fn counts(l: Locale, open: usize, total: usize) -> String {
+    l.tr("pull.thread_open_count")
+        .replace("{count}", &open.to_string())
+        .replace("{total}", &total.to_string())
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct Line {
@@ -139,12 +150,15 @@ pub(super) fn comment(
     base: &str,
     text: &str,
     versioned: bool,
+    reopened: bool,
 ) -> String {
     let render = |s| comment_markdown::render(s, repo.slug, "pulls", l);
     if repo.features.compare && !repo.features.large {
-        let revision = comment_revision(base, text);
+        let event = state::event(text);
+        let note = event.map_or(text, |(_, _, note)| note);
+        let revision = comment_revision(base, note);
         let reviewed = review_url(base, revision);
-        if let Some((line, caption, body)) = reference(&reviewed, text) {
+        if let Some((line, caption, body)) = reference(&reviewed, note) {
             let version = if versioned || revision.is_some() {
                 format!(
                     r#"<span class="pr-diff-version">{}</span>"#,
@@ -153,16 +167,36 @@ pub(super) fn comment(
             } else {
                 String::new()
             };
+            let content = if let Some((action, _, _)) = event {
+                change_label(l, action)
+            } else if reopened {
+                change_label(l, ThreadAction::Reopen) + &render(body)
+            } else {
+                render(body)
+            };
             return format!(
                 r#"<a class="pr-diff-link" href="{}">{}<bdi>{}</bdi>{version}</a>{}"#,
                 escape(&line.url(&reviewed)),
                 icon("file"),
                 escape(caption),
-                render(body)
+                content
             );
         }
     }
     render(text)
+}
+
+fn change_label(l: Locale, action: ThreadAction) -> String {
+    let (key, symbol) = match action {
+        ThreadAction::Resolve => ("pull.thread_did_resolve", "check"),
+        ThreadAction::Reopen => ("pull.thread_did_reopen", "reopen"),
+    };
+    format!(
+        r#"<span class="pr-thread-change" data-change="{}">{}{}</span>"#,
+        action.value(),
+        icon(symbol),
+        l.tr(key)
+    )
 }
 
 #[derive(Default)]
@@ -170,6 +204,8 @@ pub struct ReviewLines<'a> {
     pub selected: Option<Line>,
     pub comments: &'a [Comment<'a>],
     pub can_comment: bool,
+    /// True for the owner and contributors with write access to this repository.
+    pub can_manage: bool,
     /// Personal viewed-file preference, one bit per file in this exact revision.
     pub viewed: [u8; 32],
 }
@@ -178,8 +214,11 @@ pub struct ReviewLines<'a> {
 pub(crate) struct Annotations {
     pub selected: Option<Line>,
     pub thread: String,
+    pub(crate) thread_header_end: usize,
     pub can_comment: bool,
     pub by_line: BTreeMap<Line, usize>,
+    pub(crate) subjects: BTreeMap<Line, String>,
+    pub(crate) resolved: BTreeSet<Line>,
     pub by_file: BTreeMap<usize, usize>,
     pub(crate) viewed: [u8; 32],
 }
@@ -207,14 +246,21 @@ impl Annotations {
             can_comment: p.state == State::Open && data.can_comment && p.comment_count < 128,
             ..Default::default()
         };
-        let mut replies = vec![];
-        for comment in data.comments.iter().take(128) {
-            if let Some((line, _, body)) = reference(&reviewed, comment.body) {
-                *result.by_file.entry(line.file).or_default() += 1;
-                *result.by_line.entry(line).or_default() += 1;
-                if Some(line) == result.selected {
-                    replies.push((comment, body));
-                }
+        let threads = state::collect(&reviewed, data.comments, data.selected);
+        for (&line, &body) in &threads.subjects {
+            let first = body.trim().lines().next().unwrap_or_default();
+            let text = if let Some((end, _)) = first.char_indices().nth(88) {
+                format!("{}…", &first[..end])
+            } else {
+                first.to_owned()
+            };
+            result.subjects.insert(line, text);
+        }
+        for (&line, (state, count)) in &threads.by_line {
+            *result.by_file.entry(line.file).or_default() += count;
+            result.by_line.insert(line, *count);
+            if state.resolved {
+                result.resolved.insert(line);
             }
         }
         let Some(line) = data.selected else {
@@ -240,23 +286,85 @@ impl Annotations {
             "{line}",
             &line.number.to_string(),
         );
+        let state = threads.by_line.get(&line).map(|t| t.0);
+        let resolved = state.is_some_and(|s| s.resolved);
+        let status = if resolved {
+            "resolved"
+        } else if state.is_some() {
+            "open"
+        } else {
+            "new"
+        };
+        let fields = if result.can_comment {
+            [
+                csrf(c.session.csrf),
+                hidden("slug", slug.0),
+                hidden("id", &p.id.to_string()),
+                hidden("seen", &p.comment_count.to_string()),
+                hidden("review", &line.query()),
+                revision_field(revision),
+            ]
+            .concat()
+        } else {
+            String::new()
+        };
         let html = &mut result.thread;
         let _ = write!(
             html,
-            r#"<section class="pr-inline" aria-labelledby="pr-line-title">
-          <header><h3 id="pr-line-title">{} {title}</h3>
-          <a class="pr-line-dismiss" href="{cancel}" aria-label="{}">{}</a></header>"#,
-            icon("comment"),
+            r#"<section class="pr-inline" data-thread-state="{status}" aria-labelledby="pr-line-title">
+          <header><h3 id="pr-line-title">{} {title}</h3>"#,
+            icon(if resolved { "check" } else { "comment" })
+        );
+        if let Some(current) = state.filter(|t| {
+            result.can_comment && (data.can_manage || c.session.actor.name == t.starter)
+        }) {
+            let (action, key) = if resolved {
+                (ThreadAction::Reopen, "pull.thread_reopen")
+            } else {
+                (ThreadAction::Resolve, "pull.thread_resolve")
+            };
+            let _ = write!(
+                html,
+                r#"<form class="pr-thread-state" method="post" action="{}/pulls/comment">{fields}{}<button type="submit" class="btn" name="thread" value="{}">{}</button></form>"#,
+                slug.url(),
+                hidden("last", &current.last.to_string()),
+                action.value(),
+                l.tr(key)
+            );
+        }
+        result.thread_header_end = html.len();
+        let _ = write!(
+            html,
+            r#"<a class="pr-line-dismiss" href="{cancel}" aria-label="{}">{}</a></header>"#,
             l.tr("pull.line_close"),
             icon("close")
         );
-        if !replies.is_empty() {
+        if !threads.selected.is_empty() {
             html.push_str(r#"<ol class="pr-inline-list">"#);
             // Bound the previews independently of Markdown amplification.
             // Every excerpt links to the full paginated conversation.
-            for (note, body) in replies {
+            for (note, entry) in threads.selected {
                 let (_, permalink) =
                     list_search::Section::Pulls.comment_link(l, &base, note.number);
+                let _ = write!(
+                    html,
+                    r#"<li id="pr-note-{}"><div class="pr-inline-meta">{permalink}<bdi>{}</bdi>"#,
+                    note.number,
+                    escape(note.author)
+                );
+                let (body, reopened) = match entry {
+                    state::Entry::Action(action) => {
+                        html.push_str(&change_label(l, action));
+                        html.push_str(&time(note.created));
+                        html.push_str("</div></li>");
+                        continue;
+                    }
+                    state::Entry::Message { body, reopened } => (body, reopened),
+                };
+                if reopened {
+                    html.push_str(&change_label(l, ThreadAction::Reopen));
+                }
+                html.push_str(&time(note.created));
                 let rendered = comment_markdown::render(body, slug, "pulls", l);
                 let preview = if rendered.len() <= 1536 {
                     rendered
@@ -267,15 +375,19 @@ impl Annotations {
                 };
                 let _ = write!(
                     html,
-                    r#"<li id="pr-note-{}"><div class="pr-inline-meta">{permalink}<bdi>{}</bdi>{}</div><div class="comment-markdown" dir="auto">{preview}</div></li>"#,
-                    note.number,
-                    escape(note.author),
-                    time(note.created)
+                    r#"</div><div class="comment-markdown" dir="auto">{preview}</div></li>"#
                 );
             }
             html.push_str("</ol>");
         }
         if result.can_comment {
+            if resolved {
+                let _ = write!(
+                    html,
+                    r#"<details class="pr-thread-reply"><summary>{}</summary>"#,
+                    l.tr("pull.thread_reply")
+                );
+            }
             let prefix = line.prefix(&reviewed, file.path);
             let chars = 1000 - prefix.chars().count();
             let bytes = 2048 - prefix.len();
@@ -286,21 +398,18 @@ impl Annotations {
             let _ = write!(
                 html,
                 r#"<form class="pr-response" id="pr-line-comment" method="post" action="{}/pulls/comment">
-              {}{}{}{}{}{}
+              {fields}
               <label class="sr-only" for="pr-line-body">{title}</label>
               <textarea name="body" id="pr-line-body" rows="3" maxlength="{chars}" required aria-describedby="pr-line-limit" placeholder="{}"></textarea>
               <div class="pr-inline-actions"><small id="pr-line-limit">{limit}</small><button type="submit" class="btn btn-primary">{}</button></div>
               </form>"#,
                 slug.url(),
-                csrf(c.session.csrf),
-                hidden("slug", slug.0),
-                hidden("id", &p.id.to_string()),
-                hidden("seen", &p.comment_count.to_string()),
-                hidden("review", &line.query()),
-                revision_field(revision),
                 l.tr("pull.line_write"),
                 l.tr("pull.add_comment")
             );
+            if resolved {
+                html.push_str("</details>");
+            }
         } else if data.can_comment && p.state == State::Open && p.comment_count >= 128 {
             let _ = write!(
                 html,
@@ -328,12 +437,22 @@ impl Annotations {
         let mut title = l.named(key, "{line}", &n.to_string());
         let mark = if let Some(count) = self.by_line.get(&line) {
             let _ = write!(title, " · {} ({count})", l.tr("pull.comments"));
-            r#" class="pr-annotated""#
+            if self.resolved.contains(&line) {
+                let _ = write!(title, " · {}", l.tr("pull.thread_resolved"));
+                r#" class="pr-annotated is-resolved""#
+            } else {
+                r#" class="pr-annotated""#
+            }
         } else {
             ""
         };
+        let hover = if mark.is_empty() {
+            String::new()
+        } else {
+            format!(r#" title="{title}""#)
+        };
         format!(
-            r#"<a{mark} href="?{}#{}" aria-label="{title}">{n}</a>"#,
+            r#"<a{mark} href="?{}#{}" aria-label="{title}"{hover}>{n}</a>"#,
             escape(&line.query()),
             line.tag()
         )

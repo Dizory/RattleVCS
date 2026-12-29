@@ -10,6 +10,7 @@ mod line_diff;
 mod rows;
 #[cfg(test)]
 mod tests;
+mod threads;
 
 /// Browser preference only. Git objects and review permalinks never depend on it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -277,6 +278,7 @@ pub(super) struct Preview {
     first_added: Option<usize>,
     limited: bool,
     pub(crate) line_end: Option<usize>,
+    threaded_lines: std::collections::BTreeSet<pr::Line>,
 }
 
 impl Preview {
@@ -367,6 +369,7 @@ impl Preview {
             first_added: None,
             limited: false,
             line_end: None,
+            threaded_lines: Default::default(),
         }
     }
 
@@ -403,9 +406,22 @@ fn patch(
         Patch::Limited => Preview::message(l, "commit.limited"),
         Patch::ModeOnly => Preview::message(l, "commit.mode"),
     };
+    let threads = s
+        .annotations
+        .map(|notes| threads::Navigation::new(s.files, s.selected, &view.threaded_lines, notes));
     if let Some(notes) = s.annotations.filter(|notes| notes.selected.is_some()) {
         let end = view.line_end.ok_or(Denial::UnknownRepository)?;
-        view.html.insert_str(end, &notes.thread);
+        let mut next = String::new();
+        if let Some(threads) = &threads {
+            threads.render_next(l, &mut next);
+        }
+        let header_end = notes.thread_header_end;
+        if header_end > 0 && !next.is_empty() {
+            let (header, rest) = notes.thread.split_at(header_end);
+            view.html.insert_str(end, &format!("{header}{next}{rest}"));
+        } else {
+            view.html.insert_str(end, &notes.thread);
+        }
     }
     let toggle = l.tr("commit.files_toggle");
     let mut out = format!(
@@ -468,6 +484,9 @@ fn patch(
         }
     }
     out.push_str("</div>");
+    if let Some(threads) = threads {
+        threads.render(l, &mut out);
+    }
     view.body(l, "commit.patch", &mut out);
     out.push_str("</section>");
     Ok(out)

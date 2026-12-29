@@ -24,7 +24,11 @@ fn main() {
     let shown=[Slug::from_catalog("field-work").unwrap(),Slug::from_catalog("projects").unwrap()];
     let owner=Account{name:"owner",role:Role::Owner};let writer=Account{name:"writer",role:Role::Writer};
     let reader=Account{name:"reader",role:Role::Reader};
-    let actor=if args[1]=="tokens-scoped"{writer}else{owner};
+    let actor=match args[1].as_str(){
+        "tokens-scoped"=>writer,
+        "pull-line-reader"|"pull-line-starter"=>reader,
+        _=>owner,
+    };
     let session=Session{actor,csrf:Csrf::from_session("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap()};
     let diff_layout=if args.get(2).is_some_and(|p|p=="--split"){commit::Layout::Split}else{commit::Layout::Unified};
     let c=Chrome{locale:l,diff_layout,session,visible_repos:&shown,query:"",notice:None};
@@ -108,6 +112,7 @@ fn main() {
         "tokens"|"tokens-issued"|"tokens-scoped"=>tokens(c,&[Pat{id:PatId::from_store(args.get(2).map_or("Abcdefgh-ijkl_mnopqrsA",String::as_str)).unwrap(),label:"Tool <A> & CI",slug:shown[0],scope:Scope::Read,expires_at:args.get(3).map_or(4102444800,|x|x.parse().unwrap())}],
                if args[1]=="tokens-scoped"{&shown[..1]}else{&shown}, 0, (args[1]=="tokens-issued").then_some(IssuedPat("fixture<&>"))),
         "pull-files"|"pull-files-old"|"pull-line"|"pull-line-merged"|"pull-commits"|"pull-lost"|"pull-update"|
+        "pull-line-resolved"|"pull-line-reader"|"pull-line-starter"|
         "branch-compare"|"branch-tips"|"branch-single"|"branch-moved"|"branch-unrelated"|"branch-long"|"branch-binary"|"branch-equal"|"branch-new"|"branch-restored"|"branch-draft"|"branch-existing"=>{
             use compare::{Branch,Fork,Mode,Review,State};
             let text=|ru,en|if l==Locale::Ru{ru}else{en};
@@ -164,22 +169,30 @@ fn main() {
             if view.starts_with("pull-"){
                 let tab=if view=="pull-commits"{pr::ReviewTab::Commits}else{pr::ReviewTab::Files};
                 let merged=binary||view=="pull-line-merged";
-                let pull=pr::Pull{source:branch,state:if merged{pr::State::Merged}else{pr::State::Open},..pulls[0]};
+                let resolved=view=="pull-line-resolved";
+                let pull=pr::Pull{source:branch,state:if merged{pr::State::Merged}else{pr::State::Open},
+                    comment_count:if resolved{24}else{23},..pulls[0]};
                 let selected=match view{
-                    "pull-line"=>pr::Line::parse("file=1&line=R3"),
-                    "pull-line-merged"=>pr::Line::parse("file=1&line=L2"),
+                    "pull-line"|"pull-line-resolved"|"pull-line-reader"=>pr::Line::parse("file=1&line=R3"),
+                    "pull-line-merged"|"pull-line-starter"=>pr::Line::parse("file=1&line=L2"),
                     _=>None,
                 };
-                let replies=[
+                let mut replies=vec![
                     pr::Comment{number:2.try_into().unwrap(),author:"reader",created:1798167800,
                         body:"[src/report.rs:-2](/r/field-work/pulls/42/files?file=1&line=L2#L2)\n\nWidth only <old>"},
                     pr::Comment{number:23.try_into().unwrap(),author:"writer",created:1798167840,
                         body:if ru {"[src/report.rs:+3](/r/field-work/pulls/42/files?file=1&line=R3#R3)\n\nДля размеров в дюймах единицы измерения тоже изменятся?"}
                         else {"[src/report.rs:+3](/r/field-work/pulls/42/files?file=1&line=R3#R3)\n\nWill the unit change for dimensions in inches?"}}
                 ];
+                let event;
+                if resolved{
+                    let prefix=selected.unwrap().checked_prefix(repo.slug,pull.id,"src/report.rs",review.patch.unwrap()).unwrap();
+                    event=pr::thread_event(&prefix,pr::ThreadAction::Resolve,23);
+                    replies.push(pr::Comment{number:24.try_into().unwrap(),author:"owner",created:1798167900,body:&event});
+                }
                 let mut viewed=[0u8;32];
                 viewed[0]=match view{"pull-line"=>0b101,"pull-line-merged"=>0b111,_=>0};
-                let lines=pr::ReviewLines{selected,comments:&replies,can_comment:!merged,viewed};
+                let lines=pr::ReviewLines{selected,comments:&replies,can_comment:!merged,can_manage:actor.role==Role::Owner,viewed};
                 if view=="pull-update" {
                     let updates=[pr::Update{tip:b,source:false,resolution:false},pr::Update{tip:a,source:true,resolution:true}];
                     let delta=Review{base:Branch{name:branch,tip:old},fork:Fork::Unique(old),behind:0,ahead:1,..review};

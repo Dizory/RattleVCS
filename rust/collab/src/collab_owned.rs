@@ -61,7 +61,7 @@ fn apply(fence:&Fixture,hold:&OwnedCall,token:&str,audience:Audience,op:u8,title
   let free=db.number(b"SELECT count(*) FROM main.pull_requests p WHERE p.slug=?1 AND p.number=?2 AND p.status='open' AND NOT EXISTS(SELECT 1 FROM main.pull_request_merges m WHERE m.slug=p.slug AND m.pr_number=p.number AND (?3=4 OR m.state='pending'))\0",&[T(slug),N(n),N(op as i64)])?==1;
   if !free{return Some("400".into())}
   if op==4 {
-   if body.len()>2048||body.chars().all(|c|separator(c)||matches!(c,'\t'|'\r'|'\n')){return Some("400".into())}
+   if body.len()>2048||body.starts_with("<!-- rv-thread:")||body.chars().all(|c|separator(c)||matches!(c,'\t'|'\r'|'\n')){return Some("400".into())}
    clean=match field(body,true){Some(v)=>v,None=>return Some("400".into())};
    if db.number(b"SELECT count(*) FROM main.pull_request_comments WHERE slug=?1 AND pr_number=?2\0",&[T(slug),N(n)])?>=128||db.number(b"SELECT count(*) FROM main.pull_request_comments\0",&[])?>=16384{return Some("400".into())}
    reply=db.number(b"SELECT coalesce(max(number),0) FROM main.pull_request_comments WHERE slug=?1 AND pr_number=?2\0",&[T(slug),N(n)])?.checked_add(1)?;if reply<=0||reply>2147483647{return None}

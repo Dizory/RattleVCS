@@ -6,8 +6,8 @@ use crate::{approved_code::*, approved_pr::*, code::{self,Commit,Oid,Permission}
 mod line;
 mod merge;
 pub mod resolve;
-pub use line::{Line,ReviewLines};
-pub(crate) use line::Annotations;
+pub use line::{Line,ReviewLines,ThreadAction,ThreadOverview,ThreadState,reserved_reply,thread_event,thread_state};
+pub(crate) use line::{Annotations,counts as thread_counts};
 mod tabs;
 pub use tabs::{Reviewed,ReviewTab,revisions,versioned_revisions};
 
@@ -78,6 +78,7 @@ pub struct PullList<'a>{
 #[derive(Clone,Copy,Default)]
 pub struct Compare<'a>{
     pub versions:Versions<'a>,
+    pub threads:Option<&'a ThreadOverview>,
     pub status:Merge,pub current_source:Option<Oid<'a>>,pub current_target:Option<Oid<'a>>,
     pub merge_conflict:bool,
     pub merge_tree:Option<Oid<'a>>,
@@ -426,8 +427,10 @@ fn comments(c:Chrome<'_>,s:PullDetail<'_>,activity:&str)->String{
         let (attrs,permalink)=list_search::Section::Pulls.comment_link(l,&base,r.number);
         fill(PULL_COMMENTS_0,&[&attrs,&permalink,
             &escape(if r.author.is_empty(){l.text("pull.no_author")}else{r.author}),&time(r.created),"",
-            &line::comment(l,s.repo,&base,r.body,s.comparison.versions.latest()>0)])
+            &line::comment(l,s.repo,&base,r.body,s.comparison.versions.latest()>0,
+                s.comparison.threads.is_some_and(|t|t.reopened(r.number.get())))])
     }).collect::<String>();
+    let overview=s.comparison.threads.map_or_else(String::new,|t|t.render(l,&base));
     let discussion=if p.state==State::Open {review_url(&base,s.comparison.versions.selected)} else {base};
     let previous=list_search::Section::Pulls.earlier(l,&discussion,s.comments.first().map(|v|v.number));
     let list=if !rows.is_empty(){format!(r#"{previous}<ol class="comment-list">{rows}</ol>"#)}
@@ -438,7 +441,7 @@ fn comments(c:Chrome<'_>,s:PullDetail<'_>,activity:&str)->String{
         fill(PULL_COMMENTS_2,&[&csrf(c.session.csrf),s.repo.slug.0,&p.id.to_string(),&l.tr("pull.comment"),"1000",
             &l.tr("pull.comment_limit"),"",&l.tr("pull.add_comment")])
     }else{String::new()};
-    fill(PULL_COMMENTS_3,&[&l.tr("pull.comments"),&clipped,&list,&pager,&(form+activity)])
+    fill(PULL_COMMENTS_3,&[&l.tr("pull.comments"),&(overview+&clipped),&list,&pager,&(form+activity)])
 }
 pub fn detail(c:Chrome<'_>,s:PullDetail<'_>)->Result<String,Denial>{
     detail_at(c,s,"",None)

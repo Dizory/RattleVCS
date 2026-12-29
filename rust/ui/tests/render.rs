@@ -227,7 +227,7 @@ fn pull_file_tabs_keep_only_the_selected_versions_inline_notes() {
                 files: Some(&files), selected: 0, patch: Some(patch),
             },
             head_current: true,
-            lines: ReviewLines { selected: Some(line), comments: &comments, can_comment: true, viewed: [0; 32] },
+            lines: ReviewLines { selected: Some(line), comments: &comments, can_comment: true, can_manage: true, viewed: [0; 32] },
         },
         Versions { selected, updates: &[Update{tip:source,source:true,resolution:false};2] },
     ).unwrap();

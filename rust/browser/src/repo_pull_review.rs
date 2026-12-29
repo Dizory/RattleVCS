@@ -52,12 +52,16 @@ pub(super) fn page(
     mut features: repo_pages::Features,
     requested: Option<u32>,
 ) -> Reply {
-    let (repo, mut data) = match git_session::Repository::pull_page(f, slug, digest, selection) {
+    let repo_facts::Page::Pulls(Some(id), after, _) = selection else {
+        return not_found();
+    };
+    let snapshot = repo_facts::Page::PullOverview(id, after);
+    let (repo, mut data) = match git_session::Repository::pull_page(f, slug, digest, snapshot) {
         Ok(value) => value,
         Err(ReadError::Denied) => return not_found(),
         Err(_) => return unavailable(),
     };
-    let repo_facts::Data::PullDetail(row, _, _) = &mut data else {
+    let repo_facts::Data::PullDetail(row, comments, next) = &mut data else {
         return not_found();
     };
     let mut preview = pr::Compare::default();
@@ -71,6 +75,23 @@ pub(super) fn page(
     let last = latest.map_or(0, |v| v.number);
     if requested.is_some_and(|n| n > last) {
         return not_found();
+    }
+    let overview;
+    if row.count <= 128 {
+        if comments.len() != row.count as usize {
+            return unavailable();
+        }
+        let Some(slug) = rv_ui::Slug::from_catalog(slug) else {
+            return not_found();
+        };
+        let notes: Vec<_> = comments.iter().map(repo_pages::pull_comment).collect();
+        overview = pr::ThreadOverview::new(slug, repo_pages::pull(row).id, last, &notes);
+        preview.threads = Some(&overview);
+        // Paginate the very same snapshot after accounting for later replies.
+        if let Some(cursor) = after {
+            comments.retain(|comment| comment.id > cursor);
+        }
+        *next = repo_facts::take(comments, |comment| comment.id);
     }
     // Historical commits and files are immutable. Reopening an older
     // confirmation instead shows where to resume without a submit action.

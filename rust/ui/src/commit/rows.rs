@@ -35,14 +35,12 @@ enum Side {
     Right,
 }
 
+const CURRENT: &str = r#" aria-current="true""#;
+
 impl Row<'_> {
     fn render(&self, l: Locale, side: Option<Side>, out: &mut String) {
         let split = side.is_some();
-        let current = if split && self.selected {
-            r#" aria-current="true""#
-        } else {
-            ""
-        };
+        let current = if self.selected { CURRENT } else { "" };
         let _ = write!(
             out,
             r#"<div class="review-row {}"{}{current}><span class="review-nums"{}>"#,
@@ -252,6 +250,7 @@ impl Preview {
             first_added: None,
             limited: false,
             line_end: None,
+            threaded_lines: Default::default(),
         };
         let mut used = 0;
         let mut reserved = 0;
@@ -309,6 +308,7 @@ impl Preview {
                 };
                 let mut id = String::new();
                 let mut selected = false;
+                let mut threaded_line = None;
                 let mut extra = 0;
                 if let Some((notes, file)) = review.filter(|_| op == b'+' || op == b'-') {
                     let added = op == b'+';
@@ -318,12 +318,13 @@ impl Preview {
                         number: if added { new } else { old },
                     };
                     selected = notes.selected == Some(line);
+                    threaded_line = notes.by_line.contains_key(&line).then_some(line);
                     id = format!(r#" id="{}""#, line.tag());
                     let label = if added { &mut right } else { &mut left };
                     *label = notes.number(l, line);
                     // The same set of lines must be reachable in both languages
                     // and after another comment adds a marker to an earlier row.
-                    extra = id.len() + label.len();
+                    extra = id.len() + label.len() + if selected { CURRENT.len() } else { 0 };
                 }
                 let raw = bytes.strip_suffix(b"\n").unwrap_or(bytes);
                 // Keep CR visible, including CRLF-only changes. Splitting
@@ -367,6 +368,9 @@ impl Preview {
                     reserved += out.html.len() - start;
                 }
                 reserved += row_budget;
+                if let Some(line) = threaded_line {
+                    out.threaded_lines.insert(line);
+                }
                 if op == b'+' {
                     out.first_added.get_or_insert(new);
                 }
