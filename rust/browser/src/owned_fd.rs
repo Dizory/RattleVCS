@@ -56,7 +56,7 @@ fn bounded_number(raw:&str,max:u32)->Option<u32>{
  raw.parse::<u32>().ok().filter(|n|(1..=max).contains(n))
 }
 pub fn revision_number(raw:&str)->Option<u32>{bounded_number(raw,32)}
-fn pull_snapshot(op:&str)->Option<(u32,Option<u32>)>{
+pub(super) fn pull_snapshot(op:&str)->Option<(u32,Option<u32>)>{
  let raw=op.strip_prefix("pulls/")?;
  let (pull,revision)=match raw.split_once("/revisions/"){
   Some((pull,index))=>(pull,Some(revision_number(index)?)),

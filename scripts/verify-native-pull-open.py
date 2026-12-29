@@ -1273,7 +1273,9 @@ def branch_update_journey(client, git, folder):
           and "source-only.txt" in client.page(first + "/files"), "fresh version with incoming changes")
     first_diff = first + "/since/original/source"
     check(f'class="pr-since-review" href="{first_diff}"' in first_card
-          and "target-only.txt" in client.page(first_diff), "reviewer can resume after the first branch update")
+          and f'class="pr-after-review" href="{first_diff}"' in first_card
+          and f'class="pr-version-compare" href="{first_diff}"' in first_card
+          and "target-only.txt" in client.page(first_diff), "the menu, review and personal shortcut agree")
     client.page(first + "/since/original/target", status=404)
     merge, pinned = activity(first_card, "merge", 8)
     client.page(merge, {k: v for k, v in pinned.items() if k != "revision"}, 409)
@@ -1286,6 +1288,10 @@ def branch_update_journey(client, git, folder):
     before = heads(git)
     client.page(path, fields, 409)
     client.page(merge, pinned, 409)
+    target_delta = second + "/since/1/target"
+    check(f'class="pr-version-compare" href="{target_delta}"' in client.page(first + "/files")
+          and f'class="pr-version-compare" href="{target_delta}"' in client.page(second)
+          and "sync.txt" in client.page(target_delta), "either end opens the same target-only comparison")
     pinned_incoming = client.page(location + "/incoming")
     next_incoming = client.page(second + "/incoming")
     check("target-only.txt" in pinned_incoming and "sync.txt" not in pinned_incoming
@@ -1307,6 +1313,10 @@ def branch_update_journey(client, git, folder):
     for suffix in ("", "/commits", "/files"):
         check(f'class="pr-since-review" href="{since}source"' in client.page(third + suffix),
               "a single personal shortcut opens all source pushes since the last formal review")
+    other = client.page(first + "/files")
+    check(f'class="pr-version-compare" href="{third}/since/1/source"' in other
+          and f'class="pr-version-compare" href="{first_diff}"' in other
+          and 'class="pr-since-review"' not in other, "history allows earlier and later versions")
     proposed = client.page(since + "source")
     base = client.page(since + "target")
     check("target-only.txt" in proposed and "sync.txt" in proposed and "source-only.txt" not in proposed
@@ -1349,6 +1359,8 @@ def finish_branch_update(client, git):
         check(client.page(merge, fields, 303) == location, "separate confirmed merge after source updates")
     check(heads(git) == {**before, "sync-base": source} and 'id="pull-state">Merged' in client.page(location),
           "only explicit merge advances the target and closes the PR")
+    check(f'class="pr-after-review" href="{since}"' in client.page(location)
+          and 'class="pr-since-review"' not in client.page(location), "older reviews still link to the final changes")
     check("target-only.txt" in client.page(since) and "sync.txt" in client.page(since)
           and "sync.txt" in client.page(version + "/since/original/target"),
           "shared range links survive the independent merge")
@@ -1557,13 +1569,19 @@ def after_restart(ip, password):
     resolve = line_thread(client.page(focus), "open", action="resolve")
     # Replies in the general timeline do not supersede the latest line note.
     # The state change is on page two and must also update page one's overview.
+    # Render a full discussion bigger than the ordinary 128 KiB page budget.
     for number in range(3, 21):
-        body = dict(reply, seen=str(number - 1), body=f"General feedback {number}")
+        references = "#1 " * (310 if number == 3 else 140)
+        body = dict(reply, seen=str(number - 1), body=f"General feedback {number} {references}<end>")
         check(client.page(comment, body, 303).endswith(f"#pull-comment-{number}"),
               "conversation pagination setup")
     transition(client, focus, resolve, 21)
     first_page = client.page(REPO + "/pulls/1")
     last_page = client.page(REPO + "/pulls/1?after=20")
+    check(128 * 1024 < len(first_page.encode()) <= 512 * 1024 and
+          "General feedback 3 " + "#1 " * 310 + "&lt;end&gt;" in first_page and
+          'class="comment-reference"' in first_page and "<end>" not in first_page,
+          "a large review keeps ordinary links and the full text of unusually dense replies")
     check('id="pull-comment-20"' in first_page and 'id="pull-comment-21"' not in first_page and
           'id="pull-comment-20"' not in last_page and 'id="pull-comment-21"' in last_page,
           "the paginated timeline keeps its comment boundaries")
@@ -1581,7 +1599,9 @@ def after_restart(ip, password):
     location = client.page(close, fields, 303)
     check(location == REPO + "/pulls/1", "close redirect")
     client.page(close, fields, 409)
-    client.page(merge, confirmation, 409)
+    stale = client.page(merge, confirmation, 409)
+    check(len(stale.encode()) > 128 * 1024 and "General feedback 20" in stale and
+          'id="pull-merge"' not in stale, "stale confirmation preserves a large read-only discussion")
     client.page(comment, dict(reply, body="late reply"), 409)
     client.page(comment, reopen, 409)
     client.page(review_endpoint, dict(review_fields, body="Late overall review"), 409)

@@ -157,7 +157,7 @@ fn history(
         };
         let _ = write!(
             html,
-            r#"<li><a href="{url}"{current}><span>{mark}</span><span>{}</span>"#,
+            r#"<li class="pr-version-item"><a href="{url}"{current}><span>{mark}</span><span>{}</span>"#,
             revision_label(l, revision)
         );
         if let Some(number) = revision {
@@ -178,7 +178,9 @@ fn history(
                 let _ = write!(html, r#"<small>{}</small>"#, l.tr(key));
             }
         }
-        html.push_str("</a></li>");
+        html.push_str("</a>");
+        html.push_str(&range::choice(l, base, versions, version));
+        html.push_str("</li>");
     }
     html + "</ul></details>"
 }

@@ -577,6 +577,27 @@ pub(crate) fn render(text: &str, slug: Slug<'_>, kind: &str, locale: Locale) -> 
     render_with(text, &mut Renderer::new(prefix, locale)).unwrap_or_else(|| fallback(text))
 }
 
+// A page shows up to 20 replies beside a complete review summary. Dense
+// references and tables can expand a short reply into tens of KiB of HTML.
+// Keep the full escaped source when the formatted version would crowd out
+// the rest of the conversation, including links to later pages.
+pub(crate) fn pull_reply(text: &str, slug: Slug<'_>, locale: Locale) -> String {
+    pull_text(text, slug, locale, 10 * 1024)
+}
+
+pub(crate) fn pull_description(text: &str, slug: Slug<'_>, locale: Locale) -> String {
+    pull_text(text, slug, locale, 40 * 1024)
+}
+
+fn pull_text(text: &str, slug: Slug<'_>, locale: Locale, limit: usize) -> String {
+    let html = render(text, slug, "pulls", locale);
+    if html.len() > limit {
+        fallback(text)
+    } else {
+        html
+    }
+}
+
 pub(crate) fn task_progress(text: &str) -> (usize, usize) {
     if !["[ ]", "[x]", "[X]"]
         .iter()
@@ -692,6 +713,27 @@ mod tests {
             assert!(!html.contains("task-checkbox"));
             assert_eq!(task_progress(&raw), (0, 0));
         }
+    }
+
+    #[test]
+    fn dense_replies_keep_all_text_without_expanding_each_link() {
+        let name = "x".repeat(63);
+        let slug = Slug::from_catalog(&name).unwrap();
+        let raw = format!("**Start** <tag>\n{}end", "#1 ".repeat(310));
+        assert!(render(&raw, slug, "pulls", Locale::En).len() > 30 * 1024);
+        let page = pull_reply(&raw, slug, Locale::En);
+        assert_eq!(page, fallback(&raw));
+        assert_eq!(
+            pull_description(&raw, slug, Locale::En),
+            render(&raw, slug, "pulls", Locale::En)
+        );
+        let long = raw.repeat(2);
+        assert_eq!(pull_description(&long, slug, Locale::En), fallback(&long));
+        assert!(page.contains("&lt;tag&gt;<br>"));
+        assert!(page.ends_with("end</p>"));
+        let normal = pull_reply("**Start** #1", slug, Locale::En);
+        assert!(normal.contains("<strong>Start</strong>"));
+        assert!(normal.contains(&format!("href=\"/r/{name}/pulls/1\"")));
     }
 
     #[test]

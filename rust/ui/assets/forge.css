@@ -2153,12 +2153,13 @@ textarea:hover { border-color: var(--muted); }
 .gh-app .pr-version-history summary::-webkit-details-marker { display: none; }
 .gh-app .pr-version-history summary:hover { background: var(--wb-hover); color: var(--wb-text); }
 .gh-app .pr-version-history ul {
-  position: absolute; z-index: 4; inset-inline-end: 0; width: min(22rem, 100vw - 2.5rem);
+  position: absolute; z-index: 4; inset-inline-end: 0; width: min(26rem, 100vw - 2.5rem);
   min-width: 100%; max-height: min(45vh, 18rem); overflow: auto;
   margin: .25rem 0 0; padding: .25rem; list-style: none;
   background: var(--wb-surface); border: 1px solid var(--wb-rule); border-radius: .4rem;
   box-shadow: 0 .4rem 1.2rem #0002;
 }
+.gh-app .pr-version-item { display: grid; grid-template-columns: minmax(0, 1fr) 5rem; gap: .25rem; }
 .gh-app .pr-version-history a {
   display: grid; align-items: center; grid-template-columns: 1rem auto minmax(0, 1fr) auto;
   gap: .1rem .5rem; min-height: 2.25rem; padding: .4rem .5rem;
@@ -2172,6 +2173,10 @@ textarea:hover { border-color: var(--muted); }
 .gh-app .pr-version-history small { grid-column: 2 / -1; }
 .gh-app .pr-version-note { padding: .35rem .5rem .5rem; border-bottom: 1px solid var(--wb-rule); }
 .gh-app .pr-version-history a[aria-current] { color: var(--gh-link); font-weight: 500; }
+.gh-app .pr-version-history .pr-version-compare {
+  display: flex; justify-content: center; min-width: 4.9rem;
+  color: var(--gh-link); font-size: .81rem; font-weight: 400;
+}
 .gh-app .pr-version-history a:focus-visible { outline-offset: -2px; }
 .gh-app .pr-ref-hashes summary {
   display: inline-flex; gap: .45rem; align-items: center; min-height: 1.5rem;
@@ -2213,6 +2218,13 @@ textarea:hover { border-color: var(--muted); }
 .gh-app .pr-range .pr-scope-links { max-width: 100%; }
 .gh-app .pr-range .pr-scope-links a { overflow-wrap: anywhere; min-width: 0; }
 .gh-app .pr-range .pr-pair .compare-name { min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 27rem) {
+  .gh-app .pr-version-item { grid-template-columns: minmax(0, 1fr) 4.7rem; }
+  .gh-app .pr-version-item > a:first-child { grid-template-columns: .9rem minmax(0, 1fr) auto; gap: .12rem .33rem; }
+  .gh-app .pr-version-item bdi { grid-row: 2; grid-column: 2/-1; }
+  .gh-app .pr-version-item code { grid-row: 1; grid-column: 3; }
+  .gh-app .pr-version-history .pr-version-compare { min-width: 0; padding-inline: .35rem; }
+}
 .gh-app .pr-commits { margin: 0; overflow: hidden; }
 .gh-app .pr-commits ol { padding-bottom: 0; }
 .gh-app .pr-commits li + li { border-top: 1px solid var(--wb-rule); }
@@ -2226,7 +2238,8 @@ textarea:hover { border-color: var(--muted); }
   .gh-app .pr-tabs a { min-height: 2.75rem; padding-inline: .62rem; }
   .gh-app .pr-commits li > * { min-height: 2.75rem; padding-inline: .8rem; }
   .gh-app .pr-version-nav { display: block; border: 0; margin: .5rem 0 .85rem; }
-  .gh-app .pr-version-history ul { inset-inline: 0 auto; }
+  .gh-app .pr-version-history { width: min(26rem, 100%); }
+  .gh-app .pr-version-history ul { inset-inline: 0 auto; width: 100%; }
   .gh-app .pr-ref-hashes summary { min-height: 2rem; }
   .gh-app .pr-version-history :is(summary, a), .gh-app .pr-scope-links a { min-height: 2.75rem; }
 }
@@ -2910,6 +2923,7 @@ textarea:hover { border-color: var(--muted); }
 }
 .gh-app .pr-review-event:not(:last-child) { margin: 0 0 .45rem; }
 .gh-app .pr-review-event a { display: inline-flex; align-items: center; gap: .4rem; }
+.gh-app .pr-review-event .pr-after-review { color: var(--gh-link); font-weight: 400; }
 .gh-app :is(.pr-review-event,.pr-review-draft) code { padding: .1rem .33rem; font-size: .78rem; }
 .gh-app .pr-review-bar .btn { flex: 0 0 auto; min-height: 2rem; font-size: .855rem; font-weight: 500; }
 .gh-app .pr-review-launch { display: inline-flex; align-items: center; gap: .45rem; }

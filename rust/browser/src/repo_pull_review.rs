@@ -8,6 +8,10 @@ use rv_ui::{
     pr::{self, Merge},
 };
 
+// A conversation can include 32 revisions, the review summary for all
+// 128 events, a reviewer picker and one page of 20 formatted replies.
+pub(super) const MAX_PAGE: usize = 512 * 1024;
+
 fn relation(base: &MergeBase, ahead: usize, behind: usize) -> Merge {
     match base {
         MergeBase::Ambiguous => Merge::Ambiguous,
@@ -303,7 +307,7 @@ pub(super) fn page(
     else {
         return not_found();
     };
-    if page.len() > browser_issue::MAX_PAGE {
+    if page.len() > MAX_PAGE {
         return unavailable();
     }
     match repo.authorized() {

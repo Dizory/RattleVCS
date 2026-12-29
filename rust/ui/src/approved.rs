@@ -1151,6 +1151,8 @@ pub(crate) static CATALOG: &[(&str, &str, &str)] = &[
     ("pull.pending", "Confirming the merge", "Слияние подтверждается"),
     ("pull.pending_detail", "This pull request cannot change until the result is confirmed.", "Пока результат не подтверждён, запрос нельзя изменить."),
     ("pull.pulls_truncated", "Only some pull requests are shown.", "Показана часть запросов."),
+    ("pull.range_after", "Changes since this review", "Изменения после отзыва"),
+    ("pull.range_compare", "Compare", "Сравнить"),
     ("pull.range_title", "Compare versions", "Сравнение версий"),
     ("pull.ready", "Ready to merge", "Готов к слиянию"),
     ("pull.request_again", "request again", "повторно"),

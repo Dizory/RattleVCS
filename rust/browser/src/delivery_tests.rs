@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::{
-    browser_issue, owned_fd, repo_pages, send, serve_owned_requests, Delivery,
+    browser_issue, owned_fd, repo_pages, repo_pull_review, send, serve_owned_requests, Delivery,
     OWNED_FD_REQUEST_LIMIT, OWNED_FD_WATCHDOG,
 };
 use std::{
@@ -123,6 +123,37 @@ fn large_code_html_uses_its_own_budget_on_the_wire() {
         assert!(headers.contains("Cache-Control: no-store"));
         assert!(!headers.contains("Set-Cookie:"));
         assert_eq!(page, body);
+    }
+}
+
+#[test]
+fn pull_conversation_budget_covers_only_html_and_stale_confirmations() {
+    let limit = repo_pull_review::MAX_PAGE;
+    let html = format!("<!doctype html>{}", "a".repeat(limit - 15));
+    for code in [200, 409] {
+        let wire = response(Delivery::PullReview, code, &html);
+        let (headers, page) = wire.split_once("\r\n\r\n").unwrap();
+        assert!(headers.starts_with(&format!("HTTP/1.1 {code} ")));
+        assert!(headers.contains(&format!("Content-Length: {limit}\r\n")));
+        assert!(headers.contains("Cache-Control: no-store"));
+        assert!(!headers.contains("Set-Cookie:"));
+        assert_eq!(page, html);
+    }
+
+    let over = format!("{html}x");
+    for (delivery, code, body) in [
+        (Delivery::PullReview, 200, &over[..]),
+        (Delivery::PullReview, 409, &over),
+        (Delivery::PullReview, 200, &html[15..]),
+        (Delivery::PullReview, 400, &html),
+        (Delivery::PullReview, 403, &html),
+        (Delivery::Standard, 200, &html),
+        (Delivery::Standard, 409, &html),
+        (Delivery::Code, 409, &html),
+    ] {
+        let wire = response(delivery, code, body);
+        assert!(wire.starts_with("HTTP/1.1 503 Service Unavailable\r\n"));
+        assert!(!wire.contains("aaaaaaaaaa"));
     }
 }
 

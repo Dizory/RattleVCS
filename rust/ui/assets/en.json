@@ -749,6 +749,8 @@
   "pull.pending": "Confirming the merge",
   "pull.pending_detail": "This pull request cannot change until the result is confirmed.",
   "pull.pulls_truncated": "Only some pull requests are shown.",
+  "pull.range_after": "Changes since this review",
+  "pull.range_compare": "Compare",
   "pull.range_title": "Compare versions",
   "pull.ready": "Ready to merge",
   "pull.request_again": "request again",

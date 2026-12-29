@@ -152,7 +152,7 @@ pub(super) fn comment(
     versioned: bool,
     reopened: bool,
 ) -> String {
-    let render = |s| comment_markdown::render(s, repo.slug, "pulls", l);
+    let render = |s| comment_markdown::pull_reply(s, repo.slug, l);
     if repo.features.compare && !repo.features.large {
         let event = state::event(text);
         let note = event.map_or(text, |(_, _, note)| note);

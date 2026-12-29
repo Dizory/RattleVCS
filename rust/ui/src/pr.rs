@@ -455,7 +455,7 @@ fn comments(c:Chrome<'_>,s:PullDetail<'_>,activity:&str)->String{
     let rows=s.comments.iter().map(|r|{
         let (attrs,permalink)=list_search::Section::Pulls.comment_link(l,&base,r.number);
         let body=if let Some(note)=review_note(r.body) {
-            reviews::event(l,s.repo,&base,note,s.comparison.versions.latest())
+            reviews::event(l,s.repo,&base,note,s.comparison.versions)
         } else if let Some(request)=review_request(r.body) {
             reviews::request_event(l,request,r.author)
         } else {
@@ -566,7 +566,7 @@ fn detail_at(c:Chrome<'_>,s:PullDetail<'_>,activity:&str,reviews:&str,native_mer
         format!(r#"<div class="pr-merge-alert" role="alert">{} <a href="{}">{}</a></div>"#,
             l.tr(text),review_url(&link(slug,p.id),latest),l.tr("pull.open"))
     }else{String::new()};
-    let description=if s.description.is_empty(){String::new()}else{fill(PULL_DETAIL_1,&[&comment_markdown::render(s.description,slug,"pulls",l)])};
+    let description=if s.description.is_empty(){String::new()}else{fill(PULL_DETAIL_1,&[&comment_markdown::pull_description(s.description,slug,l)])};
     let body=h+&notice+&nav+reviews+&fill(PULL_DETAIL_4,&[&l.tr("pull.overview"),&refs,&merged,&description,&comparison(c,s,native_merge),&comments(c,s,activity)]);
     let t=if p.title.is_empty(){l.text("repo.pull")}else{p.title};
     let mut return_to=if p.state==State::Open {review_url(&url,versions.selected)} else {url};

@@ -142,6 +142,11 @@ for each changed branch. Switch between **Source branch** and **Target
 branch** to check them separately. Send the link to a teammate with access
 to share the same versions. Use **All changes** to submit a new review.
 
+To compare any two versions, open one of them, expand the version menu
+and select **Compare** beside the other. The diff runs from older to newer.
+In the conversation, **Changes since this review** jumps from a teammate's
+earlier review to the latest version.
+
 After a merge, the last version stays fixed even if the branches move
 again. The target can prove both revisions. The history walk covers up
 to 512 distinct commits across both branches. The page explains when a

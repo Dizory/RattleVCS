@@ -130,7 +130,7 @@ impl ReviewKind {
 
     fn icon(self) -> &'static str {
         match self {
-            Self::Comment => "comment",
+            Self::Comment => "review-comment",
             Self::Approve => "approved",
             Self::Changes => "changes-needed",
             Self::Withdraw => "back",
@@ -185,8 +185,9 @@ pub(super) fn event(
     repo: RepoChrome<'_>,
     base: &str,
     note: ReviewNote<'_>,
-    latest: u32,
+    versions: Versions<'_>,
 ) -> String {
+    let latest = versions.latest();
     let kind = note.kind;
     let version = note.pin.version;
     let revision = (version > 0).then_some(version);
@@ -201,14 +202,28 @@ pub(super) fn event(
     } else {
         tag
     };
+    let mut delta = String::new();
+    if repo.features.compare
+        && !repo.features.large
+        && version < latest
+        && kind != ReviewKind::Withdraw
+    {
+        if let Some(href) = range::between(base, versions, version, latest) {
+            let _ = write!(
+                delta,
+                r#"<a class="pr-after-review" href="{href}">{}</a>"#,
+                l.tr("pull.range_after")
+            );
+        }
+    }
     let mut html = format!(
-        r#"<div class="pr-review-event{muted}" data-verdict="{}"><span>{}{}</span>{link}</div>"#,
+        r#"<div class="pr-review-event{muted}" data-verdict="{}"><span>{}{}</span>{link}{delta}</div>"#,
         kind.value(),
         icon(kind.icon()),
         l.tr(kind.label())
     );
     if !note.text.is_empty() {
-        html.push_str(&comment_markdown::render(note.text, repo.slug, "pulls", l));
+        html.push_str(&comment_markdown::pull_reply(note.text, repo.slug, l));
     }
     html
 }

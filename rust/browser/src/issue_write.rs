@@ -367,7 +367,7 @@ struct Browser<'a> {
 }
 // The route, never an incoming path prefix or request header, selects the
 // delivery budget after its own authorization and rendering checks.
-enum Delivery { Standard, Asset(frontend::Asset), Code, Search, Resolution }
+enum Delivery { Standard, Asset(frontend::Asset), Code, Search, Resolution, PullReview }
 fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie:i64,state:&mut Browser,cookie_head:&mut Option<human_auth::Header>,receipt:&mut Option<pat::Receipt>,delivery:&mut Delivery)->Reply{
  if !head.is_ascii(){return bad_head()}
  let s=match str::from_utf8(head){Ok(v)=>v,Err(_)=>return bad_head()};
@@ -478,13 +478,18 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
    let limit=match op{"pulls/create"=>16384,"pulls/comment"|"pulls/merge-commit"=>7168,_=>512};
    if size>limit{return answer(413,"Form too large")}
    let Some(raw)=input_body(stream,initial,size)else{return bad_head()};
-   return match op{
+   let result=match op{
     "pulls/create"=>repo_pull_open::create(socket,f,slug,&raw,&cookies),
     "pulls/merge"=>repo_pull_merge::merge(socket,f,slug,&raw,&cookies,repo_pull_merge::Action::FastForward),
     "pulls/merge-commit"=>repo_pull_merge::merge(socket,f,slug,&raw,&cookies,repo_pull_merge::Action::MergeCommit),
     "pulls/update-branch"=>repo_pull_merge::merge(socket,f,slug,&raw,&cookies,repo_pull_merge::Action::UpdateBranch),
     _=>repo_pull_activity::post(f,slug,op,&raw,&cookies),
    };
+   // A stale confirmation re-renders the authorized conversation in place.
+   if result.0==409&&matches!(op,"pulls/merge"|"pulls/merge-commit"|"pulls/update-branch"){
+    *delivery=Delivery::PullReview;
+   }
+   return result
   }
   if matches!(op.split('/').next(),Some("issues"|"discussions"|"pulls")){
    if method!="GET"{return method_denied()}
@@ -506,7 +511,11 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
    let activity=primary&&f.maintenance().is_some_and(|h|h.pr_open());
    let merge=primary&&f.maintenance().is_some_and(|h|h.pr_merge());
    let pr_actions=rv_ui::pr::Actions{comment:activity,close:activity,merge,..Default::default()};
-   return repo_pages::page(f,path,&cookies,repo_pages::Features{discussions:true,peer_read,pr_actions,..Default::default()})
+   let result=repo_pages::page(f,path,&cookies,repo_pages::Features{discussions:true,peer_read,pr_actions,..Default::default()});
+   if primary&&owned_fd::pull_snapshot(op).is_some()&&matches!(result.0,200|409){
+    *delivery=Delivery::PullReview;
+   }
+   return result
   }
   if !matches!(op,""|"settings"|"settings/set"|"tokens"|"tokens/issue"|"tokens/revoke"){return not_found();}
   if !op.is_empty()&&repo!=route&&!(op=="settings"&&method=="GET"&&owned_fd::settings_page(path).is_some()){return not_found()}
@@ -557,6 +566,7 @@ fn send(stream:&mut TcpStream,mut code:u16,mut body:&str,auth_head:Option<human_
  let limit=match delivery{
   Delivery::Asset(a)=>return frontend::send_asset(stream,a),
   Delivery::Resolution if matches!(code,200|400|409)&&body.starts_with("<!doctype html>")&&auth_head.is_none()&&pat_page.is_none()=>repo_pull_resolve::MAX_PAGE,
+  Delivery::PullReview if matches!(code,200|409)&&body.starts_with("<!doctype html>")&&auth_head.is_none()&&pat_page.is_none()=>repo_pull_review::MAX_PAGE,
   Delivery::Code|Delivery::Search if code==200&&body.starts_with("<!doctype html>")&&auth_head.is_none()&&pat_page.is_none()=>repo_pages::MAX_CODE_PAGE,
   _=>browser_issue::MAX_PAGE,
  };

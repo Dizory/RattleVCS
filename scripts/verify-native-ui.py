@@ -726,6 +726,11 @@ def check_review_dialog(page, lang, view, width):
     assert launch.count() == request.count() == int(not old)
     assert page.locator(".pr-review-people .pr-verdict[data-verdict=changes]").count() == 1
     assert page.locator(".pr-review-event.is-previous").count() == (2 if old else 0)
+    later = page.locator(".pr-after-review")
+    assert later.count() == (2 if old else 0)
+    if old:
+        assert later.evaluate_all("aa => aa.every(a=>a.getAttribute('href')==='/r/field-work/pulls/42/revisions/1/since/original/source')")
+        assert later.first.inner_text() == ("Изменения после отзыва" if lang == "ru" else "Changes since this review")
     assert page.locator("#pull-comment-2 .comment-markdown strong").inner_text() == "<revision>"
     assert "rv-thread:review-v1" not in page.locator("main").text_content()
     assert page.locator(".pr-review-pending form").count() == int(not old)
@@ -1057,7 +1062,7 @@ def check_view(page, lang, view):
             assert page.locator(".pr-range [aria-current]").get_attribute("href") == diff
             assert page.locator(".pr-range .compare-name").inner_text().startswith("feature/")
             assert page.locator(".pr-range code").all_inner_texts() == ["1b60d425", "dd62a9a3"]
-            assert page.locator(".pr-version-history a").evaluate_all("aa => aa.every(a=>a.href.endsWith('/files'))")
+            assert page.locator(".pr-version-item > a:first-child").evaluate_all("aa => aa.every(a=>a.href.endsWith('/files'))")
             assert page.locator('a[href="' + diff + '?file=2#patch"]').count() and page.locator(".review-row.plus").count()
         assert page.locator(".pr-since-review, .pr-range a, .pr-range .compare-name").evaluate_all(
             """nodes => nodes.every(n => {
@@ -1090,7 +1095,15 @@ def check_view(page, lang, view):
         latest = root + "/revisions/2"
         selected = root if view == "pull-refresh" else latest
         menu = page.locator(".pr-version-history")
-        assert menu.locator("a").count() == 3 and menu.locator("a[aria-current]").count() == 1
+        versions = menu.locator(".pr-version-item > a:first-child")
+        assert versions.count() == 3 and menu.locator("a[aria-current]").count() == 1
+        assert not menu.locator("a[aria-current] + .pr-version-compare").count()
+        compare = menu.locator(".pr-version-compare")
+        starts = ([latest + "/since/original/source", root + "/revisions/1/since/original/target"]
+                  if view == "pull-refresh" else [latest + "/since/1/source", latest + "/since/original/source"])
+        assert compare.evaluate_all("aa => aa.map(a=>a.getAttribute('href'))") == starts
+        assert compare.evaluate_all("aa => aa.every(a=>a.getAttribute('aria-label').includes(' → '))")
+        assert compare.first.text_content() == ("Сравнить" if lang == "ru" else "Compare")
         hashes = menu.locator("code").all_text_contents()
         assert hashes == (["dd62a9a3", "8cec33b6"] if view == "pull-update"
                           else ["11111111", "22222222"]), hashes
@@ -1102,8 +1115,8 @@ def check_view(page, lang, view):
             assert page.locator("#pull-merge-commit input[name=revision]").input_value() == "2"
             assert page.locator("#pull-comment input[name=return_revision]").input_value() == "2"
         else:
-            assert menu.locator("a").last.get_attribute("href") == root + "/files"
-            assert menu.locator("a").nth(1).get_attribute("href") == root + "/revisions/1/updates"
+            assert versions.last.get_attribute("href") == root + "/files"
+            assert versions.nth(1).get_attribute("href") == root + "/revisions/1/updates"
             assert page.locator(".pr-scope-links a[aria-current]").get_attribute("href") == latest + "/updates"
             assert page.locator(".pr-scope-links a").first.get_attribute("href") == latest + "/files"
             assert page.locator(".review-row.plus").count() and not page.locator(".review-nums a, .pr-inline").count()
@@ -1551,6 +1564,18 @@ def main():
                         picker = page.locator(".pr-version-history summary")
                         picker.press("Enter")
                         assert page.locator(".pr-version-history ul").is_visible()
+                        assert page.locator(".pr-version-item").evaluate_all("""rows => rows.every(row => {
+                            const [pick,diff] = row.querySelectorAll("a");
+                            return row.scrollWidth <= row.clientWidth + 1 &&
+                                (!diff || (pick.getBoundingClientRect().right <= diff.getBoundingClientRect().left &&
+                                    diff.scrollWidth <= diff.clientWidth+1 && diff.clientWidth>=44));
+                        })"""), (view,width)
+                        page.keyboard.press("Tab")
+                        assert page.locator(".pr-version-item > a:first-child:focus").count()
+                        page.keyboard.press("Tab")
+                        if view != "pull-refresh":
+                            page.keyboard.press("Tab")
+                        assert page.locator(".pr-version-compare:focus").count()
                         assert page.locator(".pr-version-history :is(summary, a), .pr-scope-links a").evaluate_all(
                             """aa => aa.every(a => {
                                 const r = a.getBoundingClientRect();

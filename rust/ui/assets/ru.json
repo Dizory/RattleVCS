@@ -749,6 +749,8 @@
   "pull.pending": "Слияние подтверждается",
   "pull.pending_detail": "Пока результат не подтверждён, запрос нельзя изменить.",
   "pull.pulls_truncated": "Показана часть запросов.",
+  "pull.range_after": "Изменения после отзыва",
+  "pull.range_compare": "Сравнить",
   "pull.range_title": "Сравнение версий",
   "pull.ready": "Готов к слиянию",
   "pull.request_again": "повторно",
