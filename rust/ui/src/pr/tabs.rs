@@ -288,6 +288,28 @@ pub fn versioned_revisions(
             if s.mode != compare::Mode::Changes || !valid {
                 return Err(Denial::UnknownRepository);
             }
+            if tab != ReviewTab::Update && lines.comments.len() == p.comment_count as usize {
+                let pin = ReviewPin::new(
+                    versions.selected.unwrap_or(0),
+                    s.head.tip.as_str(),
+                    s.base.tip.as_str(),
+                );
+                if let Some(pin) = pin {
+                    let reviews = ReviewSummary::new(p.author, Some(pin), lines.comments);
+                    body.push_str(&reviews::bar(
+                        c,
+                        slug,
+                        p,
+                        versions,
+                        &reviews,
+                        pin,
+                        reviews::Controls {
+                            submit: lines.can_review && lines.can_comment && head_current,
+                            ..Default::default()
+                        },
+                    ));
+                }
+            }
             if active.is_some() && tab != ReviewTab::Commits {
                 body.push_str(&scope(l, &reviewed, tab, changed, p, &s));
             } else {

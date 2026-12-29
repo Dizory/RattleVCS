@@ -131,7 +131,7 @@ fn movement(raw: &[u8]) -> Option<(Change<'_>, Kind)> {
     Some((change, kind))
 }
 
-fn versions(row: &repo_facts::Pull, records: &[Vec<u8>]) -> Option<Vec<Entry>> {
+pub(super) fn versions(row: &repo_facts::Pull, records: &[Vec<u8>]) -> Option<Vec<Entry>> {
     let mut changes = Vec::new();
     let mut resolved = Vec::new();
     let mut merged = None;
@@ -217,6 +217,8 @@ mod tests {
 
     fn pull() -> repo_facts::Pull {
         repo_facts::Pull {
+            reviews: None,
+            candidates: Vec::new(),
             id: 7.try_into().unwrap(),
             source: "work".into(),
             target: "main".into(),

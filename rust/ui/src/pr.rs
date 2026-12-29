@@ -4,6 +4,10 @@
 use crate::*;
 use crate::{approved_code::*, approved_pr::*, code::{self,Commit,Oid,Permission}};
 mod line;
+mod decisions;
+mod reviews;
+pub use reviews::{ReviewFailure,review_recovery};
+pub use decisions::{REVIEW_PREFIX,ReviewFacts,ReviewKind,ReviewNote,ReviewPin,ReviewRequest,ReviewStatus,ReviewSummary,review_body,review_note,review_request};
 mod merge;
 pub mod resolve;
 pub use line::{Line,ReviewLines,ThreadAction,ThreadOverview,ThreadState,reserved_reply,thread_event,thread_state};
@@ -66,6 +70,7 @@ pub struct Pull<'a>{
     pub id:std::num::NonZeroU64,pub author:&'a str,pub created:i64,pub title:&'a str,
     pub source:&'a str,pub target:&'a str,pub state:State,
     pub body:&'a str,pub comment_count:u32,
+    pub reviews:Option<&'a ReviewFacts>,
 }
 #[derive(Clone,Copy,Default)]
 pub struct Actions{pub create:bool,pub merge:bool,pub close:bool,pub comment:bool}
@@ -79,6 +84,8 @@ pub struct PullList<'a>{
 pub struct Compare<'a>{
     pub versions:Versions<'a>,
     pub threads:Option<&'a ThreadOverview>,
+    pub reviews:Option<&'a ReviewSummary>,
+    pub reviewers:&'a [String],
     pub status:Merge,pub current_source:Option<Oid<'a>>,pub current_target:Option<Oid<'a>>,
     pub merge_conflict:bool,
     pub merge_tree:Option<Oid<'a>>,
@@ -172,8 +179,11 @@ pub fn list(c:Chrome<'_>,s:PullList<'_>)->Result<String,Denial>{
         let n=p.comment_count.to_string();
         let comments=if p.comment_count>0{format!(r#"<span class="record-meta" aria-label="{}">{}{n}</span>"#,
             l.named("issue.list.comment_count","{count}",&n),icon("comment"))}else{String::new()};
-        let meta=when+&comments+&list_search::tasks(l,p.body);
-        rows.push_str(&fill(PULL_LIST_2,&[p.state.keys().0,&link(slug,p.id),&icon(if p.state==State::Merged{"merged"}else{"pull"}),
+        let meta=when+&comments+&list_search::tasks(l,p.body)+&reviews::list_status(c,*p);
+        let revision = p.reviews.and_then(|facts|facts.version)
+            .filter(|&n| p.state==State::Open && repo.features.compare && !repo.features.large && (1..=32).contains(&n));
+        let url=review_url(&link(slug,p.id),revision);
+        rows.push_str(&fill(PULL_LIST_2,&[p.state.keys().0,&url,&icon(if p.state==State::Merged{"merged"}else{"pull"}),
             &escape(p.title),&p.id.to_string(),&line,&who,&meta,&state(l,p.state,false),&icon("chevron"),
             &u32::try_from(p.id.get()).ok().map_or_else(String::new,|id|s.search.hit(l,list_search::Section::Pulls,&link(slug,p.id),id))]));
     }
@@ -425,10 +435,16 @@ fn comments(c:Chrome<'_>,s:PullDetail<'_>,activity:&str)->String{
     let base=link(s.repo.slug,p.id);
     let rows=s.comments.iter().map(|r|{
         let (attrs,permalink)=list_search::Section::Pulls.comment_link(l,&base,r.number);
+        let body=if let Some(note)=review_note(r.body) {
+            reviews::event(l,s.repo,&base,note,s.comparison.versions.latest())
+        } else if let Some(request)=review_request(r.body) {
+            reviews::request_event(l,request,r.author)
+        } else {
+            line::comment(l,s.repo,&base,r.body,s.comparison.versions.latest()>0,
+                s.comparison.threads.is_some_and(|t|t.reopened(r.number.get())))
+        };
         fill(PULL_COMMENTS_0,&[&attrs,&permalink,
-            &escape(if r.author.is_empty(){l.text("pull.no_author")}else{r.author}),&time(r.created),"",
-            &line::comment(l,s.repo,&base,r.body,s.comparison.versions.latest()>0,
-                s.comparison.threads.is_some_and(|t|t.reopened(r.number.get())))])
+            &escape(if r.author.is_empty(){l.text("pull.no_author")}else{r.author}),&time(r.created),"",&body])
     }).collect::<String>();
     let overview=s.comparison.threads.map_or_else(String::new,|t|t.render(l,&base));
     let discussion=if p.state==State::Open {review_url(&base,s.comparison.versions.selected)} else {base};
@@ -444,16 +460,17 @@ fn comments(c:Chrome<'_>,s:PullDetail<'_>,activity:&str)->String{
     fill(PULL_COMMENTS_3,&[&l.tr("pull.comments"),&(overview+&clipped),&list,&pager,&(form+activity)])
 }
 pub fn detail(c:Chrome<'_>,s:PullDetail<'_>)->Result<String,Denial>{
-    detail_at(c,s,"",None)
+    detail_at(c,s,"","",None)
 }
 
 /// The native repository only accepts scoped actions. An ancestry
 /// preview never enables any of the legacy global mutations.
 pub fn review(c:Chrome<'_>,mut s:PullDetail<'_>)->Result<String,Denial>{
     let activity=review_actions(c,s);
+    let reviews=reviews::overview(c,s);
     let merge=s.actions.merge;
     s.actions=Actions::default();
-    detail_at(c,s,&activity,Some(merge))
+    detail_at(c,s,&activity,&reviews,Some(merge))
 }
 
 fn review_actions(c:Chrome<'_>,s:PullDetail<'_>)->String{
@@ -501,7 +518,7 @@ fn heading(l:Locale,repo:RepoChrome<'_>,p:Pull<'_>)->String{
     code::header(l,slug,"pulls",title,"",&trail(l,slug,p.id),&state(l,p.state,true),&byline)
 }
 
-fn detail_at(c:Chrome<'_>,s:PullDetail<'_>,activity:&str,native_merge:Option<bool>)->Result<String,Denial>{
+fn detail_at(c:Chrome<'_>,s:PullDetail<'_>,activity:&str,reviews:&str,native_merge:Option<bool>)->Result<String,Denial>{
     let p=s.pull;let slug=s.repo.slug;let l=c.locale;
     if !c.visible_repos.contains(&slug){return Err(Denial::UnknownRepository)}
     let h=heading(l,s.repo,p);
@@ -528,7 +545,7 @@ fn detail_at(c:Chrome<'_>,s:PullDetail<'_>,activity:&str,native_merge:Option<boo
             l.tr(if p.state==State::Merged{"pull.merge_already_done"}else{"pull.merge_changed"}),link(slug,p.id),l.tr("pull.open"))
     }else{String::new()};
     let description=if s.description.is_empty(){String::new()}else{fill(PULL_DETAIL_1,&[&comment_markdown::render(s.description,slug,"pulls",l)])};
-    let body=h+&notice+&nav+&fill(PULL_DETAIL_4,&[&l.tr("pull.overview"),&refs,&merged,&description,&comparison(c,s,native_merge),&comments(c,s,activity)]);
+    let body=h+&notice+&nav+reviews+&fill(PULL_DETAIL_4,&[&l.tr("pull.overview"),&refs,&merged,&description,&comparison(c,s,native_merge),&comments(c,s,activity)]);
     let t=if p.title.is_empty(){l.text("repo.pull")}else{p.title};
     let mut return_to=if p.state==State::Open {review_url(&url,versions.selected)} else {url};
     if p.state==State::Open && versions.selected.is_some() {

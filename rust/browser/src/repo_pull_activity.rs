@@ -3,8 +3,12 @@
 //! These are schema-6 collaboration writes. They never touch Git refs.
 //! The hot owner gate covers authorization, the row, the event and COMMIT.
 use super::*;
-use rv_ui::pr::{self, ThreadAction};
 use Val::{Num as N, Text as T};
+use rv_ui::pr::{self, ThreadAction};
+
+mod decision;
+mod recovery;
+mod request;
 
 const MAX_COMMENTS: i64 = 128;
 const MAX_ALL: i64 = 16_384;
@@ -21,7 +25,17 @@ enum Action {
         action: ThreadAction,
         last: u32,
     },
+    Review {
+        seen: i64,
+        action: ReviewAction,
+    },
     Close,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ReviewAction {
+    Decision(decision::Decision),
+    Request(request::Request),
 }
 
 struct Form {
@@ -33,7 +47,12 @@ struct Form {
     return_revision: Option<u32>,
 }
 
-fn form(slug: &str, op: &str, raw: &[u8]) -> Option<Form> {
+enum Submission {
+    Ready(Form),
+    InvalidReview(recovery::Draft),
+}
+
+fn submission(slug: &str, op: &str, raw: &[u8]) -> Option<Submission> {
     use browser_issue::unquote;
     let comment = match op {
         "pulls/comment" => true,
@@ -46,6 +65,9 @@ fn form(slug: &str, op: &str, raw: &[u8]) -> Option<Form> {
     let mut return_revision = None;
     let mut thread = None;
     let mut last = None;
+    let (mut verdict, mut review_version, mut source_oid, mut target_oid) =
+        (None, None, None, None);
+    let (mut reviewer, mut request) = (None, None);
     for pair in raw.split(|b| *b == b'&') {
         let eq = pair.iter().position(|b| *b == b'=')?;
         let value = &pair[eq + 1..];
@@ -82,20 +104,31 @@ fn form(slug: &str, op: &str, raw: &[u8]) -> Option<Form> {
                         .filter(|&n| (1..=i32::MAX as u32).contains(&n))?,
                 );
             }
+            b"verdict" if comment && verdict.is_none() => {
+                verdict = Some(pr::ReviewKind::parse(&unquote(value, 8)?)?);
+            }
+            b"review_version" if comment && review_version.is_none() => {
+                let version = copy_lease::decimal(&unquote(value, 2)?)?;
+                review_version = Some(u32::try_from(version).ok().filter(|&n| n <= 32)?);
+            }
+            b"source_oid" if comment && source_oid.is_none() => {
+                source_oid = Some(unquote(value, 40)?);
+            }
+            b"target_oid" if comment && target_oid.is_none() => {
+                target_oid = Some(unquote(value, 40)?);
+            }
+            b"reviewer" if comment && reviewer.is_none() => {
+                reviewer = Some(unquote(value, 32)?);
+            }
+            b"request" if comment && request.is_none() => {
+                request = Some(match unquote(value, 6)?.as_str() {
+                    "ask" => false,
+                    "cancel" => true,
+                    _ => return None,
+                });
+            }
             b"body" if comment && body.is_none() => {
-                // Native form submission expands LF to CRLF. Count the stored text.
-                let clean = unquote(value, 3048)?
-                    .replace("\r\n", "\n")
-                    .replace('\r', "\n");
-                if clean.len() > 2048
-                    || pr::reserved_reply(&clean)
-                    || clean
-                        .chars()
-                        .all(|c| separator(c) || matches!(c, '\t' | '\n'))
-                {
-                    return None;
-                }
-                body = Some(field(&clean, true)?);
+                body = Some(unquote(value, 3048)?);
             }
             _ => return None,
         }
@@ -113,24 +146,87 @@ fn form(slug: &str, op: &str, raw: &[u8]) -> Option<Form> {
         if seen > MAX_COMMENTS {
             return None;
         }
-        match (body, thread, last) {
-            (Some(body), None, None) => Action::Comment { seen, body },
-            (None, Some(action), Some(last)) if review.is_some() => {
-                Action::Thread { seen, action, last }
+        let is_request = reviewer.is_some() || request.is_some();
+        let decision_fields = (verdict, review_version, source_oid, target_oid);
+        match decision_fields {
+            (Some(kind), Some(version), Some(source), Some(target))
+                if !is_request
+                    && review.is_none()
+                    && return_revision.is_none()
+                    && thread.is_none()
+                    && last.is_none() =>
+            {
+                pr::ReviewPin::new(version, &source, &target)?;
+                let feedback = body.as_deref().unwrap_or("");
+                let Some(decision) =
+                    decision::Decision::new(kind, version, source, target, feedback)
+                else {
+                    if kind == pr::ReviewKind::Withdraw || pr::reserved_reply(feedback) {
+                        return None;
+                    }
+                    // A structurally valid submission may exceed the UTF-8 limit
+                    // even when it fits the native textarea's character limit.
+                    let text = field(&feedback.replace("\r\n", "\n").replace('\r', "\n"), true)?;
+                    return Some(Submission::InvalidReview(recovery::Draft {
+                        number,
+                        csrf: csrf?,
+                        kind,
+                        text,
+                    }));
+                };
+                Action::Review {
+                    seen,
+                    action: ReviewAction::Decision(decision),
+                }
             }
+            (None, None, None, None)
+                if is_request
+                    && body.is_none()
+                    && review.is_none()
+                    && thread.is_none()
+                    && last.is_none() =>
+            {
+                let request = request::Request::new(reviewer?, request?)?;
+                Action::Review {
+                    seen,
+                    action: ReviewAction::Request(request),
+                }
+            }
+            (None, None, None, None) if !is_request => match (body, thread, last) {
+                (Some(body), None, None) => {
+                    // Native form submission expands LF to CRLF. Count the stored text.
+                    let body = body.replace("\r\n", "\n").replace('\r', "\n");
+                    if body.len() > 2048
+                        || pr::reserved_reply(&body)
+                        || body
+                            .chars()
+                            .all(|c| separator(c) || matches!(c, '\t' | '\n'))
+                    {
+                        return None;
+                    }
+                    Action::Comment {
+                        seen,
+                        body: field(&body, true)?,
+                    }
+                }
+                (None, Some(action), Some(last)) if review.is_some() => {
+                    Action::Thread { seen, action, last }
+                }
+                _ => return None,
+            },
             _ => return None,
         }
     } else {
         Action::Close
     };
-    Some(Form {
+    Some(Submission::Ready(Form {
         number,
         csrf: csrf?,
         action,
         review,
         revision,
         return_revision,
-    })
+    }))
 }
 
 #[derive(PartialEq, Eq, Debug)]
@@ -176,7 +272,20 @@ fn apply(
 ) -> Option<Outcome> {
     let slug = f.slug.as_str();
     let lease = f.maintenance()?;
-    let _gate = lease.hot_gate()??;
+    let (snapshot, _gate) = if let Action::Review {
+        action: ReviewAction::Decision(decision),
+        ..
+    } = &form.action
+    {
+        match decision::Snapshot::capture(f, session, form, decision) {
+            Ok(snapshot) => (Some(snapshot), None),
+            Err(rv_git::ReadError::Denied) => return Some(Outcome::Denied),
+            Err(rv_git::ReadError::Stale) => return Some(Outcome::Resolved),
+            Err(_) => return None,
+        }
+    } else {
+        (None, Some(lease.hot_gate()??))
+    };
     if !lease.pr_open() || lease.agent_grants(slug).is_none() {
         return Some(Outcome::Denied);
     }
@@ -213,13 +322,48 @@ fn apply(
     if available != 1 {
         return Some(Outcome::Resolved);
     }
-    let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs()).ok()?;
     let mut require_write = write;
+    if let Action::Review { action, .. } = &form.action {
+        let row = repo_facts::pull_row(&db, slug, n)??;
+        match action {
+            ReviewAction::Decision(decision) => {
+                if !decision.allowed(&actor, &row) {
+                    return Some(Outcome::Denied);
+                }
+                match snapshot.as_ref()?.check(f, &row, decision) {
+                    Ok(()) => (),
+                    Err(rv_git::ReadError::Stale) => return Some(Outcome::Resolved),
+                    Err(_) => return None,
+                }
+            }
+            ReviewAction::Request(request) => {
+                require_write = request.requires_write(&actor);
+                if require_write && authorized(true)?.as_deref() != Some(actor.as_str()) {
+                    return Some(Outcome::Denied);
+                }
+                if !request.cancel
+                    && !repo_facts::reviewers(&db, slug, &actor, &row.author)?
+                        .contains(&request.reviewer)
+                {
+                    return Some(Outcome::Denied);
+                }
+            }
+        }
+    }
+    let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs()).ok()?;
     let (event, success) = match &form.action {
-        Action::Comment { seen, .. } | Action::Thread { seen, .. } => {
+        Action::Comment { seen, .. }
+        | Action::Thread { seen, .. }
+        | Action::Review { seen, .. } => {
             // A conversation reply is shared by every version. Return to the
             // selected comparison only while it is still the latest one.
-            let back = if let Some(version) = form.return_revision {
+            let back = if let Action::Review {
+                action: ReviewAction::Decision(decision),
+                ..
+            } = &form.action
+            {
+                decision.revision()
+            } else if let Some(version) = form.return_revision {
                 let row = repo_facts::pull_row(&db, slug, n)??;
                 repo_pull_versions::history(f, &row)
                     .ok()
@@ -278,6 +422,32 @@ fn apply(
                         Ok(None) => {
                             std::borrow::Cow::Owned(pr::thread_event(prefix, *action, *last))
                         }
+                        Err(outcome) => return Some(outcome),
+                    }
+                }
+                Action::Review { action, .. } => {
+                    if count > MAX_COMMENTS {
+                        return Some(Outcome::Limit);
+                    }
+                    let notes =
+                        repo_facts::pull_comments(&db, slug, n, None, MAX_COMMENTS as usize)?;
+                    let seen = usize::try_from(*seen).ok()?;
+                    let (result, body) = match action {
+                        ReviewAction::Decision(decision) => (
+                            decision::transition(&notes, &actor, seen, decision),
+                            std::borrow::Cow::Borrowed(decision.body.as_str()),
+                        ),
+                        ReviewAction::Request(request) => (
+                            request::transition(&notes, &actor, seen, request),
+                            std::borrow::Cow::Owned(request.body()),
+                        ),
+                    };
+                    match result {
+                        Ok(Some(repeated)) => {
+                            human_auth::finish(f, db)?;
+                            return Some(Outcome::Commented(repeated, back));
+                        }
+                        Ok(None) => body,
                         Err(outcome) => return Some(outcome),
                     }
                 }
@@ -366,9 +536,27 @@ pub(super) fn post(f: &volume::Fence, slug: &str, op: &str, raw: &[u8], cookies:
         None => return bad_head(),
     };
     let l = browser_discussion::locale(cookies);
-    let Some(mut form) = form(slug, op, raw) else {
-        return answer(400,l.t("Проверьте форму. В комментарии должно быть от 1 до 1000 знаков и не более 2048 байт UTF-8.",
+    let mut form = match submission(slug, op, raw) {
+        Some(Submission::Ready(form)) => form,
+        Some(Submission::InvalidReview(draft)) => {
+            return recovery::show(f, &session, l, &draft, pr::ReviewFailure::Invalid);
+        }
+        None if raw
+            .split(|b| *b == b'&')
+            .any(|p| p.starts_with(b"verdict=") || p.starts_with(b"request=")) =>
+        {
+            return answer(
+                400,
+                l.t(
+                    "Проверьте форму ревью и обновите страницу.",
+                    "Check the review form and reload the page.",
+                ),
+            );
+        }
+        None => {
+            return answer(400,l.t("Проверьте форму. В комментарии должно быть от 1 до 1000 знаков и не более 2048 байт UTF-8.",
             "Check the form. A comment must contain 1 to 1000 characters and at most 2048 UTF-8 bytes."));
+        }
     };
     let mut reviewed = None;
     if let Some(line) = form.review {
@@ -423,20 +611,10 @@ pub(super) fn post(f: &volume::Fence, slug: &str, op: &str, raw: &[u8], cookies:
         }
         Some(Outcome::Closed) => (303, format!("/r/{slug}/pulls/{}", form.number)),
         Some(Outcome::Denied) => browser_denied_lang(l),
-        Some(Outcome::Resolved) => answer(
-            409,
-            l.t(
-                "Состояние запроса изменилось. Обновите страницу.",
-                "The pull request has changed. Refresh the page.",
-            ),
-        ),
-        Some(Outcome::Limit) => answer(
-            409,
-            l.t(
-                "Достигнут лимит комментариев.",
-                "The comment limit has been reached.",
-            ),
-        ),
+        Some(Outcome::Resolved) => {
+            recovery::rejected(f, &session, l, &form, pr::ReviewFailure::Changed)
+        }
+        Some(Outcome::Limit) => recovery::rejected(f, &session, l, &form, pr::ReviewFailure::Full),
         Some(Outcome::Queue) => answer(
             503,
             l.t(
@@ -457,6 +635,156 @@ pub(super) fn post(f: &volume::Fence, slug: &str, op: &str, raw: &[u8], cookies:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn form(slug: &str, op: &str, raw: &[u8]) -> Option<Form> {
+        match submission(slug, op, raw)? {
+            Submission::Ready(form) => Some(form),
+            Submission::InvalidReview(_) => None,
+        }
+    }
+
+    #[test]
+    fn oversized_feedback_is_recoverable_without_ever_becoming_a_write() {
+        let source = "1".repeat(40);
+        let target = "2".repeat(40);
+        let raw = format!(
+            "slug=project&id=14&csrf=c&seen=0&review_version=0&source_oid={source}&target_oid={target}&verdict=changes&body=first%0D%0A{}",
+            "x".repeat(800)
+        );
+        let Some(Submission::InvalidReview(draft)) =
+            submission("project", "pulls/comment", raw.as_bytes())
+        else {
+            panic!("expected read-only feedback")
+        };
+        assert_eq!(draft.text, "first\n".to_owned() + &"x".repeat(800));
+        assert_eq!(draft.number, 14);
+        assert!(
+            submission(
+                "project",
+                "pulls/comment",
+                format!("{raw}&body=again").as_bytes()
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn a_reviewer_request_has_only_its_own_fields() {
+        let fields = "slug=project&id=14&csrf=c&seen=20";
+        let parse = |rest: &str| {
+            form(
+                "project",
+                "pulls/comment",
+                format!("{fields}&{rest}").as_bytes(),
+            )
+        };
+        let form = parse("reviewer=someone&request=cancel&return_revision=2").unwrap();
+        let Action::Review {
+            seen,
+            action: ReviewAction::Request(request),
+        } = form.action
+        else {
+            panic!("reviewer request expected");
+        };
+        assert_eq!(seen, 20);
+        assert!(request.cancel);
+        assert_eq!(request.reviewer, "someone");
+        assert_eq!(form.return_revision, Some(2));
+        assert!(parse("reviewer=someone&request=ask").is_some());
+        for invalid in [
+            "reviewer=someone",
+            "request=ask",
+            "reviewer=%40someone&request=ask",
+            "reviewer=someone&request=invite",
+            "reviewer=someone&reviewer=other&request=ask",
+            "reviewer=someone&request=ask&request=cancel",
+            "reviewer=someone&request=ask&return_revision=01",
+            "reviewer=someone&request=ask&body=",
+            "reviewer=someone&request=ask&review=file%3D2%26line%3DL18",
+            "reviewer=someone&request=ask&revision=2",
+            "reviewer=someone&request=ask&verdict=comment",
+            "reviewer=someone&request=ask&review_version=2",
+            "reviewer=someone&request=ask&thread=resolve&last=4",
+        ] {
+            assert!(parse(invalid).is_none(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn a_verdict_has_an_exact_form_with_a_canonical_review_pin() {
+        let base = "slug=project&id=14&csrf=c&seen=20";
+        let source = "1".repeat(40);
+        let target = "2".repeat(40);
+        let pins = format!("source_oid={source}&target_oid={target}");
+        let parse = |rest: &str| {
+            form(
+                "project",
+                "pulls/comment",
+                format!("{base}&{rest}").as_bytes(),
+            )
+        };
+        let vote = |rest: &str| parse(&format!("{pins}&{rest}"));
+        let parsed = vote("verdict=approve&review_version=0").unwrap();
+        let Action::Review {
+            seen,
+            action: ReviewAction::Decision(decision),
+        } = parsed.action
+        else {
+            panic!("verdict")
+        };
+        assert_eq!(seen, 20);
+        assert_eq!(decision.revision(), None);
+        assert_eq!(decision.kind, pr::ReviewKind::Approve);
+        let parsed = vote("verdict=comment&review_version=32&body=first%0D%0Asecond").unwrap();
+        let Action::Review {
+            action: ReviewAction::Decision(decision),
+            ..
+        } = parsed.action
+        else {
+            panic!("verdict")
+        };
+        assert_eq!(decision.revision(), Some(32));
+        assert_eq!(
+            pr::review_note(&decision.body).unwrap().text,
+            "first\nsecond"
+        );
+        assert!(vote("verdict=withdraw&review_version=2&body=").is_some());
+        assert!(vote("verdict=changes&review_version=2&body=details").is_some());
+        for invalid in [
+            "review_version=0&body=text",
+            "verdict=changes&review_version=2&body=",
+            "verdict=comment&review_version=2",
+            "verdict=withdraw&review_version=2&body=text",
+            "verdict=approve&review_version=00",
+            "verdict=approve&review_version=33",
+            "verdict=approve&review_version=2&review_version=2",
+            "verdict=approve&review_version=2&verdict=changes",
+            "verdict=approve&review_version=2&source_oid=1111",
+            "verdict=approve&review_version=2&target_oid=2222",
+            "verdict=approve&review_version=2&body=&body=",
+            "verdict=approve&review_version=2&review=file%3D2%26line%3DL18",
+            "verdict=approve&review_version=2&revision=2",
+            "verdict=approve&review_version=2&return_revision=2",
+            "verdict=approve&review_version=2&thread=resolve&last=5",
+            "verdict=approve&review_version=2&body=%3C%21--+rv-thread%3Areview-v1",
+        ] {
+            assert!(vote(invalid).is_none(), "{invalid}");
+        }
+        assert!(parse("verdict=approve&review_version=2").is_none());
+        assert!(
+            parse(&format!(
+                "verdict=approve&review_version=2&source_oid={source}"
+            ))
+            .is_none()
+        );
+        assert!(
+            parse(&format!(
+                "verdict=approve&review_version=2&source_oid={}&target_oid={target}",
+                "z".repeat(40)
+            ))
+            .is_none()
+        );
+    }
 
     #[test]
     fn a_thread_action_requires_an_exact_inline_form() {
@@ -575,19 +903,23 @@ mod tests {
             "&path=other",
             "&expected_source=a",
         ] {
-            assert!(form(
-                "project",
-                "pulls/comment",
-                format!("{note}{bad}").as_bytes()
-            )
-            .is_none());
+            assert!(
+                form(
+                    "project",
+                    "pulls/comment",
+                    format!("{note}{bad}").as_bytes()
+                )
+                .is_none()
+            );
         }
-        assert!(form(
-            "project",
-            "pulls/close",
-            b"slug=project&id=14&csrf=c&review=file%3D2%26line%3DL18"
-        )
-        .is_none());
+        assert!(
+            form(
+                "project",
+                "pulls/close",
+                b"slug=project&id=14&csrf=c&review=file%3D2%26line%3DL18"
+            )
+            .is_none()
+        );
         let reply = b"body=first%0D%0Asecond&seen=0&slug=project&id=14&csrf=c";
         assert!(form("project", "pulls/close", reply).is_none());
         assert_eq!(
@@ -692,12 +1024,14 @@ mod tests {
             "&review=file%3D2%26line%3DL18",
             "&revision=1",
         ] {
-            assert!(form(
-                "project",
-                "pulls/comment",
-                &[body.as_slice(), extra.as_bytes()].concat()
-            )
-            .is_none());
+            assert!(
+                form(
+                    "project",
+                    "pulls/comment",
+                    &[body.as_slice(), extra.as_bytes()].concat()
+                )
+                .is_none()
+            );
         }
     }
 
@@ -733,17 +1067,21 @@ mod tests {
         ] {
             assert!(parse(tail).is_none());
         }
-        assert!(form(
-            "project",
-            "pulls/comment",
-            format!("{reply}&revision=1").as_bytes(),
-        )
-        .is_none());
-        assert!(form(
-            "project",
-            "pulls/close",
-            b"slug=project&id=14&csrf=c&revision=1",
-        )
-        .is_none());
+        assert!(
+            form(
+                "project",
+                "pulls/comment",
+                format!("{reply}&revision=1").as_bytes(),
+            )
+            .is_none()
+        );
+        assert!(
+            form(
+                "project",
+                "pulls/close",
+                b"slug=project&id=14&csrf=c&revision=1",
+            )
+            .is_none()
+        );
     }
 }

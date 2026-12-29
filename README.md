@@ -92,6 +92,27 @@ Replying to a resolved thread reopens it. All participants see the same
 state, including after a server restart. Each thread stays on its original
 revision, file and side of the diff. Open conversations do not block merging.
 
+#### Requesting and submitting a review
+
+On an open PR, a writer can choose **Request review** in **Conversation**
+and select another repository member. The recipient can open **Reviews**
+and choose **Awaiting my review** in the PR list. The request stays open
+across pushes until the recipient submits a review or declines it. Writers
+can cancel an outstanding request or request another pass after a review.
+
+Choose **Review changes** in **Conversation**, **Commits** or the full
+**Changed files** comparison. You can comment, approve or request changes.
+PR authors can only comment on their own work. Sending a comment leaves
+an earlier decision in place. To remove your decision from the summary,
+choose **Withdraw my decision**. The conversation keeps the original review.
+
+A decision applies only to the exact pair of commits you reviewed. A push
+to either branch starts a fresh summary. If you have an outdated form,
+copy your draft from the response and check the new version before trying
+again. Reviews are advisory and merging requires separate confirmation.
+Each review, withdrawal, request, decline or cancellation uses one of the
+128 entries in the shared conversation.
+
 #### Reviewing a new push
 
 When either branch advances in the ordinary native repository, choose

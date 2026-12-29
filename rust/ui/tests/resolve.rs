@@ -59,6 +59,7 @@ fn page_with_plan(
         target: "main",
         state: State::Open,
         comment_count: 0,
+        reviews: None,
     };
     let files = [
         File {

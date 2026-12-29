@@ -15,6 +15,7 @@ pub struct Search<'a> {
     pub state_q: &'a BTreeMap<String, String>,
     pub mine_q: Option<&'a str>,
     pub mine: bool,
+    pub review_q: &'a [(&'static str, String, bool)],
     pub has_previous: bool,
     pub prev_before: Option<Number>,
     pub comment_hits: &'a BTreeMap<u32, (u32, String, String)>,
@@ -85,7 +86,7 @@ fn current(selected: bool) -> &'static str {
 }
 
 impl Section {
-    fn target(self, base: &str, n: u32) -> (String, String) {
+    pub(crate) fn target(self, base: &str, n: u32) -> (String, String) {
         let prefix = match self {
             Issues => "issue-comment",
             Pulls => "pull-comment",
@@ -168,6 +169,18 @@ impl Section {
         }
         if self == Pulls {
             examples.push(("wb.filter.branch", "base:main head:fix"));
+            examples.push((
+                "wb.filter.reviewed_by",
+                "reviewed-by:@me · -reviewed-by:alex",
+            ));
+            examples.push((
+                "pull.request_pending",
+                "review-requested:@me · -review-requested:alex",
+            ));
+            examples.push((
+                "wb.filter.review_status",
+                "review:approved · review:changes_requested · review:commented · review:none",
+            ));
         }
         let hint = examples
             .iter()
@@ -280,6 +293,40 @@ impl Search<'_> {
         )
     }
 
+    fn review_filter(&self, l: Locale, p: &Results<'_>) -> String {
+        if p.section != Pulls || self.review_q.is_empty() {
+            return String::new();
+        }
+        let mut choices = String::new();
+        let mut active = false;
+        for (key, q, selected) in self.review_q {
+            let caption = match *key {
+                "all" => "wb.filter.review_all",
+                "none" => "wb.filter.review_none",
+                "approved" => "pull.verdict_approved",
+                "changes_requested" => "pull.verdict_changes",
+                "commented" => "pull.verdict_commented",
+                "me" => "wb.filter.review_me",
+                "requested" => "wb.filter.review_requested",
+                _ => continue,
+            };
+            active |= *selected && *key != "all";
+            let url = href(p.base, q, self.sort, None, None);
+            choices.push_str(&format!(
+                r#"<a href="{url}" data-review="{key}"{}>{}{}</a>"#,
+                current(*selected),
+                icon("check"),
+                l.tr(caption)
+            ));
+        }
+        let label = l.tr("wb.filter.review_open");
+        format!(
+            r#"<details class="record-review" name="record-menu" data-active="{active}"><summary aria-label="{label}">{}<span>{label}</span>{}</summary><nav class="record-popover" aria-label="{label}">{choices}</nav></details>"#,
+            icon("review"),
+            icon("down")
+        )
+    }
+
     fn bar(&self, l: Locale, p: &Results<'_>) -> String {
         let mut states = String::new();
         for &state in p.section.states() {
@@ -326,9 +373,10 @@ impl Search<'_> {
             ));
         }
         let label = l.tr("wb.filter.sort");
+        let reviews = self.review_filter(l, p);
         format!(
             r#"<div class="record-bar">
-          <nav class="record-states" aria-label="{}">{states}</nav>
+          <nav class="record-states" aria-label="{}">{states}</nav>{reviews}
           <details class="record-sort" name="record-menu"><summary title="{caption}"><span class="sr-only">{label} </span><span class="record-order">{caption}</span>{}</summary>
             <nav class="record-popover" aria-label="{label}">{options}</nav></details>
         </div>"#,

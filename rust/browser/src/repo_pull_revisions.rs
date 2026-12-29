@@ -209,7 +209,9 @@ pub(super) fn page(f: &volume::Fence, path: &str, cookies: &[&str], owner: bool)
     let repo_facts::Data::PullDetail(row, comments, _) = &data else {
         return not_found();
     };
-    let history = match repo_pull_versions::history(f, row) {
+    let recorded = repo_pull_versions::history(f, row);
+    let verified = recorded.is_ok();
+    let history = match recorded {
         Ok(history) => history,
         Err(_) if revision.is_none() => Vec::new(),
         Err(ReadError::Denied) => return not_found(),
@@ -248,6 +250,24 @@ pub(super) fn page(f: &volume::Fence, path: &str, cookies: &[&str], owner: bool)
     let can_comment = owner
         && row.publication == pr::Publication::None
         && f.maintenance().is_some_and(|h| h.pr_open());
+    // A prior revision may still accept line replies. An overall decision
+    // must describe the full, current pair seen in the owner's Git snapshot.
+    let can_review = can_comment
+        && verified
+        && row.state == pr::State::Open
+        && row.count < 128
+        && tab != ReviewTab::Update
+        && source != target
+        && revision == history.last().map(|v| v.number)
+        && match repo.branches() {
+            Ok(branches) => {
+                let current =
+                    |name: &str, tip: &str| branches.iter().any(|(b, id)| b == name && id == tip);
+                current(&row.source, source) && current(&row.target, target)
+            }
+            Err(ReadError::Denied) => return not_found(),
+            Err(_) => false,
+        };
     let versions = || pr::Versions {
         selected: revision,
         updates: &updates,
@@ -329,6 +349,7 @@ pub(super) fn page(f: &volume::Fence, path: &str, cookies: &[&str], owner: bool)
                             selected: line,
                             comments: &replies,
                             can_comment,
+                            can_review: can_review && report.head_current,
                             can_manage: repo.actor.access >= 2,
                             viewed: viewed::for_page(cookies, chrome.session.actor.name, path),
                         },

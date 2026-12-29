@@ -5,6 +5,7 @@ use super::*;
 use rv_ui::{issue,discussion,pr,collab_view::Number};
 use Val::{Text as T,Num as N};
 mod list_search;
+mod pull_reviews;
 pub use list_search::{ListSearch, Query as ListQuery};
 
 pub const PAGE:usize=20;
@@ -90,7 +91,7 @@ pub struct Category{pub id:Number,pub name:String,pub kind:discussion::Kind}
 pub struct Topic{pub id:Number,pub category:String,pub kind:discussion::Kind,pub title:String,pub body:String,pub author:String,pub created:i64,pub locked:bool,pub hidden:bool,pub accepted:Option<Number>,pub count:u32}
 pub struct DiscussionReply{pub id:Number,pub parent:Option<Number>,pub depth:u8,pub body:String,pub author:String,pub created:i64,pub hidden:bool}
 pub struct Audit{pub id:Number,pub topic:Number,pub reply:Option<Number>,pub action:discussion::AuditAction,pub actor:String,pub reason:String,pub created:i64}
-pub struct Pull{pub id:Number,pub title:String,pub body:String,pub author:String,pub source:String,pub target:String,pub src:String,pub dst:String,pub merged:Option<String>,pub merged_by:Option<String>,pub state:pr::State,pub created:i64,pub publication:pr::Publication,pub count:u32}
+pub struct Pull{pub id:Number,pub title:String,pub body:String,pub author:String,pub source:String,pub target:String,pub src:String,pub dst:String,pub merged:Option<String>,pub merged_by:Option<String>,pub state:pr::State,pub created:i64,pub publication:pr::Publication,pub count:u32,pub reviews:Option<pr::ReviewFacts>,pub candidates:Vec<String>}
 pub enum Data{IssueList(Vec<Issue>,Option<Number>,(u32,u32),ListSearch),IssueDetail(Issue,Vec<Comment>,Option<Number>),DiscussionList(Vec<Category>,Vec<Topic>,Option<Number>,Option<Number>,ListSearch),DiscussionDetail(Topic,Vec<DiscussionReply>,Option<Number>),Audit(Vec<Audit>,Option<Number>),PullList(Vec<Pull>,Option<Number>,ListSearch),PullDetail(Pull,Vec<Comment>,Option<Number>)}
 fn actor(db:&Db,f:&volume::Fence,slug:&str,d:&[u8;32])->Option<Option<Actor>>{
  let h=f.maintenance()?;
@@ -131,11 +132,15 @@ fn get_pull(s:Statement)->Option<Pull>{
  if let Some(v)=&merged{rv_ui::code::Oid::from_git(v)?;}
  Some(Pull{id:num(s,0)?,title:text(s,1,240)?,body:text(s,2,4096)?,author:text(s,3,64)?,source:text(s,4,192)?,target:text(s,5,192)?,src,dst,merged,merged_by:opt_text(s,13,64)?,
  state:match text(s,9,6)?.as_str(){"open"=>pr::State::Open,"closed"=>pr::State::Closed,"merged"=>pr::State::Merged,_=>return None},created:int(s,10)?,
- publication:match opt_text(s,11,7)?.as_deref(){None=>pr::Publication::None,Some("pending")=>pr::Publication::Pending,Some("blocked")=>pr::Publication::Blocked,_=>return None},count:count(s,12)?})
+ publication:match opt_text(s,11,7)?.as_deref(){None=>pr::Publication::None,Some("pending")=>pr::Publication::Pending,Some("blocked")=>pr::Publication::Blocked,_=>return None},count:count(s,12)?,reviews:None,candidates:Vec::new()})
 }
 fn before(n:Option<Number>)->i64{n.map_or(2147483648,|v|i64::from(v.get()))}
 fn after(n:Option<Number>)->i64{n.map_or(0,|v|i64::from(v.get()))}
+#[cfg(test)]
 fn query(db:&Db,slug:&str,p:Page,a:&Actor)->Option<Option<Data>>{
+ scoped_query(db,slug,p,a,None)
+}
+fn scoped_query(db:&Db,slug:&str,p:Page,a:&Actor,f:Option<&volume::Fence>)->Option<Option<Data>>{
  let data=match p{
  Page::Issues(None,c,query)=>{
  let rows=rows(db,format!("{ISSUE} WHERE i.slug=?1 LIMIT {}\0",MAX_ISSUES+1).as_bytes(),&[T(slug)],MAX_ISSUES,get_issue)?;
@@ -168,12 +173,17 @@ fn query(db:&Db,slug:&str,p:Page,a:&Actor)->Option<Option<Data>>{
  let next=take(&mut v,|x|x.id);Data::Audit(v,next)
  },
  Page::Pulls(None,c,query)=>{
- let rows=rows(db,format!("{PULL} WHERE p.slug=?1 LIMIT {}\0",MAX_PULLS+1).as_bytes(),&[T(slug)],MAX_PULLS,get_pull)?;
+ let mut rows=rows(db,format!("{PULL} WHERE p.slug=?1 LIMIT {}\0",MAX_PULLS+1).as_bytes(),&[T(slug)],MAX_PULLS,get_pull)?;
+ pull_reviews::attach(db,slug,&mut rows,f)?;
  let (items,next,search)=list_search::select(rows,query,c,&a.name,false,list_search::CommentRows{db,slug})?;
  Data::PullList(items,next,search)
  },
  Page::Pulls(Some(id),..)|Page::PullFiles(id)|Page::PullOverview(id,_)=>{
- let Some(pull)=pull_row(db,slug,i64::from(id.get()))?else{return Some(None)};
+ let Some(mut pull)=pull_row(db,slug,i64::from(id.get()))?else{return Some(None)};
+ if matches!(p,Page::PullOverview(..)) && pull.state==pr::State::Open &&
+     pull.publication==pr::Publication::None && pull.count<128 && a.access>=2 {
+    pull.candidates=reviewers(db,slug,&a.name,&pull.author)?;
+ }
  // Keep older, over-limit conversations paginated without guessing their state.
  let (all_replies,c)=match p{
     Page::Pulls(_,c,_) => (false,c),
@@ -186,6 +196,9 @@ fn query(db:&Db,slug:&str,p:Page,a:&Actor)->Option<Option<Data>>{
  },
  _=>return None};Some(Some(data))
 }
+pub(super) fn reviewers(db:&Db,slug:&str,actor:&str,author:&str)->Option<Vec<String>>{
+ pull_reviews::candidates(db,slug,actor,author)
+}
 pub(super) fn pull_comments(db:&Db,slug:&str,n:i64,c:Option<Number>,limit:usize)->Option<Vec<Comment>>{
  rows(db,b"SELECT number,author,body,created_at FROM main.pull_request_comments WHERE slug=?1 AND pr_number=?2 AND number>?3 ORDER BY number LIMIT ?4\0",&[T(slug),N(n),N(after(c)),N(limit as i64)],limit,get_comment)
 }
@@ -195,7 +208,7 @@ pub(super) fn pull_row(db:&Db,slug:&str,n:i64)->Option<Option<Pull>>{
 }
 pub(super) fn read(f:&volume::Fence,slug:&str,p:Page,d:&[u8;32])->Option<Option<(Actor,Data)>>{
  let db=Db::open(f,false)?;db.check_schema(f,false)?;
- let out=match actor(&db,f,slug,d)?{Some(a)=>query(&db,slug,p,&a)?.map(|v|(a,v)),None=>None};
+ let out=match actor(&db,f,slug,d)?{Some(a)=>scoped_query(&db,slug,p,&a,Some(f))?.map(|v|(a,v)),None=>None};
  human_auth::finish(f,db)?;Some(out)
 }
 pub(super) fn authorized(f:&volume::Fence,slug:&str,d:&[u8;32],expected:&Actor)->Option<bool>{
@@ -249,13 +262,13 @@ fn list_search_uses_repo_scoped_counts_and_legacy_sql_rows() {
         b"CREATE TABLE main.discussion_replies(slug,topic_number)\0",
         b"CREATE TABLE main.pull_requests(slug,number,title,body,author,source,target,source_oid,target_oid,merged_oid,status,created_at,merged_by)\0",
         b"CREATE TABLE main.pull_request_merges(slug,pr_number,state)\0",
-        b"CREATE TABLE main.pull_request_comments(slug,pr_number)\0",
+        b"CREATE TABLE main.pull_request_comments(slug,pr_number,number,author,body,created_at)\0",
         b"INSERT INTO main.issues VALUES('a',1,'CAM open','catalog','alice','open',7,NULL,NULL),('a',2,'CAM closed','catalog','alice','closed',6,'alice',8),('b',2,'CAM closed','private second repo','alice','closed',5,'alice',8)\0",
         b"INSERT INTO main.issue_comments VALUES('a',1),('a',1),('b',1),('b',2)\0",
         b"INSERT INTO main.discussion_categories VALUES('a',1,'Questions','qa'),('a',2,'General','discussion')\0",
         b"INSERT INTO main.discussion_topics VALUES('a',1,1,'Pin','visible first','alice',7,1,0,1),('a',2,1,'Private title','private description','hiddenactor',8,1,1,2),('a',3,2,'Topic','General description','alice',9,0,0,NULL)\0",
         b"INSERT INTO main.discussion_replies VALUES('a',1),('b',1)\0",
-        b"INSERT INTO main.pull_request_comments VALUES('a',1),('a',1),('a',2),('b',2),('b',2)\0",
+        b"INSERT INTO main.pull_request_comments VALUES('a',1,1,'alice','note',1),('a',1,2,'bob','other',2),('a',2,1,'bob','private',1),('b',2,1,'alice','b only',1),('b',2,2,'bob','b only',2)\0",
     ] {
         db.control(sql).unwrap();
     }
@@ -280,6 +293,18 @@ fn list_search_uses_repo_scoped_counts_and_legacy_sql_rows() {
     assert_eq!(items.iter().map(|row| (row.id.get(), row.count)).collect::<Vec<_>>(), [(1, 2), (2, 1), (3, 0)]);
     assert_eq!(search.counts["closed"], 1);
     assert_eq!(search.counts["merged"], 1);
+    let pin=pr::ReviewPin::new(0,"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb").unwrap();
+    let review=pr::review_body(pin,pr::ReviewKind::Approve,"Reviewed drawing").unwrap();
+    db.exec(b"UPDATE main.pull_request_comments SET body=?1 WHERE slug='b' AND number=2\0",&[T(&review)]).unwrap();
+    let Data::PullList(items, None, _) = choose("/r/a/pulls?q=review%3Anone") else { panic!("no reviews") };
+    assert_eq!(items.len(),3);
+    db.exec(b"UPDATE main.pull_request_comments SET body=?1 WHERE slug='a' AND pr_number=1 AND number=2\0",&[T(&review)]).unwrap();
+    let Data::PullList(items, None, _) = choose("/r/a/pulls?q=reviewed-by%3Abob") else { panic!("history") };
+    assert_eq!(items.len(),1);
+    assert_eq!(items[0].id.get(),1);
+    // Without an owner journal this can show authors, but not a live verdict.
+    let Data::PullList(items, None, _) = choose("/r/a/pulls?q=review%3Aapproved") else { panic!("no current proof") };
+    assert!(items.is_empty());
 
     let Data::DiscussionList(_, items, None, None, search) = choose("/r/a/discussions") else { panic!("discussions") };
     assert_eq!(search.counts["all"], 3);

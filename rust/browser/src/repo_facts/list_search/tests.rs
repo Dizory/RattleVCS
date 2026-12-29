@@ -227,6 +227,8 @@ fn pull(id: u32, source: &str, target: &str, state: pr::State, count: u32) -> Pu
         created: 0,
         publication: pr::Publication::None,
         count,
+        reviews: None,
+        candidates: Vec::new(),
     }
 }
 
@@ -295,6 +297,153 @@ fn pull_branches_are_case_sensitive_and_closed_excludes_merged() {
     assert_eq!(search.counts["all"], 3);
     assert_eq!(search.counts["closed"], 1);
     assert_eq!(search.counts["merged"], 1);
+}
+
+#[test]
+fn pull_review_filters_distinguish_current_status_from_review_history() {
+    use pr::ReviewStatus::{Approved, Changes, Commented};
+    use pr::State::{Closed, Merged, Open};
+    let rows = || {
+        let with_reviews = |mut pull: Pull, status, reviewers: &[&str], pending: &[&str]| {
+            pull.reviews = Some(pr::ReviewFacts {
+                version: None,
+                reviewed_by: reviewers.iter().map(|name| (*name).to_owned()).collect(),
+                status,
+                pending: pending.iter().map(|name| (*name).to_owned()).collect(),
+            });
+            pull
+        };
+        vec![
+            with_reviews(
+                pull(1, "topic", "main", Open, 1),
+                Some(Approved),
+                &["Alice"],
+                &["BOB"],
+            ),
+            with_reviews(
+                pull(2, "topic", "main", Closed, 2),
+                Some(Approved),
+                &["Carol"],
+                &["alice"],
+            ),
+            with_reviews(
+                pull(3, "topic", "main", Open, 2),
+                Some(Changes),
+                &["BOB"],
+                &["ALICE"],
+            ),
+            with_reviews(
+                pull(4, "topic", "main", Merged, 1),
+                Some(Commented),
+                &["Alice"],
+                &["alice"],
+            ),
+            with_reviews(
+                pull(5, "topic", "main", Open, 2),
+                Some(pr::ReviewStatus::None),
+                &["Alice", "Bob"],
+                &["Alice"],
+            ),
+            pull(6, "topic", "main", Open, 0),
+            pull(7, "topic", "main", Open, 2),
+            with_reviews(pull(8, "topic", "main", Open, 2), None, &["Alice"], &[]),
+        ]
+    };
+    for (q, expected) in [
+        ("review:approved", vec![2, 1]),
+        ("review:changes_requested", vec![3]),
+        ("review:commented", vec![4]),
+        ("review:none", vec![6, 5]),
+        ("reviewed-by:@me", vec![8, 5, 4, 1]),
+        ("reviewed-by:bOb", vec![5, 3]),
+        ("review:none reviewed-by:ALICE", vec![5]),
+        ("-review:approved", vec![6, 5, 4, 3]),
+        ("-review:none -review:changes_requested", vec![4, 2, 1]),
+        ("review:approved -reviewed-by:@me", vec![2]),
+        ("reviewed-by:@me -reviewed-by:bob", vec![8, 4, 1]),
+        ("review-requested:@me", vec![5, 3]),
+        ("review-requested:bOb", vec![1]),
+        (
+            "review-requested:alicE reviewed-by:@me review:none",
+            vec![5],
+        ),
+        ("review-requested:@me -reviewed-by:@me", vec![3]),
+        ("review-requested:@me -review-requested:ALICE", vec![]),
+        ("-review-requested:@me -reviewed-by:@me", vec![7, 6, 2]),
+        ("review:approved -review-requested:@me", vec![2, 1]),
+        (r#""review-requested:@me""#, vec![]),
+        ("review:approved review:commented", vec![]),
+        ("review:unknown", vec![]),
+        (r#""review:none""#, vec![]),
+    ] {
+        let (page, _, search) = select(rows(), query(q, ""), None, "alice", false).unwrap();
+        assert_eq!(ids(&page), expected, "{q}");
+        assert_eq!(search.counts["all"] as usize, expected.len(), "{q}");
+        assert!(search.comment_hits.is_empty(), "{q}");
+    }
+    let (page, _, search) = select(
+        rows(),
+        query("is:open review:approved", ""),
+        None,
+        "alice",
+        false,
+    )
+    .unwrap();
+    assert_eq!(ids(&page), [1]);
+    assert_eq!(search.counts["open"], 1);
+    assert_eq!(search.counts["closed"], 1);
+    assert_eq!(search.state_q["closed"], "review:approved is:closed");
+}
+
+#[test]
+fn pull_review_qualifiers_remain_literal_on_other_records() {
+    let q = "review:approved -review:none reviewed-by:@me -reviewed-by:alice review-requested:@me -review-requested:bob";
+    let issues = vec![issue_row(1, q, "", "alice", issue::State::Open, 0)];
+    let mut discussion = topic(1, discussion::Kind::Discussion, false, false, false);
+    discussion.title = q.to_owned();
+    let (page, _, search) = select(issues, query(q, ""), None, "alice", false).unwrap();
+    assert_eq!(ids(&page), [1]);
+    assert!(search.review_q.is_empty());
+    let (page, _, search) = select(vec![discussion], query(q, ""), None, "alice", false).unwrap();
+    assert_eq!(ids(&page), [1]);
+    assert!(search.review_q.is_empty());
+}
+
+#[test]
+fn pull_review_links_replace_only_their_own_filters() {
+    let q = r#"head:topic "review-requested:@me" reviewed-by:@me review-requested:bob -review-requested:@me -review:approved"#;
+    let (_, _, search) =
+        select(Vec::<Pull>::new(), query(q, "oldest"), None, "alice", false).unwrap();
+    assert_eq!(search.sort, "oldest");
+    let options = &search.review_q;
+    assert_eq!(
+        options
+            .iter()
+            .rev()
+            .take(2)
+            .map(|option| option.0)
+            .collect::<Vec<_>>(),
+        ["requested", "me"]
+    );
+    let option = |key| options.iter().find(|option| option.0 == key).unwrap();
+    assert_eq!(
+        option("approved").1,
+        r#"head:topic "review-requested:@me" reviewed-by:@me review-requested:bob -review-requested:@me review:approved"#
+    );
+    assert_eq!(
+        option("requested").1,
+        r#"head:topic "review-requested:@me" reviewed-by:@me review-requested:bob -review:approved review-requested:@me"#
+    );
+    assert!(!option("requested").2);
+    let options = Filter::new(&option("requested").1, Kind::Pull)
+        .unwrap()
+        .review_links();
+    let (_, without, selected) = options.last().unwrap();
+    assert_eq!(
+        without,
+        r#"head:topic "review-requested:@me" reviewed-by:@me review-requested:bob -review:approved"#
+    );
+    assert!(*selected);
 }
 
 fn topic(id: u32, kind: discussion::Kind, locked: bool, accepted: bool, hidden: bool) -> Topic {
@@ -500,6 +649,74 @@ fn pull_search_indexes_people_and_replies_without_control_records() {
     let (page, _, search) = choose("in:comments width -commenter:editor");
     assert_eq!(ids(&page), [3]);
     assert_eq!(search.comment_hits[&3].0, 1);
+}
+
+#[test]
+fn pull_review_search_matches_only_user_text_and_projects_clean_excerpts() {
+    use Val::{Num, Text};
+    let db = test_db();
+    db.control(b"CREATE TABLE main.pull_request_comments(slug,pr_number,number,author,body)\0")
+        .unwrap();
+    let source = "a".repeat(40);
+    let target = "b".repeat(40);
+    let pin = || pr::ReviewPin {
+        version: 1,
+        source: &source,
+        target: &target,
+    };
+    let approve = pr::review_body(pin(), pr::ReviewKind::Approve, "").unwrap();
+    let changes =
+        pr::review_body(pin(), pr::ReviewKind::Changes, "Please smooth the curve").unwrap();
+    let invalid = "<!-- rv-thread:invalid -->\n\nservice only";
+    let requested = pr::ReviewRequest::new("bob", false).unwrap().body();
+    let canceled = pr::ReviewRequest::new("bob", true).unwrap().body();
+    for (number, name, body) in [
+        (1, "reviewer", approve.as_str()),
+        (2, "editor", invalid),
+        (3, "alice", changes.as_str()),
+        (4, "requester", requested.as_str()),
+        (5, "requester", canceled.as_str()),
+    ] {
+        db.exec(
+            b"INSERT INTO main.pull_request_comments VALUES('sample',3,?1,?2,?3)\0",
+            &[Num(number), Text(name), Text(body)],
+        )
+        .unwrap();
+    }
+    let choose = |q| {
+        super::select(
+            vec![pull(3, "feature", "main", pr::State::Open, 5)],
+            query(q, ""),
+            None,
+            "alice",
+            false,
+            CommentRows {
+                db: &db,
+                slug: "sample",
+            },
+        )
+        .unwrap()
+    };
+    for q in [
+        "in:comments rv-thread",
+        "in:comments service",
+        "in:comments aaaaaaaa",
+        "in:comments bob",
+        "commenter:reviewer",
+        "commenter:editor",
+        "commenter:requester",
+    ] {
+        assert!(choose(q).0.is_empty(), "{q}");
+    }
+    let q = "in:comments CURVE commenter:@me -commenter:editor -commenter:reviewer -commenter:requester";
+    let (page, _, search) = choose(q);
+    assert_eq!(ids(&page), [3]);
+    let (id, author, text) = &search.comment_hits[&3];
+    assert_eq!(
+        (*id, author.as_str(), text.as_str()),
+        (3, "alice", "Please smooth the curve")
+    );
+    assert_eq!(&text[search.comment_marks[&3].clone()], "curve");
 }
 
 #[test]

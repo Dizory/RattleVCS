@@ -204,6 +204,8 @@ pub struct ReviewLines<'a> {
     pub selected: Option<Line>,
     pub comments: &'a [Comment<'a>],
     pub can_comment: bool,
+    /// The current comparison was witnessed by the owner for a formal review.
+    pub can_review: bool,
     /// True for the owner and contributors with write access to this repository.
     pub can_manage: bool,
     /// Personal viewed-file preference, one bit per file in this exact revision.

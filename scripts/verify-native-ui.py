@@ -13,11 +13,12 @@ from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1] / "rust"
 ORIGIN = "https://rv.invalid"
+REVIEW_DIALOGS = ("pull-verdict", "pull-verdict-author", "pull-verdict-past")
 PR_LINE_VIEWS = ("pull-line", "pull-line-merged", "pull-line-resolved", "pull-line-reader", "pull-line-starter")
 VIEWS = (
     "login", "login-error", "repos", "repos-search", "accounts", "repo-settings",
     "tokens", "tokens-issued", "tokens-scoped", "code-tree", "code-file",
-    "code-markdown", "pull-list", "pull-detail", "pull-stale", "pull-review", "pull-moved", "pull-merged",
+    "code-markdown", "pull-list", "pull-detail", "pull-stale", "pull-draft-recovery", *REVIEW_DIALOGS, "pull-review", "pull-moved", "pull-merged",
     "pull-three-way", "pull-conflicts", "pull-merge-limited", "pull-commit-result",
     "pull-refresh", "pull-updated", "pull-update",
     "pull-resolvable", "pull-resolved", "resolve-edit", "resolve-invalid", "resolve-preview", "resolve-stale",
@@ -586,7 +587,12 @@ def check_worklist(page, lang, view):
     expected = "comments" if filtered else "newest"
     assert page.locator(".record-sort a[aria-current]").get_attribute("data-sort") == expected
     assert "author:@me" in page.locator(".record-tips").text_content()
-    assert page.locator(".record-tips dd").count() == (7 if section == "issues" else 8)
+    assert page.locator(".record-tips dd").count() == {"issues": 7, "pulls": 11, "discussions": 8}[section]
+    assert page.locator(".record-review").count() == int(section == "pulls")
+    if section == "pulls":
+        assert page.locator(".record-review a").count() == 7
+        assert "review-requested:@me" in page.locator(".record-tips").text_content()
+        assert page.locator(".record-review [data-review=all]").get_attribute("aria-current")
     assert "-author:@me" in page.locator(".record-tips").text_content()
     if missing:
         assert field.input_value() == '"<missing> & #999"'
@@ -625,6 +631,10 @@ def check_worklist(page, lang, view):
     assert link(".record-pages a[rel=next]") == {**args, "before": ["42"]}
     assert link(".record-states [data-state=all]") == {**args, "q": [terms]}
     assert link(".record-sort a[data-sort=oldest]") == {**args, "sort": ["oldest"]}
+    if section == "pulls":
+        for key, term in (("me", "reviewed-by:@me"), ("requested", "review-requested:@me"),
+                          ("approved", "review:approved"), ("changes_requested", "review:changes_requested")):
+            assert link(f".record-review [data-review={key}]") == {**args, "q": [q + " " + term]}
     if section == "discussions":
         any_category = urlsplit(page.locator(".discussion-filters a").first.get_attribute("href"))
         assert parse_qs(any_category.query) == {"q": [q], "sort": ["comments"]}
@@ -639,12 +649,14 @@ def check_tabs(page, width):
 
 def check_worklist_layout(page, width):
     assert page.locator(".record-query input[name=q]").bounding_box()["width"] >= 65
-    controls = ".record-query button,.record-mine,.record-tips summary,.record-states a,.record-sort summary"
+    controls = ".record-query button,.record-mine,.record-tips summary,.record-states a,.record-sort summary,.record-review summary"
     assert page.locator(controls).evaluate_all("""(nodes,w) => nodes.every(node => {
         const r = node.getBoundingClientRect();
         return r.x >= 0 && r.right <= w+1 && r.height >= (w<=768 ? 43 : 31) && node.scrollWidth <= node.clientWidth+1;
     })""", width), width
-    for menu in (".record-tips", ".record-sort"):
+    for menu in (".record-tips", ".record-sort", ".record-review"):
+        if menu == ".record-review" and not page.locator(menu).count():
+            continue
         page.locator(menu + " summary").focus()
         page.keyboard.press("Enter")
         panel = page.locator(menu + " .record-popover")
@@ -654,6 +666,86 @@ def check_worklist_layout(page, width):
         assert panel.evaluate("e => e.scrollWidth <= e.clientWidth+1")
         page.keyboard.press("Enter")
         assert not panel.is_visible()
+
+
+def check_review_dialog(page, lang, view, width):
+    old = view == "pull-verdict-past"
+    own = view == "pull-verdict-author"
+    launch = page.locator(".pr-review-launch")
+    request = page.locator(".pr-request-launch")
+    assert launch.count() == request.count() == int(not old)
+    assert page.locator(".pr-review-people .pr-verdict[data-verdict=changes]").count() == 1
+    assert page.locator(".pr-review-event.is-previous").count() == (2 if old else 0)
+    assert page.locator("#pull-comment-2 .comment-markdown strong").inner_text() == "<revision>"
+    assert "rv-thread:review-v1" not in page.locator("main").text_content()
+    assert page.locator(".pr-review-pending form").count() == int(not old)
+    for selector in (".pr-review-people", ".pr-review-pending"):
+        toggle = page.locator(selector + " summary")
+        toggle.press("Enter")
+        assert page.locator(selector + " ul").is_visible()
+        assert page.locator(selector + " li").evaluate_all("""nodes => nodes.every(e => {
+            const b = e.getBoundingClientRect();
+            return b.left >= 0 && b.right <= innerWidth+1 && e.scrollWidth <= e.clientWidth+1;
+        })"""), (selector, width)
+        toggle.press("Space")
+    if old:
+        assert page.locator(".pr-review-latest").get_attribute("href") == "/r/field-work/pulls/42/revisions/1"
+        return
+    request.press("Enter")
+    assert page.locator("#pr-request-popup").is_visible()
+    picker = page.locator("#pr-reviewer")
+    assert not picker.evaluate("el => el.checkValidity()")
+    assert picker.locator("option").evaluate_all("els => els.map(el => el.value)") == (
+        ["", "writer", "reader", "contributor"] if own else ["", "reader", "contributor"])
+    picker.select_option("reader")
+    assert picker.evaluate("el => el.checkValidity()")
+    assert ("повторно" if lang == "ru" else "again") in picker.locator("[value=reader]").inner_text()
+    picker.select_option("")
+    picker.press("Escape")
+    assert not page.locator("#pr-request-popup").is_visible()
+    assert request.evaluate("e => document.activeElement === e")
+    launch.press("Enter")
+    form = page.locator("#pr-review-form")
+    assert form.is_visible() and form.get_attribute("action") == "/r/field-work/pulls/comment"
+    assert form.get_attribute("method") == "post"
+    assert page.locator("#pr-review-title").inner_text() == ("Проверка изменений" if lang == "ru" else "Review changes")
+    assert form.evaluate("el => Object.fromEntries(new FormData(el))") == {
+        "slug": "field-work", "csrf": "A" * 43, "id": "42", "seen": "3", "source_oid": "1"*40,
+        "target_oid": "2"*40, "review_version": "0", "body": "", "verdict": "comment"}
+    body = form.locator("textarea")
+    assert body.evaluate("n => document.activeElement === n")
+    assert page.locator(".pr-review-withdraw").count() == int(not own)
+    submit = form.locator("button[type=submit]")
+    assert not submit.is_visible() and form.locator(".pr-review-disabled").is_disabled()
+    if own:
+        assert form.locator("[type=radio]").count() == 0
+        assert body.evaluate("n=>n.required")
+    else:
+        form.locator("[value=approve]").check()
+        assert submit.is_visible()
+        form.locator("[value=changes]").check()
+        assert not submit.is_visible()
+    body.fill("Проверить <файл> & сравнение")
+    assert submit.is_visible()
+    assert page.locator("#pr-review-popup, .pr-review-footer, .pr-review-footer button:visible").evaluate_all(
+        """nodes => nodes.every(e => {
+            const b = e.getBoundingClientRect();
+            return b.left >= 0 && b.right <= innerWidth+1 && e.scrollWidth <= e.clientWidth+1 &&
+                (e.tagName !== 'BUTTON' || b.height >= (innerWidth<=768 ? 43 : 31));
+        })"""), width
+    body.press("Escape")
+    assert not form.is_visible() and launch.evaluate("e => document.activeElement === e")
+    launch.press("Enter")
+    assert body.input_value() == "Проверить <файл> & сравнение"
+    body.fill("")
+    if not own:
+        form.locator("[value=comment]").check()
+        toggle = page.locator(".pr-review-withdraw summary")
+        toggle.press("Enter")
+        assert page.locator(".pr-review-withdraw input[name=verdict]").input_value() == "withdraw"
+        toggle.press("Space")
+    form.locator(".pr-review-cancel").press("Enter")
+    assert not form.is_visible()
 
 
 def check_comment(page, view):
@@ -881,6 +973,14 @@ def check_view(page, lang, view):
     assert page.locator(".pr-open-resolver").count() == int(view == "pull-resolvable")
     if view.startswith("resolve-"):
         check_resolution(page, view)
+    if view == "pull-draft-recovery":
+        draft = page.locator("#pr-review-draft")
+        assert draft.evaluate("el => el.readOnly && !el.form")
+        assert draft.input_value() == "\nChange <code> & retest.\n</textarea> End."
+        assert page.locator(".pr-draft-recovery .btn").get_attribute("href") == "/r/field-work/pulls/42/revisions/2"
+        assert not page.locator(".pr-review-launch, #pr-review-form, .pr-draft-recovery form").count()
+        assert page.locator("#pr-draft-heading").inner_text() == (
+            "Отзыв не отправлен" if lang == "ru" else "Review not submitted")
     if view == "pull-resolvable":
         assert page.locator(".pr-open-resolver").get_attribute("href") == "/r/field-work/pulls/42/conflicts"
     if view == "pull-resolved":
@@ -1359,6 +1459,8 @@ def main():
                             scroll.scrollLeft = 0;
                             return visible && ok();
                         }"""), width
+                    elif view in REVIEW_DIALOGS:
+                        check_review_dialog(page, lang, view, width)
                     elif view in ("pull-review", "pull-three-way", "pull-updated"):
                         toggle = page.locator(".pr-fast-forward summary, .pr-create-merge summary")
                         toggle.press("Enter")

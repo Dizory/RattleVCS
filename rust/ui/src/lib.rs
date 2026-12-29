@@ -177,6 +177,10 @@ fn fill(parts:&[&str],v:&[&str])->String {
 fn icon(name:&str)->String {
     let lines=match name{
         "check"=>Some("M2.5 8.5 6 12 13.5 4"),
+        "request-review"=>Some("M2 14v-1a4 4 0 0 1 4-4h1a4 4 0 0 1 4 4v1M6.5 2a2.5 2.5 0 1 0 0 5 2.5 2.5 0 1 0 0-5M13 3v4m-2-2h4"),
+        "review"=>Some("M2.5 1.75h11a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H8l-3.5 2.5v-2.5h-2a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1zM5 6.75l2 2 4-4"),
+        "approved"=>Some("M14.5 8a6.5 6.5 0 1 1-13 0 6.5 6.5 0 0 1 13 0M5 8l2 2 4-4"),
+        "changes-needed"=>Some("M4 10.5H2.5a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h11a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1H8l-4 3v-3M8 4v2.2M8 8.3v.1"),
         "reopen"=>Some("M2.5 2.5v4h4m-4 0a5.7 5.7 0 1 1 .8 5"),
         "unified"=>Some("M2 2.5h12v11H2zM2 8h12"),
         "split"=>Some("M2 2.5h12v11H2zM8 2.5v11"),

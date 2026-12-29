@@ -6,6 +6,7 @@ is read from stdin. Never print HTTP content, tokens or Git diagnostics.
 """
 import base64
 import html
+from html.parser import HTMLParser
 import http.client
 from http.cookies import SimpleCookie
 import ipaddress
@@ -18,6 +19,7 @@ from urllib.parse import urlencode
 
 HOST = "forge.example.org"
 REPO = "/r/sandbox"
+ORIGINAL_REVIEW_BODY = "Original caliperfeedback <checked>"
 
 
 def check(ok, label):
@@ -193,6 +195,82 @@ def activity(card, action, number=1):
     if 'name="revision"' in match[0]:
         data["revision"] = value(match[0], "revision")
     return match[1], data
+
+
+class ReviewMarkup(HTMLParser):
+    def __init__(self, page):
+        super().__init__()
+        self.form = None
+        self.fields = {}
+        self.body = False
+        self.events = []
+        self.inside_form = False
+        self.feed(page)
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if "pr-review-event" in attrs.get("class", "").split():
+            self.events.append(attrs.get("data-verdict"))
+        if tag == "form" and attrs.get("id") == "pr-review-form":
+            check(self.form is None, "one final review form")
+            self.form = attrs
+            self.inside_form = True
+        if self.inside_form and tag == "input" and attrs.get("type") == "hidden":
+            self.fields[attrs["name"]] = attrs.get("value", "")
+        if self.inside_form and tag == "textarea" and attrs.get("name") == "body":
+            self.body = True
+
+    def handle_endtag(self, tag):
+        if tag == "form":
+            self.inside_form = False
+
+
+def final_review_form(page, number, version, source, target):
+    markup = ReviewMarkup(page)
+    endpoint = REPO + "/pulls/comment"
+    check(markup.form and markup.form.get("action") == endpoint and markup.form.get("method") == "post"
+          and markup.body, "final review form submits a review body")
+    fields = markup.fields
+    expected = dict(slug="sandbox", id=str(number), review_version=str(version),
+                    source_oid=source, target_oid=target, verdict="comment")
+    check(all(fields.get(key) == val for key, val in expected.items()) and
+          fields.get("csrf") and fields.get("seen", "").isdecimal(),
+          "author review form pins the comparison and allows a comment")
+    return endpoint, {key: fields[key] for key in (*expected, "csrf", "seen")}
+
+
+def check_final_review(page, number, body, *, form=True):
+    markup = ReviewMarkup(page)
+    check(markup.events == ["comment"] and page.count(f'id="pull-comment-{number}"') == 1
+          and html.escape(body) in page and "rv-thread:review-v1" not in page,
+          "one final review event displays the comment without its stored marker")
+    if not form:
+        check(markup.form is None, "completed PR has no final review form")
+
+
+def check_review_draft(page, body, latest):
+    draft = re.search(r'<textarea id="pr-review-draft" [^>]*readonly[^>]*>\n(.*?)</textarea>', page, re.S)
+    check(draft and html.unescape(draft[1]) == body, "failed review preserves the original plain text")
+    check(f'href="{latest}"' in page and 'class="pr-draft-recovery"' in page and
+          ReviewMarkup(page).form is None and "rv-thread:review-v1" not in page,
+          "review recovery only links back, without silently posting the stale review")
+
+
+def check_review_search(client, location, query, present):
+    page = client.page(REPO + "/pulls?" + urlencode({"q": query}))
+    check((f'href="{location}"' in page) == present, f"pull search matches review filter {query}")
+
+
+def check_unavailable_review_requests(client, location, card):
+    check('id="pr-request-form"' not in card, "no review request form without eligible reviewers")
+    endpoint, fields = activity(card, "comment", 2)
+    request = dict(fields, reviewer="owner", request="ask")
+    client.page(endpoint, request, 403)
+    client.page(endpoint, dict(request, reviewer="missing-reviewer"), 403)
+    for invalid in ({"reviewer": "@owner"}, {"request": "add"}, {"body": "unexpected"},
+                    {"review": "file=1&line=R2"}, {"verdict": "comment"}):
+        client.page(endpoint, dict(request, **invalid), 400)
+    check_review_search(client, location, "#2 review-requested:@me", False)
 
 
 def check_review(client, card, location, tip, *, current=True):
@@ -926,6 +1004,24 @@ def refreshed_merge(client, git, updated, endpoint, first, refs):
     client.page(endpoint, dict(second, revision="1"), 409)
     client.page(endpoint, dict(second, expected_target=first["expected_target"]), 409)
     check(heads(git) == refs, "mismatched version and pins do not change Git")
+    review_endpoint, review_fields = final_review_form(client.page(current), 5, 2, source, target)
+    _, files_fields = final_review_form(client.page(current + "/files"), 5, 2, source, target)
+    check(review_fields == files_fields and review_fields["seen"] == "7", "both review forms share the current pair")
+    old_files = client.page(updated + "/revisions/1/files")
+    check(ReviewMarkup(old_files).form is None, "historical files do not offer final review")
+    feedback = "Versioned tolerance feedback"
+    draft = "\nDraft <tag> & details\n</textarea> after two pushes"
+    failed = client.page(review_endpoint, dict(review_fields, review_version="1", source_oid=first["expected_source"],
+                                              target_oid=first["expected_target"], body=draft), 409)
+    check_review_draft(failed, draft, current)
+    check("after two pushes" not in client.page(current), "stale text has not been published")
+    check_review_search(client, current, "#5 review:none", True)
+    for _ in range(2):
+        check(client.page(review_endpoint, dict(files_fields, body=feedback), 303) == current + "#pull-comment-8",
+              "versioned review and retry return to the reviewed comparison")
+    check_final_review(client.page(current), 8, feedback)
+    check_review_search(client, current, "#5 review:commented", True)
+    check_review_search(client, current, "#5 review:none", False)
     for _ in range(2):
         check(client.page(endpoint, second, 303) == updated, "merge within the same pull request")
     git("fetch", "-q", "origin", "integration")
@@ -934,6 +1030,7 @@ def refreshed_merge(client, git, updated, endpoint, first, refs):
           git("show", "-s", "--format=%T", merged) == second["expected_tree"], "reviewed parent order and tree")
     check(heads(git) == dict(refs, integration=merged), "only the target advanced")
     check_revisions(client, updated)
+    check_final_review(client.page(current), 8, feedback, form=False)
     versioned = updated + "/revisions/1/files?file=1&line=R1"
     section = line_thread(client.page(versioned), "resolved")
     check("Updated dimensions" in section and 'id="pr-note-7"' in section,
@@ -1076,6 +1173,29 @@ def run(ip, password, folder):
     check_right_diff_column(client, location)
     comment, note = line_note(client, location)
     saved_reopen = check_thread_lifecycle(client, location, note)
+    review_card = client.page(location)
+    check_unavailable_review_requests(client, location, review_card)
+    review_endpoint, review_fields = final_review_form(review_card, 2, 0, second, base)
+    check(review_fields["seen"] == "6", "overall review shares the reply sequence")
+    feedback = ORIGINAL_REVIEW_BODY
+    for verdict in ("approve", "changes"):
+        client.page(review_endpoint, dict(review_fields, verdict=verdict, body=feedback), 403)
+    client.page(review_endpoint, dict(review_fields, body=" "), 400)
+    for body in ("x" * 801, "\u20ac" * 601):
+        failed = client.page(review_endpoint, dict(review_fields, body=body), 400)
+        check_review_draft(failed, body, location)
+    client.page(review_endpoint, dict(review_fields, verdict="changes", body=""), 400)
+    stale = dict(review_fields, source_oid=first, body=feedback)
+    check_review_draft(client.page(review_endpoint, stale, 409), feedback, location)
+    denied = client.page(review_endpoint, dict(stale, csrf="t"*43), 403)
+    check("pr-draft-recovery" not in denied and "caliperfeedback" not in denied,
+          "an unauthorized submission cannot open review recovery")
+    for _ in range(2):
+        check(client.page(review_endpoint, dict(review_fields, body=feedback), 303) == location + "#pull-comment-7",
+              "original review and retry return to one conversation event")
+    check_final_review(client.page(location), 7, feedback)
+    check_review_search(client, location, "#2 reviewed-by:@me review:commented", True)
+    check_review_search(client, location, "#2 in:comments caliperfeedback", True)
     merge, fields = activity(card, "merge", 2)
     check('class="pr-fast-forward"' in card and fields["expected_source"] == second
           and fields["expected_target"] == base, "pinned merge confirmation")
@@ -1094,6 +1214,8 @@ def run(ip, password, folder):
     merged_card(client, location, second)
     client.page(comment, dict(note, body="late reply"), 409)
     client.page(comment, saved_reopen, 409)
+    client.page(review_endpoint, dict(review_fields, body="Late overall review"), 409)
+    check_final_review(client.page(location), 7, feedback, form=False)
     check_line_history(client, location)
     check_merged_thread(client, location)
     print("Resolved and reopened a line discussion, then verified its resolved state and permalink after merge.")
@@ -1109,6 +1231,7 @@ def after_restart(ip, password):
     merge, confirmation = activity(card, "merge")
     merged_card(client, REPO + "/pulls/2", confirmation["expected_source"])
     check_merged_thread(client, REPO + "/pulls/2")
+    check_final_review(client.page(REPO + "/pulls/2"), 7, ORIGINAL_REVIEW_BODY, form=False)
     with tempfile.TemporaryDirectory(prefix="rv-pr-fetch-") as directory:
         folder = Path(directory)
         git = git_client(ip, pat(client), folder)
@@ -1161,6 +1284,8 @@ def after_restart(ip, password):
     print("Both timeline pages show the resolution after intervening general replies.")
     reopen = line_thread(client.page(focus), "resolved", action="reopen")
     close, fields = activity(card, "close")
+    review_endpoint, review_fields = final_review_form(client.page(REPO + "/pulls/1"), 1, 0,
+                                                      confirmation["expected_source"], confirmation["expected_target"])
     client.page(close, dict(fields, csrf="t" * 43), 403)
     client.page(close, dict(fields, body="wrong form"), 400)
     location = client.page(close, fields, 303)
@@ -1169,10 +1294,12 @@ def after_restart(ip, password):
     client.page(merge, confirmation, 409)
     client.page(comment, dict(reply, body="late reply"), 409)
     client.page(comment, reopen, 409)
+    client.page(review_endpoint, dict(review_fields, body="Late overall review"), 409)
     section = line_thread(client.page(focus), "resolved")
     check("Keep this measurement" in section and 'id="pr-line-comment"' not in section,
           "closed PR preserves the conversation without forms")
     closed = client.page(location)
+    check(ReviewMarkup(closed).form is None, "closed PR has no final review form")
     check('id="pull-comment-1"' in closed and "Review &lt;tag&gt;" in closed and "Pull request closed" in closed,
           "history visible after closing")
     check('id="pull-comment"' not in closed and 'id="pull-close"' not in closed, "closed actions hidden")

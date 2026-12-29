@@ -71,6 +71,7 @@ pub struct ListSearch {
     pub state_q: BTreeMap<String, String>,
     pub mine_q: Option<String>,
     pub mine: bool,
+    pub review_q: Vec<(&'static str, String, bool)>,
     pub has_previous: bool,
     pub prev_before: Option<Number>,
     pub comment_hits: BTreeMap<u32, CommentHit>,
@@ -179,6 +180,9 @@ enum Predicate<'a> {
     Base(&'a str),
     Commenter(&'a str),
     Comments(Count),
+    ReviewedBy(&'a str),
+    ReviewRequested(&'a str),
+    Review(pr::ReviewStatus),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -262,6 +266,19 @@ impl<'a> Predicate<'a> {
             "author" if arg == "@me" || username(arg) => Some(Self::Author(arg)),
             "commenter" if arg == "@me" || username(arg) => Some(Self::Commenter(arg)),
             "comments" => Count::parse(arg).map(Self::Comments),
+            "reviewed-by" if kind == Kind::Pull && (arg == "@me" || username(arg)) => {
+                Some(Self::ReviewedBy(arg))
+            }
+            "review-requested" if kind == Kind::Pull && (arg == "@me" || username(arg)) => {
+                Some(Self::ReviewRequested(arg))
+            }
+            "review" if kind == Kind::Pull => Some(Self::Review(match arg {
+                "approved" => pr::ReviewStatus::Approved,
+                "changes_requested" => pr::ReviewStatus::Changes,
+                "commented" => pr::ReviewStatus::Commented,
+                "none" => pr::ReviewStatus::None,
+                _ => return None,
+            })),
             "is" => Status::supported(kind)
                 .iter()
                 .copied()
@@ -285,6 +302,21 @@ impl<'a> Predicate<'a> {
             Self::Head(want) => row.head == Some(*want),
             Self::Base(want) => row.base == Some(*want),
             Self::Comments(count) => count.matches(row.count),
+            Self::ReviewedBy(name) => row.reviews.is_some_and(|facts| {
+                facts
+                    .reviewed_by
+                    .iter()
+                    .any(|reviewer| reviewer.eq_ignore_ascii_case(requested_user(name, actor)))
+            }),
+            Self::ReviewRequested(name) => {
+                row.states.contains(&Some(Status::Open))
+                    && row.reviews.is_some_and(|facts| {
+                        facts.pending.iter().any(|reviewer| {
+                            reviewer.eq_ignore_ascii_case(requested_user(name, actor))
+                        })
+                    })
+            }
+            Self::Review(status) => row.review_status == Some(*status),
             Self::Status(_) | Self::Commenter(_) => return None,
         })
     }
@@ -383,6 +415,52 @@ impl<'a> Filter<'a> {
         self.field == Field::Comments || self.commenter.is_some()
     }
 
+    fn review_links(&self) -> Vec<(&'static str, String, bool)> {
+        use pr::ReviewStatus;
+        let verdict = |term: &Term| {
+            matches!(
+                term,
+                Term::Include(Predicate::Review(_)) | Term::Exclude(Predicate::Review(_))
+            )
+        };
+        let reviewed = |term: &Term| matches!(term, Term::Include(Predicate::ReviewedBy("@me")));
+        let mine = self.terms.iter().any(|(_, t)| reviewed(t));
+        let filters: Vec<_> = self.terms.iter().filter(|(_, t)| verdict(t)).collect();
+        let mut options = Vec::new();
+        for (key, status) in [
+            ("all", None),
+            ("none", Some(ReviewStatus::None)),
+            ("approved", Some(ReviewStatus::Approved)),
+            ("changes_requested", Some(ReviewStatus::Changes)),
+            ("commented", Some(ReviewStatus::Commented)),
+        ] {
+            let selected = match filters.as_slice() {
+                [] => status.is_none(),
+                [(_, Term::Include(Predicate::Review(current)))] => Some(*current) == status,
+                _ => false,
+            };
+            let add = status.map(|_| format!("review:{key}"));
+            if let Some(q) = self.rewrite(verdict, add.as_deref()) {
+                options.push((key, q, selected));
+            }
+        }
+        let by_me = |term: &Term| {
+            reviewed(term) || matches!(term, Term::Exclude(Predicate::ReviewedBy("@me")))
+        };
+        if let Some(q) = self.rewrite(by_me, (!mine).then_some("reviewed-by:@me")) {
+            options.push(("me", q, mine));
+        }
+        let for_me = |term: &Term| matches!(term, Term::Include(Predicate::ReviewRequested("@me")));
+        let requested = self.terms.iter().any(|(_, t)| for_me(t));
+        if let Some(q) = self.rewrite(
+            |term| for_me(term) || matches!(term, Term::Exclude(Predicate::ReviewRequested("@me"))),
+            (!requested).then_some("review-requested:@me"),
+        ) {
+            options.push(("requested", q, requested));
+        }
+        options
+    }
+
     fn matches_status(&self, row: &Row<'_>) -> bool {
         (self.state == Status::All || row.states.contains(&Some(self.state)))
             && !row
@@ -402,6 +480,11 @@ impl<'a> Filter<'a> {
         if !self.terms.iter().all(|(_, term)| match term {
             // Only the last positive author is applied, above.
             Term::Include(Predicate::Author(_)) => true,
+            Term::Include(Predicate::Review(_)) | Term::Exclude(Predicate::Review(_))
+                if row.review_status.is_none() =>
+            {
+                false
+            }
             Term::Include(predicate) => predicate.row_match(row, actor).unwrap_or(true),
             Term::Exclude(predicate) => predicate
                 .row_match(row, actor)
@@ -447,6 +530,8 @@ pub(super) struct Row<'a> {
     states: [Option<Status>; 2],
     head: Option<&'a str>,
     base: Option<&'a str>,
+    reviews: Option<&'a pr::ReviewFacts>,
+    review_status: Option<pr::ReviewStatus>,
 }
 
 pub(super) trait Item {
@@ -467,6 +552,8 @@ impl Item for Issue {
             hidden: false,
             head: None,
             base: None,
+            reviews: None,
+            review_status: None,
             states: [
                 Some(match self.state {
                     issue::State::Open => Status::Open,
@@ -491,6 +578,11 @@ impl Item for Pull {
             hidden: false,
             head: Some(&self.source),
             base: Some(&self.target),
+            reviews: self.reviews.as_ref(),
+            review_status: self.reviews.as_ref().map_or_else(
+                || (self.count == 0).then_some(pr::ReviewStatus::None),
+                |facts| facts.status,
+            ),
             states: [
                 Some(match self.state {
                     pr::State::Open => Status::Open,
@@ -521,6 +613,8 @@ impl Item for Topic {
             hidden: self.hidden,
             head: None,
             base: None,
+            reviews: None,
+            review_status: None,
             states: [answer, self.locked.then_some(Status::Locked)],
         }
     }
@@ -535,6 +629,15 @@ pub(super) struct CommentRows<'a> {
 enum CommentMatch {
     Reject,
     Keep(Option<Number>),
+}
+
+fn pull_comment_text(body: &str) -> Option<&str> {
+    if let Some(review) = pr::review_note(body) {
+        let text = review.text.trim();
+        return (!matches!(review.kind, pr::ReviewKind::Withdraw) && !text.is_empty())
+            .then_some(text);
+    }
+    (!pr::reserved_reply(body)).then_some(body)
 }
 
 impl CommentRows<'_> {
@@ -599,13 +702,12 @@ impl CommentRows<'_> {
         let with_words = filter.field == Field::Comments && filter.words().next().is_some();
         let mut hit = None;
         let decided = self.first(kind, parent, Number::MIN, |row| {
-            // Resolution records are timeline activity. Do not treat their
-            // control header as comment text, or the actor as a commenter.
+            let raw;
             let reply = if kind == Kind::Pull {
-                let body = text(row, 2, 2048)?;
-                if pr::reserved_reply(&body) {
+                raw = text(row, 2, 2048)?;
+                let Some(body) = pull_comment_text(&raw) else {
                     return Some(None);
-                }
+                };
                 Some(body)
             } else {
                 None
@@ -627,7 +729,10 @@ impl CommentRows<'_> {
                 return Some(None);
             }
             if with_words {
-                let body = reply.or_else(|| text(row, 2, 2048))?.to_lowercase();
+                let body = match reply {
+                    Some(body) => body.to_lowercase(),
+                    None => text(row, 2, 2048)?.to_lowercase(),
+                };
                 if !filter.words().all(|word| body.contains(word)) {
                     return Some(None);
                 }
@@ -653,6 +758,11 @@ impl CommentRows<'_> {
             }
             let author = text(row, 1, 64)?;
             let body = text(row, 2, 2048)?;
+            let body = if kind == Kind::Pull {
+                pull_comment_text(&body)?.to_owned()
+            } else {
+                body
+            };
             Some(Some((id.get(), author, body)))
         })?
     }
@@ -813,7 +923,13 @@ pub(super) fn select<T: Item>(
     } else {
         String::new()
     };
+    let review_q = if T::KIND == Kind::Pull {
+        filter.review_links()
+    } else {
+        Vec::new()
+    };
     let search = ListSearch {
+        review_q,
         q: query.q,
         sort: query.order.text().to_owned(),
         state,

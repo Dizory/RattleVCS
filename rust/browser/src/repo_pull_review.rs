@@ -65,7 +65,9 @@ pub(super) fn page(
         return not_found();
     };
     let mut preview = pr::Compare::default();
-    let versions = match repo_pull_versions::history(f, row) {
+    let history_result = repo_pull_versions::history(f, row);
+    let verified = history_result.is_ok();
+    let versions = match history_result {
         Ok(v) => v,
         Err(_) if requested.is_none() => Vec::new(),
         Err(ReadError::Stale) => return not_found(),
@@ -75,23 +77,6 @@ pub(super) fn page(
     let last = latest.map_or(0, |v| v.number);
     if requested.is_some_and(|n| n > last) {
         return not_found();
-    }
-    let overview;
-    if row.count <= 128 {
-        if comments.len() != row.count as usize {
-            return unavailable();
-        }
-        let Some(slug) = rv_ui::Slug::from_catalog(slug) else {
-            return not_found();
-        };
-        let notes: Vec<_> = comments.iter().map(repo_pages::pull_comment).collect();
-        overview = pr::ThreadOverview::new(slug, repo_pages::pull(row).id, last, &notes);
-        preview.threads = Some(&overview);
-        // Paginate the very same snapshot after accounting for later replies.
-        if let Some(cursor) = after {
-            comments.retain(|comment| comment.id > cursor);
-        }
-        *next = repo_facts::take(comments, |comment| comment.id);
     }
     // Historical commits and files are immutable. Reopening an older
     // confirmation instead shows where to resume without a submit action.
@@ -104,6 +89,32 @@ pub(super) fn page(
                 || row.state == pr::State::Merged
                 || (row.state == pr::State::Open && v.resolution && v.number > 1))
     });
+    let overview;
+    let reviews;
+    if row.count <= 128 {
+        if comments.len() != row.count as usize {
+            return unavailable();
+        }
+        let Some(slug) = rv_ui::Slug::from_catalog(slug) else {
+            return not_found();
+        };
+        let notes: Vec<_> = comments.iter().map(repo_pages::pull_comment).collect();
+        overview = pr::ThreadOverview::new(slug, repo_pages::pull(row).id, last, &notes);
+        preview.threads = Some(&overview);
+        if verified {
+            let pin = match selected {
+                Some(v) => pr::ReviewPin::new(v.number, &v.source, &v.target),
+                None => pr::ReviewPin::new(0, &row.src, &row.dst),
+            };
+            reviews = pr::ReviewSummary::new(&row.author, pin, &notes);
+            preview.reviews = Some(&reviews);
+        }
+        // Paginate the very same snapshot after accounting for later replies.
+        if let Some(cursor) = after {
+            comments.retain(|comment| comment.id > cursor);
+        }
+        *next = repo_facts::take(comments, |comment| comment.id);
+    }
     let Some(updates) = repo_pull_versions::updates(&versions) else {
         return unavailable();
     };

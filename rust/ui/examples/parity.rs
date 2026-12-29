@@ -80,11 +80,16 @@ fn main() {
         comment_hits.insert(42, (if topics {1} else {23}, "writer".into(),excerpt.into()));
     }
     let comment_marks = std::collections::BTreeMap::new();
+    let review_q=["all","none","approved","changes_requested","commented","me","requested"].map(|key|{
+        let query = match key { "all" => q.to_owned(), "me" => format!("{q} reviewed-by:@me"), "requested" => format!("{q} review-requested:@me"), _=>format!("{q} review:{key}") };
+        (key,query.trim().to_owned(),key=="all")
+    });
     let search = list_search::Search{
+        review_q:&review_q,
         q,sort:if filtered{"comments"}else{"newest"},state,counts:&counts,state_q:&state_q,
         mine_q:Some(&mine),mine:terms.starts_with("author:@me"),has_previous:filtered,prev_before:None,comment_hits:&comment_hits,comment_marks:&comment_marks,
     };
-    let pulls=[pr::Pull{id:42.try_into().unwrap(),author:"writer",created:1798167600,
+    let pulls=[pr::Pull{reviews:None,id:42.try_into().unwrap(),author:"writer",created:1798167600,
         title:if ru {"Поддержать поиск по задачам и обсуждениям"} else {"Search issues and discussions"},
         source:"feature/work",target:"main",state:pr::State::Open,body:description,comment_count:23}];
     let comments=[pr::Comment{number:23.try_into().unwrap(),author:"writer",created:1798167840,body:reply}];
@@ -192,7 +197,7 @@ fn main() {
                 }
                 let mut viewed=[0u8;32];
                 viewed[0]=match view{"pull-line"=>0b101,"pull-line-merged"=>0b111,_=>0};
-                let lines=pr::ReviewLines{selected,comments:&replies,can_comment:!merged,can_manage:actor.role==Role::Owner,viewed};
+                let lines=pr::ReviewLines{can_review:!merged,selected,comments:&replies,can_comment:!merged,can_manage:actor.role==Role::Owner,viewed};
                 if view=="pull-update" {
                     let updates=[pr::Update{tip:b,source:false,resolution:false},pr::Update{tip:a,source:true,resolution:true}];
                     let delta=Review{base:Branch{name:branch,tip:old},fork:Fork::Unique(old),behind:0,ahead:1,..review};
@@ -396,6 +401,36 @@ fn main() {
                 description,publication:pr::Publication::None,
                 comparison:if done{pr::Compare{result_tip:Some(result),..Default::default()}}else{comparison},
                 comments:&[],comments_truncated:false,after:None,actions:pr::Actions{comment:true,close:true,merge:true,..Default::default()}}).unwrap()
+        },
+        "pull-draft-recovery"=>pr::review_recovery(c,repo,pulls[0],Some(2),pr::ReviewFailure::Changed,
+            "\nChange <code> & retest.\n</textarea> End.").unwrap(),
+        "pull-verdict"|"pull-verdict-author"|"pull-verdict-past"=>{
+            let own=args[1]=="pull-verdict-author";
+            let past=args[1]=="pull-verdict-past";
+            let pull=pr::Pull{comment_count:3,author:if own{"owner"}else{"writer"},..pulls[0]};
+            let pin=pr::ReviewPin::new(0,src.as_str(),dst.as_str()).unwrap();
+            let person="someone-with-a-long-handle-12345";
+            let approved=pr::review_body(pin,pr::ReviewKind::Approve,"").unwrap();
+            let changes=pr::review_body(pin,pr::ReviewKind::Changes,"Change **<revision>** & retest.").unwrap();
+            let requested=pr::ReviewRequest::new(person,false).unwrap().body();
+            let comments=[
+                pr::Comment{number:1.try_into().unwrap(),author:if own{"writer"}else{"owner"},created:1798167800,body:&approved},
+                pr::Comment{number:2.try_into().unwrap(),author:"reader",created:1798167810,body:&changes},
+                pr::Comment{number:3.try_into().unwrap(),author:"owner",created:1798167820,body:&requested},
+            ];
+            let summary=pr::ReviewSummary::new(pull.author,Some(pin),&comments);
+            let candidates=["owner","writer","reader",person,"contributor"].map(str::to_owned);
+            let next=code::Oid::from_git("3333333333333333333333333333333333333333").unwrap();
+            let updates=[pr::Update{tip:next,source:true,resolution:false}];
+            let comparison=pr::Compare{
+                versions:if past{pr::Versions{selected:None,updates:&updates}}else{Default::default()},
+                status:if past{pr::Merge::Stale}else{pr::Merge::FastForward},
+                current_source:Some(if past{next}else{src}),current_target:Some(dst),merge_base:Some(dst),
+                reviews:Some(&summary),reviewers:&candidates,ahead:Some(1),behind:Some(0),..Default::default()
+            };
+            pr::review(c,pr::PullDetail{repo,permission:code::Permission::Owner,pull,source_oid:Some(src),target_oid:Some(dst),
+                merged_oid:None,merged_by:None,description,publication:pr::Publication::None,comparison,
+                comments:&comments,comments_truncated:false,after:None,actions:pr::Actions{comment:true,..Default::default()}}).unwrap()
         },
         "pull-review"|"pull-merged"|"pull-moved"=>pr::review(c,pr::PullDetail{repo,permission:code::Permission::Owner,
             pull:pr::Pull{comment_count:0,state:if args[1]=="pull-merged"{pr::State::Merged}else{pr::State::Open},..pulls[0]},
