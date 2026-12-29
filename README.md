@@ -136,6 +136,12 @@ they were written against. The original `/files` and `/commits` links
 continue to show the opening comparison. The same links under
 `/revisions/2` show version 2. Its `/updates` view is read-only.
 
+If you have already reviewed this PR, open its latest version and select
+**Since my last review**. This combines multiple pushes into a single diff
+for each changed branch. Switch between **Source branch** and **Target
+branch** to check them separately. Send the link to a teammate with access
+to share the same versions. Use **All changes** to submit a new review.
+
 After a merge, the last version stays fixed even if the branches move
 again. The target can prove both revisions. The history walk covers up
 to 512 distinct commits across both branches. The page explains when a

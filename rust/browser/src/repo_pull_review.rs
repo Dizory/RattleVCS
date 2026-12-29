@@ -93,6 +93,7 @@ pub(super) fn page(
     });
     let overview;
     let reviews;
+    let mut last_review = None;
     if row.count <= 128 {
         if comments.len() != row.count as usize {
             return unavailable();
@@ -108,6 +109,7 @@ pub(super) fn page(
                 Some(v) => pr::ReviewPin::new(v.number, &v.source, &v.target),
                 None => pr::ReviewPin::new(0, &row.src, &row.dst),
             };
+            last_review = repo_pull_versions::last_review(row, &versions, &repo.actor.name, &notes);
             reviews = pr::ReviewSummary::new(&row.author, pin, &notes);
             preview.reviews = Some(&reviews);
         }
@@ -123,6 +125,7 @@ pub(super) fn page(
     preview.versions = pr::Versions {
         selected: selected.map(|v| v.number),
         updates: &updates,
+        last_review,
     };
     if let Some(version) = selected {
         version.select(row);

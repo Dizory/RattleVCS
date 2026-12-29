@@ -2210,6 +2210,9 @@ textarea:hover { border-color: var(--muted); }
 .gh-app .pr-scope-links a:hover { background: var(--wb-hover); text-decoration: none; }
 .gh-app .pr-scope-links a[aria-current] { background: var(--wb-raised); color: var(--gh-link); font-weight: 500; }
 .gh-app .pr-scope-links a:focus-visible { outline-offset: -3px; }
+.gh-app .pr-range .pr-scope-links { max-width: 100%; }
+.gh-app .pr-range .pr-scope-links a { overflow-wrap: anywhere; min-width: 0; }
+.gh-app .pr-range .pr-pair .compare-name { min-width: 0; overflow-wrap: anywhere; }
 .gh-app .pr-commits { margin: 0; overflow: hidden; }
 .gh-app .pr-commits ol { padding-bottom: 0; }
 .gh-app .pr-commits li + li { border-top: 1px solid var(--wb-rule); }
@@ -2866,10 +2869,10 @@ textarea:hover { border-color: var(--muted); }
   font-size: .865rem; line-height: 1.4;
 }
 .gh-app .pr-review-results { display: flex; align-items: center; flex-wrap: wrap; min-width: 0; gap: .35rem 1rem; }
-.gh-app :is(.pr-review-empty, .pr-review-latest, .pr-review-people summary, .pr-verdict, .pr-review-event span) {
+.gh-app :is(.pr-review-empty, .pr-review-latest, .pr-since-review, .pr-review-people summary, .pr-verdict, .pr-review-event span) {
   display: inline-flex; align-items: center; min-width: 0; gap: .4rem; font-size: .84rem; font-weight: 400;
 }
-.gh-app :is(.pr-review-empty, .pr-review-latest, .pr-review-people summary) { min-height: 2rem; }
+.gh-app :is(.pr-review-empty, .pr-review-latest, .pr-since-review, .pr-review-people summary) { min-height: 2rem; }
 .gh-app .pr-review-empty, .pr-review-count, .pr-review-prior { color: var(--wb-muted); }
 .gh-app :is(.pr-verdict,.pr-review-event,.pr-review-people) .icon { width: .975rem; height: .975rem; flex-shrink: 0; }
 .gh-app [data-verdict="approve"] { --review-tone: var(--review-approved); }
@@ -2977,7 +2980,7 @@ textarea:hover { border-color: var(--muted); }
 @media (max-width: 48rem) {
   .gh-app .pr-review-bar { align-items: start; gap: .45rem; }
   .gh-app .pr-review-results { row-gap: .25rem; }
-  .gh-app :is(.pr-review-empty,.pr-review-people summary,.pr-review-latest),
+  .gh-app :is(.pr-review-empty,.pr-review-people summary,.pr-review-latest,.pr-since-review),
   .gh-app .pr-review-bar .btn, .gh-app .pr-review-close, .gh-app .record-review :is(summary,a) { min-height: 2.75rem; }
   .gh-app .pr-review-close { width: 2.6rem; }
   .gh-app .pr-review-people li a { grid-template-columns: auto minmax(0,1fr) auto; gap: .25rem .4rem; }
@@ -3012,7 +3015,9 @@ textarea:hover { border-color: var(--muted); }
 @media (min-width: 49rem) {
   .gh-app .pr-review-people li a { grid-template-columns: auto minmax(6rem,1fr) 10.1rem auto; }
 }
-.gh-app .pr-review-controls { display: flex; flex-wrap: wrap; gap: .45rem; justify-content: flex-end; }
+.gh-app .pr-review-controls { display: flex; flex: none; flex-wrap: wrap; gap: .45rem; justify-content: flex-end; max-width: 100%; }
+.gh-app .pr-review-controls .btn { white-space: nowrap; overflow-wrap: normal; }
+.gh-app .pr-review-results .pr-since-review { color: var(--gh-link); }
 .gh-app .pr-review-controls:empty { display: none; }
 .gh-app :is(.pr-request-launch,.pr-review-pending summary,.pr-request-event,.pr-request-badge) {
   display: inline-flex; align-items: center; gap: .4rem; font-size: .84rem; font-weight: 400;
@@ -3062,6 +3067,8 @@ textarea:hover { border-color: var(--muted); }
 }
 @media (max-width: 24rem) {
   .gh-app .pr-review-controls .btn.pr-request-launch { padding-inline: .25rem; font-size: .79rem; }
+  .gh-app .pr-review-pending summary { gap: .28rem; font-size: .8rem; }
+  .gh-app .pr-review-pending summary .icon:first-child { display: none; }
 }
 
 .gh-app .pr-draft-recovery {

@@ -1234,6 +1234,9 @@ def branch_update_journey(client, git, folder):
     git("push", "-q", "origin", source + ":refs/heads/feature/sync")
     git("push", "-q", "origin", target + ":refs/heads/sync-base")
     location, card = compose(client, "feature/sync", "sync-base", 8)
+    endpoint, review = final_review_form(card, 8, 0, source, target)
+    check(client.page(endpoint, dict(review, body="Measurement pass"), 303) == location + "#pull-comment-1"
+          and 'class="pr-since-review"' not in client.page(location), "the opening review starts at this exact pair")
     path, fields = activity(card, "update-branch", 8)
     incoming = client.page(location + "/incoming")
     check("Incoming changes" in incoming and "target-only.txt" in incoming and "source-only.txt" not in incoming
@@ -1268,6 +1271,10 @@ def branch_update_journey(client, git, folder):
     check("Branch updated" in first_card and 'id="pull-state">Open' in first_card
           and 'id="pull-update-branch"' not in first_card and "target-only.txt" in client.page(first + "/updates")
           and "source-only.txt" in client.page(first + "/files"), "fresh version with incoming changes")
+    first_diff = first + "/since/original/source"
+    check(f'class="pr-since-review" href="{first_diff}"' in first_card
+          and "target-only.txt" in client.page(first_diff), "reviewer can resume after the first branch update")
+    client.page(first + "/since/original/target", status=404)
     merge, pinned = activity(first_card, "merge", 8)
     client.page(merge, {k: v for k, v in pinned.items() if k != "revision"}, 409)
     git("switch", "-q", "-c", "sync-base", target)
@@ -1295,7 +1302,28 @@ def branch_update_journey(client, git, folder):
     last = heads(git)["feature/sync"]
     check(heads(git) == {**before, "feature/sync": last}, "target unchanged by repeated source update")
     verify_branch_update(git, last, updated, before["sync-base"])
-    print("Updated the source twice, checked both Git trees and parent order. Target and PR stayed open for review.")
+    third = location + "/revisions/3"
+    since = third + "/since/original/"
+    for suffix in ("", "/commits", "/files"):
+        check(f'class="pr-since-review" href="{since}source"' in client.page(third + suffix),
+              "a single personal shortcut opens all source pushes since the last formal review")
+    proposed = client.page(since + "source")
+    base = client.page(since + "target")
+    check("target-only.txt" in proposed and "sync.txt" in proposed and "source-only.txt" not in proposed
+          and f'href="{since}target"' in proposed and f'href="{third}/files"' in proposed
+          and f'href="{since}source?file=2#patch"' in proposed, "source range spans two updates and file navigation")
+    check("sync.txt" in base and "target-only.txt" not in base and f'href="{since}source"' in base,
+          "target range contains only target publications")
+    check("New base note" in client.page(since + "source?file=2")
+          and "sync.txt" not in client.page(first_diff), "earlier links stay pinned after later pushes")
+    for restricted in ("pr-review-form", "review-viewed", "compare-create", "pr-line-form", "&amp;line="):
+        check(restricted not in proposed and restricted not in base, "range is a read-only comparison")
+    check("target-only.txt" not in client.page(third + "/since/1/source") and
+          "sync.txt" in client.page(third + "/since/1/source"), "a later start omits the first push")
+    client.page(third + "/since/2/target", status=404)
+    client.page(since + "source?file=4", status=400)
+    check(heads(git) == {**before, "feature/sync": last}, "range views do not move refs")
+    print("Updated the source twice and verified the reviewer's combined and per-branch diffs against Git.")
 
 
 def finish_branch_update(client, git):
@@ -1307,6 +1335,13 @@ def finish_branch_update(client, git):
     verify_branch_update(git, source, previous, target)
     check("sync.txt" in client.page(version + "/updates") and "sync.txt" not in client.page(version + "/files")
           and "source-only.txt" in client.page(location + "/files"), "review history survives replacement")
+    card = client.page(version)
+    since = version + "/since/original/source"
+    check(f'href="{since}"' in card and "target-only.txt" in client.page(since),
+          "personal review range survives replacement")
+    endpoint, feedback = final_review_form(client.page(version + "/files"), 8, 3, source, target)
+    check(client.page(endpoint, dict(feedback, body="Second pass"), 303) == version + "#pull-comment-2"
+          and 'class="pr-since-review"' not in client.page(version), "reviewing this revision retires the shortcut")
     merge, fields = activity(client.page(version), "merge", 8)
     check(fields["expected_source"] == source and fields["expected_target"] == target and fields["revision"] == "3",
           "final confirmation binds the post-update pair")
@@ -1314,6 +1349,9 @@ def finish_branch_update(client, git):
         check(client.page(merge, fields, 303) == location, "separate confirmed merge after source updates")
     check(heads(git) == {**before, "sync-base": source} and 'id="pull-state">Merged' in client.page(location),
           "only explicit merge advances the target and closes the PR")
+    check("target-only.txt" in client.page(since) and "sync.txt" in client.page(since)
+          and "sync.txt" in client.page(version + "/since/original/target"),
+          "shared range links survive the independent merge")
     history = client.page(location + "/revisions/2/incoming")
     check("target-only.txt" in client.page(location + "/incoming") and "sync.txt" in history
           and "#pull-update-branch" not in history and f'href="{location}/revisions/2"' in history,

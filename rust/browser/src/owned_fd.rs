@@ -48,7 +48,7 @@ pub fn recv_stream(channel:&UnixDatagram)->io::Result<TcpStream>{
 pub fn pull_review(op:&str)->bool{
  op.rsplit_once('/').is_some_and(|(path,part)|{
   (matches!(part,"commits"|"files"|"incoming")&&pull_snapshot(path).is_some())||
-  (part=="updates"&&review_card(path).is_some())
+  (part=="updates"&&review_card(path).is_some())||review_span(op).is_some()
  })
 }
 fn bounded_number(raw:&str,max:u32)->Option<u32>{
@@ -67,6 +67,20 @@ fn pull_snapshot(op:&str)->Option<(u32,Option<u32>)>{
 pub fn review_card(op:&str)->Option<(u32,u32)>{
  let (pull,revision)=pull_snapshot(op)?;
  Some((pull,revision?))
+}
+/// A read-only interval of the same PR. Both ordinals name recorded versions,
+/// never a caller-provided Git ref. The opening pair has no revision number.
+pub fn review_span(op: &str) -> Option<(u32, bool)> {
+    let (parent, suffix) = op.rsplit_once("/since/")?;
+    let (_, end) = review_card(parent)?;
+    let (from, side) = suffix.split_once('/')?;
+    let start = if from == "original" { 0 } else { revision_number(from)? };
+    let source = match side {
+        "source" => true,
+        "target" => false,
+        _ => return None,
+    };
+    (start < end).then_some((start, source))
 }
 /// A versioned conversation accepts only its own canonical comment cursor.
 pub fn review_path(path:&str)->Option<(&str,u32,Option<u32>)>{

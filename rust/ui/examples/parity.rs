@@ -130,7 +130,7 @@ fn main() {
              &[RepositoryGrant{user:writer,grant:Grant::Viewer},RepositoryGrant{user:reader,grant:Grant::Contributor}]).unwrap(),
         "tokens"|"tokens-issued"|"tokens-scoped"=>tokens(c,&[Pat{id:PatId::from_store(args.get(2).map_or("Abcdefgh-ijkl_mnopqrsA",String::as_str)).unwrap(),label:"Tool <A> & CI",slug:shown[0],scope:Scope::Read,expires_at:args.get(3).map_or(4102444800,|x|x.parse().unwrap())}],
                if args[1]=="tokens-scoped"{&shown[..1]}else{&shown}, 0, (args[1]=="tokens-issued").then_some(IssuedPat("fixture<&>"))),
-        "pull-files"|"pull-files-old"|"pull-line"|"pull-line-merged"|"pull-commits"|"pull-lost"|"pull-update"|"pull-incoming"|
+        "pull-files"|"pull-files-old"|"pull-line"|"pull-line-merged"|"pull-commits"|"pull-lost"|"pull-update"|"pull-incoming"|"pull-range"|"pull-since"|
         "pull-line-resolved"|"pull-line-reader"|"pull-line-starter"|
         "branch-compare"|"branch-tips"|"branch-single"|"branch-moved"|"branch-unrelated"|"branch-long"|"branch-binary"|"branch-equal"|"branch-new"|"branch-restored"|"branch-draft"|"branch-existing"=>{
             use compare::{Branch,Fork,Mode,Review,State};
@@ -141,7 +141,7 @@ fn main() {
             let fork=oid("3ef2ac31499801d78c89b9c9bcb4332de77cdedb");
             let old=oid("1b60d425307aabb0ff5469073f3cb870f33593fd");
             let long="feature/preview-measurements-and-plunge-depth-for-the-selected-part/feature-attributes";
-            let branch=if matches!(view,"branch-long"|"pull-update"|"pull-incoming"){long}else{"feature/work"};
+            let branch=if matches!(view,"branch-long"|"pull-update"|"pull-incoming"|"pull-range"){long}else{"feature/work"};
             let refs=["main",branch,"maintenance/rc2"];
             let base=Branch{name:"main",tip:b};
             let head=Branch{name:branch,tip:if view=="branch-equal"{b}else{a}};
@@ -217,13 +217,36 @@ fn main() {
                     let incoming=Review{base:head,head:base,ahead:1,behind:2,..review};
                     pr::versioned_revisions(c,repo,pull,pr::ReviewTab::Incoming,
                         pr::Reviewed::Available{review:incoming,head_current:true,lines},
-                        pr::Versions{selected:Some(1),updates:&updates}).unwrap()
+                        pr::Versions{last_review:None,selected:Some(1),updates:&updates}).unwrap()
+                }else if view=="pull-range"||view=="pull-since" {
+                    let updates=[
+                        pr::Update{tip:b,source:false,kind:pr::UpdateKind::Push},
+                        pr::Update{tip:a,source:true,kind:pr::UpdateKind::Push},
+                    ];
+                    let versions=pr::Versions{last_review:Some(0),selected:Some(2),updates:&updates};
+                    if view=="pull-range" {
+                        let span=Review{base:Branch{name:branch,tip:old},fork:Fork::Unique(old),behind:0,ahead:1,..review};
+                        pr::versioned_revisions(c,repo,pull,pr::ReviewTab::Range{start:0,source:true},
+                            pr::Reviewed::Available{review:span,head_current:true,lines},versions).unwrap()
+                    }else{
+                        let pull=pr::Pull{comment_count:2,author:"writer",..pull};
+                        let previous=pr::ReviewPin::new(0,old.as_str(),fork.as_str()).unwrap();
+                        let prior=pr::review_body(previous,pr::ReviewKind::Changes,"Please verify dimensions").unwrap();
+                        let requested=pr::ReviewRequest::new("owner",false).unwrap().body();
+                        let comments=[
+                            pr::Comment{number:1.try_into().unwrap(),author:"owner",created:1798167800,body:&prior},
+                            pr::Comment{number:2.try_into().unwrap(),author:"writer",created:1798167810,body:&requested},
+                        ];
+                        let lines=pr::ReviewLines{comments:&comments,..lines};
+                        pr::versioned_revisions(c,repo,pull,pr::ReviewTab::Files,
+                            pr::Reviewed::Available{review,head_current:true,lines},versions).unwrap()
+                    }
                 }else if view=="pull-update" {
                     let updates=[pr::Update{tip:b,source:false,kind:pr::UpdateKind::Push},pr::Update{tip:a,source:true,kind:pr::UpdateKind::Resolution}];
                     let delta=Review{base:Branch{name:branch,tip:old},fork:Fork::Unique(old),behind:0,ahead:1,..review};
                     pr::versioned_revisions(c,repo,pull,pr::ReviewTab::Update,
                         pr::Reviewed::Available{review:delta,head_current:true,lines},
-                        pr::Versions{selected:Some(2),updates:&updates}).unwrap()
+                        pr::Versions{last_review:None,selected:Some(2),updates:&updates}).unwrap()
                 }else{
                     let detail=if view=="pull-lost"{pr::Reviewed::Missing}else{pr::Reviewed::Available{review,head_current:!binary,lines}};
                     pr::revisions(c,repo,pull,tab,detail).unwrap()
@@ -387,7 +410,7 @@ fn main() {
                 status:if ready{pr::Merge::FastForward}else{pr::Merge::Conflicted},
                 current_source:Some(if ready{result}else{src}),current_target:Some(dst),merge_base:Some(if ready{dst}else{base}),
                 ahead:Some(2),behind:Some(if ready{0}else{1}),resolution:(ready&&!synced).then_some(result),
-                versions:if synced{pr::Versions{selected:Some(1),updates:&updates}}else{Default::default()},
+                versions:if synced{pr::Versions{last_review:None,selected:Some(1),updates:&updates}}else{Default::default()},
                 can_resolve:!ready,conflicts:if ready{&[]}else{&paths},..Default::default()
             };
             pr::review(c,pr::PullDetail{repo,permission:code::Permission::Owner,
@@ -411,7 +434,7 @@ fn main() {
             let updates=[pr::Update{tip:dst,source:false,kind:pr::UpdateKind::Push},pr::Update{tip:src,source:true,kind:pr::UpdateKind::Push}];
             let comparison=pr::Compare{
                 versions:if refresh||view=="pull-updated" {
-                    pr::Versions{selected:(!refresh).then_some(2),updates:&updates}
+                    pr::Versions{last_review:None,selected:(!refresh).then_some(2),updates:&updates}
                 }else{pr::Versions::default()},
                 status:if refresh{pr::Merge::Stale}else if limited{pr::Merge::Unsupported}else if conflict{pr::Merge::Conflicted}else{pr::Merge::ThreeWay},
                 limitation:limited.then_some(pr::Conflict{path:"config/<data> & options.ini",reason:Some(pr::ConflictReason::Ambiguous),comparison_file:None}),
@@ -446,7 +469,7 @@ fn main() {
             let next=code::Oid::from_git("3333333333333333333333333333333333333333").unwrap();
             let updates=[pr::Update{tip:next,source:true,kind:pr::UpdateKind::Push}];
             let comparison=pr::Compare{
-                versions:if past{pr::Versions{selected:None,updates:&updates}}else{Default::default()},
+                versions:if past{pr::Versions{last_review:None,selected:None,updates:&updates}}else{Default::default()},
                 status:if past{pr::Merge::Stale}else{pr::Merge::FastForward},
                 current_source:Some(if past{next}else{src}),current_target:Some(dst),merge_base:Some(dst),
                 reviews:Some(&summary),reviewers:&candidates,ahead:Some(1),behind:Some(0),..Default::default()

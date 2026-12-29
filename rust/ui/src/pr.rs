@@ -13,6 +13,7 @@ mod merge;
 pub mod resolve;
 pub use line::{Line,ReviewLines,ThreadAction,ThreadOverview,ThreadState,reserved_reply,thread_event,thread_state};
 pub(crate) use line::{Annotations,counts as thread_counts};
+mod range;
 mod tabs;
 pub use tabs::{Reviewed,ReviewTab,revisions,versioned_revisions};
 
@@ -119,6 +120,9 @@ pub struct Update<'a> {
 pub struct Versions<'a> {
     pub selected: Option<u32>,
     pub updates: &'a [Update<'a>],
+    /// Latest formal review by this viewer, including 0 for the opening pair.
+    /// Only populated from a complete, verified discussion snapshot.
+    pub last_review: Option<u32>,
 }
 
 impl<'a> Versions<'a> {

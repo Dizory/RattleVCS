@@ -9,15 +9,29 @@ pub enum ReviewTab {
     Files,
     Update,
     Incoming,
+    /// Compare one branch from the opening pair (0) or a prior revision.
+    Range {
+        start: u32,
+        source: bool,
+    },
 }
 
 impl ReviewTab {
-    fn path(self) -> &'static str {
+    pub(super) fn at(self, reviewed: &str) -> String {
         match self {
-            Self::Commits => "/commits",
-            Self::Files => "/files",
-            Self::Update => "/updates",
-            Self::Incoming => "/incoming",
+            Self::Commits => format!("{reviewed}/commits"),
+            Self::Files => format!("{reviewed}/files"),
+            Self::Update => format!("{reviewed}/updates"),
+            Self::Incoming => format!("{reviewed}/incoming"),
+            Self::Range { start, source } => {
+                let from = if start == 0 {
+                    "original".to_owned()
+                } else {
+                    start.to_string()
+                };
+                let branch = if source { "source" } else { "target" };
+                format!("{reviewed}/since/{from}/{branch}")
+            }
         }
     }
     fn label(self) -> &'static str {
@@ -26,6 +40,7 @@ impl ReviewTab {
             Self::Files => "pull.changed_files",
             Self::Update => "pull.update_only",
             Self::Incoming => "pull.branch_incoming",
+            Self::Range { .. } => "pull.range_title",
         }
     }
 }
@@ -49,7 +64,9 @@ pub(super) fn navigation(
 ) -> String {
     let reviewed = review_url(base, versions.selected);
     let active_tab = match active {
-        Some(ReviewTab::Update | ReviewTab::Incoming) => Some(ReviewTab::Files),
+        Some(ReviewTab::Update | ReviewTab::Incoming | ReviewTab::Range { .. }) => {
+            Some(ReviewTab::Files)
+        }
         tab => tab,
     };
     let mut html = format!(
@@ -62,7 +79,7 @@ pub(super) fn navigation(
         (Some(ReviewTab::Files), "file"),
     ] {
         let href = match tab {
-            Some(tab) => reviewed.clone() + tab.path(),
+            Some(tab) => tab.at(&reviewed),
             None if p.state == State::Open && versions.selected == Some(versions.latest()) => {
                 reviewed.clone()
             }
@@ -127,10 +144,11 @@ fn history(
         let revision = (version > 0).then_some(version);
         let listed = review_url(base, revision);
         let url = match tab {
-            Some(ReviewTab::Update) if revision.is_none() => listed + ReviewTab::Files.path(),
-            Some(tab) => listed + tab.path(),
+            Some(ReviewTab::Range { .. }) => ReviewTab::Files.at(&listed),
+            Some(ReviewTab::Update) if revision.is_none() => ReviewTab::Files.at(&listed),
+            Some(tab) => tab.at(&listed),
             None if p.state == State::Open && version == versions.latest() => listed,
-            None => listed + ReviewTab::Files.path(),
+            None => ReviewTab::Files.at(&listed),
         };
         let (current, mark) = if versions.selected == revision {
             (r#" aria-current="true""#, icon("check"))
@@ -185,8 +203,8 @@ fn scope(
         };
         let _ = write!(
             html,
-            r#"<a href="{url}{}"{active}>{}</a>"#,
-            view.path(),
+            r#"<a href="{}"{active}>{}</a>"#,
+            view.at(url),
             l.tr(key)
         );
     }
@@ -264,11 +282,14 @@ pub fn versioned_revisions(
     let l = c.locale;
     let url = link(slug, p.id);
     let active = versions.active();
-    if active.is_none() && (versions.selected.is_some() || tab == ReviewTab::Update) {
+    if active.is_none()
+        && (versions.selected.is_some()
+            || matches!(tab, ReviewTab::Update | ReviewTab::Range { .. }))
+    {
         return Err(Denial::UnknownRepository);
     }
     let reviewed = review_url(&url, versions.selected);
-    let path = reviewed.clone() + tab.path();
+    let path = tab.at(&reviewed);
     let mut return_to = path.clone();
     let mut body = heading(l, repo, p) + &navigation(l, &url, p, Some(tab), versions);
     match data {
@@ -302,6 +323,12 @@ pub fn versioned_revisions(
                 s.base.name == s.head.name
                     && witnessed(changed)
                     && active.is_some_and(|update| update.tip == s.head.tip)
+            } else if let ReviewTab::Range { start, source } = tab {
+                let branch = if source { p.source } else { p.target };
+                s.base.name == s.head.name
+                    && witnessed(branch)
+                    && s.base.tip != s.head.tip
+                    && range::tip(versions, start, source) == Some(s.head.tip)
             } else if tab == ReviewTab::Incoming {
                 p.target == s.head.name
                     && (p.source == s.base.name
@@ -350,6 +377,8 @@ pub fn versioned_revisions(
                     reviewed.clone()
                 };
                 body.push_str(&incoming(l, &back, p, &s));
+            } else if let ReviewTab::Range { start, source } = tab {
+                body.push_str(&range::scope(l, &reviewed, versions, p, &s, start, source));
             } else if active.is_some() && tab != ReviewTab::Commits {
                 body.push_str(&scope(l, &reviewed, tab, changed, p, &s));
             } else {
@@ -375,11 +404,14 @@ pub fn versioned_revisions(
                     }
                     body.push_str("</section>");
                 }
-                ReviewTab::Files | ReviewTab::Update | ReviewTab::Incoming => {
+                ReviewTab::Files
+                | ReviewTab::Update
+                | ReviewTab::Incoming
+                | ReviewTab::Range { .. } => {
                     if s.files.is_some_and(|files| !files.is_empty()) {
                         let _ = write!(return_to, "?file={}", s.selected + 1);
                     }
-                    // Incoming and single-push diffs use different bases. Line anchors
+                    // Incoming and range diffs use different bases. Line anchors
                     // and comment forms belong only to the full PR comparison.
                     let notes = (tab == ReviewTab::Files)
                         .then(|| Annotations::new(c, slug, p, &s, lines, versions.selected))

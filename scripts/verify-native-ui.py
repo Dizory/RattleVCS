@@ -21,7 +21,7 @@ VIEWS = (
     "tokens", "tokens-issued", "tokens-scoped", "code-tree", "code-file",
     "code-markdown", "pull-list", "pull-detail", "pull-stale", "pull-draft-recovery", *REVIEW_DIALOGS, "pull-review", "pull-moved", "pull-merged",
     "pull-three-way", "pull-conflicts", "pull-merge-limited", "pull-commit-result",
-    "pull-refresh", "pull-updated", "pull-update", "pull-incoming",
+    "pull-refresh", "pull-updated", "pull-update", "pull-incoming", "pull-range", "pull-since",
     "pull-resolvable", "pull-resolved", "pull-synced", "resolve-edit", "resolve-invalid", "resolve-preview", "resolve-stale",
     "pull-commits", "pull-files", "pull-files-old", *PR_LINE_VIEWS, "pull-lost", "issue-list",
     "issue-detail", "discussion-list", "discussion-detail", "discussion-hidden",
@@ -35,7 +35,7 @@ VIEWS = (
     "file-compare", "file-compare-binary", "file-compare-same", "file-compare-reverse",
 )
 SPLIT_VIEWS = ("commit-diff", "commit-context", "commit-root", *PR_LINE_VIEWS,
-               "pull-update", "pull-incoming", "branch-compare", "file-compare", "file-compare-reverse")
+               "pull-update", "pull-incoming", "pull-range", "pull-since", "branch-compare", "file-compare", "file-compare-reverse")
 WIDTHS = (320, 390, 768, 1024, 1440)
 CSP = ("default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self'; "
        "frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
@@ -491,7 +491,7 @@ def check_diff_controls(page, lang, split):
 
 def check_viewed_files(page, lang, view):
     form = page.locator(".review-viewed")
-    if view not in ("pull-files", "pull-files-old", *PR_LINE_VIEWS):
+    if view not in ("pull-files", "pull-files-old", "pull-since", *PR_LINE_VIEWS):
         assert not page.locator(".review-viewed, .review-progress, .review-next-file").count()
         return
     done = {"pull-line": 2, "pull-line-merged": 3}.get(view, 0)
@@ -511,7 +511,8 @@ def check_viewed_files(page, lang, view):
         assert not link.count()
     else:
         next_file = 3 if view == "pull-files-old" else 2
-        assert link.get_attribute("href") == f"/r/field-work/pulls/42/files?file={next_file}#patch"
+        revision = "/revisions/2" if view == "pull-since" else ""
+        assert link.get_attribute("href") == f"/r/field-work/pulls/42{revision}/files?file={next_file}#patch"
 
 
 def check_split_layout(page, width):
@@ -1034,6 +1035,37 @@ def check_view(page, lang, view):
             "Отзыв не отправлен" if lang == "ru" else "Review not submitted")
     if view == "pull-resolvable":
         assert page.locator(".pr-open-resolver").get_attribute("href") == "/r/field-work/pulls/42/conflicts"
+    if view in ("pull-since", "pull-range"):
+        root = "/r/field-work/pulls/42/revisions/2"
+        diff = root + "/since/original/source"
+        shortcut = page.locator(".pr-since-review")
+        if view == "pull-since":
+            assert shortcut.get_attribute("href") == diff
+            assert shortcut.inner_text() == ("Изменения после моего отзыва" if lang == "ru" else "Since my last review")
+            assert page.locator(".pr-review-pending[data-mine=true]").is_visible()
+            assert page.locator(".pr-review-launch").evaluate("""btn => {
+                const r = document.createRange();
+                r.selectNodeContents(btn);
+                const labels = [...r.getClientRects()].filter(t => t.width > 25);
+                return labels.length === 1 && btn.scrollWidth <= btn.clientWidth + 1;
+            }""")
+            assert page.locator("#pr-review-form [name=review_version]").input_value() == "2"
+        else:
+            assert not page.locator(".pr-since-review, .pr-inline, #pr-review-form, .review-viewed, .review-nums a").count()
+            assert page.locator(".pr-range a").evaluate_all("aa => aa.map(a=>a.getAttribute('href'))") == [
+                root + "/files", diff, root + "/since/original/target"]
+            assert page.locator(".pr-range [aria-current]").get_attribute("href") == diff
+            assert page.locator(".pr-range .compare-name").inner_text().startswith("feature/")
+            assert page.locator(".pr-range code").all_inner_texts() == ["1b60d425", "dd62a9a3"]
+            assert page.locator(".pr-version-history a").evaluate_all("aa => aa.every(a=>a.href.endsWith('/files'))")
+            assert page.locator('a[href="' + diff + '?file=2#patch"]').count() and page.locator(".review-row.plus").count()
+        assert page.locator(".pr-since-review, .pr-range a, .pr-range .compare-name").evaluate_all(
+            """nodes => nodes.every(n => {
+                const b = n.getBoundingClientRect();
+                return b.width > 0 && b.left >= 0 && b.right <= innerWidth && n.scrollWidth <= n.clientWidth + 1
+                    && (n.tagName !== 'A' || b.height >= (innerWidth <= 768 ? 43 : 28))
+                    && parseInt(getComputedStyle(n).fontWeight) <= 500;
+            })"""), (view, lang)
     if view == "pull-incoming":
         root = "/r/field-work/pulls/42/revisions/1"
         incoming = page.locator(".pr-incoming")

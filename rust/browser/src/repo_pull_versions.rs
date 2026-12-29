@@ -32,6 +32,50 @@ pub(super) fn updates(entries: &[Entry]) -> Option<Vec<rv_ui::pr::Update<'_>>> {
         .collect()
 }
 
+pub(super) fn review_pair<'a>(
+    row: &'a repo_facts::Pull,
+    history: &'a [Entry],
+    revision: Option<u32>,
+) -> Option<(&'a str, &'a str)> {
+    match revision {
+        None => Some((&row.src, &row.dst)),
+        Some(number) => history
+            .iter()
+            .find(|entry| entry.number == number)
+            .map(|entry| (entry.source.as_str(), entry.target.as_str())),
+    }
+}
+
+/// A user's most recent submitted review is a stable starting point even
+/// after a withdrawal or another request. A reply is not a formal review.
+pub(super) fn last_review(
+    row: &repo_facts::Pull,
+    history: &[Entry],
+    actor: &str,
+    notes: &[rv_ui::pr::Comment<'_>],
+) -> Option<u32> {
+    use rv_ui::pr::{ReviewKind, review_note};
+    if history.is_empty() || row.count > 128 || row.count as usize != notes.len() {
+        return None;
+    }
+    let (_, pin) = notes
+        .iter()
+        .filter(|note| note.author == actor)
+        .filter_map(|note| {
+            let review = review_note(note.body)?;
+            if review.kind == ReviewKind::Withdraw
+                || (review.kind != ReviewKind::Comment && row.author.eq_ignore_ascii_case(actor))
+            {
+                return None;
+            }
+            Some((note.number.get(), review.pin))
+        })
+        .max_by_key(|(number, _)| *number)?;
+    let revision = (pin.version > 0).then_some(pin.version);
+    let pair = review_pair(row, history, revision)?;
+    (pair == (pin.source, pin.target)).then_some(pin.version)
+}
+
 impl Entry {
     pub fn select(&self, row: &mut repo_facts::Pull) {
         // This is a private rendering copy. The SQL pins never move.
@@ -285,6 +329,67 @@ mod tests {
         }
         raw[162] = (end - 163) as u8 + if n != 0 { 4 } else { 0 };
         raw
+    }
+
+    #[test]
+    fn only_a_verified_review_by_this_actor_anchors_a_personal_comparison() {
+        let mut row = pull();
+        let history = versions(
+            &row,
+            &[
+                record(b"RPB1", "work", 1, 3, 0),
+                record(b"RPB1", "main", 2, 4, 0),
+            ],
+        )
+        .unwrap();
+        let first = pr::ReviewPin::new(0, &row.src, &row.dst).unwrap();
+        let pushed = pr::ReviewPin::new(1, &history[0].source, &history[0].target).unwrap();
+        let approved = pr::review_body(first, pr::ReviewKind::Approve, "").unwrap();
+        let response = pr::review_body(pushed, pr::ReviewKind::Comment, "Checked").unwrap();
+        let withdrawn = pr::review_body(pushed, pr::ReviewKind::Withdraw, "").unwrap();
+        let pending = pr::ReviewRequest::new("other", false).unwrap().body();
+        let note = |n: u32, author, body| pr::Comment {
+            number: n.try_into().unwrap(),
+            author,
+            body,
+            created: 1,
+        };
+        let mut notes = [
+            note(1, "reader", &approved),
+            note(2, "other", &approved),
+            note(3, "reader", &response),
+            note(4, "reader", &withdrawn),
+            note(5, "reader", "A later reply."),
+            note(6, "writer", &pending),
+        ];
+        row.count = notes.len() as u32;
+        assert_eq!(last_review(&row, &history, "reader", &notes), Some(1));
+        assert_eq!(last_review(&row, &history, "other", &notes), Some(0));
+        assert_eq!(last_review(&row, &history, "writer", &notes), None);
+        assert_eq!(last_review(&row, &history, "reader", &notes[..5]), None);
+        assert_eq!(last_review(&row, &[], "reader", &notes), None);
+        let wrong = pr::review_body(
+            pr::ReviewPin {
+                target: &history[1].target,
+                ..pushed
+            },
+            pr::ReviewKind::Approve,
+            "",
+        )
+        .unwrap();
+        notes[2] = note(3, "reader", &wrong);
+        assert_eq!(last_review(&row, &history, "reader", &notes), None);
+        let wrong = pr::review_body(
+            pr::ReviewPin {
+                source: first.source,
+                ..pushed
+            },
+            pr::ReviewKind::Approve,
+            "",
+        )
+        .unwrap();
+        notes[2] = note(3, "reader", &wrong);
+        assert_eq!(last_review(&row, &history, "reader", &notes), None);
     }
 
     #[test]

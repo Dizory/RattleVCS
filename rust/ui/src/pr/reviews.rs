@@ -429,9 +429,14 @@ pub(super) fn bar(
     let style = if old { " is-previous" } else { "" };
     let url = link(slug, p.id);
     let pending = requests::pending(c, p, slug, versions, summary, &controls);
+    let since = if p.state == State::Open {
+        range::link(c.locale, &url, versions)
+    } else {
+        String::new()
+    };
     let picker = requests::launch(c, p, slug, versions, summary, &controls);
     let mut html = format!(
-        r#"<div class="pr-review-bar{style}"><div class="pr-review-results">{}{pending}</div><div class="pr-review-controls">{picker}"#,
+        r#"<div class="pr-review-bar{style}"><div class="pr-review-results">{}{pending}{since}</div><div class="pr-review-controls">{picker}"#,
         people(c, p, &url, versions, summary)
     );
     if writable {
