@@ -8,6 +8,7 @@ use std::path::Path;
 const SCHEMA: &str = include_str!("schema.sql");
 const ORGANIZATIONS: &str = "-- Organization catalogue";
 const EVENT_FEED: &str = "-- Agent event feed";
+const DEPENDENCIES: &str = "-- Dependency catalogue";
 pub(super) const LIMIT: i64 = 16 * 1024 * 1024;
 const ID: i64 = 1381381971;
 unsafe extern "C" {
@@ -125,12 +126,17 @@ pub(super) fn open(f: &volume::Fence, write: bool) -> Option<Db> {
     } else if tables != 7 {
         return None;
     }
-    if db.number(b"SELECT count(*) FROM ws.sqlite_schema WHERE type='table' AND name='agent_event_feeds'", &[])? == 0 {
-        let (_, sql) = SCHEMA.split_once(EVENT_FEED)?;
-        let (feed, _) = sql.split_once(ORGANIZATIONS)?;
-        db.control(feed.trim().trim_end_matches(';').as_bytes())?;
-        db.control(b"COMMIT")?;
-        db.check_schema(f, true)?;
+    for (name, start, end) in [
+        ("agent_event_feeds", EVENT_FEED, ORGANIZATIONS),
+        ("dependency_versions", DEPENDENCIES, EVENT_FEED),
+    ] {
+        if db.number(b"SELECT count(*) FROM ws.sqlite_schema WHERE type='table' AND name=?1", &[T(name)])? == 0 {
+            let (_, sql) = SCHEMA.split_once(start)?;
+            let (statement, _) = sql.split_once(end)?;
+            db.control(statement.trim().trim_end_matches(';').as_bytes())?;
+            db.control(b"COMMIT")?;
+            db.check_schema(f, true)?;
+        }
     }
     if !write {
         db.control(b"PRAGMA query_only=ON")?

@@ -12,6 +12,7 @@ mod actions;
 mod review_gate;
 mod archive;
 mod code_insights;
+mod dependencies;
 mod environments;
 mod extensions;
 mod integrations;
@@ -223,6 +224,7 @@ impl Context<'_> {
             "pages" => pages::view(self,q),
             "environments" if self.actor.access >= 2 => environments::view(self, q),
             "extensions" => extensions::view(self, q),
+            "dependencies" => dependencies::view(self, q),
             "security" | "webhooks" if self.owner() => integrations::view(self,q),
             "notifications" => activity::inbox(self, q),
             "insights" => activity::insights(self, q, git),
@@ -243,6 +245,7 @@ impl Context<'_> {
             "pages" if self.can_write() => pages::apply(self,&act,&mut f)?,
             "environments" if self.can_write() => environments::apply(self, &act, &mut f)?,
             "extensions" if self.owner() => extensions::apply(self, &act, &mut f)?,
+            "dependencies" if self.can_write() => dependencies::apply(self,&act,&mut f)?,
             "security" | "webhooks" if self.owner() => integrations::apply(self,&act,&mut f)?,
             "projects" if self.can_write() => projects::apply(self, &act, &mut f)?,
             "releases" | "packages" if self.can_write() => release::apply(self, &act, &mut f)?,
@@ -387,7 +390,7 @@ fn handle(
         .collect::<Option<Vec<_>>>()?;
     let (chrome, r) =
         git_session::chrome(actor, &visible, slug, "main", loc, ui::RepoTab::Projects)?;
-    let branches = if matches!(op, "releases" | "packages" | "actions" | "rules" | "pages" | "environments" | "insights") {
+    let branches = if matches!(op, "releases" | "packages" | "actions" | "rules" | "pages" | "environments" | "insights" | "dependencies") {
         repo.branches().ok()?
     } else {
         Vec::new()

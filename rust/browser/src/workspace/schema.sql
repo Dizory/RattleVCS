@@ -157,6 +157,13 @@ CREATE TABLE ws.extensions (
 PRAGMA ws.application_id=1381381971;
 PRAGMA ws.user_version=1;
 
+-- Dependency catalogue
+CREATE TABLE ws.dependency_versions (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT NOT NULL, tool TEXT NOT NULL CHECK(tool IN ('cargo','npm','pip')),
+ name TEXT NOT NULL, target TEXT NOT NULL, author TEXT NOT NULL, updated INTEGER NOT NULL,
+ UNIQUE(slug,tool,name)
+) STRICT;
+
 -- Agent event feed
 CREATE TABLE ws.agent_event_feeds (
  slug TEXT NOT NULL, agent_id TEXT NOT NULL,

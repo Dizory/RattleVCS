@@ -155,6 +155,15 @@ fn overlay(mut tree: SourceSnapshot, delta: &Overlay) -> Result<SourceSnapshot> 
 fn initialize(c: &Context, f: &mut Fields) -> Result<String> {
     let name = f.name("name", 64)?;
     let (branch, oid) = release::selection(c, f)?;
+    c.repo
+        .ok_or(Error::Missing)?
+        .snapshot(&branch, &oid, None)
+        .map_err(archive::error)?;
+    let id = create(c, &name, &branch, &oid)?;
+    Ok(format!("{}?id={id}", c.base()))
+}
+
+fn create(c: &Context, name: &str, branch: &str, oid: &str) -> Result<i64> {
     let args = [T(c.slug), T(&c.actor.name)];
     if c.n(
         "SELECT count(*) FROM ws.environments WHERE slug=?1 AND owner=?2",
@@ -166,19 +175,39 @@ fn initialize(c: &Context, f: &mut Fields) -> Result<String> {
     }
     if c.n(
         "SELECT count(*) FROM ws.environments WHERE slug=?1 AND owner=?2 AND name=?3",
-        &[T(c.slug), T(&c.actor.name), T(&name)],
+        &[T(c.slug), T(&c.actor.name), T(name)],
     )? > 0
     {
         return Err(Error::Conflict);
     }
-    c.repo
-        .ok_or(Error::Missing)?
-        .snapshot(&branch, &oid, None)
-        .map_err(archive::error)?;
     c.change("INSERT INTO ws.environments(slug,owner,name,branch,oid,version,running,updated) VALUES(?1,?2,?3,?4,?5,1,1,?6)",
-       &[T(c.slug),T(&c.actor.name),T(&name),T(&branch),T(&oid),N(c.now)])?;
-    let id = c.n("SELECT last_insert_rowid()", &[])?;
-    Ok(format!("{}?id={id}", c.base()))
+       &[T(c.slug),T(&c.actor.name),T(name),T(branch),T(oid),N(c.now)])?;
+    c.n("SELECT last_insert_rowid()", &[])
+}
+
+// Called only for a recomputed edit of one existing file in a verified tree.
+// Both records belong to the same guarded workspace transaction.
+pub(super) fn from_update(
+    c: &Context,
+    name: &str,
+    branch: &str,
+    oid: &str,
+    path: &str,
+    body: &str,
+) -> Result<String> {
+    if !c.can_write() || !valid(path) || !rv_git::editable_text(body) || name.chars().count() > 64 {
+        return Err(Error::Invalid);
+    }
+    let id = create(c, name, branch, oid)?;
+    c.change(
+        "INSERT INTO ws.changes(environment,path,removed,body) VALUES(?1,?2,0,?3)",
+        &[N(id), T(path), T(body)],
+    )?;
+    Ok(format!(
+        "/r/{}/environments?id={id}&file={}",
+        c.slug,
+        repo_editor::pct(path)
+    ))
 }
 
 fn edit(c: &Context, space: &Environment, act: &str, f: &mut Fields) -> Result<String> {

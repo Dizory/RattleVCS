@@ -63,6 +63,7 @@ pub fn page(
         (0, "insights", "Активность", "Activity", "insights"),
         (0, "organizations", "Организации", "Organizations", "users"),
         (1, "extensions", "Расширения", "Extensions", "plus"),
+        (1, "dependencies", "Зависимости", "Dependencies", "branch"),
         (2, "rules", "Правила веток", "Branch rules", "branch"),
         (2, "security", "Безопасность", "Security", "lock"),
         (2, "webhooks", "Вебхуки", "Webhooks", "link"),
