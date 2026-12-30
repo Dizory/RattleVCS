@@ -42,6 +42,7 @@ done
 
 cargo test --locked --offline --workspace --all-targets
 python3 -IB ../scripts/verify-native-cli.py "$CARGO_TARGET_DIR/debug/rv"
+python3 -IB ../scripts/verify-native-import-check.py "$CARGO_TARGET_DIR/debug/rv"
 
 # The release checker is a standalone workspace shipped without a lockfile.
 mkdir "$scratch/checker"

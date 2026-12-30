@@ -27,6 +27,31 @@ Published stable and preview releases appear as lightweight, read-only `refs/tag
 
 Existing loose objects, packs, refs and receipt files keep their formats. Once a repository uses the new bounds, an older native build can refuse its state. Before using the higher bounds, preserve a coordinated stopped-state backup of the forge, auth database and journal. Rehearse restore on copies, with the original service stopped and credentials revalidated against current authorizations. Preserve the journal and its inode witnesses. Restore a matching pre-upgrade backup if rollback to an older binary is required.
 
+## Check an existing repository locally
+
+Run `python3 -IB scripts/check-forge-import.py /path/to/your/checkout` with
+stock Git on the client. The default revision is HEAD. Select a different
+local branch with `--revision branch-name` and add `--json` for automation.
+The helper measures reachable objects, checks historical modes and names,
+and creates a candidate PACK in memory. It does not update refs, contact a
+remote, read a Forge token or run on the Forge server. Use a complete clone.
+
+On Linux, build `rv` with `cargo build --manifest-path rust/Cargo.toml --release --frozen -p rv-cli`
+and pass `--rv rust/target/release/rv` to the helper. The native reader checks
+the candidate PACK, rejects missing and extraneous objects and reports likely
+LFS pointers. To use the native check directly in a POSIX shell, run
+
+```sh
+tip=$(git rev-parse --verify 'HEAD^{commit}') &&
+    printf '%s\n' "$tip" | git pack-objects --stdout --revs --delta-base-offset |
+    rv forge check-import "$tip"
+```
+
+The check targets a new empty repository with one initial branch. A later
+push may use different compression. It must still satisfy the server's live
+permissions, quotas, branch rules and timeouts. LFS objects require their
+own transfer. Additional branches and release tags are outside this check.
+
 ## Acceptance fixture
 
 The optional `--extended` fixture adds 6,500 unique paths and two 8 MiB incompressible files. It exercises more than 8,192 objects and an incoming PACK above 16 MiB. The transport compresses individual objects while walking the graph. The original size limit is charged before compression. Export uses stored blocks when compression would expand a member.

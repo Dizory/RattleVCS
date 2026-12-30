@@ -1,12 +1,18 @@
 // SPDX-License-Identifier: MIT
 //! CLI for the authenticated remote Forge. A scoped bearer is read from stdin.
 mod https;
+mod import;
 
 use super::{as_str, invalid};
 use rv_mcp_gateway::{api_bearer, bearer, rest_read::decode_tool, rest_write::Receipt, Reply};
 use std::{ffi::OsString, io::{self, Read, Write}, path::Path, process::ExitCode};
 
 const HELP: &str = "Usage: rv forge [--ca FILE] https://HOST[:PORT] REPO COMMAND
+       rv forge check-import COMMIT_OID < source.pack
+
+check-import reads a complete, single-tip Git PACK v2 from stdin. It verifies
+the graph against the ordinary initial push profile locally, without credentials,
+network access or a checkout. It writes the resulting size report as JSON.
 
 Read one Forge bearer from stdin and write the result as JSON.
 Required scopes for API credentials:
@@ -170,6 +176,9 @@ pub(super) fn run(args: &[OsString]) -> io::Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     let values = args.iter().map(|arg| as_str(arg)).collect::<io::Result<Vec<_>>>()?;
+    if let ["check-import", tip] = values.as_slice() {
+        return import::run(tip);
+    }
     let (ca, positionals) = match values.as_slice() {
         ["--ca", file, rest @ ..] => (Some(Path::new(file)), rest),
         rest => (None, rest),
