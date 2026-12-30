@@ -58,7 +58,7 @@ pub(super) fn repo_url(repo:Slug<'_>,branch:&str,path:&str)->String{
     }
     url
 }
-fn validate_origin(origin:&str)->bool{
+pub(super) fn validate_origin(origin:&str)->bool{
     let Some(authority)=origin.strip_prefix("https://").filter(|s|s.len()<=255)else{return false};
     let (host,tail)=if let Some(ip)=authority.strip_prefix('['){
         let Some((ip,tail))=ip.split_once(']')else{return false};

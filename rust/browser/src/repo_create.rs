@@ -14,6 +14,7 @@ const CONFIG:&[u8]=b"[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\
 const HEAD:&[u8]=b"ref: refs/heads/main\n";
 const MAX_BODY:usize=1024;
 const PATH:&str="/repos/new";
+const IMPORT_PATH:&str="/repos/new?import";
 const PROJECTS:&str="/";
 const MAX:usize=8;
 static BREAK:AtomicU8=AtomicU8::new(0);
@@ -323,16 +324,22 @@ fn publish(f:&volume::Fence,d:&[u8;32],csrf:&str,selected:&str)->Outcome{
   finalize(h,&rows)?;Some(Outcome::Done)
  })().unwrap_or(Outcome::Fault)
 }
-pub struct Pending(Option<([u8;32],human_auth::Ticket,Instant)>,Option<Completion>);
+struct Permit {
+ session: [u8;32],
+ nonce: human_auth::Ticket,
+ expires: Instant,
+ importing: bool,
+}
+pub struct Pending(Option<Permit>,Option<Completion>);
 pub(super) enum Completion{Created(String),Uncertain}
 impl Pending{
  pub fn new()->Self{Self(None,None)}
  pub(super) fn take_completion(&mut self)->Option<Completion>{self.1.take()}
- fn finish(&mut self,outcome:Outcome,live:bool,slug:&str,l:browser_discussion::Words)->Reply{
+ fn finish(&mut self,outcome:Outcome,live:bool,slug:&str,importing:bool,l:browser_discussion::Words)->Reply{
   match outcome{
    Outcome::Done if live=>{
     self.1=Some(Completion::Created(slug.to_owned()));
-    (303,format!("/r/{slug}"))
+    (303,format!("/r/{slug}{}",if importing{"/import"}else{""}))
    },
    Outcome::Done=>answer(303,PROJECTS),
    Outcome::Denied=>browser_denied_lang(l),
@@ -434,6 +441,9 @@ fn snapshot(f:&volume::Fence,d:&[u8;32],inbox:bool,details:bool)->Option<Option<
 #[allow(clippy::too_many_arguments)]
 pub fn route(stream:&mut TcpStream,tail:Vec<u8>,f:&volume::Fence,p:&mut Pending,method:&str,path:&str,origin:Option<&str>,
  site:Option<&str>,mode:Option<&str>,dest:Option<&str>,ct:Option<&str>,len:Option<&str>,cookies:&[&str])->Reply{
+ let importing=path==IMPORT_PATH;
+ if importing&&method!="GET"{return method_denied();}
+ let path=if importing{PATH}else{path};
  let (path,query)=if owned_fd::catalogue_target(path){
   let Some(query)=HomeQuery::from_url(path)else{return bad_view()};
   (PROJECTS,query)
@@ -443,6 +453,7 @@ pub fn route(stream:&mut TcpStream,tail:Vec<u8>,f:&volume::Fence,p:&mut Pending,
  let l=browser_discussion::locale(cookies);
  let Some(h)=f.maintenance()else{return unavailable()};
  let live=h.live_repositories();
+ if importing&&!live{return unavailable();}
  if mode!=Some("navigate")||dest!=Some("document")||
   (if method=="POST"{origin.is_none()||site!=Some("same-origin")}else{!matches!(site,Some("same-origin")|Some("none"))}){return untrusted()}
  if ready(f).is_none(){return unavailable()}
@@ -475,17 +486,16 @@ pub fn route(stream:&mut TcpStream,tail:Vec<u8>,f:&volume::Fence,p:&mut Pending,
     let Some(slug)=rv_ui::Slug::from_catalog(&f.slug) else{return unavailable()};
     Some((slug,pulls.as_slice()))
    };
-   let Ok(body)=rv_ui::repository_catalogue(chrome,&matched,!h.is_hot()||live,inbox,Some(filters))else{return unavailable()};
+   let Ok(body)=rv_ui::repository_catalogue(chrome,&matched,!h.is_hot()||live,live,inbox,Some(filters))else{return unavailable()};
    return match (snapshot(f,&d,false,false),frontend::actor(f,&d)){
     (Some(Some(b)),Some(Some(s))) if b.visible==rows&&s==who=>(200,body),
     (Some(_),Some(_))=>browser_denied_lang(l),_=>unavailable()
    }
   }
   let a=match current(f,&d){Some(Some(x))=>x,Some(None)=>return browser_denied_lang(l),None=>return unavailable()};
-  let t=l.t("Новый закрытый репозиторий","New private repository");
   let Some(n)=human_auth::new_ticket() else{return unavailable()};
-  let page=maintenance_pages::create(l,t,&a.csrf,n.text(),live);
-  p.0=Some((d,n,Instant::now()+Duration::from_secs(180)));
+  let page=maintenance_pages::create(l,&a.csrf,n.text(),live,importing);
+  p.0=Some(Permit{session:d,nonce:n,expires:Instant::now()+Duration::from_secs(180),importing});
   return match current(f,&d){Some(Some(b)) if b==a=>(200,page),Some(_)=>browser_denied_lang(l),None=>unavailable()}
  }
  if ct!=Some("application/x-www-form-urlencoded"){return bad_head()}
@@ -497,12 +507,14 @@ pub fn route(stream:&mut TcpStream,tail:Vec<u8>,f:&volume::Fence,p:&mut Pending,
   if fields.len()!=2{return bad_view()}
   let(Some(csrf),Some(slug))=(fields.get("csrf"),fields.get("slug")) else{return bad_view()};
   if !fs::slug(slug){return bad_view()}
-  return p.finish(publish(f,&d,csrf,slug),live,slug,l)
+  return p.finish(publish(f,&d,csrf,slug),live,slug,false,l)
  }
  let Some((csrf,nonce,slug))=decode(&raw) else{return bad_view()};
  if !fs::slug(&slug){return bad_view()}
- let Some((who,w,expires))=p.0.as_ref() else{return answer(409,"Reload form")};
- if Instant::now()>=*expires||!exact(who,&d)||!exact(w.text().as_bytes(),nonce.as_bytes()){return answer(409,"Reload form")}
+ let Some(permit)=p.0.as_ref() else{return answer(409,"Reload form")};
+ if Instant::now()>=permit.expires||!exact(&permit.session,&d)||!exact(permit.nonce.text().as_bytes(),nonce.as_bytes()){return answer(409,"Reload form")}
+ let importing=permit.importing;
  p.0=None;
- p.finish(publish(f,&d,&csrf,&slug),live,&slug,l)
+ if importing&&!live{return unavailable()}
+ p.finish(publish(f,&d,&csrf,&slug),live,&slug,importing,l)
 }

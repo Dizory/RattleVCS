@@ -22,13 +22,25 @@ pub(super) fn projects(l:browser_discussion::Words,rows:&[String],own:bool)->Str
  if rows.is_empty(){o.push_str(l.t("<p>У вас пока нет доступных репозиториев.</p>","<p>No repositories are available to you.</p>"));}
  end(&mut o);o
 }
-pub(super) fn create(l:browser_discussion::Words,t:&str,csrf:&str,nonce:&str,live:bool)->String{
+pub(super) fn create(l:browser_discussion::Words,csrf:&str,nonce:&str,live:bool,importing:bool)->String{
+ let t=if importing{l.t("Импорт репозитория","Import repository")}else{l.t("Новый закрытый репозиторий","New private repository")};
  let mut o=start(l,t);
- o.push_str(&format!("<header class=\"page-heading\"><h1>{}</h1></header><p>{}</p><form id=\"repo-create\" method=\"post\" action=\"/repos/new\">",t,if live{
-  l.t("Используйте строчные латинские буквы, цифры и дефисы.","Use lowercase letters, digits and hyphens.")
- }else{cold(l)}));
+ let intro=if importing{
+  l.t("Создайте пустой закрытый репозиторий. Затем отправьте историю своей ветки из локальной копии с помощью Git.",
+      "Create an empty private repository, then use Git in your local checkout to push your branch and its history.")
+ }else if live{l.t("Используйте строчные латинские буквы, цифры и дефисы.","Use lowercase letters, digits and hyphens.")}else{cold(l)};
+ o.push_str(&format!("<header class=\"page-heading\"><h1>{t}</h1><p>{intro}</p></header>"));
+ if live{
+  let (path,label)=if importing{("/repos/new",l.t("Создать пустой репозиторий","Create an empty repository"))}
+   else{("/repos/new?import",l.t("Импортировать существующий репозиторий","Import an existing repository"))};
+  o.push_str(&format!("<p><a href=\"{path}\">{label}</a></p>"));
+ }
+ o.push_str("<form class=\"panel account-fields repo-import-form\" id=\"repo-create\" method=\"post\" action=\"/repos/new\">");
  browser_issue::hidden(&mut o,csrf);
- o.push_str(&format!("<input type=\"hidden\" name=\"nonce\" value=\"{}\"><label for=\"repo-slug\">{}</label><input id=\"repo-slug\" type=\"text\" name=\"slug\" minlength=\"1\" maxlength=\"63\" autocomplete=\"off\" autocapitalize=\"none\" spellcheck=\"false\" required><button type=\"submit\" class=\"btn btn-primary\">{}</button></form>",nonce,l.t("Имя репозитория","Repository name"),l.t("Создать закрытый репозиторий","Create private repository")));
+ let name=l.t("Имя репозитория","Repository name");
+ let submit=if importing{l.t("Создать и перейти к импорту","Create and continue to import")}
+  else{l.t("Создать закрытый репозиторий","Create private repository")};
+ o.push_str(&format!("<input type=\"hidden\" name=\"nonce\" value=\"{nonce}\"><label for=\"repo-slug\">{name}<input id=\"repo-slug\" type=\"text\" name=\"slug\" minlength=\"1\" maxlength=\"63\" pattern=\"[a-z0-9](?:(?:[a-z0-9]|-){{0,61}}[a-z0-9])?\" autocomplete=\"off\" autocapitalize=\"none\" spellcheck=\"false\" required></label><button type=\"submit\" class=\"btn btn-primary\">{submit}</button></form>"));
  end(&mut o);o
 }
 

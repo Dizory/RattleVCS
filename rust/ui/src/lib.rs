@@ -8,6 +8,7 @@ mod approved_code;
 pub mod code;
 pub mod account;
 pub mod repository_catalog;
+pub mod repo_import;
 pub mod compare;
 pub mod commit;
 pub mod file_history;
@@ -403,10 +404,10 @@ pub fn repositories_with_reviews(
     inbox: Option<(Slug<'_>, &[pr::Pull<'_>])>,
 ) -> Result<String, Denial> {
     let rows=results.iter().map(|&slug|repository_catalog::Row{slug,details:None}).collect::<Vec<_>>();
-    repository_catalogue(c,&rows,allow_create,inbox,None)
+    repository_catalogue(c,&rows,allow_create,false,inbox,None)
 }
 
-pub fn repository_catalogue(c:Chrome<'_>,results:&[repository_catalog::Row<'_>],allow_create:bool,
+pub fn repository_catalogue(c:Chrome<'_>,results:&[repository_catalog::Row<'_>],allow_create:bool,allow_import:bool,
     inbox:Option<(Slug<'_>,&[pr::Pull<'_>])>,search:Option<repository_catalog::Search<'_>>)->Result<String,Denial>{
     if results.iter().any(|r|!c.visible_repos.contains(&r.slug)){return Err(Denial::UnknownRepository)}
     let requests = match inbox {
@@ -422,8 +423,9 @@ pub fn repository_catalogue(c:Chrome<'_>,results:&[repository_catalog::Row<'_>],
     }else{
         empty(l,"repo","repos.empty",if who==Role::Owner{"repos.empty_owner_hint"}else{"repos.empty_reader_hint"})
     };
-    let create=if allow_create&&who==Role::Owner {fill(REPOS_1,&[&icon("plus"),&l.tr("repos.new"),&l.tr("repos.create_lede"),
+    let mut create=if allow_create&&who==Role::Owner {fill(REPOS_1,&[&icon("plus"),&l.tr("repos.new"),&l.tr("repos.create_lede"),
         &csrf(c.session.csrf),&l.tr("repos.create_name"),&l.tr("repos.create_tip"),&icon("plus"),&l.tr("repos.create")])}else{String::new()};
+    if allow_import&&who==Role::Owner{create.push_str(&repo_import::entry_link(l));}
     let controls=search.map_or_else(String::new,|s|repository_catalog::filters(c,s));
     let results_line=if c.query.is_empty(){controls}else{controls+&fill(REPOS_2,&[&l.tr("repos.query"),&escape(c.query),&l.tr("repos.reset")])};
     let heading=l.tr(if narrowed{"repos.results"}else{"repos.available"});

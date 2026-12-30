@@ -54,6 +54,7 @@ mod account;
 #[path="../../ssh_keys.rs"]
 mod ssh_keys;
 mod repo_create;
+mod repo_import;
 mod maintenance_pages;
 use std::ffi::c_void;
 use std::io::{self, Read, Write};
@@ -491,6 +492,12 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
   let route=repo.split_once('?').map_or(repo,|(p,_)|p);
   let (slug,op)=route.split_once('/').unwrap_or((route,""));
   if !copy_lease::slug(slug){return not_found();}
+  if op=="import"{
+   if method!="GET"||route!=repo||state.owner.is_none()||peer_read||!f.maintenance().is_some_and(|h|h.active_member(slug)){return not_found()}
+   if mode!=Some("navigate")||dest!=Some("document")||!matches!(site,Some("none")|Some("same-origin")){return untrusted()}
+   if !initial.is_empty()||ct.is_some()||len.is_some_and(|n|n!="0"){return bad_head()}
+   return repo_import::page(f,slug,&cookies)
+  }
   if matches!(op,"settings/details"|"preferences"){
    if method!="POST"||route!=repo||state.owner.is_none()||peer_read||!f.maintenance().is_some_and(|h|h.active_member(slug)){return not_found()}
    if origin.is_none()||site!=Some("same-origin")||mode!=Some("navigate")||dest!=Some("document"){return untrusted()}

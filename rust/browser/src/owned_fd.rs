@@ -193,6 +193,7 @@ pub fn lane<'a>(path:&'a str,method:&str)->Option<(Lane,Option<&'a str>)>{
  }
  if method=="POST"&&matches!(path,"/users"|"/roles"){return Some((Lane::Gate,None))}
  if matches!(path,"/repos"|"/repos/new"){return Some((Lane::Gate,None))}
+ if path=="/repos/new?import"{return (method=="GET").then_some((Lane::Gate,None))}
  if path=="/branches"{return (method=="POST").then_some((Lane::Nested,None))}
  if path=="/tokens"&&method=="GET"{return Some((Lane::Gate,None))}
  if path=="/native/accounts"{return Some((Lane::Stopped,None))}
@@ -219,6 +220,7 @@ pub fn lane<'a>(path:&'a str,method:&str)->Option<(Lane,Option<&'a str>)>{
   return (method=="GET"&&review_path(path).is_some()).then_some((Lane::Nested,Some(name)))
  }
  if op=="compare" && method=="GET"{return Some((Lane::Nested,Some(name)))}
+ if op=="import"{return (method=="GET"&&!q).then_some((Lane::Nested,Some(name)))}
  if matches!(op,"settings/archive"|"settings/details"|"preferences"){return (method=="POST"&&!q).then_some((Lane::Gate,Some(name)))}
  if q && method=="GET" && op.strip_prefix("commit/").is_some_and(|id|
   id.len()==40 && id.bytes().all(|b|b.is_ascii_digit()||matches!(b,b'a'..=b'f')) && id.bytes().any(|b|b!=b'0')
@@ -250,7 +252,7 @@ pub fn member_page(path:&str,method:&str,name:&str)->bool{
  let bare=path.split('?').next().unwrap_or("");
  let Some((_,op))=bare.strip_prefix("/r/").and_then(|route|route.split_once('/'))else{return false};
  match op{
-  "settings"|"tokens"|"history"|"compare"=>method=="GET",
+  "settings"|"tokens"|"history"|"compare"|"import"=>method=="GET",
   "settings/set"|"settings/archive"|"settings/details"|"preferences"|"tokens/issue"|"tokens/revoke"=>method=="POST",
   "reactions"=>method=="POST",
   section if workspace_section(section)=>matches!(method,"GET"|"POST"),
