@@ -2,10 +2,12 @@
 //! Browser account pages. The router owns the publication gate and framing.
 use super::*;
 use human_auth::{account as self_auth, Secret};
+use workspace::human_profile as profiles;
 
 const SECURITY: &str = "/account/security";
 pub(super) const PASSWORD_CHANGED: &str = "/account/security?changed=password";
 const SESSION_REVOKED: &str = "/account/security?changed=session";
+const PROFILE_SAVED: &str = "/account?changed=profile";
 
 pub(super) fn visible(
     db: &Db,
@@ -98,9 +100,17 @@ pub(super) fn page(f: &volume::Fence, path: &str, cookies: &[&str]) -> Reply {
     let l = browser_discussion::locale(cookies);
     let digest = match human_auth::cookie(cookies) {
         Some(Some(v)) => v,
+        Some(None) if owned_fd::profile_name(path).is_some() => return not_found(),
         Some(None) => return (303, "/login".into()),
         None => return bad_head(),
     };
+    if let Some(name) = owned_fd::profile_name(path) {
+        return profile_card(f, &digest, l, name);
+    }
+    if matches!(path, "/account" | PROFILE_SAVED) {
+        let notice = (path == PROFILE_SAVED).then(|| l.t("Профиль сохранён.", "Profile saved."));
+        return profile_settings(f, &digest, l, notice, 200);
+    }
     let notice = match path {
         PASSWORD_CHANGED => Some(l.t(
             "Пароль изменён. Остальные сеансы завершены.",
@@ -110,6 +120,117 @@ pub(super) fn page(f: &volume::Fence, path: &str, cookies: &[&str]) -> Reply {
         _ => None,
     };
     show(f, &digest, l, notice, 200)
+}
+
+fn profile_settings(
+    f: &volume::Fence,
+    digest: &[u8; 32],
+    l: browser_discussion::Words,
+    notice: Option<&str>,
+    status: u16,
+) -> Reply {
+    (|| {
+        let (db, attached) = workspace::open_acl(f, false)?;
+        let Some(session) = self_auth::current(&db, digest)? else {
+            return Some((303, "/login".into()));
+        };
+        let profile = profiles::read(&db, attached, &session.name)?;
+        let repos = visible(&db, f, &session, digest)?;
+        let slugs = repos
+            .iter()
+            .map(|name| rv_ui::Slug::from_catalog(name))
+            .collect::<Option<Vec<_>>>()?;
+        workspace::finish_acl(f, db, attached, false)?;
+        let html = rv_ui::account::profile_settings(
+            chrome(&session, &slugs, l, notice)?,
+            &profile.display_name,
+            &profile.bio,
+            profile.version,
+        );
+        Some((status, html))
+    })()
+    .unwrap_or_else(unavailable)
+}
+
+fn profile_card(
+    f: &volume::Fence,
+    digest: &[u8; 32],
+    l: browser_discussion::Words,
+    name: &str,
+) -> Reply {
+    (|| {
+        let (db, attached) = workspace::open_acl(f, false)?;
+        let Some(session) = self_auth::current(&db, digest)? else {
+            return Some(not_found());
+        };
+        if db.number(
+            b"SELECT count(*) FROM main.users WHERE username=?1\0",
+            &[Val::Text(name)],
+        )? != 1
+        {
+            return Some(not_found());
+        }
+        let profile = profiles::read(&db, attached, name)?;
+        let repos = visible(&db, f, &session, digest)?;
+        let slugs = repos
+            .iter()
+            .map(|slug| rv_ui::Slug::from_catalog(slug))
+            .collect::<Option<Vec<_>>>()?;
+        let activity = profiles::activity(&db, attached, name, &repos)?;
+        let views = activity
+            .iter()
+            .map(|event| {
+                Some(rv_ui::account::Activity {
+                    slug: rv_ui::Slug::from_catalog(&event.slug)?,
+                    kind: event.kind,
+                    number: event.number,
+                    title: &event.title,
+                    when: event.when,
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        workspace::finish_acl(f, db, attached, false)?;
+        let html = rv_ui::account::profile_card(
+            chrome(&session, &slugs, l, None)?,
+            name,
+            &profile.display_name,
+            &profile.bio,
+            &views,
+        );
+        Some((200, html))
+    })()
+    .unwrap_or_else(unavailable)
+}
+
+fn profile_form(raw: &[u8]) -> Option<(String, profiles::Profile)> {
+    let (mut csrf, mut version, mut display, mut bio) = (None, None, None, None);
+    for pair in raw.split(|b| *b == b'&') {
+        let at = pair.iter().position(|b| *b == b'=')?;
+        let value = &pair[at + 1..];
+        match &pair[..at] {
+            b"csrf" if csrf.is_none() => csrf = Some(browser_issue::unquote(value, 43)?),
+            b"version" if version.is_none() => {
+                version = Some(
+                    i64::try_from(copy_lease::decimal(&browser_issue::unquote(value, 19)?)?)
+                        .ok()?,
+                )
+            }
+            b"display_name" if display.is_none() => {
+                display = Some(browser_issue::unquote(value, 320)?)
+            }
+            b"bio" if bio.is_none() => bio = Some(browser_issue::unquote(value, 1280)?),
+            _ => return None,
+        }
+    }
+    let (display_name, bio) = profiles::clean(&display?, &bio?)?;
+    Some((
+        csrf?,
+        profiles::Profile {
+            display_name,
+            bio,
+            version: version?,
+        },
+    ))
 }
 
 struct PasswordForm {
@@ -155,6 +276,26 @@ pub(super) fn post(
         Some(None) => return browser_denied_lang(l),
         None => return bad_head(),
     };
+    if path == "/account/profile" {
+        let Some((csrf, profile)) = profile_form(&raw.0) else {
+            return bad_view();
+        };
+        return match profiles::edit(f, &digest, &csrf, &profile) {
+            Some(profiles::Updated::Done) => (303, PROFILE_SAVED.into()),
+            Some(profiles::Updated::Conflict) => profile_settings(
+                f,
+                &digest,
+                l,
+                Some(l.t(
+                    "Профиль изменился. Проверьте текущие данные.",
+                    "The profile changed. Review the current values.",
+                )),
+                409,
+            ),
+            Some(profiles::Updated::Denied) => browser_denied_lang(l),
+            None => unavailable(),
+        };
+    }
     if path == "/account/security/password" {
         use self_auth::PasswordError::*;
         let Some(form) = password_form(&raw.0) else {

@@ -22,6 +22,7 @@ mod release;
 pub(super) use archive::Download;
 mod store;
 pub(super) mod editor_drafts;
+pub(super) mod human_profile;
 pub(super) mod repository_archive;
 #[cfg(test)]
 mod tests;

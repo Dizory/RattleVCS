@@ -78,7 +78,7 @@ fn reply_form(c:Chrome<'_>,s:Detail<'_>,parent:Option<Number>)->String{
 fn reply_row(c:Chrome<'_>,s:Detail<'_>,r:Reply<'_>)->String{
  let l=c.locale;let number=r.number.to_string();let parent=r.parent.map_or_else(String::new,|n|fill(TREPLY_ROW_0,&[&escape(&reply_url(s.repo.slug,s.topic.number,n)),&l.named("discussion.reply.parent","{number}",&n.to_string())]));
  let accepted=!r.hidden&&s.topic.accepted==Some(r.number);
- let who=if !r.hidden&&!r.author.is_empty(){fill(TREPLY_ROW_2,&[&escape(r.author)])}else{String::new()};
+ let who=if !r.hidden&&!r.author.is_empty(){fill(TREPLY_ROW_2,&[&account::author(r.author)])}else{String::new()};
  let metadata=fill(TREPLY_ROW_1,&[&escape(&reply_url(s.repo.slug,s.topic.number,r.number)),&l.named("discussion.reply.id","{number}",&number),&number])+&who+&timestamp(r.created)+&parent+&if accepted{chip(&l.tr("discussion.answer.marker"))}else{String::new()}+&if r.hidden{String::new()}else{badge(l,r.mentioned)}+"</div>";
  let content=if r.hidden{fill(TREPLY_ROW_3,&[&l.tr("discussion.reply.hidden")])}else{
  let nested=if !s.topic.locked&&s.actions.reply&&s.actions.nested_reply&&r.depth<6{fill(TREPLY_ROW_4,&[&l.named("discussion.reply.nested","{number}",&number),&reply_form(c,s,Some(r.number))])}else{String::new()};
@@ -103,7 +103,7 @@ pub fn detail(c:Chrome<'_>,s:Detail<'_>)->Result<String,Denial>{
  let previous=list_search::Section::Discussions.earlier(l,&base,s.replies.first().map(|v|v.number));
  let listing=if rows.is_empty(){empty(l,"comment","discussion.empty.replies","discussion.empty.reply_hint")}else{format!(r#"{previous}<ol class="comment-list">{rows}</ol>"#)};
  let form=if !t.locked&&s.actions.reply{reply_form(c,s,None)}else{String::new()};
- head+&fill(TDETAIL_4,&[&l.tr("discussion.topic.heading"),&chip(&kind(l,t.kind)),&escape(t.category),&escape(t.author),&timestamp(t.created),&comment_markdown::render(s.body,r,"discussions",l),&(ops+&editing),&l.tr("discussion.reply.heading"),&t.count.to_string(),&listing,&pager(l,&base,s.after,true,None),&form])};
+ head+&fill(TDETAIL_4,&[&l.tr("discussion.topic.heading"),&chip(&kind(l,t.kind)),&escape(t.category),&account::author(t.author),&timestamp(t.created),&comment_markdown::render(s.body,r,"discussions",l),&(ops+&editing),&l.tr("discussion.reply.heading"),&t.count.to_string(),&listing,&pager(l,&base,s.after,true,None),&form])};
  Ok(document(l,title,&shell_at(c,Active::Repos,Some(RepoChrome{active:RepoTab::Discussions,detail:true,..s.repo}),&body,Some(&base))))
 }
 pub fn audit(c:Chrome<'_>,r:RepoChrome<'_>,p:code::Permission,entries:&[Audit<'_>],before:Option<Number>)->Result<String,Denial>{

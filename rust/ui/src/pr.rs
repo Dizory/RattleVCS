@@ -502,7 +502,7 @@ fn comments(c:Chrome<'_>,s:PullDetail<'_>,activity:&str)->String{
                 s.comparison.threads.is_some_and(|t|t.reopened(r.number.get())))
         };
         fill(PULL_COMMENTS_0,&[&attrs,&permalink,
-            &escape(if r.author.is_empty(){l.text("pull.no_author")}else{r.author}),&time(r.created),"",&body])
+            &account::author(if r.author.is_empty(){l.text("pull.no_author")}else{r.author}),&time(r.created),"",&body])
     }).collect::<String>();
     let overview=s.comparison.threads.map_or_else(String::new,|t|t.render(l,&base));
     let discussion=if p.state==State::Open {review_url(&base,s.comparison.versions.selected)} else {base};
@@ -570,7 +570,7 @@ fn review_actions(c:Chrome<'_>,s:PullDetail<'_>)->String{
 
 fn heading(l:Locale,repo:RepoChrome<'_>,p:Pull<'_>)->String{
     let slug=repo.slug;
-    let who=if p.author.is_empty(){String::new()}else{fill(PULL_DETAIL_0,&[&l.tr("pull.author"),&escape(p.author)])};
+    let who=if p.author.is_empty(){String::new()}else{fill(PULL_DETAIL_0,&[&l.tr("pull.author"),&account::author(p.author)])};
     let byline=fill(PULL_DETAIL_3,&[&p.id.to_string(),&who,&time(p.created)])+&large_policy(l,repo);
     let title=if p.title.is_empty(){l.text("pull.single")}else{p.title};
     code::header(l,slug,"pulls",title,"",&trail(l,slug,p.id),&state(l,p.state,true),&byline)

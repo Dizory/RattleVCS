@@ -3526,6 +3526,15 @@ textarea:hover { border-color: var(--muted); }
 .account-sessions { list-style: none; margin: 0 0 1rem; padding: 0; }
 .account-sessions li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .65rem 1rem; border-bottom: 1px solid var(--border); padding-block: .8rem; }
 .account-sessions li p { margin: .25rem 0 0; }
+.account-tabs { display: flex; flex-wrap: wrap; gap: .55rem 1rem; border-bottom: 1px solid var(--border); }
+.account-tabs a { display: inline-flex; align-items: center; min-height: 2.75rem; border-bottom: 2px solid transparent; }
+.account-tabs a[aria-current] { border-color: var(--gh-link); font-weight: 600; }
+.account-card-heading { display: flex; align-items: center; gap: .85rem; }
+.account-card-heading .avatar { flex: 0 0 auto; width: 3.25rem; height: 3.25rem; font-size: 1.25rem; }
+.account-card-heading div { min-width: 0; overflow-wrap: anywhere; }
+.account-bio { white-space: pre-wrap; overflow-wrap: anywhere; }
+.account-activity-meta, .account-sessions li div { min-width: 0; overflow-wrap: anywhere; }
+.forge-author:hover, .forge-author:focus-visible { text-decoration: underline; }
 @media (max-width: 34rem) {
   .account-fields button, .account-sessions form, .account-sessions button { width: 100%; }
 }

@@ -148,10 +148,15 @@ pub fn workspace_section(op:&str)->bool{
 }
 pub fn account_route(path:&str,method:&str)->bool{
  match method{
-  "GET"=>matches!(path,"/account/security"|"/account/security?changed=password"|"/account/security?changed=session"),
-  "POST"=>matches!(path,"/account/security/password"|"/account/security/sessions"),
+  "GET"=>matches!(path,"/account"|"/account?changed=profile"|"/account/security"|"/account/security?changed=password"|"/account/security?changed=session")||profile_name(path).is_some(),
+  "POST"=>matches!(path,"/account/profile"|"/account/security/password"|"/account/security/sessions"),
   _=>false,
  }
+}
+pub fn profile_name(path:&str)->Option<&str>{
+ let name=path.strip_prefix("/u/")?;
+ (name.len()<=32&&name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+  &&name.bytes().all(|c|c.is_ascii_lowercase()||c.is_ascii_digit()||matches!(c,b'.'|b'_'|b'-'))).then_some(name)
 }
 #[path="collaboration_routes.rs"]
 mod collaboration_routes;
