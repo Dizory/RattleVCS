@@ -251,7 +251,8 @@ pub fn render_with_controls(c:Chrome<'_>,s:Code<'_>,fork:ForkLinks<'_>,editor:Ed
         compare::link(l,slug,Some(s.branch))
     }else{String::new()};
     let fork_link=if fork.create&&c.session.actor.role==Role::Owner{
-        format!("<a class=\"btn button-neutral\" href=\"{}/fork\">{}</a>",slug.url(),l.tr("code.fork"))
+        format!("<a class=\"btn button-neutral\" href=\"{0}/fork\">{1}</a><a class=\"btn button-neutral\" href=\"{0}/template\">{2}</a>",
+            slug.url(),l.tr("code.fork"),l.tr("code.template"))
     }else{String::new()};
     let fork_origin=fork.parent.filter(|p|c.visible_repos.contains(p)).map_or_else(String::new,|p|{
         let link=|enabled,op,key|if enabled{

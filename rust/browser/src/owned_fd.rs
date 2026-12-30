@@ -102,9 +102,10 @@ pub fn editor_source(path:&str)->Option<&str>{
  let name=path.strip_prefix("/r/")?.strip_suffix("/edit")?;
  slug(name).then_some(name)
 }
-pub fn fork_source(path:&str)->Option<&str>{
- let name=path.strip_prefix("/r/")?.strip_suffix("/fork")?;
- slug(name).then_some(name)
+pub fn repository_copy(path:&str)->Option<(&str,bool)>{
+ let (name,op)=path.strip_prefix("/r/")?.split_once('/')?;
+ if !slug(name){return None}
+ Some((name,match op{"fork"=>false,"template"=>true,_=>return None}))
 }
 pub fn fork_transfer(path:&str)->Option<(&str,bool)>{
  let (name,operation)=path.strip_prefix("/r/")?.split_once("/fork/")?;
@@ -164,7 +165,7 @@ pub fn lane<'a>(path:&'a str,method:&str)->Option<(Lane,Option<&'a str>)>{
  if path=="/branches"{return (method=="POST").then_some((Lane::Nested,None))}
  if path=="/tokens"&&method=="GET"{return Some((Lane::Gate,None))}
  if path=="/native/accounts"{return Some((Lane::Stopped,None))}
- if let Some(name)=fork_source(path){return matches!(method,"GET"|"POST").then_some((Lane::Nested,Some(name)))}
+ if let Some((name,_))=repository_copy(path){return matches!(method,"GET"|"POST").then_some((Lane::Nested,Some(name)))}
  if let Some((name,_))=fork_transfer(path){return matches!(method,"GET"|"POST").then_some((Lane::Nested,Some(name)))}
  if let Some(rest)=path.strip_prefix("/native/agents/"){
   let (name,op)=rest.split_once('/').unwrap_or((rest,""));if !slug(name)||rest.ends_with('/')||!matches!(op,""|"create"|"revoke"|"rotate"){return None}
@@ -218,7 +219,7 @@ pub fn member_page(path:&str,method:&str,name:&str)->bool{
   "settings"|"tokens"|"history"|"compare"=>method=="GET",
   "settings/set"|"tokens/issue"|"tokens/revoke"=>method=="POST",
   section if workspace_section(section)=>matches!(method,"GET"|"POST"),
-  "search"|"fork"|"fork/sync"|"fork/review"|"edit"=>matches!(method,"GET"|"POST"),
+  "search"|"fork"|"fork/sync"|"fork/review"|"template"|"edit"=>matches!(method,"GET"|"POST"),
   _ if Collaboration::from_path(op).is_some()=>method=="POST",
   _=>method=="GET"&&op.starts_with("commit/"),
  }

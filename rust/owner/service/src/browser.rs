@@ -142,13 +142,14 @@ impl BrowserLife{
     }).unwrap_or(Outcome::Denied);
     return self.finish_graph_request(out,&mut ack)
    }
-   if let Some(name)=fd::fork_source(path){
-    use rv_owner_custody::{browser_branch::Outcome,browser_fork::Copy};
+   if let Some((name,template))=fd::repository_copy(path){
+    use rv_owner_custody::{browser_branch::Outcome,browser_fork::{Copy,CopyKind}};
     if !self.alive()||n>rv_owner_custody::browser_fork::LIMIT{return Err(bad())}
-    let out=Copy::decode(&ack[..n]).filter(|request|request.source==name).and_then(|request|{
+    let kind=if template{CopyKind::Template}else{CopyKind::Fork};
+    let out=Copy::decode(kind,&ack[..n]).filter(|request|request.source==name).and_then(|request|{
      let source=roster.select_named(git,name)?;
      let target=roster.select_named(git,request.target)?;
-     Some(target.create_browser_fork(source,&request))
+     Some(target.initialize_browser_repository(source,&request))
     }).unwrap_or(Outcome::Denied);
     return self.finish_graph_request(out,&mut ack)
    }

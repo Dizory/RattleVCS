@@ -41,7 +41,7 @@ pub mod browser_branch;
 #[path="../../../browser_fork.rs"]
 pub mod browser_fork;
 mod fork;
-pub use fork::{permit_browser_fork,create_browser_fork};
+pub use fork::{permit_repository_copy,publish_repository_copy};
 mod fork_transfer;
 pub use fork_transfer::{permit_fork_transfer,publish_fork_transfer};
 #[path="../../../browser_edit.rs"]

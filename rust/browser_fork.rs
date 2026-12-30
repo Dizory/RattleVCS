@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! One authenticated private copy of a published branch into an unborn main.
+//! An authenticated copy of a published branch or tree into an unborn main.
 use crate::{browser_branch, browser_pr::{valid_username, Session}};
 
 pub const LIMIT: usize = 480;
@@ -18,7 +18,20 @@ fn valid_branch(branch: &str) -> bool {
     !branch.is_empty() && branch.len() <= 192 && !branch.as_bytes().contains(&0)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CopyKind { Fork, Template }
+
+impl CopyKind {
+    fn tag(self) -> &'static [u8] {
+        match self { Self::Fork => b"RVFK1", Self::Template => b"RVTM1" }
+    }
+    pub fn path(self) -> &'static str {
+        match self { Self::Fork => "fork", Self::Template => "template" }
+    }
+}
+
 pub struct Copy<'a> {
+    pub kind: CopyKind,
     pub session: Session<'a>,
     pub source: &'a str,
     pub branch: &'a str,
@@ -33,7 +46,7 @@ impl<'a> Copy<'a> {
             || !valid_oid(self.expected) || !valid_branch(self.branch) {
             return None;
         }
-        let mut bytes = b"RVFK1".to_vec();
+        let mut bytes = self.kind.tag().to_vec();
         bytes.extend_from_slice(self.session.digest);
         for field in [self.session.username, self.session.csrf, self.source, self.target, self.branch, self.expected] {
             bytes.extend_from_slice(field.as_bytes());
@@ -42,13 +55,13 @@ impl<'a> Copy<'a> {
         (bytes.len() <= LIMIT).then_some(bytes)
     }
 
-    pub fn decode(bytes: &'a [u8]) -> Option<Self> {
+    pub fn decode(kind: CopyKind, bytes: &'a [u8]) -> Option<Self> {
         if bytes.len() > LIMIT { return None; }
-        let raw = bytes.strip_prefix(b"RVFK1")?;
+        let raw = bytes.strip_prefix(kind.tag())?;
         let (digest, fields) = raw.split_first_chunk::<32>()?;
         let mut fields = std::str::from_utf8(fields.strip_suffix(&[0])?).ok()?.split('\0');
         let value = Self {
-            session: Session { digest, username: fields.next()?, csrf: fields.next()? },
+            kind, session: Session { digest, username: fields.next()?, csrf: fields.next()? },
             source: fields.next()?, target: fields.next()?, branch: fields.next()?, expected: fields.next()?,
         };
         (fields.next().is_none() && value.encode()?.as_slice() == bytes).then_some(value)

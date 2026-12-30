@@ -10,7 +10,9 @@ use std::time::Instant;
 
 use rv_kernel::ordinary_limits::{GRAPH_OBJECTS as COUNT,GRAPH_BYTES as GRAPH,GRAPH_PENDING,STORED_OBJECTS as STORED_COUNT};
 mod merge;
+mod template;
 pub(crate) use merge::{prepare_merge,prepare_resolution,prepare_edit,install_merge,merge_record,resolution_record};
+pub(crate) use template::prepare_template;
 use rv_kernel::ordinary_limits::{canonical_limit,LOOSE_BYTES as COMPRESSED,METADATA_BYTES as OBJECT,STORED_BYTES};
 
 type Id=[u8;20];

@@ -234,11 +234,11 @@ impl Smart {
         let outcome=fence::create_browser_branch(&self.claim,&gate,request,self.writer_pack_pin,stop);
         self.confirm_browser_publication(&gate,&before,request.target,target,outcome,stop)
     }
-    pub(super) fn create_browser_fork(&self,source:&Self,request:&fence::browser_fork::Copy<'_>)->fence::browser_branch::Outcome{
-        use fence::browser_branch::Outcome;
+    pub(super) fn initialize_browser_repository(&self,source:&Self,request:&fence::browser_fork::Copy<'_>)->fence::browser_branch::Outcome{
+        use fence::{browser_branch::Outcome,browser_fork::CopyKind};
         let stop=Instant::now()+Duration::from_secs(8);
         let Ok(gate)=self.claim.enter()else{return Outcome::Unavailable};
-        match fence::permit_browser_fork(&source.claim,&self.claim,&gate,request){
+        match fence::permit_repository_copy(&source.claim,&self.claim,&gate,request){
             Some(true)=>{},Some(false)=>return Outcome::Denied,None=>return Outcome::Unavailable,
         }
         let (Ok(before),Ok(source_snapshot))=(self.view(stop),source.view(stop))else{return Outcome::Unavailable};
@@ -250,13 +250,21 @@ impl Smart {
             self.write_halted.store(true,Ordering::Release);
             return Outcome::Uncertain
         }
-        let plan=GraphCopy{branch:"main",before:None,tip:target,inaugural:true};
-        if self.copy_published_objects(source,&gate,&before,plan,stop).is_err(){return Outcome::Unavailable}
+        if request.kind==CopyKind::Fork{
+            let plan=GraphCopy{branch:"main",before:None,tip:target,inaugural:true};
+            if self.copy_published_objects(source,&gate,&before,plan,stop).is_err(){return Outcome::Unavailable}
+        }
         if source.view(stop).ok().is_none_or(|fresh|!fresh.same_ref_namespace(&source_snapshot)){
             return Outcome::Conflict
         }
-        let outcome=fence::create_browser_fork(&source.claim,&self.claim,&gate,request,self.writer_pack_pin,stop);
-        self.confirm_browser_publication(&gate,&before,"main",target,outcome,stop)
+        match fence::publish_repository_copy(&source.claim,&self.claim,&gate,request,self.writer_pack_pin,stop){
+            Ok(tip)=>self.confirm_browser_publication(&gate,&before,"main",tip,Outcome::Created,
+                Instant::now()+Duration::from_secs(2)),
+            Err(outcome)=>{
+                if outcome==Outcome::Uncertain{self.write_halted.store(true,Ordering::Release);}
+                outcome
+            }
+        }
     }
     pub(super) fn browser_fork_transfer(parent:&Self,fork:&Self,request:&fence::browser_fork::Transfer<'_>)->fence::browser_branch::Outcome{
         use fence::{browser_branch::Outcome,browser_fork::Action};

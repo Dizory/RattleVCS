@@ -602,6 +602,7 @@ pub(crate) static CATALOG: &[(&str, &str, &str)] = &[
     ("code.tag_immutable", "A pushed tag cannot be moved or deleted.", "Отправленный тег нельзя переместить или удалить."),
     ("code.tags", "Tags", "Теги"),
     ("code.tags_paused", "Large Git tags are disabled on the server. The repository data has been retained.", "Поддержка тегов Large Git на сервере выключена. Данные репозитория сохранены."),
+    ("code.template", "Use as template", "Использовать как шаблон"),
     ("code.text_file", "Text file", "Текстовый файл"),
     ("code.tools", "Repository tools", "Инструменты репозитория"),
     ("code.type_column", "Type", "Тип"),

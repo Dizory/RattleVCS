@@ -501,7 +501,7 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
    *delivery=Delivery::Code;
    return workspace::route(f,slug,op,repo.split_once('?').map(|(_,q)|q),form.as_deref(),&cookies,delivery)
   }
-  if matches!(op,"fork"|"fork/sync"|"fork/review"){
+  if matches!(op,"fork"|"fork/sync"|"fork/review"|"template"){
    let Some(socket)=state.owner else{return not_found()};
    if repo!=route||!f.maintenance().is_some_and(|h|h.active_member(slug)){return not_found()}
    if mode!=Some("navigate")||dest!=Some("document"){return untrusted()}
@@ -511,7 +511,8 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
     return match op{
      "fork/sync"=>repo_fork_transfer::page(f,slug,browser_fork::Action::Sync,&cookies),
      "fork/review"=>repo_fork_transfer::page(f,slug,browser_fork::Action::Review,&cookies),
-     _=>repo_fork::page(f,slug,&cookies),
+     "template"=>repo_fork::page(f,slug,browser_fork::CopyKind::Template,&cookies),
+     _=>repo_fork::page(f,slug,browser_fork::CopyKind::Fork,&cookies),
     }
    }
    if method!="POST"{return method_denied()}
@@ -523,7 +524,8 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
    return match op{
     "fork/sync"=>repo_fork_transfer::post(socket,f,slug,browser_fork::Action::Sync,&raw,&cookies),
     "fork/review"=>repo_fork_transfer::post(socket,f,slug,browser_fork::Action::Review,&raw,&cookies),
-    _=>repo_fork::post(socket,f,slug,&raw,&cookies),
+    "template"=>repo_fork::post(socket,f,slug,browser_fork::CopyKind::Template,&raw,&cookies),
+    _=>repo_fork::post(socket,f,slug,browser_fork::CopyKind::Fork,&raw,&cookies),
    }
   }
   if op=="search" && !peer_read {

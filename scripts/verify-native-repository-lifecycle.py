@@ -26,6 +26,7 @@ REVIEW_TITLE = "Native fork contribution"
 EDITOR = "editor-fixture"
 EDIT_FILE = "notes/One file.txt"
 EDIT_DRAFT = "My unpublished draft <script>alert(1)</script>\n"
+TEMPLATE = "template-fixture"
 ADDRESS = "127.0.0.1"
 
 
@@ -181,6 +182,7 @@ def initial(owner, scratch, password):
     synchronize_fork(owner, viewer, scratch)
     upstream_review(owner, viewer, user, scratch)
     browser_editor(owner, viewer, user, scratch, password)
+    create_template(owner, viewer, scratch)
 
 
 def verify_checkout(scratch, token, *, user="owner"):
@@ -407,6 +409,48 @@ def reopen_editor(owner, scratch):
             "private draft available after restart and file deletion")
 
 
+def create_template(owner, viewer, scratch):
+    target = f"/r/{TEMPLATE}"
+    action = REPO + "/template"
+    form = form_fields(owner.request("/"), "/repos", "csrf")
+    owner.request("/repos", dict(form, slug=TEMPLATE), 303)
+    require(f'href="{action}"' in owner.request(REPO), "Code links to the template form")
+    page = owner.request(action)
+    source_branch = "feature/browser"
+    pick = re.search(r'<option value="' + re.escape(source_branch) + r'@([0-9a-f]{40})">', page)
+    require(pick and "first commit on main" in page, "template form pins the selected branch and describes the snapshot")
+    pin = pick[1]
+    fields = dict(form_fields(page, action, "csrf"), branch=source_branch + "@" + pin, target=TEMPLATE)
+    viewer.request(action, fields, 403)
+    owner.request(action, dict(fields, csrf="Z" * 43), 403)
+    owner.request(action, dict(fields, branch=source_branch + "@" + "b" * 40), 409)
+    require(owner.request(action, fields, 303) == target, "owner initialized the empty template destination")
+    owner.request(action, fields, 409)
+    require("Forked from" not in owner.request(target), "template repository has no fork relation")
+    verify_template(owner, scratch, source_branch)
+    print("Initialized a repository from a pinned template tree and verified its independent root in stock Git.")
+
+
+def verify_template(owner, scratch, source_branch):
+    source = scratch / "template-source"
+    source.mkdir()
+    source_token = pat(owner, "read")
+    git(source, source_token, "clone", "-q", "--branch", source_branch, remote(), ".")
+    source_tip = git(source, source_token, "rev-parse", "HEAD")
+    source_tree = git(source, source_token, "rev-parse", "HEAD^{tree}")
+    require(git(source, source_token, "rev-list", "--count", "HEAD") == "2", "source retained its history")
+
+    target = scratch / "template-result"
+    target.mkdir()
+    token = pat(owner, "read", slug=TEMPLATE)
+    git(target, token, "clone", "-q", remote(TEMPLATE), ".")
+    require(git(target, token, "rev-parse", "HEAD^{tree}") == source_tree, "template copied exact tree")
+    require(git(target, token, "rev-list", "--count", "--all") == "1", "template has exactly one independent commit")
+    require(git(target, token, "rev-parse", "HEAD") != source_tip, "source and template commit IDs differ")
+    git(target, token, "cat-file", "-e", source_tip, allowed=False)
+    git(target, token, "fsck", "--strict")
+
+
 def main():
     global ADDRESS
     parser = argparse.ArgumentParser(description=__doc__)
@@ -431,6 +475,7 @@ def main():
             verify_fork(owner, fork, commits=3)
             require(REVIEW_TITLE in owner.request("/r/sandbox/pulls"), "fork PR survived application replacement")
             reopen_editor(owner, scratch)
+            verify_template(owner, scratch, "feature/browser")
             print("The repository, access settings, journal and Git commit survived verified replacement.")
         else:
             initial(owner, scratch, password)
