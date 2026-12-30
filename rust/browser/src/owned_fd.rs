@@ -102,6 +102,11 @@ pub fn fork_source(path:&str)->Option<&str>{
  let name=path.strip_prefix("/r/")?.strip_suffix("/fork")?;
  slug(name).then_some(name)
 }
+pub fn fork_transfer(path:&str)->Option<(&str,bool)>{
+ let (name,operation)=path.strip_prefix("/r/")?.split_once("/fork/")?;
+ if !slug(name){return None}
+ Some((name,match operation{"sync"=>false,"review"=>true,_=>return None}))
+}
 /// Both owner settings views use a bounded, one-based page number. Only
 /// the read routes may carry this query. The write endpoints remain exact.
 pub fn settings_page(path: &str) -> Option<usize> {
@@ -153,6 +158,7 @@ pub fn lane<'a>(path:&'a str,method:&str)->Option<(Lane,Option<&'a str>)>{
  if path=="/tokens"&&method=="GET"{return Some((Lane::Gate,None))}
  if path=="/native/accounts"{return Some((Lane::Stopped,None))}
  if let Some(name)=fork_source(path){return matches!(method,"GET"|"POST").then_some((Lane::Nested,Some(name)))}
+ if let Some((name,_))=fork_transfer(path){return matches!(method,"GET"|"POST").then_some((Lane::Nested,Some(name)))}
  if let Some(rest)=path.strip_prefix("/native/agents/"){
   let (name,op)=rest.split_once('/').unwrap_or((rest,""));if !slug(name)||rest.ends_with('/')||!matches!(op,""|"create"|"revoke"|"rotate"){return None}
   // Only actual mutation handlers take their own exclusive gate.
@@ -204,7 +210,7 @@ pub fn member_page(path:&str,method:&str,name:&str)->bool{
   "settings"|"tokens"|"history"|"compare"=>method=="GET",
   "settings/set"|"tokens/issue"|"tokens/revoke"=>method=="POST",
   section if workspace_section(section)=>matches!(method,"GET"|"POST"),
-  "search"|"fork"=>matches!(method,"GET"|"POST"),
+  "search"|"fork"|"fork/sync"|"fork/review"=>matches!(method,"GET"|"POST"),
   _ if Collaboration::from_path(op).is_some()=>method=="POST",
   _=>method=="GET"&&op.starts_with("commit/"),
  }

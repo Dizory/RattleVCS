@@ -26,6 +26,7 @@ mod browser_branch;
 mod browser_fork;
 mod repo_branch;
 mod repo_fork;
+mod repo_fork_transfer;
 mod frontend;
 mod viewed;
 mod printable;
@@ -468,14 +469,18 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
    *delivery=Delivery::Code;
    return workspace::route(f,slug,op,repo.split_once('?').map(|(_,q)|q),form.as_deref(),&cookies,delivery)
   }
-  if op=="fork"{
+  if matches!(op,"fork"|"fork/sync"|"fork/review"){
    let Some(socket)=state.owner else{return not_found()};
    if repo!=route||!f.maintenance().is_some_and(|h|h.active_member(slug)){return not_found()}
    if mode!=Some("navigate")||dest!=Some("document"){return untrusted()}
    if method=="GET"{
     if !matches!(site,Some("none")|Some("same-origin")){return untrusted()}
     if !initial.is_empty()||ct.is_some()||len.is_some_and(|n|n!="0"){return bad_head()}
-    return repo_fork::page(f,slug,&cookies)
+    return match op{
+     "fork/sync"=>repo_fork_transfer::page(f,slug,browser_fork::Action::Sync,&cookies),
+     "fork/review"=>repo_fork_transfer::page(f,slug,browser_fork::Action::Review,&cookies),
+     _=>repo_fork::page(f,slug,&cookies),
+    }
    }
    if method!="POST"{return method_denied()}
    if origin.is_none()||site!=Some("same-origin"){return untrusted()}
@@ -483,7 +488,11 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
    let Some(size)=len.and_then(copy_lease::decimal).and_then(|n|usize::try_from(n).ok())else{return bad_head()};
    if size>2048{return answer(413,"Form too large")}
    let Some(raw)=input_body(stream,initial,size)else{return bad_head()};
-   return repo_fork::post(socket,f,slug,&raw,&cookies)
+   return match op{
+    "fork/sync"=>repo_fork_transfer::post(socket,f,slug,browser_fork::Action::Sync,&raw,&cookies),
+    "fork/review"=>repo_fork_transfer::post(socket,f,slug,browser_fork::Action::Review,&raw,&cookies),
+    _=>repo_fork::post(socket,f,slug,&raw,&cookies),
+   }
   }
   if op=="search" && !peer_read {
    let result=repo_search::route(stream,initial,f,slug,&mut state.search,method,path,origin,site,mode,dest,ct,len,&cookies);

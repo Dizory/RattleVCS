@@ -338,6 +338,10 @@ impl Handoff{
  }
  pub fn live_repositories(&self)->bool{self.hot.as_ref().is_some_and(|h|h.live_repositories)}
  pub fn active_member(&self,name:&str)->bool{self.live_repositories()&&(name==self.anchor||self.browser_peer(name))}
+ pub(super) fn member_witness(&self,name:&str)->Option<[u8;32]>{
+  if !self.active_member(name){return None}
+  sha(&read(&dir(&self.repos,&format!("{name}.git"))?,".rv-forge-registration",128)?)
+ }
  pub(super) fn fork_destination(&self,name:&str)->bool{
   if !self.live_repositories()||!self.browser_peer(name){return false}
   (||{
@@ -352,17 +356,28 @@ impl Handoff{
  pub(super) fn fork_parent<'a>(&self,target:&str,visible:&'a [String])->Option<&'a str>{
   if !self.live_repositories()||!self.browser_peer(target){return None}
   let ledger=dir(&dir(&self.journal_root()?,target)?,"receipts")?;
-  for file in names(&ledger,256)?{
+  for file in names(&ledger,1024)?{
    let Some(ordinal)=file.strip_suffix(".p") else{continue};
    let published=read_mode(&ledger,&file,super::browser_fork::RECEIPT_BYTES+1,0o400)?;
    if !published.starts_with(b"pRPF1"){continue}
    let intent=read_mode(&ledger,&format!("{ordinal}.i"),super::browser_fork::RECEIPT_BYTES,0o400)?;
    let source=super::browser_fork::source_witness(&intent,&published)?;
-   for candidate in visible.iter().filter(|name|name.as_str()!=target&&self.active_member(name)){
-    let repo=dir(&self.repos,&format!("{candidate}.git"))?;
-    let marker=read(&repo,".rv-forge-registration",128)?;
-    if sha(&marker)?==source{return Some(candidate)}
+   if let Some(candidate)=visible.iter().find(|name|name.as_str()!=target&&self.member_witness(name)==Some(source)){
+    return Some(candidate)
    }
+  }
+  None
+ }
+ pub(super) fn incoming_fork<'a>(&self,repository:&str,branch:&str,visible:&'a [String])->Option<&'a str>{
+  if !self.live_repositories()||repository!=self.anchor||!branch.starts_with("fork-incoming/"){return None}
+  let ledger=dir(&self.hot.as_ref()?.side,"receipts")?;
+  for file in names(&ledger,1024)?{
+   let Some(ordinal)=file.strip_suffix(".p") else{continue};
+   let published=read_mode(&ledger,&file,super::browser_fork::RECEIPT_BYTES+1,0o400)?;
+   if !published.starts_with(b"pRPF3"){continue}
+   let intent=read_mode(&ledger,&format!("{ordinal}.i"),super::browser_fork::RECEIPT_BYTES,0o400)?;
+   let Some(witness)=super::browser_fork::review_witness(&intent,&published,branch)else{continue};
+   return visible.iter().find(|name|name.as_str()!=repository&&self.member_witness(name)==Some(witness)).map(String::as_str)
   }
   None
  }

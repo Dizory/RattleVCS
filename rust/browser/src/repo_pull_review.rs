@@ -302,11 +302,17 @@ pub(super) fn page(
             h.pr_merge()
         }
     });
-    let Some(page) =
+    let Some(mut page) =
         repo_pages::render_with_review(&repo.actor, slug, loc, &data, features, preview)
     else {
         return not_found();
     };
+    if let Some(origin)=f.maintenance().and_then(|h|h.incoming_fork(slug,&row.source,&repo.actor.visible)){
+        let label=if loc==rv_ui::Locale::Ru{"Запрос из форка"}else{"Pull request from fork"};
+        if let Some(at)=page.rfind("</main>"){
+            page.insert_str(at,&format!("<p class=\"muted\">{label} <a href=\"/r/{origin}\">{origin}</a></p>"));
+        }
+    }
     if page.len() > MAX_PAGE {
         return unavailable();
     }

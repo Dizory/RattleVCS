@@ -89,6 +89,16 @@ pub fn browser_writer(db:&Db,slug:&str,request:&super::browser_pr::Session<'_>)-
  q.finish()?;
  Some(csrf.len()==43&&request.csrf.len()==43&&unsafe{CRYPTO_memcmp(csrf.as_ptr(),request.csrf.as_ptr(),43)}==0)
 }
+pub fn browser_reader(db:&Db,slug:&str,request:&super::browser_pr::Session<'_>)->Option<bool>{
+ let q=db.pr_stmt(b"SELECT s.csrf FROM main.sessions s JOIN main.users u ON s.username=u.username AND s.session_revision=u.session_revision JOIN main.repositories r ON r.slug=?1 LEFT JOIN main.repo_grants g ON g.username=u.username AND g.slug=r.slug WHERE s.digest=?4 AND s.expires_at>?2 AND u.username=?3 AND (u.role='owner' OR g.level IN ('viewer','contributor')) LIMIT 2\0",
+   &[T(slug),N(now()?),T(request.username)],true)?;
+ q.bind_blob(4,request.digest)?;
+ match q.step(){DONE=>{q.finish()?;return Some(false)},ROW=>{},_=>return None}
+ let csrf=q.field(0,TEXT,43)?;
+ if q.step()!=DONE{return None}
+ q.finish()?;
+ Some(csrf.len()==43&&request.csrf.len()==43&&unsafe{CRYPTO_memcmp(csrf.as_ptr(),request.csrf.as_ptr(),43)}==0)
+}
 pub fn subscribed(db:&Db,slug:&str,id:&str)->Option<bool>{
  Some(n(db,b"SELECT count(*) FROM main.forge_wake_subscriptions WHERE slug=?1 AND agent_id=?2 AND disabled_at IS NULL\0",&[T(slug),T(id)])?!=0)
 }

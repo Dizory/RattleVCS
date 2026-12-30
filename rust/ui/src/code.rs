@@ -224,9 +224,11 @@ pub(super) fn header(l:Locale,slug:Slug<'_>,tab:&str,title:&str,subtitle:&str,tr
     fill(REPO_HEADER_4,&[tab,trail,&heading,after])
 }
 pub fn render(c:Chrome<'_>,s:Code<'_>)->Result<String,Denial>{
-    render_with_fork(c,s,false,None)
+    render_with_fork(c,s,ForkLinks::default())
 }
-pub fn render_with_fork(c:Chrome<'_>,s:Code<'_>,fork:bool,parent:Option<Slug<'_>>)->Result<String,Denial>{
+#[derive(Clone,Copy,Default)]
+pub struct ForkLinks<'a>{pub create:bool,pub parent:Option<Slug<'a>>,pub sync:bool,pub review:bool}
+pub fn render_with_fork(c:Chrome<'_>,s:Code<'_>,fork:ForkLinks<'_>)->Result<String,Denial>{
     if !c.visible_repos.contains(&s.repo.slug){return Err(Denial::UnknownRepository)}
     let l=c.locale;let slug=s.repo.slug;let clone=clone_url(s);
     let prefix=if clone.starts_with('/'){fill(REPO_0,&[&l.tr("code.git_address_prefix")])}else{String::new()};
@@ -246,11 +248,16 @@ pub fn render_with_fork(c:Chrome<'_>,s:Code<'_>,fork:bool,parent:Option<Slug<'_>
     let compare=if s.repo.features.compare && !s.repo.features.large && s.tip.is_some(){
         compare::link(l,slug,Some(s.branch))
     }else{String::new()};
-    let fork_link=if fork&&c.session.actor.role==Role::Owner{
+    let fork_link=if fork.create&&c.session.actor.role==Role::Owner{
         format!("<a class=\"btn button-neutral\" href=\"{}/fork\">{}</a>",slug.url(),l.tr("code.fork"))
     }else{String::new()};
-    let fork_origin=parent.filter(|p|c.visible_repos.contains(p)).map_or_else(String::new,|p|
-        format!("<p class=\"muted\">{} <a href=\"{}\">{}</a></p>",l.tr("code.fork_origin"),p.url(),p.0));
+    let fork_origin=fork.parent.filter(|p|c.visible_repos.contains(p)).map_or_else(String::new,|p|{
+        let link=|enabled,op,key|if enabled{
+            format!(" <a class=\"btn button-neutral\" href=\"{}/fork/{op}\">{}</a>",slug.url(),l.tr(key))
+        }else{String::new()};
+        format!("<p class=\"muted\">{} <a href=\"{}\">{}</a>{}{}</p>",l.tr("code.fork_origin"),p.url(),p.0,
+            link(fork.sync,"sync","code.fork_sync"),link(fork.review,"review","code.fork_review"))
+    });
     let toolbar=fill(REPO_5,&[&l.tr("code.tools"),&branch_picker(l,s),&tag_link,&(compare+&search+&fork_link),&menu]);
     let heading=header(l,slug,"code",slug.0,"","",&fork_origin,&toolbar);
     let body=if s.branches.is_empty()&&s.commits.is_empty()&&s.path.is_empty(){

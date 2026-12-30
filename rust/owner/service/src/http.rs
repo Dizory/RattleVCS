@@ -235,6 +235,39 @@ impl Smart {
         let outcome=fence::create_browser_fork(&source.claim,&self.claim,&gate,request,self.writer_pack_pin,stop);
         self.confirm_browser_publication(&gate,&before,"main",target,outcome,stop)
     }
+    pub(super) fn browser_fork_transfer(parent:&Self,fork:&Self,request:&fence::browser_fork::Transfer<'_>)->fence::browser_branch::Outcome{
+        use fence::{browser_branch::Outcome,browser_fork::Action};
+        let stop=Instant::now()+Duration::from_secs(8);
+        let (source,destination)=match request.action{Action::Sync=>(parent,fork),Action::Review=>(fork,parent)};
+        let Ok(gate)=destination.claim.enter()else{return Outcome::Unavailable};
+        match fence::permit_fork_transfer(&parent.claim,&fork.claim,&gate,request,stop){
+            Some(true)=>{},Some(false)=>return Outcome::Denied,None=>return Outcome::Unavailable,
+        }
+        let (Ok(parent_refs),Ok(fork_refs))=(parent.view(stop),fork.view(stop))else{return Outcome::Unavailable};
+        let Ok(parent_pin)=crate::gitread::oid(request.parent_pin.as_bytes())else{return Outcome::Conflict};
+        let Ok(fork_pin)=crate::gitread::oid(request.fork_pin.as_bytes())else{return Outcome::Conflict};
+        if parent_refs.effective.get(request.parent_branch)!=Some(&parent_pin)||fork_refs.effective.get(request.fork_branch)!=Some(&fork_pin){
+            return Outcome::Conflict
+        }
+        let Some(witness)=fork.claim.registration_witness()else{return Outcome::Unavailable};
+        let imported=request.review_branch(&witness);
+        let (before,source_refs,branch,old,new)=match request.action{
+            Action::Sync=>(&fork_refs,&parent_refs,"main",Some(fork_pin),parent_pin),
+            Action::Review=>(&parent_refs,&fork_refs,imported.as_str(),None,fork_pin),
+        };
+        let current=before.effective.get(branch).copied();
+        let imported_already=request.action==Action::Review&&current==Some(new);
+        if current!=old&&!imported_already{return Outcome::Conflict}
+        if destination.claim.receipts_complete_publish(&gate,destination.writer_pack_pin,stop).is_err(){
+            destination.write_halted.store(true,Ordering::Release);
+            return Outcome::Uncertain
+        }
+        let plan=GraphCopy{branch,before:old,tip:new,inaugural:false};
+        if !imported_already&&destination.copy_published_objects(source,&gate,before,plan,stop).is_err(){return Outcome::Conflict}
+        if source.view(stop).ok().is_none_or(|fresh|!fresh.same_ref_namespace(source_refs)){return Outcome::Conflict}
+        let outcome=fence::publish_fork_transfer(&parent.claim,&fork.claim,&gate,request,destination.writer_pack_pin,stop);
+        destination.confirm_browser_publication(&gate,before,branch,new,outcome,stop)
+    }
     // The caller holds the shared publication gate and has already checked
     // access and the exact source pin. Reuse the stock pack quarantine. This
     // prepares immutable objects only, leaving ref publication to custody.
@@ -242,13 +275,19 @@ impl Smart {
         let refused=||io::Error::other("registered Git graph copy refused");
         if !self.claim.same_roster(&source.claim){return Err(refused())}
         self.claim.receipts_complete_publish(gate,self.writer_pack_pin,stop)?;
+        let target=self.storage(stop).map_err(|_|refused())?;
+        let catalogue=Catalogue::load(&target,stop)?;
+        let mut plan=crate::wire::Receive{branch:copy.branch.to_owned(),old:copy.before,new:copy.tip,pack:&[],count:0};
+        if !copy.inaugural{
+            if let Ok(objects)=self.incoming.prepare(&self.repo,snapshot,&self.rv,&catalogue,&plan,stop,false){
+                return objects.install(&self.repo,&self.rv,catalogue.count(),target.stored_bytes,stop)
+            }
+        }
         let original=source.storage(stop).map_err(|_|refused())?;
         let capsule=Catalogue::load(&original,stop)?;
         let pack=source.repo.pack(&[copy.tip],&source.rv,&capsule,stop).map_err(|_|refused())?;
-        let count=u32::from_be_bytes(pack.get(8..12).and_then(|b|b.try_into().ok()).ok_or_else(refused)?) as usize;
-        let target=self.storage(stop).map_err(|_|refused())?;
-        let catalogue=Catalogue::load(&target,stop)?;
-        let plan=crate::wire::Receive{branch:copy.branch.to_owned(),old:copy.before,new:copy.tip,pack:&pack,count};
+        plan.count=u32::from_be_bytes(pack.get(8..12).and_then(|b|b.try_into().ok()).ok_or_else(refused)?) as usize;
+        plan.pack=&pack;
         let objects=self.incoming.prepare(&self.repo,snapshot,&self.rv,&catalogue,&plan,stop,copy.inaugural)?;
         source.storage(stop).map_err(|_|refused())?;
         objects.install(&self.repo,&self.rv,catalogue.count(),target.stored_bytes,stop)

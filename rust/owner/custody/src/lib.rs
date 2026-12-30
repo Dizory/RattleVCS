@@ -42,6 +42,8 @@ pub mod browser_branch;
 pub mod browser_fork;
 mod fork;
 pub use fork::{permit_browser_fork,create_browser_fork};
+mod fork_transfer;
+pub use fork_transfer::{permit_fork_transfer,publish_fork_transfer};
 mod branch_create;
 mod automation;
 pub use branch_create::create_browser_branch;
