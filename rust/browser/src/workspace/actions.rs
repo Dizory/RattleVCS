@@ -134,6 +134,7 @@ pub(super) fn apply(c: &Context, act: &str, f: &mut Fields) -> Result<String> {
  VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
  &[T(s),N(id),N(v),T(&name),T(&branch),T(&oid),T(&c.actor.name),T(if act=="run"{"manual"}else{"retry"}),N(c.now),N(start.elapsed().as_millis() as i64),T(report.status),T(&script),T(&report.log)])?;
     let run = c.n("SELECT last_insert_rowid()", &[])?;
+    integrations::sign(c,run,&rv_automation::report(s,&branch,&oid,report.status,&report.log))?;
     c.exec("DELETE FROM ws.runs WHERE slug=?1 AND id<=(SELECT id FROM ws.runs WHERE slug=?1 ORDER BY id DESC LIMIT 1 OFFSET 64)",&[T(s)])?;
     c.audit(
         "actions.run",
@@ -377,6 +378,9 @@ fn run_page(c: &Context, id: i64) -> Result<(String, String)> {
         e(&script),
         t("Все запуски", "All runs")
     );
+    if let Some([version,mac])=c.get("SELECT version,mac FROM ws.signatures WHERE slug=?1 AND run=?2",&[T(c.slug),N(id)],1)?.pop(){
+        let _=write!(html,r#"<p class="ws-meta">{} · HMAC-SHA256 · v{} <code class="ws-digest">{}</code></p>"#,t("Подпись отчёта","Report signature"),e(&version),e(&mac));
+    }
     Ok((title, html))
 }
 fn source<'a>(c: &Context, event: &'a str) -> &'a str {

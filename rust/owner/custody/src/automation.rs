@@ -78,7 +78,7 @@ pub(crate) fn catalog(claim: &Admission, write: bool) -> Option<Option<Db>> {
         || m.gid() != parent.gid()
         || m.dev() != parent.dev()
         || m.mode() & 0o7777 != 0o600
-        || !(100..=8 * 1024 * 1024).contains(&m.len())
+        || !(100..=16 * 1024 * 1024).contains(&m.len())
     {
         return None;
     }
@@ -246,6 +246,20 @@ fn record(claim: &Admission, branch: &str, oid: &str, user: &str) -> Option<()> 
      VALUES(?1,?2,?3,?4,?5,?6,?7,'push',?8,?9,?10,?11,?12)",
      &[T(slug),N(id),N(version),T(&name),T(branch),T(oid),T(user),N(ts),N(start.elapsed().as_millis() as i64),T(report.status),T(&script),T(&report.log)])?;
         let run = n(&db, b"SELECT last_insert_rowid()", &[])?;
+        let signing=db.pr_stmt(b"SELECT version,sealed FROM report_keys WHERE slug=?1 AND sealed<>''",&[T(slug)],true)?;
+        match signing.step(){
+          ROW=>{
+            let version=signing.integer(0)?;
+            let sealed=signing.text_pr(1,570)?;
+            let scope=format!("reports/{slug}/{version}");
+            let bytes=rv_automation::report(slug,branch,oid,report.status,&report.log);
+            let mac=rv_automation::vault::sign(claim.auth_path().ok()?.parent()?,&scope,&sealed,&bytes)?;
+            act(&db,b"INSERT INTO signatures(run,slug,version,mac) VALUES(?1,?2,?3,?4)",&[N(run),T(slug),N(version),T(&mac)])?;
+          }
+          DONE=>{}
+          _=>return None,
+        }
+        signing.finish()?;
         event(
             "actions.run",
             &format!("run:{run}"),
@@ -257,7 +271,7 @@ fn record(claim: &Admission, branch: &str, oid: &str, user: &str) -> Option<()> 
     if db
         .integer(b"PRAGMA page_size")?
         .checked_mul(db.integer(b"PRAGMA page_count")?)?
-        > 8 * 1024 * 1024
+        > 16 * 1024 * 1024
     {
         return None;
     }

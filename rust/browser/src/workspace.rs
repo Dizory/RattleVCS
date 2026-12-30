@@ -11,6 +11,7 @@ mod actions;
 #[path="../../review_gate.rs"]
 mod review_gate;
 mod archive;
+mod integrations;
 mod pages;
 mod organizations;
 mod projects;
@@ -211,6 +212,7 @@ impl Context<'_> {
             "projects" => projects::view(self, q),
             "actions" | "rules" => actions::view(self, q),
             "pages" => pages::view(self,q),
+            "security" | "webhooks" if self.owner() => integrations::view(self,q),
             "notifications" => activity::inbox(self, q),
             "insights" => activity::insights(self, q),
             "releases" | "packages" => release::view(self, q),
@@ -224,6 +226,7 @@ impl Context<'_> {
             "notifications" => activity::apply(self, &act, &mut f)?,
             "actions" | "rules" if self.can_write() => actions::apply(self, &act, &mut f)?,
             "pages" if self.can_write() => pages::apply(self,&act,&mut f)?,
+            "security" | "webhooks" if self.owner() => integrations::apply(self,&act,&mut f)?,
             "projects" if self.can_write() => projects::apply(self, &act, &mut f)?,
             "releases" | "packages" if self.can_write() => release::apply(self, &act, &mut f)?,
             "organizations" => organizations::apply(self, &act, &mut f)?,

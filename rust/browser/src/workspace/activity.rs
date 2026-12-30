@@ -3,7 +3,7 @@
 //! are joined to the current repository only, inside the active session.
 use super::*;
 
-fn label<'a>(c: &Context, kind: &'a str) -> &'a str {
+pub(super) fn label<'a>(c: &Context, kind: &'a str) -> &'a str {
     let (ru, en) = match kind {
         "issue.opened" => ("Открыта задача", "Issue opened"),
         "issue.closed" => ("Задача закрыта", "Issue closed"),
@@ -37,6 +37,14 @@ fn label<'a>(c: &Context, kind: &'a str) -> &'a str {
         "package.withdrawn" => ("Отозван пакет", "Package withdrawn"),
         "actions.edit" => ("Изменена проверка", "Workflow configured"),
         "actions.run" => ("Запущена проверка", "Workflow run"),
+        "security.rotate" => ("Заменён ключ отчётов","Report signing key rotated"),
+        "security.remove" => ("Отозван ключ отчётов","Report signing key revoked"),
+        "webhook.edit" => ("Настроен вебхук","Webhook configured"),
+        "webhook.test" => ("Отправлена проверка вебхука","Webhook ping requested"),
+        "webhook.retry" => ("Повтор доставки вебхука","Webhook retry requested"),
+        "webhook.disable" => ("Вебхук отключён","Webhook paused"),
+        "webhook.enable" => ("Вебхук включён","Webhook enabled"),
+        "webhook.delete" => ("Вебхук удалён","Webhook removed"),
         "git.push" => ("Изменена ветка", "Branch updated"),
         "branch.protect" => ("Установлено правило ветки", "Branch rule set"),
         "branch.unprotect" => ("Снята защита ветки", "Branch rule removed"),

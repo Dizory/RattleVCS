@@ -46,6 +46,8 @@ mod fork_transfer;
 pub use fork_transfer::{permit_fork_transfer,publish_fork_transfer};
 mod branch_create;
 mod automation;
+mod dispatch;
+pub use dispatch::Outbox;
 pub use automation::{published_releases, PublishedRelease};
 pub use branch_create::create_browser_branch;
 mod pr_registered;

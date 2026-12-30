@@ -25,7 +25,7 @@ pub(super) fn check(auth: &File, mid: u64) -> io::Result<()> {
     let meta = files::owned(&db, false, mid)?;
     if meta.mode() & 0o7777 != 0o600
         || meta.gid() != auth.metadata()?.gid()
-        || !(100..=8 * 1024 * 1024).contains(&meta.len())
+        || !(100..=16 * 1024 * 1024).contains(&meta.len())
     {
         return Err(bad());
     }

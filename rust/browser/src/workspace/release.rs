@@ -180,7 +180,7 @@ pub(super) fn export(c: &Context, mut q: Fields) -> Result<Export> {
         "actions" => {
             let id=q.id("download")?;
             let [oid,branch,status,log]=c.get("SELECT oid,branch,status,log FROM ws.runs WHERE slug=?1 AND id=?2",&[T(s),N(id)],1)?.pop().ok_or(Error::Missing)?;
-            Export::Report{id,bytes:format!("{s} / {branch} @ {oid}\n{status}\n\n{log}").into_bytes()}
+            Export::Report{id,bytes:rv_automation::report(s,&branch,&oid,&status,&log)}
         }
         "releases" => {
             let id = q.id("download")?;

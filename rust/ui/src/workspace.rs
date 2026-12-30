@@ -53,7 +53,10 @@ pub fn page(
         ("insights", "Активность", "Activity"),
         ("rules", "Правила веток", "Branch rules"),
         ("organizations", "Организации", "Organizations"),
+        ("security","Безопасность","Security"),
+        ("webhooks","Вебхуки","Webhooks"),
     ] {
+        if matches!(op,"security"|"webhooks")&&!r.features.admin {continue}
         let marker = current(section == op);
         let label = bilingual(c.locale, ru, en);
         let _ = write!(links, r#"<a href="{base}/{op}"{marker}>{label}</a>"#);

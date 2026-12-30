@@ -8,11 +8,21 @@ use std::path::Path;
 const SCHEMA: &str = include_str!("schema.sql");
 const ORGANIZATIONS: &str = "-- Organization catalogue";
 const EVENT_FEED: &str = "-- Agent event feed";
-pub(super) const LIMIT: i64 = 8 * 1024 * 1024;
+pub(super) const LIMIT: i64 = 16 * 1024 * 1024;
 const ID: i64 = 1381381971;
 unsafe extern "C" {
     fn sqlite3_column_count(stmt: Statement) -> i32;
     fn sqlite3_changes(db: Sqlite) -> i32;
+    fn sqlite3_db_filename(db:Sqlite,name:*const u8)->*const std::ffi::c_char;
+}
+
+pub(super) fn directory(db:&Db)->Result<std::path::PathBuf>{
+    use std::{ffi::CStr,os::unix::ffi::OsStrExt};
+    let raw=unsafe{sqlite3_db_filename(db.0,c"ws".as_ptr().cast())};
+    if raw.is_null(){return Err(Error::Io)}
+    let path=Path::new(std::ffi::OsStr::from_bytes(unsafe{CStr::from_ptr(raw)}.to_bytes()));
+    if !path.is_absolute()||path.file_name().and_then(|v|v.to_str())!=Some("workspace.sqlite3"){return Err(Error::Io)}
+    Ok(path.parent().ok_or(Error::Io)?.to_owned())
 }
 
 fn init(db: &Db, binding: &str) -> Option<()> {

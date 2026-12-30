@@ -139,7 +139,7 @@ pub fn settings_page(path: &str) -> Option<usize> {
 }
 
 pub fn workspace_section(op:&str)->bool{
- matches!(op,"projects"|"notifications"|"insights"|"releases"|"packages"|"archive.zip"|"actions"|"rules"|"organizations"|"pages")
+ matches!(op,"projects"|"notifications"|"insights"|"releases"|"packages"|"archive.zip"|"actions"|"rules"|"organizations"|"pages"|"security"|"webhooks")
 }
 #[path="collaboration_routes.rs"]
 mod collaboration_routes;

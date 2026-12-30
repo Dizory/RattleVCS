@@ -107,6 +107,29 @@ CREATE TABLE ws.sites (
  slug TEXT PRIMARY KEY NOT NULL, build INTEGER REFERENCES page_builds(id), version INTEGER NOT NULL,
  publisher TEXT NOT NULL, published INTEGER NOT NULL
 ) STRICT;
+CREATE TABLE ws.report_keys (
+ slug TEXT PRIMARY KEY NOT NULL, version INTEGER NOT NULL,
+ sealed TEXT NOT NULL, author TEXT NOT NULL, changed INTEGER NOT NULL
+) STRICT;
+CREATE TABLE ws.signatures (
+ run INTEGER PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+ slug TEXT NOT NULL, version INTEGER NOT NULL, mac TEXT NOT NULL
+) STRICT;
+CREATE TABLE ws.webhooks (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT NOT NULL,
+ name TEXT NOT NULL, url TEXT NOT NULL, events INTEGER NOT NULL,
+ sealed TEXT NOT NULL, version INTEGER NOT NULL, enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
+ author TEXT NOT NULL, changed INTEGER NOT NULL, auth_seq INTEGER NOT NULL,
+ activity_seq INTEGER NOT NULL, UNIQUE(slug,url)
+) STRICT;
+CREATE TABLE ws.deliveries (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, token TEXT NOT NULL UNIQUE,
+ hook INTEGER NOT NULL REFERENCES webhooks(id) ON DELETE CASCADE, version INTEGER NOT NULL,
+ kind TEXT NOT NULL, body TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('waiting','sending','done','failed','cancelled')),
+ attempt INTEGER NOT NULL, due INTEGER NOT NULL, status INTEGER NOT NULL, updated INTEGER NOT NULL
+) STRICT;
+CREATE INDEX ws.hook_history ON deliveries(hook,id);
+CREATE INDEX ws.send_at ON deliveries(state,due);
 PRAGMA ws.application_id=1381381971;
 PRAGMA ws.user_version=1;
 
