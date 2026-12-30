@@ -249,7 +249,7 @@ fn blob_limit_counts_file_bytes_separately_from_git_and_zlib_framing() {
     use rv_kernel::ordinary_limits::{BLOB_BYTES, METADATA_BYTES};
     let data = vec![b'x'; BLOB_BYTES + 1];
     let raw = canonical(Kind::Blob, &data[..BLOB_BYTES]).unwrap();
-    assert!(raw.starts_with(b"blob 4194304\0"));
+    assert!(raw.starts_with(format!("blob {BLOB_BYTES}\0").as_bytes()));
     let encoded = Guest.call(b"E", &raw, COMPRESSED, stop).unwrap();
     assert!(encoded.len() > raw.len());
     assert_eq!(Guest.call(b"D", &encoded, raw.len(), stop).unwrap(), raw);

@@ -11,7 +11,10 @@ fn read_u32(d: &[u8], i: usize) -> usize {
         | ((d[i + 2] as usize) << 8) | (d[i + 3] as usize)
 }
 
-fn entry_header(out: &mut Vec<u8>, kind: u8, size: usize) {
+/// Emit the type and uncompressed length of one full PACK v2 entry.
+/// The transport streams a checked object at a time through the same framing
+/// as the bounded local object protocol.
+pub fn entry_header(out: &mut Vec<u8>, kind: u8, size: usize) {
     let mut remaining = size >> 4;
     let first = ((size & 15) as u8) | (kind << 4);
     out.push(if remaining != 0 { first | 128 } else { first });

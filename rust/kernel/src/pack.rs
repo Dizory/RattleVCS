@@ -17,8 +17,8 @@ fn be32(s: &[u8], off: usize) -> Option<usize> {
 }
 
 fn sha_matches(data: &[u8], expected: &[u8]) -> Option<()> {
-    let digest = oid::packet(data)?;
-    if &digest[1..] != expected { return None; }
+    // Both callers have already enforced the appropriate file/receive bound.
+    if oid::digest_bytes(data).as_slice() != expected { return None; }
     Some(())
 }
 
@@ -161,15 +161,15 @@ fn var_tail(data: &[u8], pos: &mut usize, mut c: usize, mut n: usize, mut shift:
     Some(n)
 }
 
-fn offset_distance(data: &[u8], pos: &mut usize) -> Option<usize> {
+fn offset_distance(data: &[u8], pos: &mut usize, limit: usize) -> Option<usize> {
     let mut c = octet(data,pos)?;
     let mut n = c & 127;
     while c & 128 != 0 {
-        if n >= MAX_PACK/128 { return None; }
+        if n >= limit/128 { return None; }
         c = octet(data,pos)?;
         n = (n+1)*128 + (c&127);
     }
-    if n == 0 || n > MAX_PACK { return None; }
+    if n == 0 || n > limit { return None; }
     Some(n)
 }
 
@@ -301,7 +301,7 @@ fn read_indexed(index: &Index, idx: &[u8], pack: &[u8], table: &[u32; 256],
         let kind = ((c >> 4) & 7) as u8;
         let size = var_tail(entry,&mut p,c,c&15,4)?;
         let base = if kind == 6 {
-            let distance = offset_distance(entry,&mut p)?;
+            let distance = offset_distance(entry,&mut p,MAX_PACK)?;
             if distance > off { return None; }
             Some(find_offset(index,off-distance)?)
         } else if kind == 7 {
@@ -377,10 +377,10 @@ fn write_word(out: &mut Vec<u8>, n: u32) {
 type Id = [u8; 20];
 type Entries = BTreeMap<Id, (usize, u32)>;
 
-fn ingest<'a>(pack: &[u8], max_count: usize, mut check: impl FnMut() -> Option<()>,
+fn ingest<'a>(pack: &[u8], max_count: usize, max_bytes:usize, mut budget:usize, mut check: impl FnMut() -> Option<()>,
               mut external: impl FnMut(&Id) -> Option<(u8, &'a [u8])>,
               mut consume: impl FnMut(Id, u8, Vec<u8>) -> Option<()>) -> Option<Entries> {
-    if pack.len() < 32 || pack.len() > MAX_PACK || &pack[..4] != b"PACK" || be32(pack,4)? != 2 {
+    if pack.len() < 32 || pack.len() > max_bytes || &pack[..4] != b"PACK" || be32(pack,4)? != 2 {
         return None;
     }
     let n = be32(pack,8)?;
@@ -392,7 +392,6 @@ fn ingest<'a>(pack: &[u8], max_count: usize, mut check: impl FnMut() -> Option<(
     let mut offsets = BTreeMap::new();
     let mut refs: BTreeMap<Id,Vec<usize>> = BTreeMap::new();
     let mut ready = Vec::new();
-    let mut budget = MAX_CHAIN_BYTES;
     let table = crc_table();
     let mut start = 12;
     let mut i = 0;
@@ -404,7 +403,7 @@ fn ingest<'a>(pack: &[u8], max_count: usize, mut check: impl FnMut() -> Option<(
         let kind = ((c >> 4) & 7) as u8;
         let size = var_tail(data,&mut p,c,c&15,4)?;
         if kind == 6 {
-            let distance = offset_distance(data,&mut p)?;
+            let distance = offset_distance(data,&mut p,max_bytes)?;
             if distance > start { return None; }
             let base: usize = *offsets.get(&(start-distance))?;
             nodes[base].waiting.push(i);
@@ -419,7 +418,10 @@ fn ingest<'a>(pack: &[u8], max_count: usize, mut check: impl FnMut() -> Option<(
             ready.push(i);
         }
         if size > budget { return None; }
-        let (payload,used) = zlib::member(&data[p..],size)?;
+        // The remainder may contain many more entries than the maximum
+        // compressed length of this one object. Keep the member bound local.
+        let member=&data[p..];
+        let (payload,used) = zlib::member(&member[..member.len().min(zlib::MAX_ZLIB)],size)?;
         if payload.len() != size { return None; }
         budget -= size;
         let total = p+used;
@@ -484,7 +486,10 @@ pub fn receive<'a>(pack: &[u8], until: Instant,
     use crate::ordinary_limits::{body_limit, GRAPH_OBJECTS, GRAPH_BYTES};
     let mut decoded = BTreeMap::new();
     let mut used = 0;
-    ingest(pack, GRAPH_OBJECTS, || (Instant::now() < until).then_some(()), load_base,
+    // Charge both delta programs and reconstructed objects. The final set
+    // of reachable objects has its own, smaller aggregate byte limit.
+    ingest(pack, GRAPH_OBJECTS, crate::ordinary_limits::INCOMING_PACK, 2*GRAPH_BYTES,
+        || (Instant::now() < until).then_some(()), load_base,
         |name, kind, body| {
             let label = match kind { 1=>b"commit".as_slice(), 2=>b"tree", 3=>b"blob", _=>return None };
             if name == [0; 20] || body.len() > body_limit(label) { return None; }
@@ -499,7 +504,7 @@ pub fn receive<'a>(pack: &[u8], until: Instant,
 // Validate all entries in a complete SHA-1 PACK v2 before emitting an IDX v2.
 // No index is returned on partial output, unsupported input or thin packs.
 pub fn index_packet(pack: &[u8]) -> Option<Vec<u8>> {
-    let entries = ingest(pack, MAX_ENTRIES, || Some(()), |_| None, |_,_,_| Some(()))?;
+    let entries = ingest(pack, MAX_ENTRIES, MAX_PACK, MAX_CHAIN_BYTES, || Some(()), |_| None, |_,_,_| Some(()))?;
     let n = entries.len();
     let end = pack.len()-20;
 

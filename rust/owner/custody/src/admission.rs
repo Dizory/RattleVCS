@@ -81,7 +81,7 @@ fn registration(d:&File,slug:&str,mid:u64)->io::Result<Vec<u8>>{
 // connections or opening SQLite. Bounded contents and no symbolic links.
 const COPY_NODES:usize=rv_kernel::ordinary_limits::STORED_OBJECTS+2048;
 const COPY_BYTES:u64=rv_kernel::ordinary_limits::STORED_BYTES+16*1024*1024;
-const COPY_FILE:usize=rv_kernel::ordinary_limits::INCOMING_PACK;
+const COPY_FILE:usize=rv_kernel::ordinary_limits::INDEXED_PACK;
 fn census(root:&File,mid:u64,until:Instant)->io::Result<String>{
  struct Walk{wire:Vec<u8>,n:usize,bytes:u64,until:Instant}
  fn visit(f:&File,p:&str,m:u64,depth:u8,s:&mut Walk)->io::Result<()>{

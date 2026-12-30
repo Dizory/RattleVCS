@@ -215,9 +215,11 @@ Add `-commenter:@me` to find threads you have not commented on.
 Use Markdown lists such as `- [ ] Review the change` in the description
 to track progress. See [search examples and task lists (Russian)](docs/worklists.ru.md).
 
-The ordinary native profile accepts files up to 128 KiB per Git blob.
-Commit and tree objects keep the 64 KiB limit including the Git header.
-The graph is still limited to 128 objects and 1 MiB. Use Git LFS for larger files.
+The [ordinary native profile](docs/native-ordinary-git.md) accepts up to
+8 MiB per blob and 1 MiB per commit or tree including the Git header.
+The combined graph can contain 32,768 objects and 128 MiB of canonical
+content. Git LFS handles larger assets. Browser text previews remain
+limited to 128 KiB. See [retaining reviews after deleting a branch](docs/native-branch-deletion.md).
 
 #### A local review with rv
 

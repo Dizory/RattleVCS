@@ -159,7 +159,10 @@ impl Source {
         let mut seen=BTreeMap::<Id,ExportEntry>::new();
         let mut order=Vec::new();
         let mut plan:Vec<_>=wants.iter().map(|id|(*id,Kind::Commit)).collect();
-        let mut payload=vec![0u8;4];
+        // Encode as we walk. Keep only the compressed entries and their
+        // offsets, never a second complete copy of the canonical graph.
+        let mut payload=b"PACK\0\0\0\x02\0\0\0\0".to_vec();
+        let mut canonical=4usize;
         while let Some((id,kind))=plan.pop() {
             if Instant::now()>=stop { return Err(bad()); }
             if let Some(recorded)=seen.get(&id) {
@@ -180,12 +183,13 @@ impl Source {
             };
             plan.extend(links.iter().copied());
             if plan.len()>GRAPH_PENDING { return Err(bad()); }
-            let head=format!("{} {}\0",std::str::from_utf8(kind.wire()).map_err(|_|bad())?,body.len());
-            if payload.len()+4+head.len()+body.len()>GRAPH_BYTES { return Err(bad()); }
+            canonical+=4+canonical_size(kind,&body);
+            if canonical>GRAPH_BYTES { return Err(bad()); }
             let start=payload.len();
-            payload.extend_from_slice(&((head.len()+body.len()) as u32).to_be_bytes());
-            payload.extend_from_slice(head.as_bytes());
-            payload.extend_from_slice(&body);
+            // object() has checked this exact name, type, length and body.
+            rv_kernel::pack_writer::entry_header(&mut payload,kind.tag(),body.len());
+            encode_member(&mut payload,&body)?;
+            if payload.len()+20>EXPORT_PACK { return Err(bad()); }
             order.push(id);
             seen.insert(id,ExportEntry{kind,links,encoded:start..payload.len()});
         }
@@ -202,7 +206,7 @@ impl Source {
                 common.extend(seen.get(&id).ok_or_else(bad)?.links.iter().map(|link|link.0));
             }
         }
-        let mut end=4;
+        let mut end=12;
         for id in order.into_iter().filter(|id|!omit.contains(id)) {
             let bytes=seen[&id].encoded.clone();
             let length=bytes.len();
@@ -211,15 +215,63 @@ impl Source {
         }
         payload.truncate(end);
         let count=(seen.len()-omit.len()) as u32;
-        payload[..4].copy_from_slice(&count.to_be_bytes());
-        let pack=rv_kernel::pack_writer::write(&payload).ok_or_else(bad)?;
-        if Instant::now()>=stop || pack.len()>EXPORT_PACK || pack.len()<32 || &pack[..8]!=b"PACK\x00\x00\x00\x02"
-            || pack[8..12]!=count.to_be_bytes()
-        { return Err(bad()); }
-        Ok((pack,ack))
+        payload[8..12].copy_from_slice(&count.to_be_bytes());
+        let trailer=rv_kernel::oid::digest_bytes(&payload);
+        payload.extend_from_slice(&trailer);
+        if Instant::now()>=stop || payload.len()>EXPORT_PACK { return Err(bad()); }
+        Ok((payload,ack))
     }
 
 
+}
+
+#[link(name="z")]
+unsafe extern "C" {
+    fn compress2(dest:*mut u8,len:*mut std::ffi::c_ulong,source:*const u8,
+                 size:std::ffi::c_ulong,level:std::ffi::c_int)->std::ffi::c_int;
+}
+
+fn encode_member(out:&mut Vec<u8>,body:&[u8])->io::Result<()> {
+    // Compress directly into the output allocation. Incompressible members
+    // use stored blocks, keeping the previous worst-case export calculation.
+    if body.len()>=256 {
+        let start=out.len();
+        out.resize(start+body.len(),0);
+        let mut n=std::ffi::c_ulong::try_from(body.len()).map_err(|_|bad())?;
+        // SAFETY: disjoint slices with body.len() bytes each. zlib writes
+        // at most the initial value of n and retains no pointers.
+        let size=n;
+        let status=unsafe{compress2(out[start..].as_mut_ptr(),&mut n,body.as_ptr(),size,1)};
+        if status==0 && n<=size {
+            out.truncate(start+n as usize);
+            return Ok(());
+        }
+        out.truncate(start);
+        if status != -5 { return Err(bad()); } // Z_BUF_ERROR
+    }
+    out.extend_from_slice(&rv_kernel::zlib::encode(body).ok_or_else(bad)?);
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn transport_members_are_independent_and_compressed_with_bounded_fallback(){
+    let mut random=0x5e87cb2du32;
+    let noise=(0..128*1024).map(|_|{
+        random^=random<<13;
+        random^=random>>17;
+        random^=random<<5;
+        random as u8
+    }).collect::<Vec<_>>();
+    let mut wire=Vec::new();
+    for data in [vec![0;128*1024],vec![],vec![b'a';255],vec![b'a';256],noise] {
+        let start=wire.len();
+        encode_member(&mut wire,&data).unwrap();
+        let member=&wire[start..];
+        assert_eq!(rv_kernel::zlib::decode_bounded(member,data.len()).unwrap(),data);
+        assert!(member.len()<=rv_kernel::zlib::encode(&data).unwrap().len());
+        if start==0 { assert!(member.len()<data.len()/10); }
+    }
 }
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]

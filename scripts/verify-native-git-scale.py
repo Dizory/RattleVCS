@@ -70,7 +70,7 @@ def wire_post(ip, token, operation, body):
     try:
         connection.request("POST", f"/git/sandbox.git/git-{operation}-pack", body, headers)
         response = connection.getresponse()
-        return response.status, response.read(50 * 1024 * 1024)
+        return response.status, response.read(130 * 1024 * 1024)
     finally:
         connection.close()
 
@@ -93,6 +93,7 @@ def verify_negotiation(ip, token, want, have):
     status, full = request(want, missing)
     check(status == 200 and full.startswith(b"0008NAK\nPACK") and len(full) > len(reduced),
           "unknown have cannot exclude any objects")
+    print(f"Negotiation produced {len(reduced)} bytes for {count} new objects, {len(full)} bytes for a complete clone.", flush=True)
     status, error = request(have, missing)
     check(status != 200 and b"PACK" not in error, "unadvertised want cannot obtain objects")
 
@@ -120,7 +121,7 @@ def open_large_pull(client, git, publishing, tip):
     (publishing.parent / "pull").write_text(location + "\n")
 
 
-def generate(ip, root, token, bundle, client):
+def generate(ip, root, token, bundle, client, extended):
     publishing = root / "publishing"
     git = clone(ip, publishing, token)
     initial = git("rev-parse", "HEAD")
@@ -141,6 +142,14 @@ def generate(ip, root, token, bundle, client):
     rng = random.Random(12)
     data = rng.randbytes(1536 * 1024)
     (publishing / "bulk.bin").write_bytes(data)
+    if extended:
+        # Cross the former count and receive bounds in the same commit.
+        # Each directory and blob still has to meet its own independent cap.
+        (publishing / "batch").mkdir()
+        for n in range(6500):
+            (publishing / "batch" / f"part{n:04}.txt").write_text(f"part {n}\n")
+        for n in range(2):
+            (publishing / f"segment-{n}.bin").write_bytes(rng.randbytes(8 * 1024 * 1024))
     git("add", ".")
     git("commit", "-qm", "Wide tree and large blob")
     if bundle:
@@ -148,11 +157,20 @@ def generate(ip, root, token, bundle, client):
         tip = git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-p", "FETCH_HEAD", "-m", "Import local RattleVCS history")
         git("reset", "--hard", tip)
         (root / "imported").write_text(git("rev-parse", "HEAD^2") + "\n")
+    objects = git("rev-list", "--objects", "HEAD").splitlines()
+    print(f"Publishing a verified fixture with {len(objects)} reachable objects.", flush=True)
+    if extended:
+        check(len(objects) > 8192, "expanded object fixture")
     git("push", "-q", "origin", "HEAD:main")
     before = git("rev-parse", "HEAD")
     mirror = clone(ip, root / "mirror", token)
     check(mirror("rev-parse", "HEAD") == before, "fresh clone reaches the pushed tip")
     check((root / "mirror" / "bulk.bin").read_bytes() == data, "large blob clone preserves bytes")
+    if extended:
+        for n in range(2):
+            name = f"segment-{n}.bin"
+            check((root / "mirror" / name).read_bytes() == (publishing / name).read_bytes(), "8 MiB blob boundary")
+        check(len(list((root / "mirror" / "batch").iterdir())) == 6500, "extended tree")
     check(len(list((root / "mirror" / "wide").iterdir())) == 2100, "wide tree clone preserves every entry")
     check((root / "mirror" / deep.relative_to(publishing) / "leaf.txt").read_text() == "At depth 40\n", "deep path clone")
     mirror("fsck", "--strict", "--full")
@@ -174,7 +192,7 @@ def generate(ip, root, token, bundle, client):
     verify_negotiation(ip, token, tip, before)
 
     git("push", "-q", "--force", "origin", initial + ":main", expected_failure=True)
-    (publishing / "too-large.bin").write_bytes(bytes(4 * 1024 * 1024 + 1))
+    (publishing / "too-large.bin").write_bytes(bytes(8 * 1024 * 1024 + 1))
     git("add", "too-large.bin")
     git("commit", "-qm", "Oversized fixture blob")
     git("push", "-q", "origin", "HEAD:main", expected_failure=True)
@@ -205,6 +223,7 @@ def main():
     parser.add_argument("work", type=Path)
     parser.add_argument("--bundle", type=Path)
     parser.add_argument("--restart", action="store_true")
+    parser.add_argument("--extended", action="store_true")
     args = parser.parse_args()
     client = Client(args.ip)
     client.page("/login", {"username": "owner", "password": sys.stdin.readline().rstrip("\n")}, 303)
@@ -213,7 +232,7 @@ def main():
         after_restart(args.ip, args.work, token, client)
     else:
         args.work.mkdir(mode=0o700)
-        generate(args.ip, args.work, token, args.bundle, client)
+        generate(args.ip, args.work, token, args.bundle, client, args.extended)
 
 
 if __name__ == "__main__":

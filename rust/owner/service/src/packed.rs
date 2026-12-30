@@ -4,7 +4,7 @@ use crate::{gitread::{hex,oid},linux::{self,Witness}};
 use std::{cell::Cell,collections::BTreeMap,fs::File,io,os::{fd::AsRawFd,unix::fs::MetadataExt},time::Instant};
 
 use rv_kernel::{ordinary_limits::{
-    body_limit, INCOMING_PACK as PACK_BYTES, PACK_INDEX as IDX_BYTES,
+    body_limit, INDEXED_PACK as PACK_BYTES, PACK_INDEX as IDX_BYTES,
     PACK_AUX_BYTES as META_BYTES, PACK_PAIRS as MAX_PAIRS,
     PACK_PAIRS_BYTES as TOTAL_PAIR_BYTES, STORED_OBJECTS as MAX_NAMES,
     PACK_READ_WORK,

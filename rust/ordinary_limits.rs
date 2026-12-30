@@ -4,19 +4,22 @@
 
 const MIB: usize = 1024 * 1024;
 
-pub const BLOB_BYTES: usize = 4 * MIB;
+pub const BLOB_BYTES: usize = 8 * MIB;
 pub const METADATA_BYTES: usize = MIB;
 pub const PREVIEW_BYTES: usize = 128 * 1024;
-const BLOB_FRAME: usize = BLOB_BYTES + b"blob 4194304\0".len();
+const BLOB_FRAME: usize = BLOB_BYTES + b"blob 8388608\0".len();
 // Stored zlib blocks cost 5 bytes per 65535 input bytes plus the wrapper.
 pub const LOOSE_BYTES: usize = BLOB_FRAME + 1024;
 
-pub const GRAPH_OBJECTS: usize = 8192;
-pub const GRAPH_BYTES: usize = 48 * MIB;
+pub const GRAPH_OBJECTS: usize = 32_768;
+pub const GRAPH_BYTES: usize = 128 * MIB;
 pub const GRAPH_PENDING: usize = GRAPH_OBJECTS * 16;
 pub const TREE_ENTRIES: usize = 8192;
-pub const INCOMING_PACK: usize = 16 * MIB + 20;
-pub const EXPORT_PACK: usize = 49 * MIB;
+// Ingesting a push creates verified loose files. Existing enrolled index
+// pairs retain their independent per-file admission and read limits.
+pub const INDEXED_PACK: usize = 16 * MIB + 20;
+pub const INCOMING_PACK: usize = 32 * MIB + 20;
+pub const EXPORT_PACK: usize = GRAPH_BYTES + MIB;
 pub const RELEASE_TAGS: usize = 256;
 pub const ADVERTISEMENT_BYTES: usize = 64 * 1024;
 pub const BRANCH_TRANSACTIONS: u32 = 512;
@@ -31,8 +34,8 @@ pub fn branch_archive_ordinal(name: &str) -> Option<u32> {
     (1..=BRANCH_TRANSACTIONS).contains(&number).then_some(number)
 }
 
-pub const STORED_OBJECTS: usize = 16_384;
-pub const STORED_BYTES: u64 = 128 * MIB as u64;
+pub const STORED_OBJECTS: usize = 65_536;
+pub const STORED_BYTES: u64 = 256 * MIB as u64;
 pub const PACK_PAIRS: usize = 4;
 pub const PACK_INDEX: usize = 1024 * 1024;
 pub const PACK_PAIRS_BYTES: usize = 32 * MIB;

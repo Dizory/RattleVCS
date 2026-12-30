@@ -3,7 +3,7 @@
 use super::{Repo,dir_at,file_at,hex,mount,owner,read};
 use crate::hex_id;
 use rv_kernel::{ordinary_limits::{
-    INCOMING_PACK, PACK_INDEX, PACK_PAIRS as MAX_PAIRS, PACK_PAIRS_BYTES as PAIRS,
+    INDEXED_PACK, PACK_INDEX, PACK_PAIRS as MAX_PAIRS, PACK_PAIRS_BYTES as PAIRS,
     PACK_AUX_BYTES as AUX, STORED_OBJECTS as MAX_NAMES, PACK_READ_WORK,
 }, pack_reader::VerifiedPack};
 use std::{cell::Cell,fs::{self,File},os::{fd::AsRawFd,unix::fs::MetadataExt},time::Instant};
@@ -47,7 +47,7 @@ fn scan(repo:&Repo,until:Instant,load:bool)->Option<View>{
   let (stem,suffix)=name.split_once('.')?;
   if !hex_id(stem.strip_prefix("pack-")?.as_bytes()){return None}
   let (cap,slot)=match suffix{
-   "idx"=>(PACK_INDEX,1),"pack"=>(INCOMING_PACK,2),
+   "idx"=>(PACK_INDEX,1),"pack"=>(INDEXED_PACK,2),
    "bitmap"|"rev"|"mtimes"|"keep"=>(AUX,0),_=>return None,
   };
   let f=file_at(&packed,&name).ok()?;let s=id(&f,mid,false)?;
