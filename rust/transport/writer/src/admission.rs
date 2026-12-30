@@ -6,6 +6,8 @@ pub const GATE:&str=".rv-native-publish.lock";
 pub const INNER:&str=".rv-private-writer.lock";
 pub const RECEIPTS:&str="receipts";
 const LEASE:&str=".rv-forge.lock";
+#[path="../../../workspace_file.rs"]
+mod workspace_file;
 fn exact(fd:&File,mut names:Vec<&str>)->io::Result<()>{
  names.sort_unstable(); if files::list(fd,names.len())?!=names{return Err(bad());} Ok(())
 }
@@ -37,8 +39,11 @@ impl Volume{
   exact(&p,vec![&name])?;files::directory(&p,&name,self.mid)
  }
  fn cold_auth(&self)->io::Result<()>{
+  self.auth_files(false)
+ }
+ fn auth_files(&self,workspace:bool)->io::Result<()>{
   let auth=files::directory(&self.fd,"auth",self.mid)?;
-  exact(&auth,vec![".rv-lfs-instance-v1","auth.sqlite3"])?;
+  if workspace{workspace_file::check(&auth,self.mid)?}else{exact(&auth,vec![".rv-lfs-instance-v1","auth.sqlite3"])?;}
   let mut file=files::at(&auth,"auth.sqlite3",files::RD)?;
   let meta=files::owned(&file,false,self.mid)?;
   if meta.mode()&0o7777!=0o600||meta.gid()!=auth.metadata()?.gid()||meta.len()<100{return Err(bad());}
@@ -122,7 +127,7 @@ impl Admission{
   let old_repo=id(&of)?;let repo=id(&rf)?;
   let reg=registration(&rf,slug,copy.mid)?;
   if old_repo==repo||registration(&of,slug,original.mid)?!=reg{return Err(bad());}
-  original.cold_auth()?;copy.cold_auth()?;
+  original.cold_auth()?;copy.auth_files(true)?;
   let old_db=AuthWitness::open(&original.path.join("auth/auth.sqlite3"))?;
   let new_db=AuthWitness::open(&copy.path.join("auth/auth.sqlite3"))?;
   let db=Id::of(&new_db.metadata()?);

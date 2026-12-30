@@ -94,7 +94,7 @@ pub struct DiscussionReply{pub id:Number,pub parent:Option<Number>,pub depth:u8,
 pub struct Audit{pub id:Number,pub topic:Number,pub reply:Option<Number>,pub action:discussion::AuditAction,pub actor:String,pub reason:String,pub created:i64}
 pub struct Pull{pub id:Number,pub title:String,pub body:String,pub author:String,pub source:String,pub target:String,pub src:String,pub dst:String,pub merged:Option<String>,pub merged_by:Option<String>,pub state:pr::State,pub created:i64,pub publication:pr::Publication,pub count:u32,pub reviews:Option<pr::ReviewFacts>,pub candidates:Vec<String>}
 pub enum Data{IssueList(Vec<Issue>,Option<Number>,(u32,u32),ListSearch),IssueDetail(Issue,Vec<Comment>,Option<Number>),DiscussionList(Vec<Category>,Vec<Topic>,Option<Number>,Option<Number>,ListSearch),DiscussionDetail(Topic,Vec<DiscussionReply>,Option<Number>),Audit(Vec<Audit>,Option<Number>),PullList(Vec<Pull>,Option<Number>,ListSearch),PullDetail(Pull,Vec<Comment>,Option<Number>)}
-fn actor(db:&Db,f:&volume::Fence,slug:&str,d:&[u8;32])->Option<Option<Actor>>{
+pub(super) fn actor(db:&Db,f:&volume::Fence,slug:&str,d:&[u8;32])->Option<Option<Actor>>{
  let h=f.maintenance()?;
  let catalog=repo_create::registered(db)?;repo_create::census(h,&catalog,None,false)?;
  if !catalog.iter().any(|n|n==slug)||(h.is_hot()&&slug!=f.slug&&!h.browser_peer(slug)){return Some(None)}
