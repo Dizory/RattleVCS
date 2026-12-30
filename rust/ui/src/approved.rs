@@ -1246,7 +1246,7 @@ pub(crate) static CATALOG: &[(&str, &str, &str)] = &[
     ("pull.thread_view", "View conversations", "К обсуждениям"),
     ("pull.three_way", "No merge conflicts", "Конфликтов нет"),
     ("pull.three_way_detail", "Both branches have new commits. A merge commit will keep the history of both branches.", "В обеих ветках есть новые коммиты. Коммит слияния сохранит историю обеих веток."),
-    ("pull.three_way_finished", "The merge commit keeps both histories, with the original target as its first parent.", "Коммит слияния сохранил обе истории. Первый родитель — прежняя вершина целевой ветки."),
+    ("pull.three_way_finished", "The merge result was published with the previous target as its first parent.", "Первый родитель опубликованного коммита — прежняя вершина целевой ветки."),
     ("pull.title", "Title", "Заголовок"),
     ("pull.title_limit", "Up to 120 characters and 240 UTF-8 bytes.", "До 120 знаков и 240 байт UTF-8."),
     ("pull.two_branches", "Opening a pull request requires two different branches.", "Чтобы открыть запрос на слияние, нужны две разные ветки."),

@@ -111,10 +111,16 @@ impl Graph {
         Ok(seen)
     }
     pub fn ancestor(&self, target: Id, source: Id) -> Result<Id> {
+        self.ancestor_for(target, source, false)
+    }
+    pub fn ancestor_for(&self, target: Id, source: Id, allow_fast_forward: bool) -> Result<Id> {
         let left = self.reachable(target)?;
         let right = self.reachable(source)?;
-        if left.contains(&source) || right.contains(&target) {
+        if left.contains(&source) {
             return Err(Refusal::NotDiverged);
+        }
+        if right.contains(&target) {
+            return if allow_fast_forward { Ok(target) } else { Err(Refusal::NotDiverged) };
         }
         // Parents of a common commit are common too. Remove every dominated
         // ancestor, including parents reached via a previous merge's side.

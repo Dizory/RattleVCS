@@ -8,6 +8,7 @@ pub const LIMIT: usize = 5120;
 const OPEN: &[u8] = b"RVPO1";
 const MERGE: &[u8] = b"RVPM1";
 const MERGE_COMMIT: &[u8] = b"RVPM2";
+const SQUASH: &[u8] = b"RVPS1";
 const REVIEWED_PAIR: &[u8] = b"RVPM3";
 #[path = "merge_message.rs"]
 mod message;
@@ -221,12 +222,14 @@ pub struct Approval<'a> {
 
 impl Approval<'_> {
     pub fn valid(&self, pair: &Merge<'_>) -> bool {
+        self.valid_for(pair, false)
+    }
+    fn valid_for(&self, pair: &Merge<'_>, squash: bool) -> bool {
         [self.ancestor, self.tree].iter().all(|id| {
-            oid(id)
-                && id.as_bytes().iter().any(|b| *b != b'0')
-                && *id != pair.expected_target
-                && *id != pair.expected_source
-        }) && self.ancestor != self.tree
+            oid(id) && id.as_bytes().iter().any(|b| *b != b'0') && *id != pair.expected_source
+        }) && self.tree != pair.expected_target
+            && (squash || self.ancestor != pair.expected_target)
+            && self.ancestor != self.tree
             && message::valid_message(self.subject, self.description)
     }
 }
@@ -238,12 +241,20 @@ pub struct MergeCommit<'a> {
 
 impl<'a> MergeCommit<'a> {
     pub fn encode(&self) -> Option<Vec<u8>> {
+        self.encode_for(false)
+    }
+
+    pub fn encode_squash(&self) -> Option<Vec<u8>> {
+        self.encode_for(true)
+    }
+
+    fn encode_for(&self, squash: bool) -> Option<Vec<u8>> {
         let a = self.approval;
-        if !a.valid(&self.pair) {
+        if !a.valid_for(&self.pair, squash) {
             return None;
         }
         let pair = self.pair.encode()?;
-        let mut buf = MERGE_COMMIT.to_vec();
+        let mut buf = if squash { SQUASH } else { MERGE_COMMIT }.to_vec();
         buf.extend_from_slice(&(pair.len() as u16).to_be_bytes());
         buf.extend_from_slice(&pair);
         buf.extend_from_slice(a.ancestor.as_bytes());
@@ -256,6 +267,14 @@ impl<'a> MergeCommit<'a> {
     }
 
     pub fn decode(bytes: &'a [u8]) -> Option<Self> {
+        Self::decode_for(bytes, false)
+    }
+
+    pub fn decode_squash(bytes: &'a [u8]) -> Option<Self> {
+        Self::decode_for(bytes, true)
+    }
+
+    fn decode_for(bytes: &'a [u8], squash: bool) -> Option<Self> {
         fn part(input: &[u8]) -> Option<(&[u8], &[u8])> {
             let (n, raw) = input.split_first_chunk::<2>()?;
             raw.split_at_checked(u16::from_be_bytes(*n) as usize)
@@ -263,7 +282,7 @@ impl<'a> MergeCommit<'a> {
         if bytes.len() > LIMIT {
             return None;
         }
-        let (pair, raw) = part(bytes.strip_prefix(MERGE_COMMIT)?)?;
+        let (pair, raw) = part(bytes.strip_prefix(if squash { SQUASH } else { MERGE_COMMIT })?)?;
         let pair = Merge::decode(pair)?;
         let (ancestor, raw) = raw.split_first_chunk::<40>()?;
         let (tree, raw) = raw.split_first_chunk::<40>()?;
@@ -275,7 +294,7 @@ impl<'a> MergeCommit<'a> {
             subject: std::str::from_utf8(subject).ok()?,
             description: std::str::from_utf8(description).ok()?,
         };
-        (rest.is_empty() && approval.valid(&pair)).then_some(Self { pair, approval })
+        (rest.is_empty() && approval.valid_for(&pair, squash)).then_some(Self { pair, approval })
     }
 }
 
@@ -609,6 +628,14 @@ mod tests {
         assert!(MergeCommit::decode(&raw).is_none());
         frame.pair.revision = Some(3);
         assert_eq!(MergeCommit::decode(&frame.encode().unwrap()).unwrap().pair.revision, Some(3));
+        assert!(MergeCommit::decode_squash(&frame.encode().unwrap()).is_none());
+        frame.approval.ancestor = &b;
+        let squash = frame.encode_squash().unwrap();
+        assert!(frame.encode().is_none());
+        assert!(MergeCommit::decode(&squash).is_none());
+        let squash = MergeCommit::decode_squash(&squash).unwrap();
+        assert_eq!(squash.approval.ancestor, frame.pair.expected_target);
+        assert_eq!(squash.pair.revision, Some(3));
         frame.approval.ancestor = &a;
         assert!(frame.encode().is_none());
         frame.approval.ancestor = &c;

@@ -829,7 +829,7 @@
   "pull.thread_view": "View conversations",
   "pull.three_way": "No merge conflicts",
   "pull.three_way_detail": "Both branches have new commits. A merge commit will keep the history of both branches.",
-  "pull.three_way_finished": "The merge commit keeps both histories, with the original target as its first parent.",
+  "pull.three_way_finished": "The merge result was published with the previous target as its first parent.",
   "pull.title": "Title",
   "pull.title_limit": "Up to 120 characters and 240 UTF-8 bytes.",
   "pull.two_branches": "Opening a pull request requires two different branches.",

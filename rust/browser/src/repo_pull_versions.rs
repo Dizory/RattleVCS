@@ -100,6 +100,13 @@ fn oid(hex: &str) -> Option<Id> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MergeKind {
+    FastForward,
+    TwoParents,
+    Squash,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Push,
     Source {
@@ -111,7 +118,7 @@ enum Kind {
     Merge {
         pr: u32,
         review: Option<u32>,
-        commit: bool,
+        method: MergeKind,
     },
 }
 
@@ -200,10 +207,14 @@ fn movement(raw: &[u8]) -> Option<(Change<'_>, Kind)> {
                 base,
             }
         }
-        (b"RPP1" | b"RPP2", 26) | (b"RPP3" | b"RPP4", 30) => Kind::Merge {
+        (b"RPP1" | b"RPP2" | b"RPP5", 26) | (b"RPP3" | b"RPP4" | b"RPP6", 30) => Kind::Merge {
             pr,
             review: if actor == 30 { Some(index()?) } else { None },
-            commit: matches!(&raw[..4], b"RPP2" | b"RPP4"),
+            method: match &raw[..4] {
+                b"RPP2" | b"RPP4" => MergeKind::TwoParents,
+                b"RPP5" | b"RPP6" => MergeKind::Squash,
+                _ => MergeKind::FastForward,
+            },
         },
         _ => return None,
     };
@@ -211,18 +222,22 @@ fn movement(raw: &[u8]) -> Option<(Change<'_>, Kind)> {
 }
 
 pub(super) fn versions(row: &repo_facts::Pull, records: &[Vec<u8>]) -> Option<Vec<Entry>> {
+    history_from_records(row, records).map(|(entries, _)| entries)
+}
+
+fn history_from_records(row: &repo_facts::Pull, records: &[Vec<u8>]) -> Option<(Vec<Entry>, bool)> {
     let mut changes = Vec::new();
     let mut edits = Vec::new();
     let mut merged = None;
     for raw in records {
         let (change, kind) = movement(raw)?;
         match kind {
-            Kind::Merge { pr, review, commit } if pr == row.id.get() => {
+            Kind::Merge { pr, review, method } if pr == row.id.get() => {
                 if change.branch != row.target || change.after != oid(row.merged.as_ref()?)? {
                     return None;
                 }
                 // Later pushes must never become part of the merged review.
-                merged = Some((review, commit, change.before?, change.after));
+                merged = Some((review, method, change.before?, change.after));
                 break;
             }
             Kind::Source {
@@ -276,30 +291,39 @@ pub(super) fn versions(row: &repo_facts::Pull, records: &[Vec<u8>]) -> Option<Ve
         }
         entries[i].kind = kind;
     }
-    if let Some((review, commit, old, result)) = merged {
+    let squash = if let Some((review, method, old, result)) = merged {
+        let generated = method != MergeKind::FastForward;
         let (head, target) = pairs.last().map_or((from, base), |p| (p.source, p.target));
         let legacy_resolution = review.is_none()
-            && !commit
+            && !generated
             && entries.len() == 1
             && entries[0].kind == UpdateKind::Resolution;
         if (!legacy_resolution && review != pairs.last().map(|p| p.number))
             || target != old
-            || (head == result) == commit
+            || (head == result) == generated
         {
             return None;
         }
+        method == MergeKind::Squash
     } else if row.merged.is_some() {
         // A pre-enrollment merge cannot acquire reviews from subsequent pushes.
-        return Some(Vec::new());
-    }
-    Some(entries)
+        return Some((Vec::new(), false));
+    } else {
+        false
+    };
+    Some((entries, squash))
 }
 
 /// Caller holds the publication gate acquired with the authorized PR page.
 pub(super) fn history(f: &volume::Fence, row: &repo_facts::Pull) -> Result<Vec<Entry>, ReadError> {
+    history_with_squash(f, row).map(|(entries, _)| entries)
+}
+
+/// A squash receipt makes the source branch the witness for this review.
+pub(super) fn history_with_squash(f: &volume::Fence, row: &repo_facts::Pull) -> Result<(Vec<Entry>, bool), ReadError> {
     let lease = f.maintenance().ok_or(ReadError::Unavailable)?;
     let records = lease.published_moves(f).ok_or(ReadError::Unavailable)?;
-    versions(row, &records).ok_or(ReadError::Stale)
+    history_from_records(row, &records).ok_or(ReadError::Stale)
 }
 
 #[cfg(test)]
@@ -450,6 +474,31 @@ mod tests {
         .unwrap();
         notes[2] = note(3, "reader", &wrong);
         assert_eq!(last_review(&row, &history, "reader", &notes), None);
+    }
+
+    #[test]
+    fn squash_freezes_a_review_and_does_not_block_other_pull_history() {
+        let mut row = pull();
+        row.state = pr::State::Merged;
+        row.merged = Some(rv_git::merge_hex([4; 20]));
+        let opening = record(b"RPP5", "main", 2, 4, 0);
+        assert_eq!(history_from_records(&row, &[opening]), Some((Vec::new(), true)));
+
+        let source = record(b"RPB1", "work", 1, 3, 0);
+        let mut revision = record(b"RPP6", "main", 2, 4, 1);
+        let later = record(b"RPB1", "work", 3, 5, 0);
+        let (frozen, squash) = history_from_records(&row, &[source.clone(), revision.clone(), later]).unwrap();
+        assert!(squash);
+        assert_eq!(frozen.len(), 1);
+        assert_eq!(frozen[0].source, rv_git::merge_hex([3; 20]));
+
+        revision[166] = 8;
+        row.state = pr::State::Open;
+        row.merged = None;
+        let (other_pull, squash) = history_from_records(&row, &[source, revision]).unwrap();
+        assert!(!squash);
+        assert_eq!(other_pull.len(), 2);
+        assert_eq!(other_pull[1].target, rv_git::merge_hex([4; 20]));
     }
 
     #[test]

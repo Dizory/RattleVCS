@@ -51,7 +51,7 @@ impl History{
  // requires zero pending/blocked intents and event gates in the whole DB.
  // The PR may since have been retried, with a different attempt id.
  pub(crate) fn cancelled(&mut self,txn:&crate::ledger::PrTxn,branch:&str,old:Oid,source:Oid,row:&Row,prior:&BTreeMap<String,Oid>)->io::Result<()>{
-  if txn.three_way==self.is_resolved(txn.number)||row.source==row.target||row.target!=branch||row.base!=old||self.reviewed_source(txn.number,row)?!=source||
+  if txn.method.generated()==self.is_resolved(txn.number)||row.source==row.target||row.target!=branch||row.base!=old||self.reviewed_source(txn.number,row)?!=source||
     prior.get(&row.source)!=Some(&source)||prior.get(branch)!=Some(&old)||
     self.numbers.contains_key(&txn.number)||!self.attempts.insert(txn.attempt.clone()){return Err(bad());}
   Ok(())
@@ -81,7 +81,7 @@ mod tests{
  #[test]fn a_merge_commit_is_distinct_from_both_reviewed_tips(){
   let mut h=History::default();
   let mut r=row();r.merged=Some([3;20]);
-  let mut txn=crate::ledger::PrTxn{number:1,attempt:ATTEMPT.into(),three_way:true,revision:None};
+  let mut txn=crate::ledger::PrTxn{number:1,attempt:ATTEMPT.into(),method:crate::ledger::PrMergeKind::ThreeWay,revision:None};
   h.cancelled(&txn,"main",[1;20],[2;20],&r,&prior()).unwrap();
   assert_eq!(h.len(),0);
   assert!(h.cancelled(&txn,"main",[1;20],[2;20],&r,&prior()).is_err());
@@ -123,7 +123,7 @@ mod tests{
   assert!(h.resolution(receipt,Some(b'p'),&r,&prior()).is_err());
   assert_eq!(h.len(),0);
   assert!(h.published(1,ATTEMPT,"main",Some([1;20]),[3;20],[3;20],Some(b'p'),&r,&prior()).is_err());
-  let cancelled=crate::ledger::PrTxn{number:1,attempt:"bcdefghijklmnopqrstuvw".into(),three_way:false,revision:None};
+  let cancelled=crate::ledger::PrTxn{number:1,attempt:"bcdefghijklmnopqrstuvw".into(),method:crate::ledger::PrMergeKind::FastForward,revision:None};
   h.cancelled(&cancelled,"main",[1;20],[3;20],&r,&advanced).unwrap();
   h.published(1,ATTEMPT,"main",Some([1;20]),[3;20],[3;20],Some(b'p'),&r,&advanced).unwrap();
   assert_eq!(h.len(),1);
@@ -139,7 +139,7 @@ mod tests{
   let mut advanced=prior();
   advanced.insert("topic".into(),[3;20]);
   assert!(h.published(1,ATTEMPT,"main",Some([1;20]),[3;20],[3;20],Some(b'p'),&row,&advanced).is_err());
-  let txn=crate::ledger::PrTxn{number:1,attempt:ATTEMPT.into(),three_way:false,revision:Some(1)};
+  let txn=crate::ledger::PrTxn{number:1,attempt:ATTEMPT.into(),method:crate::ledger::PrMergeKind::FastForward,revision:Some(1)};
   h.versioned_merge(&txn,"main",[1;20],[3;20],[3;20],Some(b'p'),&row,&advanced).unwrap();
   assert_eq!(h.len(),1);
  }
@@ -147,7 +147,7 @@ mod tests{
   let mut h=History::default();
   let mut r=row();
   r.merged=Some([5;20]);
-  let mut txn=crate::ledger::PrTxn{number:1,attempt:ATTEMPT.into(),three_way:false,revision:Some(2)};
+  let mut txn=crate::ledger::PrTxn{number:1,attempt:ATTEMPT.into(),method:crate::ledger::PrMergeKind::FastForward,revision:Some(2)};
   let before=BTreeMap::from([("topic".into(),[3;20]),("main".into(),[4;20])]);
   h.versioned_merge(&txn,"main",[4;20],[3;20],[3;20],Some(b'a'),&r,&before).unwrap();
   assert!(h.versioned_merge(&txn,"main",[4;20],[3;20],[3;20],Some(b'a'),&r,&before).is_err());

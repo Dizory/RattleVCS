@@ -93,6 +93,7 @@ pub struct Compare<'a>{
     pub merge_conflict:bool,
     pub update_conflict:bool,
     pub merge_tree:Option<Oid<'a>>,
+    pub source_tree:Option<Oid<'a>>,
     /// The owner's durable source update for this exact review, never a later push.
     pub resolution:Option<Oid<'a>>,
     pub can_resolve:bool,
@@ -346,7 +347,7 @@ fn confirm_fast_forward(c:Chrome<'_>,s:PullDetail<'_>,src:Oid<'_>,dst:Oid<'_>)->
         +&revision_field(s.comparison.versions.selected);
     let source=format!(r#"<code class="compare-name">{}</code>"#,escape(s.pull.source));
     let keep=l.tr("pull.ff_keep").replace("{source}",&source);
-    format!(r#"<details class="pr-fast-forward">
+    format!(r#"<details class="pr-fast-forward" name="pr-confirmation">
         <summary class="btn btn-primary"><span>{} {}</span><span>{} {}</span></summary>
         <form id="pull-merge" action="{url}/merge" method="post">{fields}
           <div id="pr-move"><p>{} <code class="compare-name">{}</code> <span><code title="{}">{}</code> → <code title="{}">{}</code></span></p>
@@ -393,7 +394,7 @@ fn comparison(c:Chrome<'_>,s:PullDetail<'_>,native:Option<bool>)->String{
         x.can_resolve&&x.merge_base.is_some()&&x.ahead.is_some_and(|n|n>0)&&x.behind.is_some_and(|n|n>0);
     if editable{title="pull.conflicted";copy="resolve.editable"}
     else if m==Merge::Conflicted&&native_merge&&open&&still_reviewed{copy="resolve.local_only"}
-    let merge=match (resolved.or(s.source_oid),s.target_oid) {
+    let mut merge=match (resolved.or(s.source_oid),s.target_oid) {
         _ if x.gate.is_some_and(|g|!g.ready())=>String::new(),
         (Some(src),Some(dst)) if native_merge && !large && open && s.repo.features.compare &&
             s.publication==Publication::None && !x.merge_conflict && m==Merge::FastForward && (still_reviewed || resolved.is_some()) &&
@@ -406,6 +407,13 @@ fn comparison(c:Chrome<'_>,s:PullDetail<'_>,native:Option<bool>)->String{
             fill(PULL_COMPARE_0,&[&token,slug,&id,src.as_str(),dst.as_str(),&icon("pull"),&l.tr(if m==Merge::ThreeWay{"pull.merge_commit"}else{"pull.merge"})]),
         _=>String::new(),
     };
+    if native_merge && !large && open && s.repo.features.compare && s.publication==Publication::None
+        && still_reviewed && x.gate.is_none_or(|policy|policy.ready())
+        && matches!(m,Merge::FastForward|Merge::ThreeWay) {
+        if let (Some(src),Some(dst))=(s.source_oid,s.target_oid) {
+            merge.push_str(&merge::squash_confirmation(c,s,src,dst,m));
+        }
+    }
     let close=if open&&s.publication!=Publication::Pending&&s.actions.close{fill(PULL_COMPARE_1,&[&token,slug,&id,&l.tr("pull.close")])}else{String::new()};
     let actions=if merge.is_empty()&&close.is_empty(){String::new()}else{fill(PULL_COMPARE_2,&[&merge,&close])};
     let mut review=String::new();

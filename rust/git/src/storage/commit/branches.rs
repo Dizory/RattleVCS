@@ -50,6 +50,8 @@ pub struct BranchCommit {
 
 pub struct BranchComparison {
     pub merge: Option<crate::MergePreview>,
+    /// Tree of the pinned head, including when a squash is a fast-forward.
+    pub head_tree: String,
     /// Only a still-advertised head can back live source and history links.
     pub head_current: bool,
     pub merge_base: MergeBase,
@@ -152,9 +154,10 @@ pub(crate) fn read(
         if file.is_some() {
             return Err(Invalid);
         }
-        parse(&reader.object(head.recorded, b"commit")?).ok_or(Unavailable)?;
+        let head_tree = parse(&reader.object(head.recorded, b"commit")?).ok_or(Unavailable)?.tree;
         return Ok(BranchComparison {
             merge: None,
+            head_tree,
             head_current,
             merge_base: MergeBase::Unique(head.recorded.to_owned()),
             ahead: 0,
@@ -217,6 +220,7 @@ pub(crate) fn read(
     };
     Ok(BranchComparison {
         merge: None,
+        head_tree: graph[head].tree.clone(),
         head_current,
         merge_base,
         ahead,

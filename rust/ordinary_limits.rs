@@ -19,6 +19,7 @@ pub const INCOMING_PACK: usize = 16 * MIB + 20;
 pub const EXPORT_PACK: usize = 49 * MIB;
 pub const RELEASE_TAGS: usize = 256;
 pub const ADVERTISEMENT_BYTES: usize = 64 * 1024;
+pub const BRANCH_TRANSACTIONS: u32 = 512;
 
 pub const STORED_OBJECTS: usize = 16_384;
 pub const STORED_BYTES: u64 = 128 * MIB as u64;

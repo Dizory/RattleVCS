@@ -153,14 +153,14 @@ fn scoped_merge_requires_live_ancestry_and_a_writer_and_shows_the_result(){
         publication:Publication::None,comparison:x,comments:&[],comments_truncated:false,after:None,actions:Actions{merge:true,..Default::default()}};
     let render=|s|review(c(Role::Writer,&repos),s).unwrap();
     let page=render(v);
-    assert!(page.contains(r#"<details class="pr-fast-forward">"#)&&page.contains(r#"action="/r/field-work/pulls/merge" method="post""#));
+    assert!(page.contains(r#"<details class="pr-fast-forward" name="pr-confirmation">"#)&&page.contains(r#"action="/r/field-work/pulls/merge" method="post""#));
     assert!(page.contains("Confirm merge")&&!page.contains(r#"action="/pulls/merge""#));
     for (field,val) in [("id","42"),("slug","field-work"),("expected_source",a.as_str()),("expected_target",b.as_str())]{
         assert!(page.contains(&format!(r#"name="{field}" value="{val}""#)));
     }
     let disabled=|q:PullDetail<'_>|{
         let body=review(c(Role::Writer,&repos),q).unwrap();
-        assert!(!body.contains("pulls/merge") && !body.contains("pulls/update-branch"));
+        assert!(!body.contains("pulls/merge") && !body.contains("pulls/update-branch") && !body.contains("pulls/squash"));
     };
     assert!(!page.contains("pulls/update-branch"));
     assert!(!review(c(Role::Reader,&repos),v).unwrap().contains("pulls/merge"));
@@ -197,7 +197,8 @@ fn scoped_merge_requires_live_ancestry_and_a_writer_and_shows_the_result(){
     assert!(revised_three_way.contains(r#"name="revision" value="2""#));
     assert!(clean.contains(r#"action="/r/field-work/pulls/merge-commit" method="post""#));
     assert!(clean.contains(r#"action="/r/field-work/pulls/update-branch" method="post""#));
-    assert_eq!(clean.matches(r#"name="pr-confirmation""#).count(),2);
+    assert!(clean.contains(r#"action="/r/field-work/pulls/squash" method="post""#));
+    assert_eq!(clean.matches(r#"name="pr-confirmation""#).count(),3);
     let form=clean.split_once(r#"id="pull-update-branch""#).unwrap().1.split_once("</form>").unwrap().0;
     for (field,oid) in [("source",a),("target",b),("ancestor",ancestor),("tree",tree)]{
         assert!(form.contains(&format!(r#"name="expected_{field}" value="{}""#,oid.as_str())));

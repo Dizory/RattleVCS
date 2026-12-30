@@ -139,6 +139,33 @@ fn browser_commit_preserves_siblings_modes_and_crlf() {
 }
 
 #[test]
+fn squash_records_one_parent_and_retains_the_exact_source() {
+    let mut store = Store::default();
+    let base_tree = store.files(&[]);
+    let base = store.commit(base_tree, &[], "base");
+    let source_blob = store.blob(b"source\n");
+    let target_blob = store.blob(b"target\n");
+    let source_tree = store.files(&[("source",source_blob)]);
+    let target_tree = store.files(&[("target",target_blob)]);
+    let combined = store.files(&[("source",source_blob),("target",target_blob)]);
+    let source = store.commit(source_tree, &[base], "source");
+    let target = store.commit(target_tree, &[base], "target");
+    for (old, expected_tree) in [(base,source_tree),(target,combined)] {
+        let plan = prepare_squash([old,source].into_iter(),old,source,
+            |id,_|store.0.get(&id).cloned(),stop()).unwrap();
+        assert_eq!((plan.ancestor,plan.tree),(base,expected_tree));
+        let publication = plan.commit("owner",42,"Squash changes","").unwrap();
+        let raw = &publication.additions[&publication.commit];
+        let (_,body) = crate::canonical_parts(raw).unwrap();
+        let packet = crate::graph_links::packet(&[&b"C"[..],body].concat()).unwrap();
+        assert_eq!(&packet[5..6],&[1]);
+        assert_eq!(&packet[26..46],&old);
+        let source = format!("{SQUASH_SOURCE_HEADER} {}\n",hex(source));
+        assert!(body.windows(source.len()).any(|line|line==source.as_bytes()));
+    }
+}
+
+#[test]
 fn editor_keeps_independent_changes_and_uses_source_as_first_parent() {
     let mut store = Store::default();
     let base_a = store.blob(b"head\nfirst gap\nbeta\nsecond gap\nmid\nthird gap\ntail\n");

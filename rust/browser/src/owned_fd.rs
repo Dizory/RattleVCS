@@ -180,7 +180,7 @@ pub fn lane<'a>(path:&'a str,method:&str)->Option<(Lane,Option<&'a str>)>{
  if Collaboration::from_path(op).is_some(){return (method=="POST"&&!q).then_some((Lane::Nested,Some(name)))}
  if op=="search" && (method=="GET" || (method=="POST" && !q)){return Some((Lane::Nested,Some(name)))}
  if op=="history" && method=="GET" && q{return Some((Lane::Nested,Some(name)))}
- if matches!(op,"pulls/create"|"pulls/merge"|"pulls/merge-commit"|"pulls/update-branch"|"pulls/resolve"|"pulls/comment"|"pulls/close"){return (method=="POST"&&!q).then_some((Lane::Nested,Some(name)))}
+ if matches!(op,"pulls/create"|"pulls/merge"|"pulls/merge-commit"|"pulls/squash"|"pulls/update-branch"|"pulls/resolve"|"pulls/comment"|"pulls/close"){return (method=="POST"&&!q).then_some((Lane::Nested,Some(name)))}
  if op.starts_with("pulls/")&&op.ends_with("/conflicts"){return (method=="GET"&&!q&&conflict_number(op).is_some()).then_some((Lane::Nested,Some(name)))}
  if pull_review(op){return (method=="GET").then_some((Lane::Nested,Some(name)))}
  if op.starts_with("pulls/")&&op.contains("/revisions/"){

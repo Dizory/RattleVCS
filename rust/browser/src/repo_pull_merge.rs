@@ -10,12 +10,14 @@ use std::os::unix::net::UnixDatagram;
 pub(super) enum Action {
     FastForward,
     MergeCommit,
+    Squash,
     UpdateBranch,
 }
 
 enum Confirmation {
     FastForward,
     MergeCommit(Commit),
+    Squash(Commit),
     UpdateBranch { ancestor: String, tree: String },
 }
 
@@ -47,8 +49,8 @@ fn parse_form(slug: &str, raw: &[u8], action: Action) -> Option<Form> {
             b"expected_target" => (4, 40),
             b"expected_ancestor" if action != Action::FastForward => (5, 40),
             b"expected_tree" if action != Action::FastForward => (6, 40),
-            b"subject" if action == Action::MergeCommit => (7, 512),
-            b"description" if action == Action::MergeCommit => (8, 1024),
+            b"subject" if matches!(action, Action::MergeCommit | Action::Squash) => (7, 512),
+            b"description" if matches!(action, Action::MergeCommit | Action::Squash) => (8, 1024),
             b"revision" => (9, 2),
             _ => return None,
         };
@@ -92,9 +94,8 @@ fn parse_form(slug: &str, raw: &[u8], action: Action) -> Option<Form> {
         if !rv_git::hex_id(ancestor.as_bytes())
             || !rv_git::hex_id(tree.as_bytes())
             || ancestor == tree
-            || [&source, &target]
-                .iter()
-                .any(|id| **id == ancestor || **id == tree)
+            || ancestor == source || (ancestor == target && action != Action::Squash)
+            || tree == source || tree == target
         {
             return None;
         }
@@ -112,12 +113,14 @@ fn parse_form(slug: &str, raw: &[u8], action: Action) -> Option<Form> {
             {
                 return None;
             }
-            Confirmation::MergeCommit(Commit {
+            let commit = Commit {
                 ancestor,
                 tree,
                 subject,
                 description,
-            })
+            };
+            if action == Action::Squash { Confirmation::Squash(commit) }
+            else { Confirmation::MergeCommit(commit) }
         }
     };
     Some(Form {
@@ -137,7 +140,7 @@ fn prepare(
     v: &Form,
 ) -> Result<Vec<u8>, ReadError> {
     let repo = repo_pull_open::writer(f, slug, digest, &v.csrf)?;
-    if (v.revision.is_some() || matches!(v.confirmation, Confirmation::UpdateBranch { .. }))
+    if (v.revision.is_some() || matches!(v.confirmation, Confirmation::UpdateBranch { .. } | Confirmation::Squash(_)))
         && !repo.previews_merges()
     {
         return Err(ReadError::Denied);
@@ -154,16 +157,15 @@ fn prepare(
         expected_target: &v.target,
     };
     match &v.confirmation {
-        Confirmation::MergeCommit(commit) => MergeCommit {
-            pair,
-            approval: Approval {
-                ancestor: &commit.ancestor,
-                tree: &commit.tree,
-                subject: &commit.subject,
-                description: &commit.description,
-            },
-        }
-        .encode(),
+        Confirmation::MergeCommit(commit) | Confirmation::Squash(commit) => {
+            let request = MergeCommit {
+                pair,
+                approval: Approval { ancestor: &commit.ancestor, tree: &commit.tree,
+                                     subject: &commit.subject, description: &commit.description },
+            };
+            if matches!(v.confirmation, Confirmation::Squash(_)) { request.encode_squash() }
+            else { request.encode() }
+        },
         Confirmation::UpdateBranch { ancestor, tree } => UpdateBranch {
             pair,
             ancestor,

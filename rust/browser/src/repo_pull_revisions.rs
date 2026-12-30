@@ -215,11 +215,11 @@ pub(super) fn page(f: &volume::Fence, path: &str, cookies: &[&str], owner: bool)
     let repo_facts::Data::PullDetail(row, comments, _) = &data else {
         return not_found();
     };
-    let recorded = repo_pull_versions::history(f, row);
+    let recorded = repo_pull_versions::history_with_squash(f, row);
     let verified = recorded.is_ok();
-    let history = match recorded {
+    let (history, squash) = match recorded {
         Ok(history) => history,
-        Err(_) if revision.is_none() => Vec::new(),
+        Err(_) if revision.is_none() => (Vec::new(), false),
         Err(ReadError::Denied) => return not_found(),
         Err(_) => return unavailable(),
     };
@@ -288,9 +288,9 @@ pub(super) fn page(f: &volume::Fence, path: &str, cookies: &[&str], owner: bool)
         pr::versioned_revisions(chrome, scope, pull, tab, state, versions())
             .map_err(|_| ReadError::Unavailable)
     };
-    // Both FF and a two-parent commit make the reviewed source reachable
-    // from the target. The reader still proves both exact pins on every GET.
-    let witness = if row.state == pr::State::Merged && row.merged.is_some() {
+    // With squash, the original source remains reachable through the source
+    // branch. Other merge results carry it in the target's ancestry.
+    let witness = if !squash && row.state == pr::State::Merged && row.merged.is_some() {
         &row.target
     } else {
         &row.source

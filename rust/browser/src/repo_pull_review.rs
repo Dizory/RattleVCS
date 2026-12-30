@@ -221,6 +221,7 @@ pub(super) fn page(
                     }
                     preview.ahead = h.ahead.try_into().ok();
                     preview.behind = h.behind.try_into().ok();
+                    preview.source_tree = Oid::from_git(&h.head_tree);
                     match &h.merge {
                         Some(MergePreview::Clean { tree }) => {
                             preview.merge_tree = Oid::from_git(tree);

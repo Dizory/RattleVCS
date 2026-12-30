@@ -561,7 +561,7 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
    let Some(raw)=input_body(stream,initial,size)else{return bad_head()};
    return repo_collaboration::post(f,slug,action,&raw,&cookies)
   }
-  if matches!(op,"pulls/create"|"pulls/merge"|"pulls/merge-commit"|"pulls/update-branch"|"pulls/resolve"|"pulls/comment"|"pulls/close"){
+  if matches!(op,"pulls/create"|"pulls/merge"|"pulls/merge-commit"|"pulls/squash"|"pulls/update-branch"|"pulls/resolve"|"pulls/comment"|"pulls/close"){
    let Some(socket)=state.owner else{return not_found()};
    if method!="POST"||peer_read||repo!=route||slug!=f.slug{return not_found()}
    if origin!=Some(f.origin.as_str())||site!=Some("same-origin")||mode!=Some("navigate")||dest!=Some("document"){return untrusted()}
@@ -573,18 +573,19 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
     *delivery=Delivery::Resolution;
     return repo_pull_resolve::post(socket,f,slug,&raw,&cookies)
    }
-   let limit=match op{"pulls/create"=>16384,"pulls/comment"|"pulls/merge-commit"=>7168,_=>512};
+   let limit=match op{"pulls/create"=>16384,"pulls/comment"|"pulls/merge-commit"|"pulls/squash"=>7168,_=>512};
    if size>limit{return answer(413,"Form too large")}
    let Some(raw)=input_body(stream,initial,size)else{return bad_head()};
    let result=match op{
     "pulls/create"=>repo_pull_open::create(socket,f,slug,&raw,&cookies),
     "pulls/merge"=>repo_pull_merge::merge(socket,f,slug,&raw,&cookies,repo_pull_merge::Action::FastForward),
     "pulls/merge-commit"=>repo_pull_merge::merge(socket,f,slug,&raw,&cookies,repo_pull_merge::Action::MergeCommit),
+    "pulls/squash"=>repo_pull_merge::merge(socket,f,slug,&raw,&cookies,repo_pull_merge::Action::Squash),
     "pulls/update-branch"=>repo_pull_merge::merge(socket,f,slug,&raw,&cookies,repo_pull_merge::Action::UpdateBranch),
     _=>repo_pull_activity::post(f,slug,op,&raw,&cookies),
    };
    // A stale confirmation re-renders the authorized conversation in place.
-   if result.0==409&&matches!(op,"pulls/merge"|"pulls/merge-commit"|"pulls/update-branch"){
+   if result.0==409&&matches!(op,"pulls/merge"|"pulls/merge-commit"|"pulls/squash"|"pulls/update-branch"){
     *delivery=Delivery::PullReview;
    }
    return result

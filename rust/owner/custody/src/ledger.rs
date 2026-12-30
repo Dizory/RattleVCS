@@ -5,7 +5,7 @@ use crate::browser_pr::SourceAction;
 use crate::{core::{self,Core},files::{self,bad,Id},policy::Policy,refs::{self,Fixture,Ref,Snapshot},safe_user,Oid,PackedObjects};
 use std::{collections::BTreeMap,fs::File,io::{self,Write},time::Instant};
 
-pub const LIMIT:u32=512;
+pub const LIMIT:u32=rv_kernel::ordinary_limits::BRANCH_TRANSACTIONS;
 const MAX_REVIEW_REVISION:u32=32;
 const RECORD:usize=crate::browser_fork::RECEIPT_BYTES;
 const REF:usize=53;
@@ -13,8 +13,13 @@ const REF:usize=53;
 pub enum NamedRecovery{
  Ready(BTreeMap<String,Oid>), PreparedNeedsCleanup, Ambiguous, Refused,
 }
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub(crate) enum PrMergeKind{FastForward,ThreeWay,Squash}
+impl PrMergeKind{
+ pub(crate) fn generated(self)->bool{self!=Self::FastForward}
+}
 #[derive(Clone,Debug,PartialEq,Eq)]
-pub(crate) struct PrTxn{pub number:u32,pub attempt:String,pub three_way:bool,pub revision:Option<u32>}
+pub(crate) struct PrTxn{pub number:u32,pub attempt:String,pub method:PrMergeKind,pub revision:Option<u32>}
 impl PrTxn{
  fn encode(&self)->io::Result<Vec<u8>>{
   let a=self.attempt.as_bytes();
@@ -25,9 +30,9 @@ impl PrTxn{
   encode_revision(&mut raw,self.revision)?;
   Ok(raw)
  }
- fn from_bytes(raw:&[u8],three_way:bool,versioned:bool)->io::Result<Self>{
+ fn from_bytes(raw:&[u8],method:PrMergeKind,versioned:bool)->io::Result<Self>{
   let revision=decode_revision(raw,26,versioned)?;
-  let p=Self{number:u32::from_be_bytes(raw[..4].try_into().unwrap()),three_way,revision,
+  let p=Self{number:u32::from_be_bytes(raw[..4].try_into().unwrap()),method,revision,
       attempt:std::str::from_utf8(&raw[4..26]).map_err(|_|bad())?.to_owned()};
   if p.encode()?.as_slice()!=raw{return Err(bad());}Ok(p)
  }
@@ -86,8 +91,10 @@ impl Intent{
    Actor::Fork{user,..}=>(b"RPF1",user.clone()),
    Actor::ForkSync(name)=>(b"RPF2",name.clone()),
    Actor::ForkReview{user,..}=>(b"RPF3",user.clone()),
-   Actor::Pr(p)=>(match (p.revision,p.three_way){
-    (None,false)=>b"RPP1",(None,true)=>b"RPP2",(Some(_),false)=>b"RPP3",(Some(_),true)=>b"RPP4",
+   Actor::Pr(p)=>(match (p.revision.is_some(),p.method){
+    (false,PrMergeKind::FastForward)=>b"RPP1",(false,PrMergeKind::ThreeWay)=>b"RPP2",
+    (true,PrMergeKind::FastForward)=>b"RPP3",(true,PrMergeKind::ThreeWay)=>b"RPP4",
+    (false,PrMergeKind::Squash)=>b"RPP5",(true,PrMergeKind::Squash)=>b"RPP6",
    },p.encode().expect("validated durable PR identity")),
    Actor::Resolution(r)=>(r.tag(),r.encode().expect("validated durable source update identity")),
   };
@@ -108,7 +115,7 @@ impl Intent{
   body
  }
  fn read(bytes:&[u8])->io::Result<Self>{
-  if bytes.len()!=RECORD||!matches!(&bytes[..4],b"RPB1"|b"RPB2"|b"RPE1"|b"RPT1"|b"RPF1"|b"RPF2"|b"RPF3"|b"RPP1"|b"RPP2"|b"RPP3"|b"RPP4"|b"RPR1"|b"RPR2"|b"RPU1"|b"RPU2"){return Err(bad());}
+  if bytes.len()!=RECORD||!matches!(&bytes[..4],b"RPB1"|b"RPB2"|b"RPE1"|b"RPT1"|b"RPF1"|b"RPF2"|b"RPF3"|b"RPP1"|b"RPP2"|b"RPP3"|b"RPP4"|b"RPP5"|b"RPP6"|b"RPR1"|b"RPR2"|b"RPU1"|b"RPU2"){return Err(bad());}
   let pr=bytes.starts_with(b"RPP");
   let n=u32::from_be_bytes(bytes[4..8].try_into().unwrap());
   let root=id(&bytes[8..24]);let db=id(&bytes[24..40]);let parent=id(&bytes[40..56]);
@@ -131,7 +138,12 @@ impl Intent{
   let actor=&bytes[163..163+a_len];
   let actor=if pr{
    if old.is_none(){return Err(bad());}
-   Actor::Pr(PrTxn::from_bytes(actor,matches!(&bytes[..4],b"RPP2"|b"RPP4"),matches!(&bytes[..4],b"RPP3"|b"RPP4"))?)
+   let method=match &bytes[..4]{
+    b"RPP2"|b"RPP4"=>PrMergeKind::ThreeWay,
+    b"RPP5"|b"RPP6"=>PrMergeKind::Squash,
+    _=>PrMergeKind::FastForward,
+   };
+   Actor::Pr(PrTxn::from_bytes(actor,method,matches!(&bytes[..4],b"RPP3"|b"RPP4"|b"RPP6"))?)
   }else if bytes.starts_with(b"RPR")||bytes.starts_with(b"RPU"){
    let txn=ResolutionTxn::from_bytes(actor,&bytes[..4])?;
    if old.map_or(true,|r|r.value==txn.base)||new.value==txn.base{return Err(bad());}
@@ -245,10 +257,10 @@ impl Current{
    _=>None,
   })
  }
- pub(crate) fn versioned_merge(&self,number:u32)->Option<(u32,bool,Oid,Oid)>{
+ pub(crate) fn recorded_merge(&self,number:u32)->Option<(Option<u32>,PrMergeKind,Oid,Oid)>{
   self.published.iter().find_map(|r| match &r.actor{
    Actor::Pr(txn) if txn.number==number=>
-    Some((txn.revision?,txn.three_way,r.old?.value,r.new.value)),
+    Some((txn.revision,txn.method,r.old?.value,r.new.value)),
    _=>None,
   })
  }
@@ -303,7 +315,7 @@ impl Journal<'_>{
      _=>false,
     };
     if !status||r.branch!=row.target||old!=rev.target||r.new.value==old||
-       (r.new.value!=rev.source)!=txn.three_way||
+       (r.new.value!=rev.source)!=txn.method.generated()||
        self.reviewed_source(txn,old,r.new.value)?!=rev.source{return Err(bad());}
    },
    Actor::Resolution(txn)=>{
@@ -345,10 +357,13 @@ impl Journal<'_>{
   if files::list(&self.f.ledger,2*LIMIT as usize)?!=listed{return Err(bad());}
   Ok(())
  }
- // RPP1 directly points at the reviewed source. RPP2 binds it through
- // the second parent after validating the exact original first parent.
+ // Fast-forward points at the source directly. Generated commits bind it
+ // through the second parent or the recorded squash provenance header.
  fn reviewed_source(&self,txn:&PrTxn,old:Oid,result:Oid)->io::Result<Oid>{
-  if txn.three_way {Ok(crate::graph::merge_record(self,old,result)?.source)}else{Ok(result)}
+  match txn.method{
+   PrMergeKind::FastForward=>Ok(result),
+   method=>Ok(method.result_record(self,old,result)?.source),
+  }
  }
  fn last_intent(&self)->io::Result<Option<(Intent,Option<u8>)>>{
   let names=files::list(&self.f.ledger,2*LIMIT as usize)?;
@@ -388,7 +403,7 @@ impl Journal<'_>{
   let source=self.reviewed_source(txn,old,row.new.value)?;
   let mut resolved=None;
   // RPP1 uses a resolution only if an earlier durable receipt identifies it.
-  if !txn.three_way&&txn.revision.is_none(){
+  if !txn.method.generated()&&txn.revision.is_none(){
    for n in 1..row.n{
     let (prior,state)=self.select(n)?;
     if let Actor::Resolution(r)=prior.actor{
@@ -493,7 +508,7 @@ impl Journal<'_>{
     if txn.revision.is_some(){
      self.check_versioned(&r,state,&row,&prior)?;
      history.versioned_merge(txn,&r.branch,old,source,r.new.value,state,&row,&expected)?;
-    }else if state==Some(b'a')&&(txn.three_way||history.is_resolved(txn.number)){
+    }else if state==Some(b'a')&&(txn.method.generated()||history.is_resolved(txn.number)){
      history.cancelled(txn,&r.branch,old,source,&row,&expected)?;
     }else{
      history.published(txn.number,&txn.attempt,&r.branch,Some(old),source,r.new.value,state,&row,&expected)?;
@@ -855,8 +870,8 @@ mod resolution_tests{
   assert_eq!(versioned[162],28);
   assert_eq!(versioned.len(),RECORD);
   assert_eq!(Intent::read(&versioned).unwrap().bytes(),versioned);
-  for (three_way,legacy,versioned) in [(false,b"RPP1",b"RPP3"),(true,b"RPP2",b"RPP4")]{
-   let mut txn=PrTxn{number:42,attempt:"abcdefghijklmnopqrstuv".into(),three_way,revision:None};
+  for (method,legacy,versioned) in [(PrMergeKind::FastForward,b"RPP1",b"RPP3"),(PrMergeKind::ThreeWay,b"RPP2",b"RPP4"),(PrMergeKind::Squash,b"RPP5",b"RPP6")]{
+   let mut txn=PrTxn{number:42,attempt:"abcdefghijklmnopqrstuv".into(),method,revision:None};
    r.actor=Actor::Pr(txn.clone());
    let original=r.bytes();
    assert_eq!(&original[..4],legacy);

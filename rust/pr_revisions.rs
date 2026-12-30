@@ -5,6 +5,7 @@
 //! final merge. Neither timestamps nor user-authored text are witnesses.
 
 pub type Id = [u8; 20];
+const MAX_REVISIONS: usize = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Change<'a> {
@@ -35,7 +36,7 @@ pub fn history(
         || source == target
         || from == base
         || [from, base].contains(&[0; 20])
-        || changes.len() > 512
+        || changes.len() > rv_git::BRANCH_TRANSACTIONS as usize
     {
         return None;
     }
@@ -66,7 +67,7 @@ pub fn history(
         tips[side] = Some(change.after);
         seen[side].push(Some(change.after));
         if opened {
-            if result.len() >= 32 {
+            if result.len() >= MAX_REVISIONS {
                 return None;
             }
             result.push(Revision {
@@ -149,10 +150,19 @@ mod tests {
         ] {
             assert!(revisions(&changes).is_none());
         }
-        assert_eq!(revisions(&[movement("other", 0, 3); 512]), Some(vec![]));
-        assert!(revisions(&[movement("other", 0, 3); 513]).is_none());
-        let updates: Vec<_> = (2..35).map(|i| movement("work", i, i + 1)).collect();
-        assert_eq!(revisions(&updates[..32]).unwrap().len(), 32);
-        assert!(revisions(&updates).is_none());
+    }
+
+    #[test]
+    fn repository_journal_and_numbered_reviews_have_independent_limits() {
+        let changes = vec![movement("other", 0, 3); rv_git::BRANCH_TRANSACTIONS as usize];
+        assert_eq!(revisions(&changes), Some(Vec::new()));
+        let mut too_many = changes;
+        too_many.push(movement("other", 0, 3));
+        assert!(revisions(&too_many).is_none());
+
+        let mut actual: Vec<_> = (2..=33).map(|id| movement("work", id, id + 1)).collect();
+        assert_eq!(revisions(&actual).unwrap().len(), MAX_REVISIONS);
+        actual.push(movement("work", 34, 35));
+        assert!(revisions(&actual).is_none());
     }
 }

@@ -63,8 +63,11 @@ pub struct Plan {
     pub ancestor: Id,
     pub tree: Id,
     parents: [Id; 2],
+    squash: bool,
     additions: BTreeMap<Id, Vec<u8>>,
 }
+
+pub const SQUASH_SOURCE_HEADER: &str = "rattlevcs-squash-source";
 
 #[derive(Debug)]
 pub struct Publication {
@@ -89,6 +92,28 @@ pub fn prepare(
     output.plan(ancestor, tree, [target, source], until)
 }
 
+/// A squash uses the exact clean merge tree with a single target parent.
+/// When the target is already an ancestor, the source tree is the result.
+pub fn prepare_squash(
+    roots: impl Iterator<Item = Id>,
+    target: Id,
+    source: Id,
+    read: impl FnMut(Id, &[u8]) -> Option<Vec<u8>>,
+    until: Instant,
+) -> Result<Plan> {
+    let graph = load_roots(roots, target, source, read, until)?;
+    let ancestor = graph.ancestor_for(target, source, true)?;
+    let mut output = Output::new(&graph);
+    let tree = if ancestor == target {
+        graph.commits.get(&source).ok_or(Unsupported)?.0
+    } else {
+        trees::resolve(&mut output, [ancestor, target, source], until)?
+    };
+    let mut plan = output.plan(ancestor, tree, [target, source], until)?;
+    plan.squash = true;
+    Ok(plan)
+}
+
 fn load(
     roots: impl Iterator<Item = Id>,
     target: Id,
@@ -96,6 +121,15 @@ fn load(
     read: impl FnMut(Id, &[u8]) -> Option<Vec<u8>>,
     until: Instant,
 ) -> Result<(graph::Graph, Id)> {
+    let graph = load_roots(roots, target, source, read, until)?;
+    let ancestor = graph.ancestor(target, source)?;
+    Ok((graph, ancestor))
+}
+
+fn load_roots(
+    roots: impl Iterator<Item = Id>, target: Id, source: Id,
+    read: impl FnMut(Id, &[u8]) -> Option<Vec<u8>>, until: Instant,
+) -> Result<graph::Graph> {
     let (mut have_target, mut have_source) = (false, false);
     let roots = roots.inspect(|id| {
         have_target |= *id == target;
@@ -105,8 +139,7 @@ fn load(
     if !have_target || !have_source {
         return Err(Unsupported);
     }
-    let ancestor = graph.ancestor(target, source)?;
-    Ok((graph, ancestor))
+    Ok(graph)
 }
 
 struct Output<'a> {
@@ -140,6 +173,7 @@ impl<'a> Output<'a> {
             ancestor,
             tree,
             parents,
+            squash: false,
             additions: self.additions,
         })
     }
@@ -196,7 +230,7 @@ impl Plan {
         self
     }
 
-    /// Both parents and the tree come exclusively from the verified plan.
+    /// Parents, provenance and tree come exclusively from the verified plan.
     /// The caller supplies the authenticated username and the owner's clock.
     pub fn commit(
         mut self,
@@ -216,12 +250,13 @@ impl Plan {
             return None;
         }
         let identity = format!("{actor} <{actor}@users.noreply.forge.local> {timestamp} +0000");
-        let mut body = format!(
-            "tree {}\nparent {}\nparent {}\nauthor {identity}\ncommitter {identity}\n\n",
-            hex(self.tree),
-            hex(self.parents[0]),
-            hex(self.parents[1])
-        );
+        let target = hex(self.parents[0]);
+        let source = hex(self.parents[1]);
+        let mut body = if self.squash {
+            format!("tree {}\nparent {target}\nauthor {identity}\ncommitter {identity}\n{SQUASH_SOURCE_HEADER} {source}\n\n", hex(self.tree))
+        } else {
+            format!("tree {}\nparent {target}\nparent {source}\nauthor {identity}\ncommitter {identity}\n\n", hex(self.tree))
+        };
         body.push_str(&commit_message(subject, description));
         let raw = canonical(b'C', body.as_bytes())?;
         if raw.len() > COMMIT_ROOM {

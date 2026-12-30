@@ -16,7 +16,7 @@ pub fn route(path:&str,post:bool)->bool{fd::lane(path,if post{"POST"}else{"GET"}
 pub fn repository_creation(path:&str,post:bool)->bool{fd::repository_creation(path,post)}
 pub struct MergePolicy<'a>{pub trust:&'a Path,pub pack_pin:[u8;32],pub open:bool,pub merge_commit:bool,pub expected:&'a File,pub cache:Arc<RefCache>}
 struct RegisteredPr{proof:grant::Evidence,merge_commit:bool,pin:[u8;32],cache:Arc<RefCache>}
-enum Operation{Open,Merge,MergeCommit,Source(browser_pr::SourceAction)}
+enum Operation{Open,Merge,MergeCommit,Squash,Source(browser_pr::SourceAction)}
 pub struct BrowserLife{child:Child,life:UnixStream,channel:UnixDatagram,_old:File,_copy:File,claim:Arc<Admission>,pr:Option<RegisteredPr>,live_repositories:bool}
 impl BrowserLife{
  pub fn start_with_merge(claim:&Arc<Admission>,members:&[Arc<Admission>],trust:&Path,program:Program,host:&str,mcp_mask:u16,api_mask:u16,merge:Option<MergePolicy<'_>>,live_repositories:bool,until:Instant)->io::Result<Self>{
@@ -90,7 +90,7 @@ impl BrowserLife{
   use browser_pr::Outcome;
   let Some(RegisteredPr{proof,merge_commit,pin,cache})=&self.pr else{return Outcome::Denied};
   let live=||match op{Operation::Open=>proof.permits_open(),Operation::Merge=>proof.permits_merge(),
-   Operation::MergeCommit|Operation::Source(_)=>*merge_commit&&proof.permits_open()&&proof.permits_merge()};
+   Operation::MergeCommit|Operation::Squash|Operation::Source(_)=>*merge_commit&&proof.permits_open()&&proof.permits_merge()};
   if !live(){return Outcome::Denied}
   let Ok(gate)=self.claim.enter() else{return Outcome::Busy};
   let until=Instant::now()+Duration::from_secs(8);
@@ -98,6 +98,8 @@ impl BrowserLife{
    Operation::Open=>rv_owner_custody::open_browser_pr(&self.claim,&gate,bytes,*pin,&live,until),
    Operation::MergeCommit=>rv_owner_custody::merge_commit_browser_pr(&self.claim,&gate,bytes,*pin,&live,until,
      |branch,expected_before,new|cache.under_gate(Effect::RefLanded{branch,expected_before,new},&gate)),
+   Operation::Squash=>rv_owner_custody::squash_browser_pr(&self.claim,&gate,bytes,*pin,&live,until,
+       |branch,expected_before,new|cache.under_gate(Effect::RefLanded{branch,expected_before,new},&gate)),
    Operation::Source(action)=>rv_owner_custody::change_browser_pr_source(&self.claim,&gate,action,bytes,*pin,&live,until,
      |branch,expected_before,new|cache.under_gate(Effect::RefLanded{branch,expected_before,new},&gate)),
    Operation::Merge=>rv_owner_custody::merge_browser_pr(&self.claim,&gate,bytes,*pin,&||*merge_commit&&proof.permits_open(),&live,until,
@@ -174,6 +176,7 @@ impl BrowserLife{
     Some("create")=>Operation::Open,
     Some("merge")=>Operation::Merge,
     Some("merge-commit")=>Operation::MergeCommit,
+    Some("squash")=>Operation::Squash,
     Some("resolve")=>Operation::Source(browser_pr::SourceAction::Resolve),
     Some("update-branch")=>Operation::Source(browser_pr::SourceAction::Update),
     _=>return Err(bad()),

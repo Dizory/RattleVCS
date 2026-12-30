@@ -1106,6 +1106,8 @@ def check_view(page, lang, view):
         view in ("pull-three-way", "pull-updated"))
     assert page.locator('form[action="/r/field-work/pulls/update-branch"]').count() == int(
         view in ("pull-three-way", "pull-updated"))
+    assert page.locator('form[action="/r/field-work/pulls/squash"]').count() == int(
+        view in ("pull-three-way", "pull-updated"))
     assert page.locator('form[action="/r/field-work/pulls/resolve"]').count() == int(
         view in ("resolve-edit", "resolve-invalid", "resolve-preview"))
     assert page.locator(".pr-open-resolver").count() == int(view == "pull-resolvable")
@@ -1348,6 +1350,20 @@ def check_view(page, lang, view):
         assert merge.locator("button:focus").count() and merge.evaluate("f => f.checkValidity()")
         toggle.press("Space")
         assert not merge.is_visible()
+        squash_toggle = page.locator(".pr-squash summary")
+        squash = page.locator("#pull-squash")
+        assert squash_toggle.is_visible() and not squash.is_visible()
+        squash_toggle.press("Enter")
+        assert squash.is_visible() and not toggle.is_visible() and not branch.is_visible()
+        assert squash.get_attribute("method") == "post"
+        for field, digit in (("source", "1"), ("target", "2"), ("ancestor", "3"), ("tree", "4")):
+            assert squash.locator(f"input[name=expected_{field}]").input_value() == digit * 40
+        if view == "pull-updated":
+            assert squash.locator("input[name=revision]").input_value() == "2"
+        page.keyboard.press("Tab")
+        assert squash.locator("input[name=subject]:focus").count()
+        squash_toggle.press("Space")
+        assert not squash.is_visible()
     elif view == "pull-conflicts":
         assert page.locator(".comparison-note.blocked").is_visible()
         assert page.locator(".conflict-list li").count() == 3
@@ -1721,6 +1737,18 @@ def main():
                                      ok.bottom <= cancel.top || cancel.bottom <= ok.top);
                             }"""), width
                             branch.press("Enter")
+                            squash = page.locator(".pr-squash summary")
+                            squash.press("Enter")
+                            assert squash.evaluate("""el => {
+                                const cancel = el.getBoundingClientRect();
+                                const ok = document.querySelector('#pull-squash button').getBoundingClientRect();
+                                const h = innerWidth <= 784 ? 44 : 32;
+                                return ok.height >= h && cancel.height >= h && ok.left >= 0 && cancel.right <= innerWidth &&
+                                    document.documentElement.scrollWidth <= innerWidth + 1 &&
+                                    (ok.right <= cancel.left || cancel.right <= ok.left ||
+                                     ok.bottom <= cancel.top || cancel.bottom <= ok.top);
+                            }"""), width
+                            squash.press("Enter")
                     elif view == "commit-diff":
                         check_commit_layout(page, width)
                     elif view == "file-blame":
