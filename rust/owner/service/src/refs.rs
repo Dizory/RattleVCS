@@ -4,7 +4,7 @@
 use crate::{gitread::{hex,oid},guest::Guest,linux::{self,Witness}};
 use std::{collections::{BTreeMap,BTreeSet},fs::File,io,os::fd::AsRawFd,time::Instant};
 
-pub const ADVERT_LIMIT:usize=32*1024;
+pub use rv_kernel::ordinary_limits::ADVERTISEMENT_BYTES as ADVERT_LIMIT;
 const SNAPSHOT_LIMIT:usize=272*1024;
 const REF_LIMIT:usize=128;
 const ENTRY_LIMIT:usize=1280;
@@ -224,7 +224,7 @@ mod unborn_profile_tests {
         let snap=Capture::new().finish(true).unwrap();
         assert!(snap.effective.is_empty() && snap.tips.is_empty());
         for verb in ["advertise-upload-v0","advertise-upload-v1","advertise-receive"] {
-            let bytes=crate::wire_rules::run(verb,&snap.frame).unwrap();
+            let bytes=crate::wire_rules::run(verb,&snap.frame,&[]).unwrap();
             assert!(bytes.windows(b"capabilities^{}".len()).any(|x|x==b"capabilities^{}"));
             assert!(bytes.ends_with(b"0000"));
         }

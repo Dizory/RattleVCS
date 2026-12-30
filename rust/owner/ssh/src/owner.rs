@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::{invalid, Operation};
-use rv_kernel::ordinary_limits::EXPORT_PACK;
+use rv_kernel::ordinary_limits::{ADVERTISEMENT_BYTES, EXPORT_PACK};
 use std::fs::OpenOptions;
 use std::io::{self, BufReader, Read, Write};
 use std::net::{SocketAddrV4, TcpStream};
@@ -67,7 +67,7 @@ impl Owner {
     pub fn advertisement(&self, root: &str, operation: Operation) -> io::Result<Vec<u8>> {
         let name = operation.service();
         let mime = format!("application/x-{name}-advertisement");
-        let bytes = self.request(&format!("{root}/info/refs?service={name}"), name, &mime, None, 32 * 1024)?;
+        let bytes = self.request(&format!("{root}/info/refs?service={name}"), name, &mime, None, ADVERTISEMENT_BYTES)?;
         let preface = format!("# service={name}\n");
         let header = format!("{:04x}{preface}0000", 4 + preface.len());
         let refs = bytes.strip_prefix(header.as_bytes()).ok_or_else(invalid)?;

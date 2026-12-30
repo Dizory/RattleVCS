@@ -420,11 +420,19 @@ impl Smart {
         let cat=match Catalogue::load(&capsule,start){
             Ok(s)=>s,Err(_)=>return Reply::unavailable(),
         };
+        // The release catalogue contributes only to the upload view. Its
+        // pins cannot confer publication authority or act as branch roots.
+        let tags=if req.receive{Vec::new()}else{
+            match fence::published_releases(&self.claim,start)
+                .and_then(|tags|self.repo.reachable_release_tags(&view,tags,&self.rv,&cat,start)) {
+                Ok(tags)=>tags,Err(_)=>return Reply::unavailable(),
+            }
+        };
         let answer=if req.post {
             if req.receive{
                 return self.receive_request(&who,&view,&cat,&req.initial_body,start,guard);
             }
-            match self.wire.plan(&view,&req.initial_body,start) {
+            match self.wire.plan(&view,&tags,&req.initial_body,start) {
                 Ok(Plan::Continue)=>Reply::success(UPLOAD,NAK.to_vec()),
                 Ok(Plan::FindCommon{wants,haves})=>{
                     let common=match self.repo.common_commits(&wants,&haves,&self.rv,&cat,start){
@@ -457,7 +465,7 @@ impl Smart {
             }
         } else {
             if let Err(e)=self.repo.verify_tips(&view,&self.rv,&cat,start){return Reply::tip(e);}
-            match self.wire.advertise(&view,req.v1,start) {
+            match self.wire.advertise_tags(&view,&tags,req.v1,start) {
                 Ok(body)=>Reply::success(ADVERT,body),Err(_)=>return Reply::unavailable(),
             }
         };

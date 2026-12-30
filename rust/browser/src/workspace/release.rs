@@ -4,17 +4,9 @@
 //! file, its SHA-256, branch and commit, and verifies the bytes on download.
 use super::*;
 use archive::Export;
-
-fn version(x: &str) -> bool {
-    (1..=64).contains(&x.len())
-        && x.as_bytes()[0].is_ascii_alphanumeric()
-        && x.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
-        && !x.contains("..")
-        && !x.ends_with('.')
-        && !x.ends_with(".lock")
-        && x != "HEAD"
-}
+#[path = "../../../release_name.rs"]
+mod release_name;
+use release_name::valid as version;
 pub(super) fn selection(c: &Context, f: &mut Fields) -> Result<(String, String)> {
     let pin = f.take("pin")?;
     let (oid, branch) = pin.split_once(':').ok_or(Error::Invalid)?;
@@ -100,14 +92,14 @@ pub(super) fn apply(c: &Context, act: &str, f: &mut Fields) -> Result<String> {
     let base = c.base();
     if matches!(act, "draft" | "edit") {
         let tag = f.take("tag")?;
-        if !version(&tag) {
+        if !release_name::valid(&tag) {
             return Err(Error::Invalid);
         }
         let title = f.name("title", 120)?;
         let notes = field(&f.opt("notes"), true).ok_or(Error::Invalid)?;
         let (branch, oid) = selection(c, f)?;
         let id = if act == "draft" {
-            if c.n("SELECT count(*) FROM ws.releases WHERE slug=?1", &[T(s)])? >= 256 {
+            if c.n("SELECT count(*) FROM ws.releases WHERE slug=?1", &[T(s)])? >= rv_git::MAX_RELEASE_TAGS as i64 {
                 return Err(Error::Full);
             }
             c.change("INSERT OR IGNORE INTO ws.releases(slug,tag,title,notes,branch,oid,channel,author,created,published,version)
