@@ -511,12 +511,12 @@ fn main() {
               issue::Issue{number:39.try_into().unwrap(),title:if ru{"Добавить подсказки для поиска по коду"}else{"Add code search shortcuts"},
                   created:1797898612,comment_count:5,body:"- [ ] Search\n- [ ] Docs",..row},
           ];
-          let actions=issue::Actions{create:true,close:true,reopen:true,comment:true};
+          let actions=issue::Actions{create:true,close:true,reopen:true,comment:true,..Default::default()};
           let comments=[issue::Comment{number:23.try_into().unwrap(),author:"writer",created:1798167840,body:reply,mentioned:Some("agent-a")}];
           let mentions=[collab_view::Mention{id:"Agent_0123456789-abcdeX",alias:"agent-a",audience:collab_view::Audience::Mcp}];
           if view!="issue-detail"{issue::list(c,issue::List{repo,search,permission:code::Permission::Owner,
               issues:if missing{&[]}else if filtered{&rows[..1]}else{&rows},before:filtered.then(||42.try_into().unwrap()),actions}).unwrap()}
-          else{issue::detail(c,issue::Detail{repo,permission:code::Permission::Owner,issue:row,body:description,closed:None,comments:&comments,after:None,mentions:&mentions,actions}).unwrap()}
+          else{issue::detail(c,issue::Detail{repo,permission:code::Permission::Owner,issue:row,body:description,closed:None,comments:&comments,after:None,mentions:&mentions,actions,edits:Default::default()}).unwrap()}
         },
         "discussion-list"|"discussion-detail"|"discussion-hidden"|"discussion-filtered"=>{
           let topic=discussion::Topic{number:42.try_into().unwrap(),category:"Q & A",kind:discussion::Kind::Qa,title:if view=="discussion-hidden"{"Use <parts> & tags"}else if ru{"Как поделиться результатом поиска?"}else{"How can I share a search?"},body:description,author:"owner",created:1798167600,locked:false,hidden:view=="discussion-hidden",accepted:Some(1.try_into().unwrap()),count:2};
@@ -524,9 +524,9 @@ fn main() {
           let replies=[discussion::Reply{number:1.try_into().unwrap(),parent:None,depth:0,author:"writer",body:reply,created:1798167840,hidden:false,mentioned:Some("agent-a")},
             discussion::Reply{number:2.try_into().unwrap(),parent:Some(1.try_into().unwrap()),depth:1,author:"",body:"must not leak",created:957182402,hidden:true,mentioned:None}];
           let mentions=[collab_view::Mention{id:"Agent_0123456789-abcdeX",alias:"agent-a",audience:collab_view::Audience::Mcp}];
-          let actions=discussion::Actions{category:true,create:true,reply:true,nested_reply:true,answer:true,lock:true,hide_topic:true,hide_reply:true,audit:true};
+          let actions=discussion::Actions{category:true,create:true,reply:true,nested_reply:true,answer:true,lock:true,hide_topic:true,hide_reply:true,audit:true,..Default::default()};
           if view=="discussion-list"||filtered{discussion::list(c,discussion::List{repo,search,permission:code::Permission::Owner,categories:&cats,topics:&[topic],selected:Some(1.try_into().unwrap()),before:filtered.then(||42.try_into().unwrap()),actions}).unwrap()}
-          else{discussion::detail(c,discussion::Detail{repo,permission:code::Permission::Owner,topic,body:description,replies:&replies,after:None,mentions:&mentions,actions}).unwrap()}
+          else{discussion::detail(c,discussion::Detail{repo,permission:code::Permission::Owner,topic,body:description,replies:&replies,after:None,mentions:&mentions,actions,edits:Default::default()}).unwrap()}
         },
         _=>panic!("unknown fixture"),
     };
