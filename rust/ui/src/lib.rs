@@ -15,6 +15,7 @@ mod readme;
 mod comment_markdown;
 pub mod list_search;
 pub mod members;
+pub mod workspace;
 mod approved_pr;
 pub mod pr;
 pub mod collab_view;
@@ -122,13 +123,15 @@ impl<'a> PatId<'a> {
 /// Borrowed only to render the single successful issue response. Never use
 /// this view with a token fetched from disk, or send it in a redirect.
 pub struct IssuedPat<'a>(pub &'a str);
-#[derive(Clone,Copy,Debug,PartialEq,Eq)] pub enum RepoTab { Code, Search, Issues, Pulls, Discussions, LargeTags, Settings }
+#[derive(Clone,Copy,Debug,PartialEq,Eq)] pub enum RepoTab { Code, Search, Issues, Pulls, Discussions, Projects, Insights, LargeTags, Settings }
 impl RepoTab {
     fn fields(self)->(&'static str,&'static str,&'static str) {
         match self {
             Self::Code=>("repo.code","code",""), Self::Search=>("repo.search","search","/search"),
             Self::Issues=>("repo.issues","issue","/issues"), Self::Pulls=>("repo.pulls","pull","/pulls"),
             Self::Discussions=>("repo.discussions","comment","/discussions"),
+            Self::Projects=>("repo.projects","board","/projects"),
+            Self::Insights=>("repo.insights","insights","/insights"),
             Self::LargeTags=>("repo.large_tags","tag","/large-tags"), Self::Settings=>("repo.settings","settings","/settings"),
         }
     }
@@ -181,6 +184,9 @@ fn fill(parts:&[&str],v:&[&str])->String {
 }
 fn icon(name:&str)->String {
     let lines=match name{
+        "board"=>Some("M2.5 2h11a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1ZM5 5v6M8 5v3M11 5v5"),
+        "insights"=>Some("M1.5 13.5h13M3.5 10V7.5M8 10V2.5M12.5 10V5"),
+        "bell"=>Some("M2.5 11.5h11l-1.6-2.6V6a3.9 3.9 0 1 0-7.8 0v2.9l-1.6 2.6ZM6.5 13.5a1.8 1.8 0 0 0 3 0"),
         "check"=>Some("M2.5 8.5 6 12 13.5 4"),
         "request-review"=>Some("M2 14v-1a4 4 0 0 1 4-4h1a4 4 0 0 1 4 4v1M6.5 2a2.5 2.5 0 1 0 0 5 2.5 2.5 0 1 0 0-5M13 3v4m-2-2h4"),
         "review"=>Some("M2.5 1.75h11a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H8l-3.5 2.5v-2.5h-2a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1zM5 6.75l2 2 4-4"),
@@ -334,9 +340,11 @@ fn subnav(c:Chrome<'_>,repo:RepoChrome<'_>)->String {
     use RepoTab::*;
     let l=c.locale;let f=repo.features;
     let mut links=String::new();
-    for section in [Code,Search,Issues,Pulls,Discussions,LargeTags,Settings] {
+    for section in [Code,Search,Issues,Pulls,Discussions,Projects,Insights,LargeTags,Settings] {
         let show=match section {
             Search=>f.search&&repo.active==Search,
+            Projects=>!f.large&&f.discussions,
+            Insights=>!f.large&&f.discussions&&repo.active!=Search,
             Pulls=>!f.large||f.large_pr, Discussions=>f.discussions,LargeTags=>f.large&&f.large_tags,
             Settings=>f.admin&&c.session.actor.role==Role::Owner,_=>true,
         };
@@ -345,7 +353,11 @@ fn subnav(c:Chrome<'_>,repo:RepoChrome<'_>)->String {
         let mut href=repo.slug.url()+suffix;
         if section==Search {if let Some(branch)=repo.branch.filter(|s|!s.is_empty()){href.push_str(&format!("?branch={}",form_pct(branch)));}}
         let marker=if repo.active!=section{""}else if repo.detail||section==Code{r#" aria-current="location""#}else{r#" aria-current="page""#};
-        let label=l.tr(key);let short=if section==Pulls{l.tr("repo.pulls_short")}else{label.clone()};
+        let label=match section {
+            Projects=>workspace::bilingual(l,"Проекты","Projects").into(),
+            Insights=>workspace::bilingual(l,"Аналитика","Insights").into(),
+            _=>l.tr(key)
+        };let short=if section==Pulls{l.tr("repo.pulls_short")}else{label.clone()};
         links.push_str(&fill(REPO_SUBNAV_0,&[&escape(&href),marker,&label,&icon(symbol),&label,&short]));
     }
     fill(REPO_SUBNAV_1,&[&format!(r#" lang="{}""#,l.code()),&l.tr("repo.sections"),&links])
@@ -358,8 +370,10 @@ fn shell_at(c:Chrome<'_>,active:Active,repo:Option<RepoChrome<'_>>,body:&str,exa
     let crumb=repo.map_or_else(||fill(SHELL_2,&[&l.tr("nav.repos")]),|r|fill(SHELL_1,&[
         &l.tr("repo.breadcrumb"),&l.tr("nav.repos"),&r.slug.url(),r.slug.0]));
     let tabs=repo.map_or_else(String::new,|r|subnav(c,r));
+    let inbox=repo.filter(|r|!r.features.large).map(|r|r.slug).or_else(||c.visible_repos.first().copied())
+        .map_or_else(String::new,|s|workspace::inbox_link(l,s));
     fill(SHELL_3,&[&l.tr("wb.open_menu"),&icon("menu"),&fill(BRAND_0,&[MARK]),&crumb,&global_search(l,c.query,"global-q"),
-        &account_menu(c,active,&exact_return_to.map_or_else(||cookie_dest(repo,active),str::to_owned)),&tabs,&l.tr("wb.workspace"),&l.tr("wb.workspace"),&l.tr("wb.close_menu"),
+        &(inbox+&account_menu(c,active,&exact_return_to.map_or_else(||cookie_dest(repo,active),str::to_owned))),&tabs,&l.tr("wb.workspace"),&l.tr("wb.workspace"),&l.tr("wb.close_menu"),
         &icon("close"),&global_search(l,c.query,"drawer-repo-query"),&repo_menu(c,repo.map(|r|r.slug)),
         if repo.is_some(){" gh-repo-content"}else{""},&notice(c.notice),body])
 }
@@ -432,7 +446,7 @@ fn token_issue(c:Chrome<'_>,writable:&[Slug<'_>])->String {
     fill(TOKEN_ISSUE_1,&[&read,&icon("key"),&l.tr("owner.pat.write_token"),&icon("down"),&l.tr("owner.pat.write_repos"),
         &issue_form(c,&allowed,IssueScope::Write)])
 }
-fn stamp(unix:i64)->Option<(String,String)> {
+pub fn stamp(unix:i64)->Option<(String,String)> {
     // UTC Gregorian decomposition. Restrict datetime to the old formatter's
     // valid 0001..9999 range; both errors and bounds are deterministic.
     if !(-62_135_596_800..=253_402_300_799).contains(&unix){return None}

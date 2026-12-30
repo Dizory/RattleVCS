@@ -35,7 +35,7 @@ impl Root{
      source!=temp.join("fixture/original")||target!=temp.join("fixture/copy")||control!=temp.join("control"){return Err(bad());}
   }
   let original=Arc::new(Volume::open(source)?);let copy=Arc::new(Volume::open(target)?);
-  original.cold_auth()?;copy.cold_auth()?;
+  original.cold_auth()?;copy.auth_files(true)?;
   let old_db=Arc::new(AuthWitness::open(&original.path.join("auth/auth.sqlite3"))?);
   let new_db=Arc::new(AuthWitness::open(&copy.path.join("auth/auth.sqlite3"))?);
   let db=Id::of(&new_db.metadata()?);

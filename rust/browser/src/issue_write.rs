@@ -5,6 +5,7 @@ mod merge_issue_grant;
 mod repo_facts;
 mod git_session;
 mod repo_pages;
+mod workspace;
 mod repo_search;
 mod repo_commit;
 mod repo_compare;
@@ -433,6 +434,24 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
   let route=repo.split_once('?').map_or(repo,|(p,_)|p);
   let (slug,op)=route.split_once('/').unwrap_or((route,""));
   if !copy_lease::slug(slug){return not_found();}
+  if owned_fd::workspace_section(op) {
+   if state.owner.is_none(){return not_found()}
+   if mode!=Some("navigate")||dest!=Some("document")||!matches!(site,Some("none")|Some("same-origin")){return untrusted()}
+   let form=match method{
+    "GET"=>{if !initial.is_empty()||ct.is_some()||len.is_some_and(|s|s!="0"){return bad_head()}None}
+    "POST" if route==repo=>{
+     if origin!=Some(f.origin.as_str())||site!=Some("same-origin"){return untrusted()}
+     if ct!=Some("application/x-www-form-urlencoded"){return bad_head()}
+     let Some(size)=len.and_then(copy_lease::decimal).and_then(|n|usize::try_from(n).ok())else{return bad_head()};
+     if size>32768{return answer(413,"Form too large")}
+     let Some(raw)=input_body_bounded(stream,initial,size,32768)else{return bad_head()};
+     Some(raw)
+    }
+    _=>return method_denied()
+   };
+   *delivery=Delivery::Code;
+   return workspace::route(f,slug,op,repo.split_once('?').map(|(_,q)|q),form.as_deref(),&cookies)
+  }
   if op=="search" && !peer_read {
    let result=repo_search::route(stream,initial,f,slug,&mut state.search,method,path,origin,site,mode,dest,ct,len,&cookies);
    if matches!(result.0,200|429){*delivery=Delivery::Search}

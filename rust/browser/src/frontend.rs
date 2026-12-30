@@ -117,6 +117,7 @@ pub fn target(src:&str)->&str{
     if !slug_ok(repo.as_bytes()){return "/"}
     match sub{
         "" if !p.ends_with('/')=>p,
+        s if owned_fd::workspace_section(s)=>p,
         "compare" if repo_compare::return_target(src)=>src,
         _ if owned_fd::conflict_number(sub).is_some() && p==src=>p,
         _ if owned_fd::review_path(src).is_some()=>src,
