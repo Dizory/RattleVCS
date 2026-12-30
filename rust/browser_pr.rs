@@ -6,6 +6,7 @@
 
 pub const LIMIT: usize = 5120;
 const OPEN: &[u8] = b"RVPO1";
+const OPEN_DRAFT: &[u8] = b"RVPO2";
 const MERGE: &[u8] = b"RVPM1";
 const MERGE_COMMIT: &[u8] = b"RVPM2";
 const SQUASH: &[u8] = b"RVPS1";
@@ -53,6 +54,7 @@ pub struct Open<'a> {
     pub expected_target: &'a str,
     pub title: &'a str,
     pub body: &'a str,
+    pub draft: bool,
 }
 
 impl<'a> Open<'a> {
@@ -90,7 +92,7 @@ impl<'a> Open<'a> {
         if !self.valid() {
             return None;
         }
-        let mut buf = OPEN.to_vec();
+        let mut buf = if self.draft { OPEN_DRAFT } else { OPEN }.to_vec();
         buf.extend_from_slice(self.digest);
         for value in [
             self.username,
@@ -115,7 +117,10 @@ impl<'a> Open<'a> {
         if bytes.len() > LIMIT {
             return None;
         }
-        let data = bytes.strip_prefix(OPEN)?;
+        let (data, draft) = match bytes.strip_prefix(OPEN_DRAFT) {
+            Some(data) => (data, true),
+            None => (bytes.strip_prefix(OPEN)?, false),
+        };
         let digest = data.get(..32)?.try_into().ok()?;
         let mut parts = std::str::from_utf8(data.get(32..)?.strip_suffix(&[0])?)
             .ok()?
@@ -130,6 +135,7 @@ impl<'a> Open<'a> {
             expected_target: parts.next()?,
             title: parts.next()?,
             body: parts.next()?,
+            draft,
         };
         (parts.next().is_none() && value.valid()).then_some(value)
     }
@@ -509,6 +515,7 @@ mod tests {
             expected_target: &b,
             title: "Текст <&>",
             body: "Line 1\nLine 2",
+            draft: false,
         };
         let mut buf = frame.encode().unwrap();
         let recovered = Open::decode(&buf).unwrap();

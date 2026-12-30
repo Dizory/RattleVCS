@@ -133,6 +133,11 @@ pub fn response(db:&Db,slug:&str,number:u32)->Option<String>{
  text(db,b"SELECT json_object('slug',slug,'number',number,'title',title,'body',body,'author',author,'source',source,'target',target,'source_oid',source_oid,'target_oid',target_oid,'status',status,'created_at',created_at,'updated_at',updated_at,'merged_oid',merged_oid,'merged_by',merged_by,'closed_by',closed_by,'comment_count',0,'merge_state','none') FROM main.pull_requests WHERE slug=?1 AND number=?2\0",
       &[T(slug),N(number.into())],32768)
 }
+pub(super) fn draft_response(db:&Db,slug:&str,number:u32,draft:bool)->Option<String>{
+ let receipt=response(db,slug,number)?;
+ let receipt=receipt.strip_suffix('}')?;
+ Some(format!(r#"{receipt},"draft":{draft}}}"#))
+}
 pub fn random16()->Option<[u8;16]>{
  let mut raw=[0u8;16];File::open("/dev/urandom").ok()?.read_exact(&mut raw).ok()?;Some(raw)
 }

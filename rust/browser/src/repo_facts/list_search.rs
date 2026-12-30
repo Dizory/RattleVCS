@@ -93,6 +93,7 @@ enum Status {
     Open,
     Closed,
     Merged,
+    Draft,
     Answered,
     Unanswered,
     Locked,
@@ -103,7 +104,7 @@ impl Status {
         use Status::*;
         match kind {
             Kind::Issue => &[All, Open, Closed],
-            Kind::Pull => &[All, Open, Closed, Merged],
+            Kind::Pull => &[All, Open, Draft, Closed, Merged],
             Kind::Discussion => &[All, Answered, Unanswered, Locked],
         }
     }
@@ -114,6 +115,7 @@ impl Status {
             Self::Open => "open",
             Self::Closed => "closed",
             Self::Merged => "merged",
+            Self::Draft => "draft",
             Self::Answered => "answered",
             Self::Unanswered => "unanswered",
             Self::Locked => "locked",
@@ -591,7 +593,7 @@ impl Item for Pull {
                     pr::State::Closed => Status::Closed,
                     pr::State::Merged => Status::Merged,
                 }),
-                None,
+                (self.draft && self.state == pr::State::Open).then_some(Status::Draft),
             ],
         }
     }

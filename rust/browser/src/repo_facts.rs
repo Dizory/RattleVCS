@@ -107,7 +107,7 @@ pub struct Category{pub id:Number,pub name:String,pub kind:discussion::Kind}
 pub struct Topic{pub id:Number,pub category:String,pub kind:discussion::Kind,pub title:String,pub body:String,pub author:String,pub created:i64,pub locked:bool,pub hidden:bool,pub accepted:Option<Number>,pub count:u32}
 pub struct DiscussionReply{pub id:Number,pub parent:Option<Number>,pub depth:u8,pub body:String,pub author:String,pub created:i64,pub hidden:bool}
 pub struct Audit{pub id:Number,pub topic:Number,pub reply:Option<Number>,pub action:discussion::AuditAction,pub actor:String,pub reason:String,pub created:i64}
-pub struct Pull{pub id:Number,pub title:String,pub body:String,pub author:String,pub source:String,pub target:String,pub src:String,pub dst:String,pub merged:Option<String>,pub merged_by:Option<String>,pub state:pr::State,pub created:i64,pub publication:pr::Publication,pub count:u32,pub reviews:Option<pr::ReviewFacts>,pub candidates:Vec<String>}
+pub struct Pull{pub id:Number,pub title:String,pub body:String,pub author:String,pub source:String,pub target:String,pub src:String,pub dst:String,pub merged:Option<String>,pub merged_by:Option<String>,pub state:pr::State,pub draft:bool,pub created:i64,pub publication:pr::Publication,pub count:u32,pub reviews:Option<pr::ReviewFacts>,pub candidates:Vec<String>}
 pub enum Data{IssueList(Vec<Issue>,Option<Number>,(u32,u32),ListSearch,Option<rv_ui::issue_projects::Listing>),IssueDetail(Issue,Vec<Comment>,Option<Number>),DiscussionList(Vec<Category>,Vec<Topic>,Option<Number>,Option<Number>,ListSearch),DiscussionDetail(Topic,Vec<DiscussionReply>,Option<Number>),Audit(Vec<Audit>,Option<Number>),PullList(Vec<Pull>,Option<Number>,ListSearch),PullDetail(Pull,Vec<Comment>,Option<Number>)}
 pub(super) fn actor(db:&Db,f:&volume::Fence,slug:&str,d:&[u8;32])->Option<Option<Actor>>{
  let h=f.maintenance()?;
@@ -147,20 +147,20 @@ fn get_pull(s:Statement)->Option<Pull>{
  rv_ui::code::Oid::from_git(&src)?;rv_ui::code::Oid::from_git(&dst)?;
  if let Some(v)=&merged{rv_ui::code::Oid::from_git(v)?;}
  Some(Pull{id:num(s,0)?,title:text(s,1,240)?,body:text(s,2,4096)?,author:text(s,3,64)?,source:text(s,4,192)?,target:text(s,5,192)?,src,dst,merged,merged_by:opt_text(s,13,64)?,
- state:match text(s,9,6)?.as_str(){"open"=>pr::State::Open,"closed"=>pr::State::Closed,"merged"=>pr::State::Merged,_=>return None},created:int(s,10)?,
+ state:match text(s,9,6)?.as_str(){"open"=>pr::State::Open,"closed"=>pr::State::Closed,"merged"=>pr::State::Merged,_=>return None},draft:false,created:int(s,10)?,
  publication:match opt_text(s,11,7)?.as_deref(){None=>pr::Publication::None,Some("pending")=>pr::Publication::Pending,Some("blocked")=>pr::Publication::Blocked,_=>return None},count:count(s,12)?,reviews:None,candidates:Vec::new()})
 }
 fn before(n:Option<Number>)->i64{n.map_or(2147483648,|v|i64::from(v.get()))}
 fn after(n:Option<Number>)->i64{n.map_or(0,|v|i64::from(v.get()))}
 #[cfg(test)]
 fn query(db:&Db,slug:&str,p:Page,a:&Actor)->Option<Option<Data>>{
- scoped_query(db,slug,p,a,None,None)
+ scoped_query(db,slug,p,a,None,false,false)
 }
-fn scoped_query(db:&Db,slug:&str,p:Page,a:&Actor,f:Option<&volume::Fence>,projects:Option<bool>)->Option<Option<Data>>{
+fn scoped_query(db:&Db,slug:&str,p:Page,a:&Actor,f:Option<&volume::Fence>,hot:bool,attached:bool)->Option<Option<Data>>{
  let data=match p{
  Page::Issues(None,c,query)=>{
  let mut rows=rows(db,format!("{ISSUE} WHERE i.slug=?1 LIMIT {}\0",MAX_ISSUES+1).as_bytes(),&[T(slug)],MAX_ISSUES,get_issue)?;
- let listing=if let Some(attached)=projects {
+ let listing=if hot {
   let list=workspace::issue_project_listing(db,slug,attached,query.projects.clone())?;
   if query.projects.active(){
    rows.retain(|row|{
@@ -207,12 +207,15 @@ fn scoped_query(db:&Db,slug:&str,p:Page,a:&Actor,f:Option<&volume::Fence>,projec
  },
  Page::Pulls(None,c,query)=>{
  let mut rows=rows(db,format!("{PULL} WHERE p.slug=?1 LIMIT {}\0",MAX_PULLS+1).as_bytes(),&[T(slug)],MAX_PULLS,get_pull)?;
+ let drafts=workspace::draft_numbers(db,slug,attached)?;
+ for row in &mut rows{row.draft=drafts.contains(&row.id.get());}
  pull_reviews::attach(db,slug,&mut rows,f)?;
  let (items,next,search)=list_search::select(rows,query,c,&a.name,false,list_search::CommentRows{db,slug})?;
  Data::PullList(items,next,search)
  },
  Page::Pulls(Some(id),..)|Page::PullFiles(id)|Page::PullOverview(id,_)=>{
  let Some(mut pull)=pull_row(db,slug,i64::from(id.get()))?else{return Some(None)};
+ pull.draft=workspace::draft_numbers(db,slug,attached)?.contains(&id.get());
  if matches!(p,Page::PullOverview(..)) && pull.state==pr::State::Open &&
      pull.publication==pr::Publication::None && pull.count<128 && a.access>=2 {
     pull.candidates=reviewers(db,slug,&a.name,&pull.author)?;
@@ -240,11 +243,12 @@ pub(super) fn pull_row(db:&Db,slug:&str,n:i64)->Option<Option<Pull>>{
  Some(v.pop())
 }
 pub(super) fn read(f:&volume::Fence,slug:&str,p:Page,d:&[u8;32])->Option<Option<(Actor,Data)>>{
- let projects=matches!(&p,Page::Issues(None,..))&&f.maintenance().is_some_and(|h|h.is_hot());
- let (db,attached)=if projects{workspace::open_acl(f,false)?}else{
+ let hot=f.maintenance().is_some_and(|h|h.is_hot());
+ let uses_workspace=hot&&matches!(&p,Page::Issues(None,..)|Page::Pulls(..)|Page::PullFiles(..)|Page::PullOverview(..));
+ let (db,attached)=if uses_workspace{workspace::open_acl(f,false)?}else{
   let db=Db::open(f,false)?;db.check_schema(f,false)?;(db,false)
  };
- let out=match actor(&db,f,slug,d)?{Some(a)=>scoped_query(&db,slug,p,&a,Some(f),projects.then_some(attached))?.map(|v|(a,v)),None=>None};
+ let out=match actor(&db,f,slug,d)?{Some(a)=>scoped_query(&db,slug,p,&a,Some(f),hot,attached)?.map(|v|(a,v)),None=>None};
  workspace::finish_acl(f,db,attached,false)?;Some(out)
 }
 pub(super) fn authorized(f:&volume::Fence,slug:&str,d:&[u8;32],expected:&Actor)->Option<bool>{

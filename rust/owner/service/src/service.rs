@@ -101,6 +101,7 @@ fn rest_operation(path:&str,slug:&str)->Option<RestWrite>{
   "wake/claim"=>13,"wake/status"=>14,"wake/finish"=>15,
   "pr_open"=>return Some(RestWrite::Pull(rv_owner_pr::RestAction::Open)),
   "pr_review"=>return Some(RestWrite::Pull(rv_owner_pr::RestAction::Review)),
+  "pr_ready"=>return Some(RestWrite::Pull(rv_owner_pr::RestAction::Ready)),
   _=>return None,
  }))
 }

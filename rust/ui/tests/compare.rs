@@ -121,9 +121,11 @@ fn create_is_bound_to_a_visible_pair_and_an_explicit_permission() {
         target: "main",
         title: "My draft",
         body: "</textarea> & text",
+        draft: true,
     };
     let html = roles(Role::Writer, Pull::Compose(Some(draft)), 1).unwrap();
     assert!(html.contains("role=\"alert\"") && html.contains("&lt;/textarea&gt; &amp; text"));
+    assert!(html.contains("name=\"draft\" type=\"checkbox\" value=\"1\" checked"));
     assert!(!html.contains("</textarea> & text") && !html.contains("/pulls/merge"));
     assert!(roles(
         Role::Writer,

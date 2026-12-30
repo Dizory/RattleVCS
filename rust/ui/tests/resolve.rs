@@ -58,6 +58,7 @@ fn page_with_plan(
         source: "work/&alpha",
         target: "main",
         state: State::Open,
+        draft: false,
         comment_count: 0,
         reviews: None,
     };

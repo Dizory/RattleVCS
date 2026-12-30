@@ -33,7 +33,7 @@ fn permission(v:u8)->Option<code::Permission>{match v{1=>Some(code::Permission::
 fn issue(v:&facts::Issue)->issue::Issue<'_>{issue::Issue{number:v.id,title:&v.title,author:&v.author,created:v.created,status:v.state,comment_count:v.count,body:&v.body}}
 fn topic(v:&facts::Topic)->discussion::Topic<'_>{discussion::Topic{number:v.id,category:&v.category,kind:v.kind,title:&v.title,author:&v.author,created:v.created,locked:v.locked,hidden:v.hidden,accepted:v.accepted,count:v.count,body:&v.body}}
 pub(super) fn pull_comment(x:&facts::Comment)->pr::Comment<'_>{pr::Comment{number:x.id,author:&x.author,created:x.created,body:&x.body}}
-pub(super) fn pull(v:&facts::Pull)->pr::Pull<'_>{pr::Pull{id:u64::from(v.id.get()).try_into().expect("nonzero"),author:&v.author,created:v.created,title:&v.title,source:&v.source,target:&v.target,state:v.state,body:&v.body,comment_count:v.count,reviews:v.reviews.as_ref()}}
+pub(super) fn pull(v:&facts::Pull)->pr::Pull<'_>{pr::Pull{id:u64::from(v.id.get()).try_into().expect("nonzero"),author:&v.author,created:v.created,title:&v.title,source:&v.source,target:&v.target,state:v.state,draft:v.draft,body:&v.body,comment_count:v.count,reviews:v.reviews.as_ref()}}
 fn list_search(v:&facts::ListSearch)->ui::list_search::Search<'_>{
  ui::list_search::Search{
   q:&v.q,sort:&v.sort,state:&v.state,counts:&v.counts,state_q:&v.state_q,mine_q:v.mine_q.as_deref(),
@@ -104,7 +104,7 @@ fn render_scoped(a:&facts::Actor,slug:&str,loc:ui::Locale,data:&facts::Data,feat
  let v:Vec<_>=comments.iter().map(pull_comment).collect();
  let src=code::Oid::from_git(&row.src)?;let dst=code::Oid::from_git(&row.dst)?;
  let merged=match &row.merged{Some(s)=>Some(code::Oid::from_git(s)?),None=>None};
- let merge=features.pr_actions.merge&&!features.large&&!features.peer_read&&!features.merge_conflict;
+ let merge=features.pr_actions.merge&&!row.draft&&!features.large&&!features.peer_read&&!features.merge_conflict;
  let actions=pr::Actions{merge,..features.pr_actions};
  let comparison=pr::Compare{merge_conflict:features.merge_conflict,update_conflict:features.update_conflict,reviewers:&row.candidates,..comparison};
  let votes=metadata.reactions.map_or_else(String::new,|t|reactions::render(c,slug,reactions::Kind::Pull,row.id.get(),t,features.collaboration));

@@ -23,7 +23,7 @@ pub struct Config {
  pub open:bool,
  pub ff_merge:bool,
 }
-pub enum RestAction { Open, Review }
+pub enum RestAction { Open, Review, Ready }
 #[derive(Clone,Debug,Eq,PartialEq)]
 pub struct Reply{pub status:u16,pub body:Vec<u8>}
 impl Reply{
@@ -90,8 +90,11 @@ fn oid(s:&str)->Option<Oid>{
  for (i,p) in out.iter_mut().enumerate(){*p=u8::from_str_radix(&s[i*2..i*2+2],16).ok()?}
  (out!=[0;20]).then_some(out)
 }
-fn open(p:&Params)->Option<PrCall>{
- if !count(p,6,&["source","target","expected_source","expected_target","title","body"]){return None}
+fn open(p:&Params,allow_draft:bool)->Option<PrCall>{
+ let draft=match field(p,"draft"){
+  None=>false, Some(Field::Bool(value)) if allow_draft=>*value, _=>return None,
+ };
+ if !count(p,6+usize::from(field(p,"draft").is_some()),&["source","target","expected_source","expected_target","title","body","draft"]){return None}
  let source=text(p,"source")?;let target=text(p,"target")?;
  let from=oid(text(p,"expected_source")?)?;let base=oid(text(p,"expected_target")?)?;
  let title=text(p,"title")?;let body=text(p,"body")?;
@@ -100,7 +103,12 @@ fn open(p:&Params)->Option<PrCall>{
    ||title.chars().any(|c|c.is_control())||body.chars().any(|c|c.is_control()&&!matches!(c,'\n'|'\r'|'\t')){
   return None
  }
- Some(PrCall::Open{source:source.into(),target:target.into(),from,base,title:title.into(),body:body.into()})
+ Some(PrCall::Open{source:source.into(),target:target.into(),from,base,title:title.into(),body:body.into(),draft})
+}
+fn ready(p:&Params)->Option<PrCall>{
+ if !count(p,1,&["number"]){return None}
+ let Field::Int(n)=field(p,"number")? else{return None};
+ (1..=2147483647).contains(n).then_some(PrCall::Ready(*n as u32))
 }
 fn fast_forward(p:&Params)->Option<PrCall>{
  if !count(p,3,&["number","expected_source","expected_target"]){return None}
@@ -201,7 +209,7 @@ impl<'a> Lane<'a>{
   if who.mask!=WRITE{return Reply::json(403,r#"{"error":"not permitted"}"#)}
   if body.len()>CAP{return Reply::json(413,r#"{"error":"too large"}"#)}
   let Some(input)=json::params(body).and_then(|p|match action{
-   RestAction::Open=>open(&p),RestAction::Review=>review(&p),
+   RestAction::Open=>open(&p,true),RestAction::Review=>review(&p),RestAction::Ready=>ready(&p),
   })else{return Reply::json(400,r#"{"error":"invalid pull request operation"}"#)};
   match self.publish(&who,token,audience,input,until){
    PrReply::Done{body,..} if json::params(body.as_bytes()).is_some()=>Reply{status:200,body:body.into_bytes()},
@@ -244,7 +252,7 @@ impl<'a> Lane<'a>{
    Some("tools/call") if count(options,2,&["name","arguments"])=>{
     let Some(p)=args(options,"arguments")else{return error_tool(&id,INVALID)};
     let input=match text(options,"name"){
-     Some("pr_open") if self.config.open&&who.mask&WRITE!=0=>open(p),
+     Some("pr_open") if self.config.open&&who.mask&WRITE!=0=>open(p,false),
      Some("pr_merge") if self.allow_ff()&&who.mask&MERGE!=0=>fast_forward(p),
      _=>None,
     };

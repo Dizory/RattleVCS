@@ -20,6 +20,7 @@ mod integrations;
 mod pages;
 mod organizations;
 mod projects;
+mod pull_drafts;
 mod reactions;
 pub(super) use reactions::read as reaction_tallies;
 mod release;
@@ -253,6 +254,7 @@ impl Context<'_> {
             "dependencies" if self.can_write() => dependencies::apply(self,&act,&mut f)?,
             "security" | "webhooks" if self.owner() => integrations::apply(self,&act,&mut f)?,
             "projects" if self.can_write() => projects::apply(self, &act, &mut f)?,
+            "pull-ready" if self.can_write() => pull_drafts::ready(self, &act, &mut f)?,
             "reactions" => reactions::apply(self, &act, &mut f)?,
             "releases" | "packages" if self.can_write() => release::apply(self, &act, &mut f)?,
             "organizations" => organizations::apply(self, &act, &mut f)?,
@@ -348,6 +350,9 @@ pub(super) fn issue_project_listing(
 ) -> Option<ui::issue_projects::Listing> {
     projects::list_scope(db, slug, attached, filters)
 }
+pub(super) fn draft_numbers(db: &Db, slug: &str, attached: bool) -> Option<std::collections::BTreeSet<u32>> {
+    pull_drafts::numbers(db, slug, attached)
+}
 
 /// Issue pages call this while retaining the same publication gate as their
 /// collaboration snapshot. Project forms post to the existing Projects route.
@@ -399,6 +404,9 @@ fn handle(
     };
     let actor = &repo.actor;
     if op == "reactions" && !repo_collaboration::available(f, slug) {
+        return Some(not_found());
+    }
+    if op == "pull-ready" && (slug != f.slug || !f.maintenance().is_some_and(|h| h.pr_open())) {
         return Some(not_found());
     }
     let csrf = if raw.is_some() {

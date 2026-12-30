@@ -46,6 +46,7 @@ pub struct Draft<'a> {
     pub target: &'a str,
     pub title: &'a str,
     pub body: &'a str,
+    pub draft: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -402,6 +403,7 @@ fn form(
         <textarea id="pr-body" name="body" rows="5" maxlength="1000" dir="auto" aria-describedby="pr-body-help">
 {}</textarea>
         <small id="pr-body-help">{}</small>
+        <label class="compare-draft-option"><input name="draft" type="checkbox" value="1"{}> {}</label>
         <div class="compare-submit"><a href="{}">{}</a>
         <button class="btn btn-primary" type="submit">{}{}</button></div></form>"#,
         l.tr("pull.title"),
@@ -410,6 +412,8 @@ fn form(
         l.tr("pull.description"),
         escape(body),
         l.tr("pull.body_limit"),
+        if draft.is_some_and(|v| v.draft) {" checked"} else {""},
+        crate::workspace::bilingual(l,"Создать черновик","Create as draft"),
         escape(back),
         l.tr("compare.back"),
         icon("pull"),

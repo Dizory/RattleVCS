@@ -43,6 +43,7 @@ fn catalogue_shows_five_personal_requests_and_the_full_queue_link() {
             author: "anne",
             created: 0,
             state: pr::State::Open,
+            draft: false,
             comment_count: 1,
             reviews: Some(&facts),
         })

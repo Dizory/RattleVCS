@@ -9,9 +9,10 @@ const WRITE:i64=256;
 const MERGE:i64=512;
 
 pub enum PrCall{
- Open{source:String,target:String,from:Oid,base:Oid,title:String,body:String},
+ Open{source:String,target:String,from:Oid,base:Oid,title:String,body:String,draft:bool},
  Merge{number:u32,from:Oid,base:Oid},
  Review(super::AgentReview),
+ Ready(u32),
 }
 #[derive(Debug)]
 pub enum PrReply{
@@ -153,7 +154,7 @@ pub fn open_browser_pr(claim:&Admission,gate:&PublishGate<'_>,bytes:&[u8],pack_p
  let (Some(from),Some(base))=(core::oid(request.expected_source.as_bytes()),core::oid(request.expected_target.as_bytes()))
   else{return Outcome::Denied};
  if !grant_live()||Instant::now()>=until{return Outcome::Denied}
- let input=PrCall::Open{source:request.source.into(),target:request.target.into(),from,base,title:request.title.into(),body:request.body.into()};
+ let input=PrCall::Open{source:request.source.into(),target:request.target.into(),from,base,title:request.title.into(),body:request.body.into(),draft:request.draft};
  match registered(claim,gate,Caller::Browser{request:request.session(),grant_live,merge:false,resolved_live:None,approval:None,method:PrMergeKind::FastForward,revision:None},input,pack_pin,until){
   PrReply::Done{number,ref_after:None,..}=>Outcome::Opened(number),
   PrReply::Existing(number)=>Outcome::Existing(number),
@@ -446,6 +447,26 @@ fn registered(claim:&Admission,gate:&PublishGate<'_>,caller:Caller<'_>,input:PrC
   };
   if super::repository_archived(claim)?{return Some(PrReply::Denied);}
   match input{
+   PrCall::Ready(number)=>{
+    let Some(agent)=&who else{return Some(PrReply::Denied)};
+    if !matches!(&caller,Caller::Agent{audience:PrAudience::Api,..})
+       || sql::subscribed(&db,slug,&agent.id)?{return Some(PrReply::Denied);}
+    let author=caller.author(&who)?.name();
+    if sql::n(&db,b"SELECT count(*) FROM main.pull_requests WHERE slug=?1 AND number=?2 AND author=?3",
+              &[T(slug),N(number.into()),T(&author)])? != 1 {return Some(PrReply::Denied);}
+    let Some(row)=sql::row(&db,slug,number)?else{return Some(PrReply::Denied)};
+    if row.status!="open"||sql::has_intent(&db,slug,number)?{return Some(PrReply::Stale);}
+    if super::pr_draft::is_draft(claim,number)?{
+     super::pr_draft::attach(claim,&db)?;
+     sql::act(&db,b"DELETE FROM ws.pull_drafts WHERE slug=?1 AND number=?2",&[T(slug),N(number.into())])?;
+    }
+    let body=format!(r#"{{"slug":"{slug}","number":{number},"draft":false,"status":"open"}}"#);
+    if !caller.authorized(&db,slug,&who,WRITE)?{return Some(PrReply::Unauthorized);}
+    if Instant::now()>=until{return Some(PrReply::Busy);}
+    gate.verify(claim).ok()?;db.signed_id()?;
+    if finish(&anchor,db).is_none(){return Some(PrReply::Uncertain);}
+    Some(PrReply::Done{number,body,ref_after:None})
+   },
    PrCall::Review(input)=>{
     let Some(agent)=&who else{return Some(PrReply::Denied)};
     if !matches!(&caller,Caller::Agent{audience:PrAudience::Api,..})
@@ -469,7 +490,7 @@ fn registered(claim:&Admission,gate:&PublishGate<'_>,caller:Caller<'_>,input:PrC
     if finish(&anchor,db).is_none(){return Some(PrReply::Uncertain);}
     Some(result)
    },
-   PrCall::Open{source,target,from,base,title,body}=>{
+   PrCall::Open{source,target,from,base,title,body,draft}=>{
     let author=caller.author(&who)?;
     let actor=author.name();
     if !policy.good(&source,until).ok()?||!policy.good(&target,until).ok()?||source==target||
@@ -501,12 +522,17 @@ fn registered(claim:&Admission,gate:&PublishGate<'_>,caller:Caller<'_>,input:PrC
     }
     let number=sql::n(&db,b"SELECT coalesce(max(number),0) FROM main.pull_requests WHERE slug=?1\0",&[T(slug)])?.checked_add(1)?;
     if !(1..=2147483647).contains(&number){return Some(PrReply::Bad)}
+    if draft {
+     super::pr_draft::attach(claim,&db)?;
+     sql::act(&db,b"INSERT INTO ws.pull_drafts(slug,number) VALUES(?1,?2)",&[T(slug),N(number)])?;
+     super::pr_draft::check_size(&db)?;
+    }
     let ts=now()?;
     sql::act(&db,b"INSERT INTO main.pull_requests(slug,number,title,body,author,source,target,source_oid,target_oid,status,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,'open',?10,?10)\0",
            &[T(slug),N(number),T(&title),T(&body),T(&actor),T(&source),T(&target),T(&core::hex(&from)),T(&core::hex(&base)),N(ts)])?;
     let Some(event)=sql::plan_event(&db,slug,author,sql::Kind::Opened,number as u32,ts)? else{return Some(PrReply::Queue);};
     event.write(&db)?;
-    let response=sql::response(&db,slug,number as u32)?;
+    let response=if draft{sql::draft_response(&db,slug,number as u32,true)?}else{sql::response(&db,slug,number as u32)?};
     if j.snapshot().ok()?!=current.snap{return Some(PrReply::Bad);}
     proofs.recheck(f.objects(),f.mid,[0;20],from,&packs,until).ok()?;
     if !caller.authorized(&db,slug,&who,WRITE)?{return Some(PrReply::Denied)}
@@ -571,6 +597,7 @@ fn registered(claim:&Admission,gate:&PublishGate<'_>,caller:Caller<'_>,input:PrC
     let (Some(src),Some(dst))=(current.snap.tip(&row.source),current.snap.tip(&row.target))
       else{return Some(PrReply::Bad)};
     if src.value!=from||dst.value!=base{return Some(PrReply::Bad);}
+    if super::pr_draft::is_draft(claim,number)?{return Some(PrReply::Denied);}
     if !super::automation::merge(claim,&db,&row.target,number,revision.unwrap_or(0),from,base)?{
      return Some(PrReply::Denied);
     }

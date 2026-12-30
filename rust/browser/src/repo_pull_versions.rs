@@ -390,6 +390,7 @@ mod tests {
             merged: None,
             merged_by: None,
             state: pr::State::Open,
+            draft: false,
             publication: pr::Publication::None,
         }
     }

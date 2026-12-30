@@ -14,10 +14,11 @@ struct Form {
     expected_target: String,
     title: String,
     body: String,
+    draft: bool,
 }
 
 fn form(raw: &[u8]) -> Option<Form> {
-    let mut fields = [const { None }; 7];
+    let mut fields = [const { None }; 8];
     for pair in raw.split(|&b| b == b'&') {
         let i = pair.iter().position(|&b| b == b'=')?;
         let (index, max) = match &pair[..i] {
@@ -28,6 +29,7 @@ fn form(raw: &[u8]) -> Option<Form> {
             b"expected_target" => (4, 40),
             b"title" => (5, 240),
             b"body" => (6, 4096),
+            b"draft" => (7, 1),
             _ => return None,
         };
         let value = browser_issue::unquote(&pair[i + 1..], max)?;
@@ -35,7 +37,7 @@ fn form(raw: &[u8]) -> Option<Form> {
             return None;
         }
     }
-    let [csrf, source, target, from, base, title, body] = fields;
+    let [csrf, source, target, from, base, title, body, draft] = fields;
     let (csrf, source, target, from, base) = (csrf?, source?, target?, from?, base?);
     if csrf.len() != 43
         || !csrf.bytes().all(alnum)
@@ -56,6 +58,7 @@ fn form(raw: &[u8]) -> Option<Form> {
         expected_target: base,
         title: field(&title?, false)?,
         body: field(&body?, true)?,
+        draft: match draft.as_deref() { None | Some("0") => false, Some("1") => true, _ => return None },
     })
 }
 
@@ -152,6 +155,7 @@ fn prepare(
         expected_target: &v.expected_target,
         title: &v.title,
         body: &v.body,
+        draft: v.draft,
     }
     .encode()
     .ok_or(ReadError::Invalid)
@@ -208,7 +212,7 @@ pub(super) fn create(
     match outcome {
         Outcome::Opened(n)|Outcome::Existing(n)=>(303,format!("/r/{slug}/pulls/{n}")),
         Outcome::Stale=>repo_compare::stale_draft(f,slug,&digest,cookies,rv_ui::compare::Draft{
-            source:&v.source,target:&v.target,title:&v.title,body:&v.body
+            source:&v.source,target:&v.target,title:&v.title,body:&v.body,draft:v.draft
         }),
         Outcome::Denied=>browser_denied_lang(l),
         Outcome::Limit=>answer(409,l.t("Достигнут лимит запросов на слияние.","The pull request limit has been reached.")),

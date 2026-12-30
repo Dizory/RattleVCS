@@ -70,7 +70,7 @@ impl ChangeState{
 #[derive(Clone,Copy)]
 pub struct Pull<'a>{
     pub id:std::num::NonZeroU64,pub author:&'a str,pub created:i64,pub title:&'a str,
-    pub source:&'a str,pub target:&'a str,pub state:State,
+    pub source:&'a str,pub target:&'a str,pub state:State,pub draft:bool,
     pub body:&'a str,pub comment_count:u32,
     pub reviews:Option<&'a ReviewFacts>,
 }
@@ -185,8 +185,14 @@ fn writable(c:Chrome<'_>,p:Permission)->bool{c.session.actor.role!=Role::Reader&
 fn base(r:Slug<'_>)->String{r.url()+"/pulls"}
 fn link(r:Slug<'_>,id:std::num::NonZeroU64)->String{format!("{}/{id}",base(r))}
 fn time(n:i64)->String{stamp(n).map_or_else(String::new,|(iso,label)|format!(r#"<time datetime="{iso}">{label} UTC</time>"#))}
-fn state(l:Locale,s:State,detail:bool)->String{
-    let (style,key)=s.keys();fill(PULL_STATE_0,&[style,if detail{r#" id="pull-state""#}else{""},&l.tr(key)])
+fn state(l:Locale,p:Pull<'_>,detail:bool)->String{
+    let (style,label)=if p.draft && p.state==State::Open {
+        ("draft",crate::workspace::bilingual(l,"Черновик","Draft"))
+    }else{
+        let (style,key)=p.state.keys();
+        (style,l.text(key))
+    };
+    fill(PULL_STATE_0,&[style,if detail{r#" id="pull-state""#}else{""},&escape(label)])
 }
 fn pager(l:Locale,url:&str,cursor:Option<std::num::NonZeroU64>,comment:bool)->String{
     cursor.map_or_else(String::new,|id|{
@@ -230,7 +236,7 @@ pub fn list(c:Chrome<'_>,s:PullList<'_>)->Result<String,Denial>{
         let meta=when+&comments+&list_search::tasks(l,p.body)+&reviews::list_status(c,*p);
         let url=current_url(slug,*p,repo.features.compare&&!repo.features.large);
         rows.push_str(&fill(PULL_LIST_2,&[p.state.keys().0,&url,&icon(if p.state==State::Merged{"merged"}else{"pull"}),
-            &escape(p.title),&p.id.to_string(),&line,&who,&meta,&state(l,p.state,false),&icon("chevron"),
+            &escape(p.title),&p.id.to_string(),&line,&who,&meta,&state(l,*p,false),&icon("chevron"),
             &u32::try_from(p.id.get()).ok().map_or_else(String::new,|id|s.search.hit(l,list_search::Section::Pulls,&link(slug,p.id),id))]));
     }
     let note=if s.truncated&&s.before.is_none(){fill(PULL_LIST_3,&[&l.tr("pull.pulls_truncated")])}else{String::new()};
@@ -528,10 +534,25 @@ pub fn review(c:Chrome<'_>,s:PullDetail<'_>)->Result<String,Denial>{
 }
 pub fn review_with_reactions(c:Chrome<'_>,mut s:PullDetail<'_>,reactions:&str)->Result<String,Denial>{
     let activity=review_actions(c,s);
-    let reviews=reviews::overview(c,s)+reactions;
+    let reviews=draft_actions(c,s)+&reviews::overview(c,s)+reactions;
     let merge=s.actions.merge;
     s.actions=Actions::default();
     detail_at(c,s,&activity,&reviews,Some(merge))
+}
+fn draft_actions(c:Chrome<'_>,s:PullDetail<'_>)->String{
+    if !s.pull.draft || s.pull.state!=State::Open{return String::new()}
+    let l=c.locale;
+    let description=crate::workspace::bilingual(l,"Перед слиянием отметьте черновик как готовый к ревью.",
+        "Mark this draft ready for review before merging.");
+    let mut html=format!(r#"<div class="pr-draft"><p>{description}</p>"#);
+    if s.actions.comment && s.publication==Publication::None && writable(c,s.permission)
+        && (c.session.actor.name==s.pull.author || c.session.actor.role==Role::Owner) {
+        let _=write!(html,r#"<form id="pull-ready" action="{}/pull-ready" method="post">{}{}{}
+            <button type="submit" class="btn">{}</button></form>"#,
+            s.repo.slug.url(),csrf(c.session.csrf),hidden("action","ready"),
+            hidden("number",&s.pull.id.to_string()),crate::workspace::bilingual(l,"Готов к ревью","Ready for review"));
+    }
+    html+"</div>"
 }
 
 fn review_actions(c:Chrome<'_>,s:PullDetail<'_>)->String{
@@ -576,7 +597,7 @@ fn heading(l:Locale,repo:RepoChrome<'_>,p:Pull<'_>)->String{
     let who=if p.author.is_empty(){String::new()}else{fill(PULL_DETAIL_0,&[&l.tr("pull.author"),&account::author(p.author)])};
     let byline=fill(PULL_DETAIL_3,&[&p.id.to_string(),&who,&time(p.created)])+&large_policy(l,repo);
     let title=if p.title.is_empty(){l.text("pull.single")}else{p.title};
-    code::header(l,slug,"pulls",title,"",&trail(l,slug,p.id),&state(l,p.state,true),&byline)
+    code::header(l,slug,"pulls",title,"",&trail(l,slug,p.id),&state(l,p,true),&byline)
 }
 
 fn detail_at(c:Chrome<'_>,s:PullDetail<'_>,activity:&str,reviews:&str,native_merge:Option<bool>)->Result<String,Denial>{

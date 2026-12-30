@@ -3244,6 +3244,10 @@ textarea:hover { border-color: var(--muted); }
 .gh-app .record-reactions .btn { min-block-size: 2rem; }
 .gh-app .record-reactions .btn[aria-pressed="true"] { border-color: var(--gh-link); color: var(--gh-link); }
 .gh-app .record-reaction { padding-inline: .5rem; }
+.gh-app .compare-new .compare-draft-option { display: flex; align-items: center; gap: .45rem; }
+.gh-app .compare-new .compare-draft-option input { inline-size: 1rem; block-size: 1rem; margin: 0; }
+.gh-app .pr-draft { margin-block: .75rem; }
+.gh-app .pr-draft p { color: var(--wb-muted); margin-block: 0 .45rem; }
 @media (pointer: coarse) {
   .gh-app .record-reactions .btn { min-block-size: 2.75rem; }
 }

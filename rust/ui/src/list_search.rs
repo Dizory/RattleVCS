@@ -168,7 +168,7 @@ impl Section {
     fn states(self) -> &'static [&'static str] {
         match self {
             Issues => &["all", "open", "closed"],
-            Pulls => &["all", "open", "merged", "closed"],
+            Pulls => &["all", "open", "draft", "merged", "closed"],
             Discussions => &["all", "answered", "unanswered", "locked"],
         }
     }
@@ -367,7 +367,10 @@ impl Search<'_> {
             };
             let url = href(p.base, q, self.sort, p.category, None, p.filters());
             let count = self.counts.get(state).copied().unwrap_or(0);
-            states.push_str(&format!(r#"<a href="{url}" data-state="{state}"{}>{}<span class="record-count">{count}</span></a>"#,current(self.state==state),l.tr(&format!("wb.filter.{state}"))));
+            let label=if state=="draft"{
+                crate::workspace::bilingual(l,"Черновики","Drafts").to_owned()
+            }else{l.tr(&format!("wb.filter.{state}"))};
+            states.push_str(&format!(r#"<a href="{url}" data-state="{state}"{}>{label}<span class="record-count">{count}</span></a>"#,current(self.state==state)));
         }
         let topics = p.section == Discussions;
         let orders = [

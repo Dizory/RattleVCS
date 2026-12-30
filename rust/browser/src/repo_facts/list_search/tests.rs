@@ -224,6 +224,7 @@ fn pull(id: u32, source: &str, target: &str, state: pr::State, count: u32) -> Pu
         merged: None,
         merged_by: None,
         state,
+        draft: false,
         created: 0,
         publication: pr::Publication::None,
         count,
@@ -236,8 +237,9 @@ fn pull(id: u32, source: &str, target: &str, state: pr::State, count: u32) -> Pu
 fn pull_branches_are_case_sensitive_and_closed_excludes_merged() {
     use pr::State::{Closed, Merged, Open};
     let rows = || {
+        let draft = Pull { draft: true, ..pull(1, "Feature/Part", "main", Open, 3) };
         vec![
-            pull(1, "Feature/Part", "main", Open, 3),
+            draft,
             pull(2, "Feature/Part", "main", Merged, 3),
             pull(3, "Feature/Part", "main", Closed, 1),
             pull(4, "feature/Part", "main", Closed, 2),
@@ -258,6 +260,7 @@ fn pull_branches_are_case_sensitive_and_closed_excludes_merged() {
         BTreeMap::from([
             ("all".into(), 3),
             ("closed".into(), 1),
+            ("draft".into(), 1),
             ("merged".into(), 1),
             ("open".into(), 1)
         ])
@@ -271,6 +274,8 @@ fn pull_branches_are_case_sensitive_and_closed_excludes_merged() {
     )
     .unwrap();
     assert_eq!(ids(&page), [2]);
+    let (page, _, _) = select(rows(), query(&search.state_q["draft"], ""), None, "alice", false).unwrap();
+    assert_eq!(ids(&page), [1]);
     let (page, _, _) = select(
         rows(),
         query("head:Feature/Part head:feature/Part", "comments"),

@@ -147,7 +147,7 @@ fn scoped_merge_requires_live_ancestry_and_a_writer_and_shows_the_result(){
     let mut r=repo(repos[0]);r.features.compare=true;
     let a=Oid::from_git("1111111111111111111111111111111111111111").unwrap();
     let b=Oid::from_git("2222222222222222222222222222222222222222").unwrap();
-    let p=Pull{id:42.try_into().unwrap(),author:"opening",created:0,reviews:None,title:"Change",source:"feature/x",target:"main",state:State::Open,body:"",comment_count:0};
+    let p=Pull{id:42.try_into().unwrap(),author:"opening",created:0,reviews:None,title:"Change",source:"feature/x",target:"main",state:State::Open,draft:false,body:"",comment_count:0};
     let x=Compare{status:Merge::FastForward,current_source:Some(a),current_target:Some(b),merge_base:Some(b),ahead:Some(2),behind:Some(0),..Default::default()};
     let v=PullDetail{repo:r,permission:Permission::Contributor,pull:p,source_oid:Some(a),target_oid:Some(b),merged_oid:None,merged_by:None,description:"",
         publication:Publication::None,comparison:x,comments:&[],comments_truncated:false,after:None,actions:Actions{merge:true,..Default::default()}};
@@ -249,7 +249,7 @@ fn pull_file_tabs_keep_only_the_selected_versions_inline_notes() {
     repo.features.compare = true;
     let pull = Pull {
         id: 42.try_into().unwrap(), author: "writer", created: 0, title: "Changes",
-        source: "work", target: "main", state: State::Open, body: "", comment_count: 2, reviews: None,
+        source: "work", target: "main", state: State::Open, draft: false, body: "", comment_count: 2, reviews: None,
     };
     let target = Oid::from_git("1111111111111111111111111111111111111111").unwrap();
     let source = Oid::from_git("2222222222222222222222222222222222222222").unwrap();
@@ -298,7 +298,7 @@ fn pull_file_tabs_keep_only_the_selected_versions_inline_notes() {
     use rv_ui::{code::{Oid,Permission},pr::*};
     let repos=[slug("field-work")];let mut r=repo(repos[0]);let a=Oid::from_git("1111111111111111111111111111111111111111").unwrap();
     let b=Oid::from_git("2222222222222222222222222222222222222222").unwrap();
-    let p=Pull{id:42.try_into().unwrap(),author:"writer",created:0,title:"<script>title</script>",reviews:None,source:"feature/x",target:"main",state:State::Open,body:"",comment_count:0};
+    let p=Pull{id:42.try_into().unwrap(),author:"writer",created:0,title:"<script>title</script>",reviews:None,source:"feature/x",target:"main",state:State::Open,draft:false,body:"",comment_count:0};
     let change=[Change{path:"<file>",state:ChangeState::Modified,diff:Diff::Text("@@\n+<script>bad</script>"),executable:None}];
     let v=PullDetail{repo:r,permission:Permission::Owner,pull:p,source_oid:Some(a),target_oid:Some(b),merged_oid:None,merged_by:None,description:"",
         publication:Publication::None,comparison:Compare{status:Merge::Ready,current_source:Some(a),current_target:Some(b),changes:Some(&change),..Compare::default()},

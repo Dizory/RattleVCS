@@ -95,7 +95,7 @@ fn main() {
     };
     let pulls=[pr::Pull{reviews:None,id:42.try_into().unwrap(),author:"writer",created:1798167600,
         title:if ru {"Поддержать поиск по задачам и обсуждениям"} else {"Search issues and discussions"},
-        source:"feature/work",target:"main",state:pr::State::Open,body:description,comment_count:23}];
+        source:"feature/work",target:"main",state:pr::State::Open,draft:false,body:description,comment_count:23}];
     let comments=[pr::Comment{number:23.try_into().unwrap(),author:"writer",created:1798167840,body:reply}];
     let changes=[pr::Change{path:"src/file.rs",state:pr::ChangeState::Modified,
         diff:pr::Diff::Text("@@ -1 +1 @@\n-old <a>\n+new <b>\n"),executable:None}];
@@ -179,7 +179,7 @@ fn main() {
                 pull:match view{
                     "branch-new"=>compare::Pull::Compose(None),
                     "branch-restored"=>compare::Pull::Compose(Some(compare::Draft{source:branch,target:"main",
-                        title:text("Добавить размеры детали","Add part dimensions"),body:"\n<details> & </textarea> review"})),
+                        title:text("Добавить размеры детали","Add part dimensions"),body:"\n<details> & </textarea> review",draft:false})),
                     "branch-existing"=>compare::Pull::Existing(17),
                     _=>compare::Pull::New
                 },
@@ -262,7 +262,7 @@ fn main() {
                 "branch-single"=>State::Single{branch:base,can_push:true},
                 "branch-moved"=>State::Moved,
                 "branch-draft"=>State::Draft(compare::Draft{source:branch,target:"main",
-                    title:text("Добавить размеры детали","Add part dimensions"),body:"<details> & </textarea> review"}),
+                    title:text("Добавить размеры детали","Add part dimensions"),body:"<details> & </textarea> review",draft:false}),
                 _=>State::Compared{branches:&refs,review},
             };
             compare::render(c,repo,state).unwrap()
