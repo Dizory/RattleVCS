@@ -426,6 +426,7 @@ pub(crate) static CATALOG: &[(&str, &str, &str)] = &[
     ("chrome.signout_label", "Sign out of your account", "Выйти из аккаунта"),
     ("chrome.skip", "Skip to content", "Перейти к содержимому"),
     ("code.archive", "Source archive", "Архив исходников"),
+    ("code.archived", "This repository is archived and read-only.", "Репозиторий в архиве и доступен только для чтения."),
     ("code.back_to_files", "Back to files", "К файлам"),
     ("code.binary", "Binary file", "Бинарный файл"),
     ("code.binary_preview", "This binary file cannot be previewed in the browser.", "Бинарный файл нельзя прочитать в браузере."),

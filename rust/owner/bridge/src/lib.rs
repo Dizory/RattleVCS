@@ -36,7 +36,11 @@ impl OwnerLanes{
  }
 }
 impl Lanes for OwnerLanes{
- fn available(&self,lane:Lane)->bool{match lane{Lane::Reader=>true,Lane::OwnedWrite=>self.write.is_some(),Lane::PrPublisher=>self.pr.is_some()}}
+ fn available(&self,lane:Lane)->bool{match lane{
+  Lane::Reader=>true,
+  Lane::OwnedWrite=>self.write.is_some(),
+  Lane::PrPublisher=>self.pr.is_some()&&rv_owner_custody::repository_archived(&self.claim)==Some(false),
+ }}
  fn call(&self,lane:Lane,token:&str,body:&[u8],until:Instant)->Option<Reply>{match lane{
   Lane::Reader=>self.reader.invoke(token,body,until),
   Lane::OwnedWrite=>{let(status,bytes)=self.write.as_ref()?.call(&self.claim,token.as_bytes(),body,until).ok()?;Some(Reply{status,body:bytes})},

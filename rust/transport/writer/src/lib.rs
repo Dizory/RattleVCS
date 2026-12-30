@@ -295,7 +295,7 @@ fn ordinary_permit(anchor:&Anchor,slug:&[u8],user:&[u8],digest:&[u8;32],deadline
     let db=open_guard(anchor,false)?;
     let allowed=authorize(&db,user,slug,digest,deadline)?;
     finish(anchor,db)?;
-    Some(allowed)
+    Some(allowed&&!rv_owner_custody::repository_archived_at(&anchor.path,std::str::from_utf8(slug).ok()?)?)
 }
 
 pub fn permit_registered(claim:&Admission,user:&[u8],pat:&[u8],deadline:Instant)->FixtureOutcome{
@@ -360,7 +360,8 @@ fn publish(
     barrier("before-db")?;
     if journal.snapshot().ok()?!=current.snap||Instant::now()>=until{return None;}
     let db=open_guard(anchor,true)?;
-    if !authorize(&db,user,slug,digest,until)?{
+    if !authorize(&db,user,slug,digest,until)?
+        ||rv_owner_custody::repository_archived_at(&anchor.path,std::str::from_utf8(slug).ok()?)?{
         finish(anchor,db)?;return Some(FixtureOutcome::Denied);
     }
     graph.recheck(target.objects(),target.mid,old_oid,new,&packs,until).ok()?;

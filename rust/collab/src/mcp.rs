@@ -4,7 +4,7 @@ use crate::{answer, no_auth, Fixture, db::{Audience,Principal}, discussion::{sel
 
 pub const VERSION:&str="2025-11-25";
 #[derive(Clone,Copy)]
-pub enum Profile<'a>{Discussion,CausalIssue,WakeOnly,OwnedCollab(&'a crate::volume::OwnedCall<'a>),OwnedRoster(&'a crate::volume::OwnedCall<'a>),OwnedDiscussion(&'a crate::volume::OwnedCall<'a>)}
+pub enum Profile<'a>{Discussion,CausalIssue,WakeOnly,OwnedCollab(&'a crate::volume::OwnedCall<'a>),OwnedRoster{hold:&'a crate::volume::OwnedCall<'a>,archived:bool},OwnedDiscussion(&'a crate::volume::OwnedCall<'a>)}
 const CREATE:&str=r#"{"name":"discussion_create","description":"Open a new discussion in an existing category.","inputSchema":{"type":"object","properties":{"category_number":{"type":"integer","minimum":1,"maximum":2147483647},"title":{"type":"string","maxLength":4096},"body":{"type":"string","maxLength":4096}},"required":["category_number","title","body"],"additionalProperties":false},"outputSchema":{"type":"object"},"annotations":{"readOnlyHint":false,"openWorldHint":false}}"#;
 const REPLY:&str=r#"{"name":"discussion_reply","description":"Add a reply to this discussion.","inputSchema":{"type":"object","properties":{"number":{"type":"integer","minimum":1,"maximum":2147483647},"body":{"type":"string","maxLength":4096},"parent_number":{"anyOf":[{"type":"integer","minimum":1,"maximum":2147483647},{"type":"null"}]}},"required":["number","body"],"additionalProperties":false},"outputSchema":{"type":"object"},"annotations":{"readOnlyHint":false,"openWorldHint":false}}"#;
 fn arg<'a>(p:&'a Params,k:&str)->Option<&'a Field>{p.iter().find(|(n,_)|n==k).map(|i|&i.1)}
@@ -55,8 +55,10 @@ pub fn reply(fixture:&Fixture,slug:&str,token:&str,principal:&Principal,body:Par
         "ping"=>result(&id,"{}"),
         "tools/list"=>{
             if arg(params,"cursor").is_some(){error(&id,-32602,"invalid cursor")}
-            else if let Profile::OwnedRoster(_)=profile{
+            else if let Profile::OwnedRoster{archived,..}=profile{
                 let names=match principal.mask{
+                 16 if archived&&fixture.scoped_roster()=>vec![crate::causal_issue::STATUS.to_string()],
+                 _ if archived=>Vec::new(),
                  64=>crate::collab_owned::roster_definitions(fixture.expanded_roster()),
                  4 if fixture.expanded_roster()=>vec![CREATE.to_string(),REPLY.to_string(),crate::discussion_answer::TOOL.replace(
                     r#","wake_job_id":{"type":"integer","minimum":1,"maximum":2147483647},"wake_lease_token":{"type":"string","maxLength":160}"#,"")],
@@ -84,9 +86,10 @@ pub fn reply(fixture:&Fixture,slug:&str,token:&str,principal:&Principal,body:Par
             else{result(&id,&format!(r#"{{"tools":[{},{}]}}"#,CREATE,REPLY))}
         }
         "tools/call"=>{
-            if let Profile::OwnedRoster(hold)=profile{
+            if let Profile::OwnedRoster{hold,archived}=profile{
                 let Some(name)=text(params,"name")else{return (200,error(&id,-32602,"unknown tool"))};
                 let Some(args)=object(params,"arguments").filter(|_|params.len()==2)else{return tool(&id,Result::Invalid)};
+                if archived && name!="wake_status"{return tool(&id,Result::Denied);}
                 if principal.mask==64&&(matches!(name,"issue_create"|"issue_comment")
                     ||fixture.expanded_roster()&&matches!(name,"issue_close"|"issue_reopen")){
                     if args.iter().any(|(k,_)|!matches!(k.as_str(),"number"|"title"|"body")){return tool(&id,Result::Invalid);}

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! A browser read keeps the publication gate from the first session check
 //! through rendering. The cold profile already holds an exclusive copy lease.
-use super::{copy_lease, repo_facts as facts, volume};
+use super::{copy_lease, repo_facts as facts, volume, workspace};
 use rv_git::{json::Params, prepare_read, PreparedRead, ReadError, ReadOp, SearchReport};
 use rv_ui as ui;
 use std::fs::File;
@@ -236,7 +236,8 @@ impl<'a> Repository<'a> {
         let permitted = self.actor.access >= 2
             && self.actor.role != ui::Role::Reader
             && self.slug == self.fence.slug
-            && self.fence.maintenance().is_some_and(|h| h.pr_open());
+            && self.fence.maintenance().is_some_and(|h| h.pr_open())
+            && !workspace::repository_archive::read(self.fence, self.slug).ok_or(ReadError::Unavailable)?.archived;
         Ok(if !permitted {
             Pull::None
         } else if draft {

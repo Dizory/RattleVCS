@@ -20,6 +20,12 @@ Users with write access can create files from the repository's Code view. On a s
 
 **Save draft** keeps the path, contents, commit message and base commit private to the account, including after signing out or restarting the application. **Discard draft** removes the saved entry. If the branch moves, the editor shows the current file alongside the draft. Review both and choose **Use current commit** before publishing. Committing always checks the user's current write grant, the pinned branch tip and direct-write branch rules before publishing the new Git object and ref receipt. For protected branches, commit on a branch that allows direct writes and open a pull request where available.
 
+## Archive and restore
+
+An owner can archive a repository from **Settings**. Its code, Git history, LFS objects, collaboration records and published files remain available to authorized readers. Git pushes, LFS uploads and repository changes through the browser, REST, CLI and MCP pause. Individual notification settings, access administration, credential revocation and disabling webhooks remain available. A repository can still provide source content for a fork or template. An archived destination must be restored before it can receive files.
+
+**Restore repository** re-enables writes under the current permissions and branch rules. The archive status persists in the enrolled workspace store across a verified stop and restart.
+
 ## Storage and handoff
 
 The paired stores and the existing schema 6 authentication database keep their formats. New repositories live only on the active Forge volume. The browser, holding the owner's publication gate, writes a recoverable filesystem intent, creates the empty tree and records the database and physical registration. It publishes the member's complete, empty Git journal through a no-replace rename on the control volume. The pinned owner retires its previous epoch, verifies the exact new membership and admits it in the next epoch. Requests arriving during that brief handoff wait for the next owner. The next verified Docker stop includes every registered member, their receipt histories and their LFS data in the stopped-state proof.
@@ -42,6 +48,6 @@ Use the installation's enrolled slug and authority. The recovery command rolls b
 
 ## Verification
 
-The synthetic Docker check creates a member over HTTP, rejects invalid and cross-origin forms, exercises viewer grants and revocation, transfers commits through stock Git, checks the browser branch, fork and template, and exercises web commits and persistent drafts. It runs `git fsck --strict` and clones again after a verified stop and replacement. Run the Docker fixture with `scripts/test-docker-native.sh` and a locally built native image. The test uses disposable stores and an isolated network. `scripts/verify-native-repository-lifecycle.py` is its browser and Git client.
+The synthetic Docker check creates a member over HTTP, rejects invalid and cross-origin forms, exercises viewer grants and revocation, transfers commits through stock Git, checks the browser branch, fork and template, and exercises web commits and persistent drafts. It also checks archive behavior across Git, LFS, browser, REST and MCP. It runs `git fsck --strict` and clones again after a verified stop and replacement. Run the Docker fixture with `scripts/test-docker-native.sh` and a locally built native image. The test uses disposable stores and an isolated network. `scripts/verify-native-repository-lifecycle.py` is its browser and Git client.
 
 A stopped-store rehearsal on disposable mounted volumes reconstructed an interrupted member journal. Recovery refused a staged binding with unrelated contents, completed the same registration from its exact partial binding, and passed the full application stopped-state inspection.

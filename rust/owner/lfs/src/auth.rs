@@ -306,6 +306,9 @@ impl Gate {
       Decision::Allowed=>{}, Decision::BadCredential=>return Err(Fail(401)),
       Decision::Hidden=>return Err(Fail(404)), Decision::Forbidden=>return Err(Fail(403)),
      }
+     if write&&rv_owner_custody::repository_archived_at(&self.0.path,slug).ok_or(Fail(503))?{
+      return Err(Fail(403));
+     }
      // This closure runs in the process and stack holding SQLite's write
      // transaction, including link/rename and their required fsyncs.
      let result=f()?;

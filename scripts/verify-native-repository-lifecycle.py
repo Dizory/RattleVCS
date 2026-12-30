@@ -4,10 +4,12 @@
 
 import argparse
 import base64
+import hashlib
 import html
 import http.client
 from http.cookies import SimpleCookie
 import ipaddress
+import json
 import re
 import secrets
 import subprocess
@@ -27,6 +29,7 @@ EDITOR = "editor-fixture"
 EDIT_FILE = "notes/One file.txt"
 EDIT_DRAFT = "My unpublished draft <script>alert(1)</script>\n"
 TEMPLATE = "template-fixture"
+ARCHIVE_TITLE = "Available after repository archiving"
 ADDRESS = "127.0.0.1"
 
 
@@ -180,9 +183,11 @@ def initial(owner, scratch, password):
     print("Created a private repository, verified stock Git and fsck, and enforced scoped PAT revocation.")
     create_fork(owner, viewer, user, scratch)
     synchronize_fork(owner, viewer, scratch)
-    upstream_review(owner, viewer, user, scratch)
+    pull = upstream_review(owner, viewer, user, scratch)
     browser_editor(owner, viewer, user, scratch, password)
     create_template(owner, viewer, scratch)
+    archive_primary(owner, pull)
+    archive_member(owner, scratch)
 
 
 def verify_checkout(scratch, token, *, user="owner"):
@@ -314,6 +319,7 @@ def upstream_review(owner, viewer, username, scratch):
     owner.request(grant, dict(viewer_access, username=username, level="viewer"), 303)
     require("Pull request from fork" not in viewer.request(pull), "upstream-only reader cannot discover the private fork")
     print("Opened a pinned upstream PR from a private fork and enforced its provenance audience.")
+    return pull
 
 
 def browser_editor(owner, viewer, username, scratch, password):
@@ -451,6 +457,133 @@ def verify_template(owner, scratch, source_branch):
     git(target, token, "fsck", "--strict")
 
 
+def archive_form(owner, root, action):
+    path = root + "/settings/archive"
+    form = form_fields(owner.request(root + "/settings"), path, "csrf", "version", "action")
+    require(form["action"] == action, "archive form reflects the current repository state")
+    return path, form
+
+
+def machine(path, token, status, data=None, *, mcp=False):
+    connection = http.client.HTTPConnection(ADDRESS, 18081, timeout=16)
+    headers = {"Host": HOST, "X-Forwarded-Proto": "https", "Authorization": "Bearer " + token}
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    if mcp:
+        headers["Accept"] = "application/json, text/event-stream"
+    try:
+        connection.request("POST" if data is not None else "GET", path,
+                           body=None if data is None else json.dumps(data), headers=headers)
+        response = connection.getresponse()
+        require(response.status == status, f"Machine route {path} returned {response.status}, wanted {status}")
+        return json.loads(response.read(2 << 20))
+    finally:
+        connection.close()
+
+
+def agent(owner, audience, scope):
+    page = "/native/agents/sandbox"
+    path = page + "/create"
+    form = form_fields(owner.request(page), path, "csrf", "nonce")
+    receipt = owner.request(path, dict(form, audience=audience, days="1", label="Archive QA", **{scope: "1"}), 201)
+    match = re.search(r'<code id="pat-secret"[^>]*>(rva_(?:mcp|api)_[A-Za-z0-9_-]{43})</code>', receipt)
+    require(match, "issued scoped synthetic agent key")
+    return match[1]
+
+
+def archive_primary(owner, pull):
+    root = "/r/sandbox"
+    write_api = agent(owner, "forge-api", "scope_issue_write")
+    write_mcp = agent(owner, "forge-mcp", "scope_issue_write")
+    read_mcp = agent(owner, "forge-mcp", "scope_repo_read")
+    api = "/repos/sandbox/api/v1/issue_create"
+    mcp = "/repos/sandbox/mcp"
+    listing = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
+    body = {"title": "Archived API write", "body": "This request must be refused."}
+    call = {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {"name": "issue_create", "arguments": body}}
+    require("issue_create" in json.dumps(machine(mcp, write_mcp, 200, listing, mcp=True)), "MCP writer was enabled")
+    close = root + "/pulls/close"
+    close_form = form_fields(owner.request(pull), close, "csrf", "slug", "id")
+    action, archive = archive_form(owner, root, "archive")
+    owner.request(action, archive, 303)
+    owner.request(close, close_form, 403)
+    archived_pull = owner.request(pull)
+    require("Pull request from fork" in archived_pull and 'id="pull-close"' not in archived_pull,
+            "archived pull request stays readable without edit controls")
+    require(machine(api, write_api, 403, body)["error"] == "repository archived", "archived repository refused REST issue creation")
+    require("issue_create" not in json.dumps(machine(mcp, write_mcp, 200, listing, mcp=True)), "archived MCP omitted the write tool")
+    require(machine(mcp, write_mcp, 200, call, mcp=True)["result"]["isError"], "archived MCP refused the write")
+    require("repo_info" in json.dumps(machine(mcp, read_mcp, 200, listing, mcp=True)), "archived MCP keeps read tools")
+    action, restore = archive_form(owner, root, "restore")
+    owner.request(action, restore, 303)
+    require("issue_create" in json.dumps(machine(mcp, write_mcp, 200, listing, mcp=True)), "restore re-enabled the scoped writer")
+
+
+def lfs(slug, token, payload, method, status):
+    connection = http.client.HTTPConnection(ADDRESS, 18081, timeout=16)
+    digest = hashlib.sha256(payload).hexdigest()
+    path = f"/git/{slug}.git/info/lfs/objects/{digest}"
+    credentials = base64.b64encode(f"owner:{token}".encode()).decode()
+    headers = {"Host": HOST, "X-Forwarded-Proto": "https", "Authorization": "Basic " + credentials}
+    if method == "PUT":
+        headers["Content-Type"] = "application/octet-stream"
+    try:
+        connection.request(method, path, body=payload if method == "PUT" else None, headers=headers)
+        response = connection.getresponse()
+        require(response.status == status, f"LFS {method} returned {response.status}, wanted {status}")
+        return response.read(4096)
+    finally:
+        connection.close()
+
+
+def archive_member(owner, scratch):
+    root = f"/r/{TEMPLATE}"
+    action, archive = archive_form(owner, root, "archive")
+    folder = scratch / "template-result"
+    token = pat(owner, slug=TEMPLATE)
+    issues = root + "/issues"
+    issue = form_fields(owner.request(issues), issues + "/create", "csrf", "slug")
+    detail = owner.request(issues + "/create", dict(issue, title=ARCHIVE_TITLE, description="Archive fixture."), 303)
+    lfs(TEMPLATE, token, b"An archived LFS payload", "PUT", 200)
+    owner.request(action, dict(archive, csrf="Z" * 43), 403)
+    require(owner.request(action, archive, 303) == root + "/settings#repository-archive", "archived a registered member")
+    owner.request(action, archive, 409)
+    code = owner.request(root)
+    require("archived and read-only" in code and "Create file</a>" not in code, "Code identifies the read-only member")
+    require(ARCHIVE_TITLE in owner.request(detail), "an archived issue stays readable")
+    owner.request(issues + "/create", dict(issue, title="Refused archived issue", description=""), 403)
+    owner.request(root + "/projects", {"csrf": archive["csrf"], "action": "create"}, 403)
+    owner.request(root + "/environments", {"csrf": archive["csrf"], "action": "create"}, 403)
+    require(lfs(TEMPLATE, token, b"An archived LFS payload", "GET", 200) == b"An archived LFS payload", "archived LFS stays readable")
+    lfs(TEMPLATE, token, b"A refused LFS payload", "PUT", 403)
+    (folder / "archived.txt").write_text("Refused archival test push\n", encoding="utf-8")
+    git(folder, token, "add", "archived.txt")
+    git(folder, token, "commit", "-qm", "Attempt a push while archived")
+    git(folder, token, "push", "-q", "origin", "HEAD:refs/heads/main", allowed=False)
+    git(folder, token, "fetch", "-q", "origin", "main")
+    require(git(folder, token, "rev-parse", "FETCH_HEAD") == git(folder, token, "rev-parse", "HEAD^"),
+            "archived repository rejected the write and still serves stock Git reads")
+    print("Archived repositories blocked Git, LFS, browser, REST and MCP writes while preserving reads.")
+
+
+def restore_member(owner, scratch):
+    root = f"/r/{TEMPLATE}"
+    require("archived and read-only" in owner.request(root), "archival state survived replacement")
+    require(ARCHIVE_TITLE in owner.request(root + "/issues"), "archived issue survived replacement")
+    action, restore = archive_form(owner, root, "restore")
+    owner.request(action, restore, 303)
+    require("archived and read-only" not in owner.request(root), "restore re-enabled the member")
+    token = pat(owner, slug=TEMPLATE)
+    folder = scratch / "template-result"
+    (folder / "restored.txt").write_text("Restored repository fixture\n", encoding="utf-8")
+    git(folder, token, "add", "restored.txt")
+    git(folder, token, "commit", "-qm", "Push after archive restoration")
+    git(folder, token, "push", "-q", "origin", "HEAD:refs/heads/main")
+    git(folder, token, "fsck", "--strict")
+    print("The archived member stayed read-only through verified replacement and accepted writes after restoration.")
+
+
 def main():
     global ADDRESS
     parser = argparse.ArgumentParser(description=__doc__)
@@ -476,6 +609,7 @@ def main():
             require(REVIEW_TITLE in owner.request("/r/sandbox/pulls"), "fork PR survived application replacement")
             reopen_editor(owner, scratch)
             verify_template(owner, scratch, "feature/browser")
+            restore_member(owner, scratch)
             print("The repository, access settings, journal and Git commit survived verified replacement.")
         else:
             initial(owner, scratch, password)

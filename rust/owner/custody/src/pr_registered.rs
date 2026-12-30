@@ -306,7 +306,7 @@ fn change_source(claim:&Admission,gate:&PublishGate<'_>,request:&SourceRequest<'
   Err(_)=>return None,
  };
  if !current.stock_witness{return Some(PrReply::Busy);}
- if !permitted(&db)?{return Some(PrReply::Denied);}
+ if !permitted(&db)?||super::repository_archived(claim)?{return Some(PrReply::Denied);}
  let Some(row)=sql::row(&db,slug,number)? else{return Some(PrReply::Denied);};
  if row.source==row.target||from==base||sql::has_intent(&db,slug,number)?||
     !policy.good(&row.source,until).ok()?||!policy.good(&row.target,until).ok()?{return Some(PrReply::Stale);}
@@ -443,6 +443,7 @@ fn registered(claim:&Admission,gate:&PublishGate<'_>,caller:Caller<'_>,input:PrC
     None
    },
   };
+  if super::repository_archived(claim)?{return Some(PrReply::Denied);}
   match input{
    PrCall::Open{source,target,from,base,title,body}=>{
     let author=caller.author(&who)?;

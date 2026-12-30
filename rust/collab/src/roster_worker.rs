@@ -53,7 +53,12 @@ fn invoke(f:&Fixture,hold:&crate::volume::OwnedCall<'_>,token:&str,raw:&[u8])->R
  if args.iter().any(|(key,_)|!matches!(key.as_str(),"jsonrpc"|"id"|"method"|"params")){return bad_head();}
  // Never invoke alternate profiles or providers in this MCP branch, causal arguments,
  // payloads with an externally supplied actor, or implicit wake jobs.
- let reply=mcp::reply(f,&f.slug,token,&principal,args,mcp::Profile::OwnedRoster(hold));
+ let archived=(||{
+  let auth=std::str::from_utf8(f.db_name.strip_suffix(&[0])?).ok()?;
+  rv_owner_custody::repository_archived_at(std::path::Path::new(auth),&f.slug)
+ })();
+ let Some(archived)=archived else{return crate::unavailable()};
+ let reply=mcp::reply(f,&f.slug,token,&principal,args,mcp::Profile::OwnedRoster{hold,archived});
  match discussion::transport(f,&f.slug,token,Audience::Mcp){
   Ok(p) if p==principal&&f.roster_permits(&p)&&hold.still(f).is_some()=>reply,
   Ok(_)|Err(Result::NoAuth)=>crate::no_auth(),

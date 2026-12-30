@@ -9,3 +9,4 @@ publish=false
 qa-hooks=[]
 [dependencies]
 rv-kernel = { path = "../../kernel" }
+rv-owner-custody = { path = "../../owner/custody" }

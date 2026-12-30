@@ -224,13 +224,13 @@ pub(super) fn header(l:Locale,slug:Slug<'_>,tab:&str,title:&str,subtitle:&str,tr
     fill(REPO_HEADER_4,&[tab,trail,&heading,after])
 }
 pub fn render(c:Chrome<'_>,s:Code<'_>)->Result<String,Denial>{
-    render_with_controls(c,s,ForkLinks::default(),EditorLinks::None)
+    render_with_controls(c,s,ForkLinks::default(),EditorLinks::None,false)
 }
 #[derive(Clone,Copy,Default)]
 pub struct ForkLinks<'a>{pub create:bool,pub parent:Option<Slug<'a>>,pub sync:bool,pub review:bool}
 #[derive(Clone,Copy)]
 pub enum EditorLinks{None,Create,File}
-pub fn render_with_controls(c:Chrome<'_>,s:Code<'_>,fork:ForkLinks<'_>,editor:EditorLinks)->Result<String,Denial>{
+pub fn render_with_controls(c:Chrome<'_>,s:Code<'_>,fork:ForkLinks<'_>,editor:EditorLinks,archived:bool)->Result<String,Denial>{
     if !c.visible_repos.contains(&s.repo.slug){return Err(Denial::UnknownRepository)}
     let l=c.locale;let slug=s.repo.slug;let clone=clone_url(s);
     let prefix=if clone.starts_with('/'){fill(REPO_0,&[&l.tr("code.git_address_prefix")])}else{String::new()};
@@ -272,7 +272,8 @@ pub fn render_with_controls(c:Chrome<'_>,s:Code<'_>,fork:ForkLinks<'_>,editor:Ed
         EditorLinks::None=>String::new(),
     };
     let toolbar=fill(REPO_5,&[&l.tr("code.tools"),&branch_picker(l,s),&tag_link,&(compare+&search+&fork_link+&edit),&menu]);
-    let heading=header(l,slug,"code",slug.0,"","",&fork_origin,&toolbar);
+    let mut heading=header(l,slug,"code",slug.0,"","",&fork_origin,&toolbar);
+    if archived{let _=write!(heading,"<p class=\"ws-warning\" role=\"status\">{}</p>",l.tr("code.archived"));}
     let body=if s.branches.is_empty()&&s.commits.is_empty()&&s.path.is_empty(){
         heading+&fill(REPO_6,&[&l.tr("code.files"),&empty(l,"branch","code.no_branches","code.files_after_push"),&empty_import(l,s,&clone),&panel])
     }else{

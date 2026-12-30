@@ -67,7 +67,7 @@ fn sqlite_ok(code: i32) -> Option<()> {
 // Detached nested-emulation evidence profile only. Bound both elapsed time
 // and SQLite VM progress independently; the busy timeout remains 400 ms.
 struct SqlBudget{stop:Instant,remaining:u32}
-pub struct Db(Sqlite, Box<SqlBudget>);
+pub struct Db(Sqlite, Box<SqlBudget>, Option<(std::path::PathBuf, String)>);
 unsafe extern "C" fn budget(raw:*mut c_void)->i32{
  if raw.is_null(){return 1}
  let cap=unsafe{&mut *raw.cast::<SqlBudget>()};
@@ -79,7 +79,11 @@ impl Db {
     pub fn open(fence:&Fixture,write:bool) -> Option<Self> {
         if unsafe { sqlite3_libversion_number() } < MIN_SQLITE { return None; }
         fence.live()?;
-        let mut handle=Db(ptr::null_mut(),Box::new(SqlBudget{stop:Instant::now()+Duration::from_millis(2400),remaining:512}));
+        let archive_scope=if write{
+            let auth=str::from_utf8(fence.db_name.strip_suffix(&[0])?).ok()?;
+            Some((std::path::PathBuf::from(auth),fence.slug.clone()))
+        }else{None};
+        let mut handle=Db(ptr::null_mut(),Box::new(SqlBudget{stop:Instant::now()+Duration::from_millis(2400),remaining:512}),archive_scope);
         let rc = unsafe { sqlite3_open_v2(
             fence.db_name.as_ptr(), &mut handle.0,
             (if write {OPEN_READWRITE} else {1}) | OPEN_PRIVATECACHE | OPEN_NOFOLLOW, ptr::null(),
@@ -192,6 +196,10 @@ impl Db{
  pub fn close(mut self)->Option<()>{unsafe{sqlite3_progress_handler(self.0,0,None,ptr::null_mut());}sqlite_ok(unsafe{sqlite3_close(self.0)})?;self.0=ptr::null_mut();Some(())}
  pub fn check_schema(&self,write:bool)->Option<()>{
   if write{self.control(b"BEGIN IMMEDIATE\0")?}else{self.control(b"BEGIN DEFERRED\0")?}
+  if write{
+   let (auth,slug)=self.2.as_ref()?;
+   if rv_owner_custody::repository_archived_at(auth,slug)?{return None;}
+  }
   if self.scalar(b"PRAGMA main.application_id\0",None)?!=Some(APP_ID)||self.scalar(b"PRAGMA main.user_version\0",None)?!=Some(6){return None;}
   let s=self.prepare(SCHEMA,true)?;
   unsafe{

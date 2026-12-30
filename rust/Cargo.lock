@@ -80,6 +80,7 @@ name = "rv-native-reusable-packed-branches"
 version = "0.1.0"
 dependencies = [
  "rv-kernel",
+ "rv-owner-custody",
 ]
 
 [[package]]
@@ -148,6 +149,9 @@ dependencies = [
 [[package]]
 name = "rv-rust-collab"
 version = "0.1.0"
+dependencies = [
+ "rv-owner-custody",
+]
 
 [[package]]
 name = "rv-rust-lfs"

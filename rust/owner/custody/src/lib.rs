@@ -41,6 +41,8 @@ pub mod browser_branch;
 #[path="../../../browser_fork.rs"]
 pub mod browser_fork;
 mod fork;
+mod repository_archive;
+pub use repository_archive::{repository_archived,repository_archived_at};
 pub use fork::{permit_repository_copy,publish_repository_copy};
 mod fork_transfer;
 pub use fork_transfer::{permit_fork_transfer,publish_fork_transfer};
@@ -335,7 +337,7 @@ fn ordinary_permit(anchor:&Anchor,slug:&[u8],user:&[u8],digest:&[u8;32],deadline
     let db=open_guard(anchor,false)?;
     let allowed=authorize(&db,user,slug,digest,deadline)?;
     finish(anchor,db)?;
-    Some(allowed)
+    Some(allowed&&!repository_archived_at(&anchor.path,std::str::from_utf8(slug).ok()?)?)
 }
 
 pub fn permit_registered(claim:&Admission,user:&[u8],pat:&[u8],deadline:Instant)->FixtureOutcome{

@@ -102,6 +102,8 @@ fn decode(raw:&[u8],create:bool)->Option<Form>{
 enum Action{Issued(Ticket),Revoked,Denied,Conflict,Unavailable}
 fn apply(f:&volume::Fence,slug:&str,d:&[u8;32],input:Form,pending:&mut Permits)->Action{
  let result=(||{
+  let archived=matches!(&input,Form::Issue{scope,..} if scope=="write")
+   &&workspace::repository_archive::read(f,slug)?.archived;
   let db=Db::open(f,true)?;db.check_schema(f,true)?;
   let csrf=match &input{Form::Issue{csrf,..}|Form::Revoke{csrf,..}=>csrf};
   let Some(actor)=token_actor(f,&db,slug,d)?.filter(|a|eq(a.csrf.as_bytes(),csrf.as_bytes())) else{return Some(Action::Denied)};
@@ -112,7 +114,7 @@ fn apply(f:&volume::Fence,slug:&str,d:&[u8;32],input:Form,pending:&mut Permits)-
    },
    Form::Issue{csrf,request,scope,days,label}=>{
     let write=scope=="write";
-    if write&&actor.access<2{return Some(Action::Denied)}
+    if write&&(actor.access<2||archived){return Some(Action::Denied)}
     if !pending.consume(slug,d,&request){return Some(Action::Conflict)}
     let now=human_auth::now()?;
     // Profile stays scoped to this repository. Expired rows elsewhere need
@@ -135,7 +137,7 @@ fn apply(f:&volume::Fence,slug:&str,d:&[u8;32],input:Form,pending:&mut Permits)-
 fn start(l:browser_discussion::Words)->String{
  maintenance_pages::start(l,l.t("Токены Git","Git tokens"))
 }
-fn page(l:browser_discussion::Words,b:&str,v:&View,nonce:&str)->String{
+fn page(l:browser_discussion::Words,b:&str,v:&View,nonce:&str,archived:bool)->String{
  let mut s=start(l);
  s.push_str(l.t("<h1>Токены Git этого репозитория</h1>","<h1>Git tokens for this repository</h1>"));
  s.push_str(&format!("<form id=\"pat-issue\" method=\"post\" action=\"{}/issue\">",b));
@@ -145,7 +147,7 @@ fn page(l:browser_discussion::Words,b:&str,v:&View,nonce:&str)->String{
  s.push_str("<input name=\"label\" maxlength=\"80\" required></label>");
  s.push_str(l.t("<label>Права ","<label>Scope "));
  s.push_str(l.t("<select name=\"scope\"><option value=\"read\">Чтение</option>","<select name=\"scope\"><option value=\"read\">Read</option>"));
- if v.account.access>=2{s.push_str(l.t("<option value=\"write\">Запись</option>","<option value=\"write\">Write</option>"));}
+ if v.account.access>=2&&!archived{s.push_str(l.t("<option value=\"write\">Запись</option>","<option value=\"write\">Write</option>"));}
  s.push_str("</select></label>");
  s.push_str(l.t("<label>Срок (дней) ","<label>Lifetime (days) "));
  s.push_str("<input type=\"number\" name=\"days\" min=\"1\" max=\"90\" value=\"7\" required></label>");
@@ -209,7 +211,8 @@ pub fn route(stream:&mut TcpStream,initial:Vec<u8>,f:&volume::Fence,slug:&str,pe
   if !initial.is_empty()||ct.is_some()||len.is_some_and(|n|n!="0"){return bad_head()}
   let snapshot=match view(f,slug,&d){Some(Some(v))=>v,Some(None)=>return browser_denied_lang(l),None=>return unavailable()};
   let Some(nonce)=pending.mint(slug,&d) else{return unavailable()};
-  let html=page(l,&base,&snapshot,nonce);
+  let Some(archive)=workspace::repository_archive::read(f,slug)else{return unavailable()};
+  let html=page(l,&base,&snapshot,nonce,archive.archived);
   return match view(f,slug,&d){Some(Some(fresh)) if fresh==snapshot=>(200,html),Some(Some(_))=>answer(409,l.t("Обновите страницу.","Reload this page.")),
    Some(None)=>browser_denied_lang(l),None=>unavailable()}
  }

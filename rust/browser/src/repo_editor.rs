@@ -369,6 +369,10 @@ pub(super) fn post(
     if !repo_pull_open::csrf_matches(&repo.actor, csrf) {
         return browser_denied_lang(l);
     }
+    let Some(archive) = workspace::repository_archive::read(f, slug) else { return unavailable() };
+    if archive.archived {
+        return workspace::repository_archive::notice(l);
+    }
     let Some((current, current_text)) = state(&repo, branch, operation, &draft.path) else {
         return not_found();
     };

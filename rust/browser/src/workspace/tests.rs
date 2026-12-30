@@ -23,6 +23,7 @@ fn ctx<'a>(db: &'a Db, a: &'a repo_facts::Actor, slug: &'a str, op: &'a str) -> 
         op,
         repo: None,
         branches: &[],
+        archived: false,
         words: browser_discussion::Words { ru: false },
         now: 1890000000,
     }

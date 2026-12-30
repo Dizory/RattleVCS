@@ -470,6 +470,15 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
   let route=repo.split_once('?').map_or(repo,|(p,_)|p);
   let (slug,op)=route.split_once('/').unwrap_or((route,""));
   if !copy_lease::slug(slug){return not_found();}
+  if op=="settings/archive"{
+   if method!="POST"||route!=repo||state.owner.is_none()||peer_read||!f.maintenance().is_some_and(|h|h.active_member(slug)){return not_found()}
+   if origin.is_none()||site!=Some("same-origin")||mode!=Some("navigate")||dest!=Some("document"){return untrusted()}
+   if ct!=Some("application/x-www-form-urlencoded"){return bad_head()}
+   let Some(size)=len.and_then(copy_lease::decimal).and_then(|n|usize::try_from(n).ok())else{return bad_head()};
+   if size>512{return answer(413,"Form too large")}
+   let Some(raw)=input_body(stream,initial,size)else{return bad_head()};
+   return workspace::repository_archive::post(f,slug,&raw,&cookies)
+  }
   if op=="edit"{
    let Some(socket)=state.owner else{return not_found()};
    if !f.maintenance().is_some_and(|h|h.live_repositories()&&h.active_member(slug)){return not_found()}

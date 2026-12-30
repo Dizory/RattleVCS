@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Error {
+    Archived,
     Invalid,
     Denied,
     Missing,
@@ -216,10 +217,12 @@ fn apply(f: &volume::Fence, slug: &str, session: &[u8; 32], csrf: &str, route: R
     if !available(f, slug) {
         return Err(Error::Missing);
     }
+    let archived=workspace::repository_archive::read(f,slug).ok_or(Error::Unavailable)?.archived;
     let db = Db::open(f, true).ok_or(Error::Unavailable)?;
     db.check_schema(f, true).ok_or(Error::Unavailable)?;
     let actor = browser_issue::authenticate_write(&db, slug, session, csrf)
         .ok_or(Error::Unavailable)?.ok_or(Error::Denied)?;
+    if archived { return Err(Error::Archived); }
     let catalog = repo_create::registered(&db).ok_or(Error::Unavailable)?;
     repo_create::census(h, &catalog, None, false).ok_or(Error::Unavailable)?;
     let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()
@@ -261,6 +264,7 @@ pub(super) fn post(f: &volume::Fence, slug: &str, route: Route, raw: &[u8], cook
         Ok(url) => (303, url),
         Err(Error::Invalid) => answer(400, l.t("Проверьте поля и длину текста.", "Check the form fields and text length.")),
         Err(Error::Denied) => browser_denied_lang(l),
+        Err(Error::Archived) => workspace::repository_archive::notice(l),
         Err(Error::Missing) => not_found(),
         Err(Error::Conflict) => answer(409, l.t("Запись изменилась или действие недоступно. Обновите страницу.", "The record changed or does not allow this action. Reload the page.")),
         Err(Error::Full) => answer(409, l.t("Достигнут предел записей. Обратитесь к владельцу.", "The record limit was reached. Contact the owner.")),

@@ -21,6 +21,14 @@ pub struct Features{
  pub search:bool,
  pub peer_read:bool,
 }
+impl Features{
+ pub fn archived(&mut self){
+  self.discussion_actions.audit|=self.collaboration;
+  self.collaboration=false;
+  self.issue_projects=false;
+  self.pr_actions=pr::Actions::default();
+ }
+}
 fn permission(v:u8)->Option<code::Permission>{match v{1=>Some(code::Permission::Viewer),2=>Some(code::Permission::Contributor),3=>Some(code::Permission::Owner),_=>None}}
 fn issue(v:&facts::Issue)->issue::Issue<'_>{issue::Issue{number:v.id,title:&v.title,author:&v.author,created:v.created,status:v.state,comment_count:v.count,body:&v.body}}
 fn topic(v:&facts::Topic)->discussion::Topic<'_>{discussion::Topic{number:v.id,category:&v.category,kind:v.kind,title:&v.title,author:&v.author,created:v.created,locked:v.locked,hidden:v.hidden,accepted:v.accepted,count:v.count,body:&v.body}}
@@ -98,7 +106,7 @@ pub(super) fn render_with_review(a:&facts::Actor,slug:&str,loc:ui::Locale,data:&
  },_=>None}
 }
 
-pub fn page(f:&volume::Fence,path:&str,cookies:&[&str],features:Features)->Reply{
+pub fn page(f:&volume::Fence,path:&str,cookies:&[&str],mut features:Features)->Reply{
  let (path,revision,after)=match owned_fd::review_path(path){
   Some((base,n,after)) if !features.peer_read&&!features.large=>(base,Some(n),after),
   Some(_)=>return not_found(),None=>(path,None,None),
@@ -120,6 +128,8 @@ pub fn page(f:&volume::Fence,path:&str,cookies:&[&str],features:Features)->Reply
  let Some(h)=f.maintenance()else{return unavailable()};
  let Some(_gate)=h.hot_gate()else{return unavailable()};
  let (actor,data)=match facts::read(f,slug,selection,&d){Some(Some(v))=>v,Some(None)=>return not_found(),None=>return unavailable()};
+ let Some(archive)=workspace::repository_archive::read(f,slug)else{return unavailable()};
+ if archive.archived{features.archived();}
  let Some(page)=render(&actor,slug,loc,&data,features)else{return not_found()};
  if page.len()>512*1024{return unavailable()}
  match facts::authorized(f,slug,&d,&actor){Some(true)=>(200,page),Some(false)=>not_found(),None=>unavailable()}
@@ -127,9 +137,9 @@ pub fn page(f:&volume::Fence,path:&str,cookies:&[&str],features:Features)->Reply
 
 /// Feature flags belong to the owning router only.
 #[derive(Clone,Copy,Default)]
-pub struct CodeFeatures<'a>{pub lfs:bool,pub branch_create:bool,pub archive:bool,pub discussions:bool,pub search:bool,pub peer_read:bool,pub fork_create:bool,pub fork_parent:Option<&'a str>,pub fork_review:bool,pub file_edit:bool}
+pub struct CodeFeatures<'a>{pub lfs:bool,pub branch_create:bool,pub archive:bool,pub archived:bool,pub discussions:bool,pub search:bool,pub peer_read:bool,pub fork_create:bool,pub fork_parent:Option<&'a str>,pub fork_review:bool,pub file_edit:bool}
 pub(super) fn render_code(a:&facts::Actor,slug:&str,loc:ui::Locale,f:&facts::CodeFacts,origin:&str,flags:CodeFeatures<'_>)->Option<String>{
- let permission=permission(a.access)?;
+ let permission=if flags.archived {code::Permission::Viewer}else{permission(a.access)?};
  let visible:Vec<_>=a.visible.iter().map(|s|ui::Slug::from_catalog(s)).collect::<Option<_>>()?;
  let csrf=ui::Csrf::from_session(&a.csrf)?;
  let slug=ui::Slug::from_catalog(slug)?;
@@ -144,7 +154,7 @@ pub(super) fn render_code(a:&facts::Actor,slug:&str,loc:ui::Locale,f:&facts::Cod
  Some((path,node))=>code::ReadmeStatus::Existing(code::Readme{path,preview:match node{facts::CodeNode::Text(s)=>code::Node::Text(s),facts::CodeNode::Binary=>code::Node::Binary,facts::CodeNode::Limited=>code::Node::Limited,_=>return None}}),
  None=>code::ReadmeStatus::Missing,
  }}else{code::ReadmeStatus::Hidden};
- let editor=if flags.file_edit&&a.access>=2{match &f.node{
+ let editor=if flags.file_edit&&a.access>=2&&!flags.archived{match &f.node{
   facts::CodeNode::Tree(..)=>code::EditorLinks::Create,
   facts::CodeNode::Text(text) if rv_git::editable_text(text)&&rv_git::valid_edit_path(&f.path)=>code::EditorLinks::File,
   _=>code::EditorLinks::None,
@@ -152,7 +162,7 @@ pub(super) fn render_code(a:&facts::Actor,slug:&str,loc:ui::Locale,f:&facts::Cod
  code::render_with_controls(c,code::Code{repo:r,permission,branch:&f.branch,branches:&branches,path:&f.path,node,commits:&committed,tip,readme,tags:None,
  actions:code::Actions{named_branches:flags.branch_create,lfs:flags.lfs,archive:flags.archive,commit_details:!flags.peer_read},canonical_origin:Some(origin)},
  code::ForkLinks{create:flags.fork_create&&a.access==3&&tip.is_some(),parent:flags.fork_parent.and_then(ui::Slug::from_catalog),
-  sync:a.access>=2,review:flags.fork_review},editor).ok()
+  sync:a.access>=2&&!flags.archived,review:flags.fork_review},editor,flags.archived).ok()
 }
 pub(super) const MAX_CODE_PAGE:usize=1024*1024;
 pub fn code_page(f:&volume::Fence,path:&str,cookies:&[&str],flags:CodeFeatures<'_>)->Reply{
@@ -166,10 +176,11 @@ pub fn code_page(f:&volume::Fence,path:&str,cookies:&[&str],flags:CodeFeatures<'
  let Ok(branches)=repo.branches()else{return unavailable()};
  if target.moved(&branches){return answer(409,l.t("Ветка изменилась. Откройте поиск заново.","The branch moved. Reopen search."))}
  let Some(view)=facts::code_facts(&repo,target,branches)else{return unavailable()};
+ let Some(archive)=workspace::repository_archive::read(f,slug)else{return unavailable()};
  let fork_parent=f.maintenance().and_then(|h|h.fork_parent(slug,&repo.actor.visible));
  let fork_review=repo.actor.access>=2&&fork_parent.is_some_and(|parent|
   f.maintenance().is_some_and(|h|h.anchor==parent&&h.pr_open())&&maintenance_pages::access(f,parent,cookies).flatten().is_some_and(|access|access>=2));
- let Some(body)=render_code(&repo.actor,slug,loc,&view,&f.origin,CodeFeatures{fork_parent,fork_review,..flags})else{return unavailable()};
+ let Some(body)=render_code(&repo.actor,slug,loc,&view,&f.origin,CodeFeatures{fork_parent,fork_review,archived:archive.archived,..flags})else{return unavailable()};
  if body.len()>MAX_CODE_PAGE{return unavailable()}
  match repo.authorized(){Some(true)=>(200,body),Some(false)=>not_found(),None=>unavailable()}
 }

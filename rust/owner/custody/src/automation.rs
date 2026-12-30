@@ -16,6 +16,7 @@ use std::ffi::CString;
 use std::fs::{self, File};
 use std::io;
 use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
+use std::path::Path;
 use std::time::{Duration, Instant};
 #[path = "../../../review_gate.rs"]
 mod review_gate;
@@ -64,7 +65,11 @@ pub fn published_releases(claim: &Admission, until: Instant) -> io::Result<Vec<P
 }
 
 pub(crate) fn catalog(claim: &Admission, write: bool) -> Option<Option<Db>> {
-    let dir = claim.auth_path().ok()?.parent()?;
+    catalog_at(claim.auth_path().ok()?, write)
+}
+
+pub(crate) fn catalog_at(auth: &Path, write: bool) -> Option<Option<Db>> {
+    let dir = auth.parent()?;
     let path = dir.join("workspace.sqlite3");
     let m = match fs::symlink_metadata(&path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(None),
@@ -114,7 +119,7 @@ pub(crate) fn direct(claim: &Admission, branch: &str) -> Option<bool> {
     let Some(db) = catalog(claim, false)? else {
         return Some(true);
     };
-    Some(
+    Some(!super::repository_archive::stored(&db,claim.slug())? &&
         n(
             &db,
             b"SELECT count(*) FROM rules WHERE slug=?1 AND branch=?2",
@@ -136,6 +141,7 @@ pub(crate) fn merge(
         return Some(true);
     };
     let slug = claim.slug();
+    if super::repository_archive::stored(&db,slug)? { return Some(false); }
     let q = db.pr_stmt(
         b"SELECT approvals,check_id FROM rules WHERE slug=?1 AND branch=?2",
         &[T(slug), T(branch)],

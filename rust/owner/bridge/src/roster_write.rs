@@ -63,6 +63,19 @@ impl Lane{
   if token.len()!=51||!token.starts_with(b"rva_api_")||!token[8..].iter().all(|c|c.is_ascii_alphanumeric()||b"_-".contains(c))||
        !(1..=15).contains(&op)||raw.is_empty()||raw.len()>32768{return Err(bad());}
   let g=claim.enter()?;
+  match rv_owner_custody::repository_archived(claim){
+   Some(true) if !matches!(op,11|14)=>{
+    use rv_owner_custody::{transport_pr_principal,PrAudience};
+    let response=match transport_pr_principal(claim,token,PrAudience::Api,stop){
+     Some(Some(_))=>(403,br#"{"error":"repository archived"}"#.to_vec()),
+     Some(None)=>(401,br#"{"error":"authentication required"}"#.to_vec()),
+     None=>return Err(bad()),
+    };
+    return Ok(response);
+   }
+   Some(_)=>{},
+   None=>return Err(bad()),
+  }
   let mut input=Vec::with_capacity(57+raw.len());
   input.extend_from_slice(b"RWC2A");input.push(op);input.extend_from_slice(token);input.extend_from_slice(raw);
   let out=self.exchange(claim,&g,&input,stop);

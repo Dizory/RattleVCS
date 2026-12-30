@@ -149,16 +149,18 @@ fn mutate(f:&volume::Fence,slug:&str,d:&[u8;32],p:&mut Permits,form:Form,allowed
   let _gate=f.maintenance()?.hot_gate()?;
   let event_feed=matches!(&form,Form::Create{poll_events:true,..});
   let (csrf,nonce,action)=match &form{Form::Create{csrf,nonce,..}=>(csrf,nonce,0),Form::Revoke{csrf,nonce,..}=>(csrf,nonce,1),Form::Rotate{csrf,nonce,..}=>(csrf,nonce,2)};
+  let archived=action!=1&&workspace::repository_archive::read(f,slug)?.archived;
   if event_feed{
    // Opening the workspace may create a file. Verify authority before that
    // side effect, and verify it again in the transaction that creates the key.
    let db=Db::open(f,false)?;db.check_schema(f,false)?;
    let valid=owner(&db,slug,d)?.is_some_and(|a|ct(a.csrf.as_bytes(),csrf.as_bytes()));
    human_auth::finish(f,db)?;
-   if !valid||f.maintenance()?.agent_grants(slug)?.1&events_api::SCOPE==0{return Some(Applied::Denied)}
+   if !valid||archived||f.maintenance()?.agent_grants(slug)?.1&events_api::SCOPE==0{return Some(Applied::Denied)}
   }
   let db=if event_feed{workspace::open_events(f,true)?}else{let db=Db::open(f,true)?;db.check_schema(f,true)?;db};
   let Some(who)=owner(&db,slug,d)?.filter(|a|ct(a.csrf.as_bytes(),csrf.as_bytes())) else{return Some(Applied::Denied)};
+  if archived{return Some(Applied::Denied)}
   let merge=matches!(&form,Form::Create{aud:Audience::Mcp,mask:merge_issue_grant::MERGE,..});
   // Recheck the attested current catalogue and both pinned operator marks
   // under the SAME publish gate and SQLite writer reservation as issuance.

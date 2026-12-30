@@ -231,6 +231,7 @@ fn submission(slug: &str, op: &str, raw: &[u8]) -> Option<Submission> {
 
 #[derive(PartialEq, Eq, Debug)]
 enum Outcome {
+    Archived,
     Commented(i64, Option<u32>),
     Closed,
     Denied,
@@ -289,6 +290,7 @@ fn apply(
     if !lease.pr_open() || lease.agent_grants(slug).is_none() {
         return Some(Outcome::Denied);
     }
+    let archived=workspace::repository_archive::read(f,slug)?.archived;
     let db = Db::open(f, true)?;
     db.check_schema(f, true)?;
     let catalog = repo_create::registered(&db)?;
@@ -303,6 +305,7 @@ fn apply(
     let Some(actor) = authorized(write)? else {
         return Some(Outcome::Denied);
     };
+    if archived { return Some(Outcome::Archived); }
     let n = form.number;
     let key = [T(slug), N(n)];
     // The preview read released its gate. The write transaction must still
@@ -611,6 +614,7 @@ pub(super) fn post(f: &volume::Fence, slug: &str, op: &str, raw: &[u8], cookies:
         }
         Some(Outcome::Closed) => (303, format!("/r/{slug}/pulls/{}", form.number)),
         Some(Outcome::Denied) => browser_denied_lang(l),
+        Some(Outcome::Archived) => workspace::repository_archive::notice(l),
         Some(Outcome::Resolved) => {
             recovery::rejected(f, &session, l, &form, pr::ReviewFailure::Changed)
         }

@@ -68,6 +68,8 @@ pub(super) fn page(
     let repo_facts::Data::PullDetail(row, comments, next) = &mut data else {
         return not_found();
     };
+    let Some(archive)=workspace::repository_archive::read(f,slug)else{return unavailable()};
+    if archive.archived { features.archived(); }
     let mut preview = pr::Compare::default();
     let history_result = repo_pull_versions::history(f, row);
     let verified = history_result.is_ok();

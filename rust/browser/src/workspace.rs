@@ -22,6 +22,7 @@ mod release;
 pub(super) use archive::Download;
 mod store;
 pub(super) mod editor_drafts;
+pub(super) mod repository_archive;
 #[cfg(test)]
 mod tests;
 
@@ -31,6 +32,7 @@ enum Error {
     Invalid,
     Conflict,
     Denied,
+    Archived,
     Missing,
     Full,
 }
@@ -162,13 +164,14 @@ struct Context<'a> {
     now: i64,
     repo: Option<&'a git_session::Repository<'a>>,
     branches: &'a [(String, String)],
+    archived: bool,
 }
 impl Context<'_> {
     fn t<'a>(&self, ru: &'a str, en: &'a str) -> &'a str {
         self.words.t(ru, en)
     }
     fn can_write(&self) -> bool {
-        self.actor.access >= 2
+        self.actor.access >= 2 && !self.archived
     }
     fn owner(&self) -> bool {
         self.actor.access == 3 && self.actor.role == ui::Role::Owner
@@ -217,7 +220,7 @@ impl Context<'_> {
             "projects" => projects::view(self, q),
             "actions" | "rules" => actions::view(self, q),
             "pages" => pages::view(self,q),
-            "environments" if self.can_write() => environments::view(self, q),
+            "environments" if self.actor.access >= 2 => environments::view(self, q),
             "extensions" => extensions::view(self, q),
             "security" | "webhooks" if self.owner() => integrations::view(self,q),
             "notifications" => activity::inbox(self, q),
@@ -229,6 +232,10 @@ impl Context<'_> {
     }
     fn apply(&self, mut f: Fields) -> Result<String> {
         let act = f.take("action")?;
+        if self.archived && !matches!((self.op,act.as_str()),
+            ("notifications"|"organizations",_)|("security","remove-key")|("webhooks","disable"|"delete")|("extensions","remove")) {
+            return Err(Error::Archived);
+        }
         let location = match self.op {
             "notifications" => activity::apply(self, &act, &mut f)?,
             "actions" | "rules" if self.can_write() => actions::apply(self, &act, &mut f)?,
@@ -266,6 +273,11 @@ impl Context<'_> {
             ),
             Error::Denied => (
                 self.t("Недостаточно прав.", "You do not have permission."),
+                403,
+            ),
+            Error::Archived => (
+                self.t("Репозиторий в архиве. Восстановите его, чтобы вносить изменения.",
+                       "This repository is archived. Restore it to make changes."),
                 403,
             ),
             Error::Missing => (self.t("Запись не найдена.", "Record not found."), 404),
@@ -393,11 +405,17 @@ fn handle(
     if repo_facts::actor(&db, f, slug, &d)?.as_ref() != Some(actor) {
         return Some(not_found());
     }
-    let writable_repos = actor.visible.iter().map(String::as_str)
-        .filter(|slug| repo_collaboration::available(f, slug)).collect::<Vec<_>>();
+    let archived = repository_archive::state(&db, slug)?.archived;
+    let mut writable_repos = Vec::new();
+    for candidate in &actor.visible {
+        if repo_collaboration::available(f, candidate) && !repository_archive::state(&db, candidate)?.archived {
+            writable_repos.push(candidate.as_str());
+        }
+    }
     let ctx = Context {
         repo: Some(&repo),
         branches: &branches,
+        archived,
         db: &db,
         slug,
         actor,
