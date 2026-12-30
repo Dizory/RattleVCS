@@ -130,6 +130,14 @@ def initial(owner, scratch):
     git(scratch, token, "push", "-q", "origin", "HEAD:refs/heads/main")
     verify_checkout(scratch, token)
     require("Lifecycle fixture" in owner.request(REPO), "new Git data in native code view")
+    branch = form_fields(owner.request(REPO), "/branches", "csrf", "slug")
+    fields = dict(branch, source="main", new="feature/browser")
+    owner.request("/branches", dict(fields, csrf="Z" * 43), 403)
+    owner.request("/branches", dict(fields, new=".."), 400)
+    require(owner.request("/branches", fields, 303) == REPO + "?branch=feature%2Fbrowser",
+            "browser branch creation redirect")
+    owner.request("/branches", fields, 409)
+    verify_branch(scratch, token)
 
     login = secrets.token_hex(24)
     user = "lifecycle-viewer"
@@ -145,6 +153,7 @@ def initial(owner, scratch):
     owner.request(grant, dict(fields, username=user, level="viewer"), 303)
     viewer.request(REPO)
     viewer.request("/r/sandbox", status=404)
+    require('action="/branches"' not in viewer.request(REPO), "viewer branch form hidden")
     require(f'href="{REPO}/tokens"' in viewer.request("/tokens"), "viewer can find read-only PAT")
     view_token = pat(viewer, "read")
     verify_checkout(scratch, view_token, user=user)
@@ -168,6 +177,12 @@ def verify_checkout(scratch, token, *, user="owner"):
     git(scratch, token, "fsck", "--strict")
 
 
+def verify_branch(scratch, token):
+    expected = git(scratch, token, "rev-parse", "FETCH_HEAD")
+    branch = git(scratch, token, "ls-remote", "--heads", remote(), "feature/browser")
+    require(branch == expected + "\trefs/heads/feature/browser", "created branch starts at main tip")
+
+
 def main():
     global ADDRESS
     parser = argparse.ArgumentParser(description=__doc__)
@@ -185,6 +200,7 @@ def main():
             token = pat(owner, "read")
             git(scratch, token, "clone", "-q", remote(), ".")
             verify_checkout(scratch, token)
+            verify_branch(scratch, token)
             print("The repository, access settings, journal and Git commit survived verified replacement.")
         else:
             initial(owner, scratch)

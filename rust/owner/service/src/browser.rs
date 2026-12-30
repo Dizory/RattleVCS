@@ -105,7 +105,7 @@ impl BrowserLife{
   if result==Outcome::Uncertain{cache.under_gate(Effect::PublicationUncertain,&gate);}
   result
  }
- pub fn serve(&mut self,stream:TcpStream,path:&str,post:bool)->io::Result<Option<String>>{
+ pub fn serve(&mut self,stream:TcpStream,path:&str,post:bool,git:&crate::http::Smart,roster:&crate::multi::Roster)->io::Result<Option<String>>{
   if !self.alive(){return Err(bad())}
   // No fallback HTTP reply after handing over the fd: the browser might
   // already have committed a POST or sent a partial one-time credential.
@@ -120,6 +120,20 @@ impl BrowserLife{
     return Ok(Some(slug.to_owned()))
    }
    if &ack[..n]!=b"D"{return Err(bad())}
+  }
+  if post && path=="/branches" && self.live_repositories && &ack[..n]!=b"D"{
+   use rv_owner_custody::browser_branch::{Create,Outcome};
+   if !self.alive()||n>rv_owner_custody::browser_branch::LIMIT{return Err(bad())}
+   let out=Create::decode(&ack[..n]).and_then(|request|{
+    let member=roster.select_named(git,request.slug)?;
+    Some(member.create_browser_branch(&request))
+   }).unwrap_or(Outcome::Denied);
+   ack.fill(0);
+   let reply=out.encode();
+   if self.channel.send(&reply)?!=reply.len()||self.channel.recv(&mut ack)?!=1||ack[0]!=b'D'||out==Outcome::Uncertain{
+    return Err(bad())
+   }
+   return if self.alive(){Ok(None)}else{Err(bad())}
   }
   if &ack[..n]!=b"D"{
    // Only the exact primary-repo POST may ask for one PR transaction.

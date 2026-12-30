@@ -95,6 +95,9 @@ impl Roster{
  }
  pub fn select<'a>(&'a self,anchor:&'a http::Smart,path:&str)->Option<&'a http::Smart>{
   let (slug,_)=path.strip_prefix("/git/")?.split_once(".git/")?;
+  self.select_named(anchor,slug)
+ }
+ pub fn select_named<'a>(&'a self,anchor:&'a http::Smart,slug:&str)->Option<&'a http::Smart>{
   if slug==anchor.slug{Some(anchor)}else{self.others.get(slug).map(|m|&m.git)}
  }
  pub fn final_checks(&self,anchor:&http::Smart,until:Instant,strict_receipts:bool)->io::Result<()>{

@@ -20,6 +20,9 @@ mod pr_revisions;
 mod repo_pull_activity;
 #[path="../../browser_pr.rs"]
 mod browser_pr;
+#[path="../../browser_branch.rs"]
+mod browser_branch;
+mod repo_branch;
 mod frontend;
 mod viewed;
 mod printable;
@@ -422,6 +425,16 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
  if path.starts_with("/native/agents/"){
   return agent_id::route(stream,initial,f,&mut state.agent,receipt,method,path,origin,site,mode,dest,ct,len,&cookies)
  }
+ if path=="/branches"{
+  let Some(socket)=state.owner else{return not_found()};
+  if method!="POST"||!f.maintenance().is_some_and(|h|h.live_repositories()){return not_found()}
+  if origin.is_none()||site!=Some("same-origin")||mode!=Some("navigate")||dest!=Some("document"){return untrusted()}
+  if ct!=Some("application/x-www-form-urlencoded"){return bad_head()}
+  let Some(size)=len.and_then(copy_lease::decimal).and_then(|n|usize::try_from(n).ok())else{return bad_head()};
+  if size>2048{return answer(413,"Form too large")}
+  let Some(raw)=input_body(stream,initial,size)else{return bad_head()};
+  return repo_branch::post(socket,f,&raw,&cookies)
+ }
  if path=="/tokens"&&f.maintenance().is_some_and(|h|h.live_repositories()){
   if method!="GET"{return method_denied()}
   if mode!=Some("navigate")||dest!=Some("document")||!matches!(site,Some("none")|Some("same-origin")){return untrusted()}
@@ -527,7 +540,7 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
    let merge=primary&&f.maintenance().is_some_and(|h|h.pr_merge());
    let pr_actions=rv_ui::pr::Actions{comment:activity,close:activity,merge,..Default::default()};
    let collaboration=state.owner.is_some()&&!peer_read&&repo_collaboration::available(f,slug);
-   let result=repo_pages::page(f,path,&cookies,repo_pages::Features{discussions:true,peer_read,pr_actions,collaboration,issue_projects:collaboration&&slug==f.slug,..Default::default()});
+   let result=repo_pages::page(f,path,&cookies,repo_pages::Features{discussions:true,peer_read,pr_actions,collaboration,issue_projects:collaboration,..Default::default()});
    if result.0==200&&matches!(op.split('/').next(),Some("issues"|"discussions")){*delivery=Delivery::Code}
    if primary&&owned_fd::pull_snapshot(op).is_some()&&matches!(result.0,200|409){
     *delivery=Delivery::PullReview;
@@ -553,7 +566,8 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
   if method!="GET"{return method_denied();}
   if mode!=Some("navigate")||dest!=Some("document")||!matches!(site,Some("none")|Some("same-origin")){return untrusted();}
   if !initial.is_empty()||ct.is_some()||len.is_some_and(|v|v!="0"){return bad_head();}
-  let result=repo_pages::code_page(f,path,&cookies,repo_pages::CodeFeatures{discussions:true,search:!peer_read,peer_read,archive:state.owner.is_some(),..Default::default()});
+  let branch_create=state.owner.is_some()&&f.maintenance().is_some_and(|h|h.active_member(slug));
+  let result=repo_pages::code_page(f,path,&cookies,repo_pages::CodeFeatures{branch_create,archive:state.owner.is_some(),discussions:true,search:!peer_read,peer_read,..Default::default()});
   // No fallback for unreadable Git or any stale requested branch/path.
   // The earlier maintenance UX is only allowed when the exact registered
   // empty tree is proven under exclusive cold lease, not merely a 503.
