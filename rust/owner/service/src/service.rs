@@ -2,7 +2,7 @@
 //! One bounded native ingress for already-enrolled Git and MCP.
 //! The operator, not HTTP, chooses repository, workers and release pins.
 use crate::authority_policy;
-use rv_mcp_gateway::{Gateway,Reply,bearer,route,reader_socket::ReaderSocket};
+use rv_mcp_gateway::{Gateway,Reply,api_bearer,bearer,route,reader_socket::ReaderSocket,rest_read};
 use rv_owner_bridge::{OwnerLanes,pin::Program};
 use rv_owner_custody::Admission;
 use std::{fs::{File,OpenOptions},io::{self,Read,Write},net::{TcpListener,TcpStream},
@@ -94,14 +94,11 @@ fn accept(h:&str)->(bool,bool){
 fn rest_operation(path:&str,slug:&str)->Option<u8>{
  let tail=path.strip_prefix("/repos/")?.strip_prefix(slug)?.strip_prefix("/api/v1/")?;
  Some(match tail{
-  "issue_create"=>1,"issue_comment"=>2,"discussion_create"=>3,"discussion_reply"=>4,
-  "issue_close"=>5,"issue_reopen"=>6,"pr_comment"=>7,"pr_close"=>8,"discussion_answer"=>9,
+  "issue_create"=>1,"issue_comment"=>2,"discussion_create"|"discussions"=>3,"discussion_reply"|"discussions/replies"=>4,
+  "issue_close"=>5,"issue_reopen"=>6,"pr_comment"=>7,"pr_close"=>8,"discussion_answer"|"discussions/answer"=>9,
   "wake_claim"=>10,"wake_status"=>11,"wake_finish"=>12,
   "wake/claim"=>13,"wake/status"=>14,"wake/finish"=>15,_=>return None,
  })
-}
-fn api_bearer(token:&str)->bool{
- token.len()==51&&token.starts_with("rva_api_")&&token.as_bytes()[8..].iter().all(|x|x.is_ascii_alphanumeric()||b"_-".contains(x))
 }
 pub struct Mcp{slug:String,host:String,key:Key,claim:Arc<Admission>,reader:ReaderLife,gateway:Gateway<OwnerLanes>}
 impl Mcp{
@@ -111,7 +108,11 @@ impl Mcp{
   Ok(Self{slug,host,key,claim,reader,gateway})
  }
  pub fn alive(&mut self)->bool{self.reader.alive()&&self.claim.verify().is_ok()}
- pub(super) fn matches(&self,path:&str)->bool{route(path,&self.slug)||rest_operation(path,&self.slug).is_some()}
+ fn read_operation(&self,path:&str)->Option<rest_read::Request>{
+  if !self.gateway.backend().accepts_rest_reads(){return None}
+  rest_read::Request::from_path(path,&self.slug)
+ }
+ pub(super) fn matches(&self,path:&str)->bool{route(path,&self.slug)||rest_operation(path,&self.slug).is_some()||self.read_operation(path).is_some()}
  fn request(&mut self,s:&mut TcpStream)->Reply{
   if !self.alive(){return unavailable()}
   let t=Instant::now()+Duration::from_secs(4);
@@ -130,7 +131,9 @@ impl Mcp{
   let method=first.next().unwrap_or("");let path=first.next().unwrap_or("");
   if first.next()!=Some("HTTP/1.1")||first.next().is_some(){return bad_request()}
   let rest=rest_operation(path,&self.slug);
-  if !route(path,&self.slug)&&rest.is_none(){return response(404,br#"{"error":"not found"}"#)}
+  let read=self.read_operation(path);
+  let api=rest.is_some()||read.is_some();
+  if !route(path,&self.slug)&&!api{return response(404,br#"{"error":"not found"}"#)}
   let (mut host,mut origin,mut edge,mut authv,mut len,mut ctype,mut version)=(None,None,None,None,None,None,None);
   let(mut j,mut e)=(false,false);
   for (i,line) in lines.enumerate(){
@@ -152,10 +155,16 @@ impl Mcp{
   }
   if host.as_deref()!=Some(&self.host)||origin.is_some_and(|o|o!=format!("https://{}",self.host))||
       !edge.as_deref().is_some_and(|v|self.key.matches(v)){return denied()}
-  let Some(token)=authv.as_deref().and_then(|v|v.strip_prefix("Bearer ")).filter(|x|if rest.is_some(){api_bearer(x)}else{bearer(x)})else{return auth()};
+  let Some(token)=authv.as_deref().and_then(|v|v.strip_prefix("Bearer ")).filter(|x|if api{api_bearer(x)}else{bearer(x)})else{return auth()};
+  if read.is_some_and(|r|r.method()!=method){return response(404,br#"{"error":"not found"}"#)}
+  if (api&&version.is_some())||version.as_deref().is_some_and(|v|v!="2025-11-25"){return bad_request()}
+  if let Some(op)=read.filter(|r|r.method()=="GET"){
+   if ctype.is_some()||len.as_deref().is_some_and(|n|n!="0")||raw.len()!=at+4{return bad_request()}
+   let out=self.gateway.backend().rest_read(token,op,b"",Instant::now()+Duration::from_secs(22)).unwrap_or_else(unavailable);
+   return if self.alive(){out}else{unavailable()}
+  }
   if method!="POST"{return response(405,br#"{"error":"stateless POST only"}"#)}
-  if rest.is_none()&&(!j||!e){return response(406,br#"{"error":"Accept application/json and text/event-stream"}"#)}
-  if (rest.is_some()&&version.is_some())||version.as_deref().is_some_and(|v|v!="2025-11-25"){return bad_request()}
+  if !api&&(!j||!e){return response(406,br#"{"error":"Accept application/json and text/event-stream"}"#)}
   if !ctype.is_some_and(|v|matches!(v.to_ascii_lowercase().as_str(),"application/json"|"application/json; charset=utf-8")){return bad_request()}
   let Some(size)=len.filter(|x|!x.is_empty()&&x.len()<=6&&x.bytes().all(|b|b.is_ascii_digit())).and_then(|v|v.parse::<usize>().ok())else{return bad_request()};
   if size>32768{return response(413,br#"{"error":"too large"}"#)}
@@ -172,6 +181,8 @@ impl Mcp{
   let stop=Instant::now()+Duration::from_secs(22);
   let out=if let Some(op)=rest{
    self.gateway.backend().rest(token,op,&body,stop).unwrap_or_else(unavailable)
+  }else if let Some(op)=read{
+   self.gateway.backend().rest_read(token,op,&body,stop).unwrap_or_else(unavailable)
   }else{self.gateway.dispatch(&path,token,&body,stop)};
   if self.alive(){out}else{unavailable()}
  }

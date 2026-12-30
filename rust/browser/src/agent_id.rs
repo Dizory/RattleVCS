@@ -90,12 +90,12 @@ fn integer(s:Statement,i:i32)->Option<i64>{
 }
 const ROTATE_PICK:&[u8]=b"SELECT audience,scope_mask,generation,digest FROM main.agent_credentials WHERE slug=?1 AND id=?2 AND ((audience='forge-mcp' AND (scope_mask & ?4)=scope_mask) OR (audience='forge-api' AND (scope_mask & ?5)=scope_mask)) AND scope_mask IN (1,2,4,16,32,64,128,256) AND issued_at<=?3 AND expires_at>?3\0";
 const ROTATE:&[u8]=b"UPDATE main.agent_credentials SET digest=?3,issuer=?4,issuer_revision=?5,generation=generation+1,issued_at=?6,expires_at=?7 WHERE slug=?1 AND id=?2 AND generation=?8 AND audience=?10 AND scope_mask=?9\0";
-enum Form{Create{csrf:String,nonce:String,aud:Audience,mask:u16,days:i64,label:String},Revoke{csrf:String,nonce:String,id:String},Rotate{csrf:String,nonce:String,id:String,days:i64}}
+enum Form{Create{csrf:String,nonce:String,aud:Audience,mask:u16,days:i64,label:String,poll_events:bool},Revoke{csrf:String,nonce:String,id:String},Rotate{csrf:String,nonce:String,id:String,days:i64}}
 type Grants=(u16,u16);
 fn scopes(allow:Grants,aud:Audience)->u16{match aud{Audience::Mcp=>allow.0,Audience::Api=>allow.1}}
 fn decode(raw:&[u8],op:u8,allowed:Grants)->Option<Form>{
  let issue=op==1;
- let mut csrf=None;let mut nonce=None;let mut id=None;let mut aud=None;let mut days=None;let mut name=None;let mut mask=0u16;let mut confirm=false;
+ let mut csrf=None;let mut nonce=None;let mut id=None;let mut aud=None;let mut days=None;let mut name=None;let mut mask=0u16;let mut confirm=false;let mut poll_events=false;
  for pair in raw.split(|x|*x==b'&'){
   let at=pair.iter().position(|x|*x==b'=')?;let k=&pair[..at];let v=&pair[at+1..];
   match k{
@@ -106,6 +106,7 @@ fn decode(raw:&[u8],op:u8,allowed:Grants)->Option<Form>{
    b"days" if (issue||op==3)&&days.is_none()=>days=Some(browser_issue::unquote(v,2)?),
    b"label" if issue&&name.is_none()=>name=Some(browser_issue::unquote(v,160)?),
    b"confirm_pr_merge" if issue&&!confirm&&v==b"1"=>confirm=true,
+   b"confirm_event_polling" if issue&&!poll_events&&v==b"1"=>poll_events=true,
    _ if issue=>{
     let bit=SCOPES.iter().find(|(key,_,_)|key.as_bytes()==k)?.2;
     if v!=b"1"||bit&(allowed.0|allowed.1)!=bit||mask!=0{return None}
@@ -126,7 +127,8 @@ fn decode(raw:&[u8],op:u8,allowed:Grants)->Option<Form>{
  let aud=aud?;
  if mask==0||!mask.is_power_of_two()||mask&scopes(allowed,aud)!=mask||!label(&label_text){return None;}
  let merge=mask==merge_issue_grant::MERGE;if merge!=confirm||merge&&aud!=Audience::Mcp{return None;}
- Some(Form::Create{csrf,nonce,aud,mask,days,label:label_text})
+ if poll_events&&(aud!=Audience::Api||mask!=events_api::SCOPE){return None}
+ Some(Form::Create{csrf,nonce,aud,mask,days,label:label_text,poll_events})
 }
 
 fn term(s:String)->Option<i64>{
@@ -145,8 +147,17 @@ fn current_issue(f:&volume::Fence,slug:&str,d:&[u8;32],csrf:&str,id:&str,expecte
 fn mutate(f:&volume::Fence,slug:&str,d:&[u8;32],p:&mut Permits,form:Form,allowed:Grants)->Applied{
  (||{
   let _gate=f.maintenance()?.hot_gate()?;
-  let db=Db::open(f,true)?;db.check_schema(f,true)?;
+  let event_feed=matches!(&form,Form::Create{poll_events:true,..});
   let (csrf,nonce,action)=match &form{Form::Create{csrf,nonce,..}=>(csrf,nonce,0),Form::Revoke{csrf,nonce,..}=>(csrf,nonce,1),Form::Rotate{csrf,nonce,..}=>(csrf,nonce,2)};
+  if event_feed{
+   // Opening the workspace may create a file. Verify authority before that
+   // side effect, and verify it again in the transaction that creates the key.
+   let db=Db::open(f,false)?;db.check_schema(f,false)?;
+   let valid=owner(&db,slug,d)?.is_some_and(|a|ct(a.csrf.as_bytes(),csrf.as_bytes()));
+   human_auth::finish(f,db)?;
+   if !valid||f.maintenance()?.agent_grants(slug)?.1&events_api::SCOPE==0{return Some(Applied::Denied)}
+  }
+  let db=if event_feed{workspace::open_events(f,true)?}else{let db=Db::open(f,true)?;db.check_schema(f,true)?;db};
   let Some(who)=owner(&db,slug,d)?.filter(|a|ct(a.csrf.as_bytes(),csrf.as_bytes())) else{return Some(Applied::Denied)};
   let merge=matches!(&form,Form::Create{aud:Audience::Mcp,mask:merge_issue_grant::MERGE,..});
   // Recheck the attested current catalogue and both pinned operator marks
@@ -186,7 +197,7 @@ fn mutate(f:&volume::Fence,slug:&str,d:&[u8;32],p:&mut Permits,form:Form,allowed
     db.exec(REVOKE,&[T(slug),T(&id)])?;
     human_auth::finish(f,db)?;Some(Applied::Revoked)
    },
-   Form::Create{csrf,aud,mask,days,label,..}=>{
+   Form::Create{csrf,aud,mask,days,label,poll_events,..}=>{
     let per=db.number(b"SELECT count(*) FROM main.agent_credentials WHERE slug=?1\0",&[T(slug)])?;
     let all=db.number(b"SELECT count(*) FROM main.agent_credentials\0",&[])?;
     if per>=MAX_REPO||all>=MAX_TOTAL{return Some(Applied::Conflict)}
@@ -195,9 +206,9 @@ fn mutate(f:&volume::Fence,slug:&str,d:&[u8;32],p:&mut Permits,form:Form,allowed
     let id=human_auth::pat_id()?;let key=human_auth::new_ticket()?;
     let expected=human_auth::service_digest(aud.label(),aud.prefix(),&key)?;
     db.exec(CREATE,&[T(&id),T(slug),T(aud.label()),B(&expected),N(mask as i64),T(&label),T(&who.name),N(rev),N(now),N(now.checked_add(days.checked_mul(86400)?)?)])?;
-    human_auth::check_pages(&db)?;
+    if poll_events{events_api::consent(&db,slug,&id,now)?;}
     if merge&&f.maintenance()?.agent_grants(slug)?.0&merge_issue_grant::MERGE==0{return Some(Applied::Denied)}
-    human_auth::finish(f,db)?;
+    workspace::finish_acl(f,db,event_feed,true)?;
     if merge&&f.maintenance()?.agent_grants(slug)?.0&merge_issue_grant::MERGE==0{return Some(Applied::Denied)}
     if !current_issue(f,slug,d,&csrf,&id,&expected,&who.name,aud,mask,0)?{return Some(Applied::Denied)}
     Some(Applied::Created(Reveal{key,aud}))
@@ -235,6 +246,11 @@ fn view(l:browser_discussion::Words,b:&str,v:&View,create:&str,revoke:&str,rotat
   s.push_str(&format!("<label><input type=\"checkbox\" name=\"{}\" value=\"1\"><code>{}</code></label>",key,scope));
  }
  s.push_str("</fieldset>");
+ if allowed.1&events_api::SCOPE!=0{
+  s.push_str(l.t(
+   "<label><input type=\"checkbox\" name=\"confirm_event_polling\" value=\"1\"> Разрешить чтение новых событий через REST этому ключу Forge API с правом wake.consume</label>",
+   "<label><input type=\"checkbox\" name=\"confirm_event_polling\" value=\"1\"> Allow REST polling of new events for this Forge API credential with wake.consume</label>"));
+ }
  if allowed.0&merge_issue_grant::MERGE!=0{
   s.push_str(l.t("<p role=\"alert\"><strong>Опасное разрешение:</strong> pr.merge позволяет агенту сливать PR в этом репозитории. Только Forge MCP, отдельно от других scopes.</p><label><input type=\"checkbox\" name=\"confirm_pr_merge\" value=\"1\"> Я явно разрешаю слияние PR этим ключом</label>","<p role=\"alert\"><strong>Sensitive permission:</strong> pr.merge lets this agent merge PRs in this repository. Forge MCP only, separate from other scopes.</p><label><input type=\"checkbox\" name=\"confirm_pr_merge\" value=\"1\"> I explicitly allow this credential to merge PRs</label>"));
  }
@@ -336,6 +352,16 @@ pub fn route(stream:&mut TcpStream,initial:Vec<u8>,f:&volume::Fence,pending:&mut
   for (scope,audience,extra,grants) in [(cb,"forge-api",confirm,new),(cb,"forge-api",confirm,(1015,1015)),(cb,"forge-mcp","&confirm_pr_merge=0",new),(cb,"forge-mcp","&confirm_pr_merge=1&confirm_pr_merge=1",new),("&scope_pr_merge=1&scope_repo_read=1","forge-mcp",confirm,new),("&scope_repo_read=1","forge-mcp",confirm,new),("&scope_pr_merge=1&scope_pr_merge=1","forge-mcp",confirm,new)]{assert!(decode(&create(scope,audience,extra),1,grants).is_none())}
   assert!(matches!(decode(&create("&scope_repo_read=1","forge-mcp",""),1,old),Some(Form::Create{mask:1,..})));
   assert!(matches!(decode(&create("&scope_pr_write=1","forge-api",""),1,old),Some(Form::Create{mask:256,..})));
+ }
+ #[test]fn event_polling_requires_an_explicit_api_wake_grant(){
+  let scope="&scope_wake_consume=1";
+  let poll="&confirm_event_polling=1";
+  assert!(matches!(decode(&create(scope,"forge-api",poll),1,(503,503)),Some(Form::Create{poll_events:true,..})));
+  assert!(matches!(decode(&create(scope,"forge-api",""),1,(503,503)),Some(Form::Create{poll_events:false,..})));
+  for (scope,audience,field,grants) in [
+   (scope,"forge-mcp",poll,(503,503)),("&scope_repo_read=1","forge-api",poll,(503,503)),
+   (scope,"forge-api",poll,(503,0)),(scope,"forge-api","&confirm_event_polling=1&confirm_event_polling=1",(503,503)),
+  ]{assert!(decode(&create(scope,audience,field),1,grants).is_none())}
  }
  #[test]fn merge_nonce_requires_visible_form_and_current_scope(){
   let d=[7;32];let d2=[8;32];let mut p=Permits::new();let legacy=p.mint("sample",&d,0,false).unwrap();assert!(!p.consume("sample",&d,&legacy,0,true));assert!(p.consume("sample",&d,&legacy,0,false));

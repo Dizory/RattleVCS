@@ -27,6 +27,7 @@ mod browser_fork;
 mod repo_branch;
 mod repo_fork;
 mod frontend;
+mod events_api;
 mod viewed;
 mod printable;
 mod volume;
@@ -346,7 +347,7 @@ struct Browser<'a> {
 }
 // The route, never an incoming path prefix or request header, selects the
 // delivery budget after its own authorization and rendering checks.
-enum Delivery { Standard, Asset(frontend::Asset), Download(workspace::Download), Code, Search, Resolution, PullReview, SignIn }
+enum Delivery { Standard, Json, Asset(frontend::Asset), Download(workspace::Download), Code, Search, Resolution, PullReview, SignIn }
 fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie:i64,state:&mut Browser,cookie_head:&mut Option<human_auth::Header>,receipt:&mut Option<pat::Receipt>,delivery:&mut Delivery)->Reply{
  if !head.is_ascii(){return bad_head()}
  let s=match str::from_utf8(head){Ok(v)=>v,Err(_)=>return bad_head()};
@@ -354,9 +355,11 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
  let method=first.next().unwrap_or("");let path=first.next().unwrap_or("");
  if first.next()!=Some("HTTP/1.1")||first.next().is_some(){return bad_head()}
  let auth_path=matches!(path,"/login"|"/login?reset"|"/logout");
+ let event=owned_fd::public_events::request(path);
  if !auth_path&&head.len()>8192{return bad_head()}
  let mut host=None;let mut origin=None;let mut key=None;let mut len=None;let mut ct=None;
  let mut site=None;let mut mode=None;let mut dest=None;let mut cookies=Vec::new();
+ let mut authorization=None;
  for (i,row) in lines.enumerate(){
   if i>=48||row.starts_with(' ')||row.starts_with('\t'){return bad_head()}
   let (k,v)=match row.split_once(':'){Some(x)=>x,None=>return bad_head()};
@@ -372,6 +375,7 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
    "sec-fetch-dest"=>{if dest.replace(v).is_some(){return untrusted()}}
    "content-type"=>{if ct.replace(v).is_some(){return bad_head()}}
    "content-length"=>{if len.replace(v).is_some(){return bad_head()}}
+   "authorization" if event.is_some()=>{if authorization.replace(v).is_some(){return bad_head()}}
    "authorization"|"transfer-encoding"|"content-encoding"|"forwarded"|"x-real-ip"|"proxy-authorization"|"upgrade"|"expect"=>return bad_head(),
    p if p.starts_with("x-forwarded-")=>return bad_head(),
    _=>{}
@@ -379,6 +383,12 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
  }
  if host.is_none(){return bad_head()}
  if !key.is_some_and(|k|f.matches(k.as_bytes())){return denied()}
+ if let Some((slug,after))=event{
+  *delivery=Delivery::Json;
+  if method!="GET"||state.owner.is_none()||slug!=f.slug{return not_found()}
+  if !initial.is_empty()||ct.is_some()||len.is_some_and(|n|n!="0")||!cookies.is_empty(){return bad_head()}
+  return events_api::read(f,slug,after,authorization)
+ }
  if path=="/__rv_repository_maintenance_ready"{
   if method!="GET"||!initial.is_empty()||!cookies.is_empty()||origin.is_some()||ct.is_some()||len.is_some_and(|n|n!="0"){return bad_head()}
   return if readiness(f,cookie)&&repo_create::ready(f).is_some(){answer(200,r#"{"status":"ready"}"#)}else{unavailable()};
@@ -639,7 +649,7 @@ fn send(stream:&mut TcpStream,mut code:u16,mut body:&str,auth_head:Option<human_
  let reason=match code{200=>"OK",201=>"Created",303=>"See Other",401=>"Unauthorized",429=>"Too Many Requests",403=>"Forbidden",404=>"Not Found",405=>"Method Not Allowed",409=>"Conflict",413=>"Content Too Large",503=>"Service Unavailable",_=>"Bad Request"};
  let secret=if matches!(code,200|201){pat_page}else{None};
  let size=if let Some(p)=secret.as_ref(){p.intro.len()+p.prefix.len()+43+p.outro.len()}else if code==303{0}else{body.len()};
- let kind=if secret.is_some()||body.starts_with("<!doctype html>"){"text/html; charset=utf-8"}else{"text/plain; charset=utf-8"};
+ let kind=if matches!(delivery,Delivery::Json){"application/json"}else if secret.is_some()||body.starts_with("<!doctype html>"){"text/html; charset=utf-8"}else{"text/plain; charset=utf-8"};
  let location=if code==303{let h=format!("Location: {}\r\n",body);body="";h}else{String::new()};
  let mut h=format!("HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\n",code,reason,kind,size);
  for &(name,value) in rv_ui::HTML_HEADERS{
@@ -650,6 +660,7 @@ fn send(stream:&mut TcpStream,mut code:u16,mut body:&str,auth_head:Option<human_
   h.push_str("\r\n");
  }
  h.push_str("Cross-Origin-Resource-Policy: same-origin\r\nX-Robots-Tag: noindex\r\nConnection: close\r\n");
+ if matches!(delivery,Delivery::Json)&&code==401{h.push_str("WWW-Authenticate: Bearer\r\n")}
  h.push_str(&location);
  let stop=Instant::now()+Duration::from_secs(2);
  if code==429{h.push_str(if search{"Retry-After: 1\r\n"}else{"Retry-After: 30\r\n"});}

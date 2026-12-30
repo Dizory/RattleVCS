@@ -3,6 +3,7 @@
 //! repository lanes; HTTP cannot choose an address, executable or grant.
 mod json;
 pub mod reader_socket;
+pub mod rest_read;
 use std::time::Instant;
 use json::{Field,Params};
 const READ:[&str;11]=["repo_info","repo_branches","repo_browse","repo_search","mention_targets","discussion_list","discussion_get","issue_list","issue_get","pr_list","pr_get"];
@@ -33,6 +34,9 @@ fn no_auth()->Reply{Reply::new(401,r#"{"error":"authentication required"}"#)}
 fn bad()->Reply{Reply::new(400,r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"invalid JSON"}}"#)}
 pub fn bearer(token:&str)->bool{
  token.len()==51&&token.starts_with("rva_mcp_")&&token.as_bytes()[8..].iter().all(|x|x.is_ascii_alphanumeric()||b"_-".contains(x))
+}
+pub fn api_bearer(token:&str)->bool{
+ token.len()==51&&token.starts_with("rva_api_")&&token.as_bytes()[8..].iter().all(|x|x.is_ascii_alphanumeric()||b"_-".contains(x))
 }
 pub trait Lanes {
  /// Reader must be present. All calls use the identical caller token. Owner

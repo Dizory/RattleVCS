@@ -300,6 +300,10 @@ pub(super) fn finish_acl(f: &volume::Fence, db: Db, attached: bool, write: bool)
     }
 }
 
+pub(super) fn open_events(f: &volume::Fence, write: bool) -> Option<Db> {
+    store::open(f, write)
+}
+
 fn handle(
     f: &volume::Fence,
     slug: &str,

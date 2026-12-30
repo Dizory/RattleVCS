@@ -63,7 +63,7 @@ const APP_ID:i64=0x52564647;
 const SCHEMA:&[u8]=b"SELECT group_concat(hex(CAST(type AS BLOB)) || ':' || hex(CAST(name AS BLOB)) || ':' || hex(CAST(tbl_name AS BLOB)) || ':' || coalesce(hex(CAST(sql AS BLOB)),'') ,'|') FROM (SELECT type,name,tbl_name,sql FROM main.sqlite_schema ORDER BY type,name)\0";
 const CATALOG_SIZE:usize=43045;
 const PIN:[u8;32]=[142, 11, 18, 55, 179, 105, 183, 185, 0, 141, 107, 211, 96, 168, 4, 243, 73, 155, 87, 9, 87, 73, 119, 6, 46, 44, 105, 97, 14, 255, 184, 125];
-const QUERY:&[u8]=b"SELECT c.id,c.scope_mask,c.digest FROM main.agent_credentials c JOIN main.repositories r ON r.slug=c.slug JOIN main.users u ON u.username=c.issuer AND u.session_revision=c.issuer_revision AND u.role='owner' WHERE c.slug=?1 AND c.audience='forge-mcp' AND c.issued_at<=?2 AND c.expires_at>?2 AND c.digest=?3 LIMIT 2\0";
+const QUERY:&[u8]=b"SELECT c.id,c.scope_mask,c.digest FROM main.agent_credentials c JOIN main.repositories r ON r.slug=c.slug JOIN main.users u ON u.username=c.issuer AND u.session_revision=c.issuer_revision AND u.role='owner' WHERE c.slug=?1 AND c.audience=?4 AND c.issued_at<=?2 AND c.expires_at>?2 AND c.digest=?3 LIMIT 2\0";
 
 fn sqlite_ok(code: i32) -> Option<()> {
     if code == SQLITE_OK { Some(()) } else { None }
@@ -186,13 +186,17 @@ impl Db{
   catalogue::verify(self)
  }
  fn check(&self,name:&[u8],tok:&[u8])->Option<Option<Principal>>{
-  if !tok.starts_with(b"rva_mcp_")||tok.len()!=51||!tok[8..].iter().all(|c|alnum(*c)){return Some(None)}
-  let mut input=b"RattleVCS Forge service bearer credential v1\0forge-mcp\0".to_vec();input.extend_from_slice(tok);let dig=sha(&input)?;
+  let audience=match tok.get(..8){Some(b"rva_mcp_")=>b"forge-mcp",Some(b"rva_api_")=>b"forge-api",_=>return Some(None)};
+  if tok.len()!=51||!tok[8..].iter().all(|c|alnum(*c)){return Some(None)}
+  let mut input=b"RattleVCS Forge service bearer credential v1\0".to_vec();
+  input.extend_from_slice(audience);input.push(0);input.extend_from_slice(tok);
+  let dig=sha(&input);input.fill(0);let dig=dig?;
   let now=SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();if now>i64::MAX as u64{return None;}
   let s=self.prepare(QUERY,true)?;unsafe {
    sqlite_ok(sqlite3_bind_text(s.0,1,name.as_ptr(),name.len() as i32,None))?;
    sqlite_ok(sqlite3_bind_int64(s.0,2,now as i64))?;
    sqlite_ok(sqlite3_bind_blob(s.0,3,dig.as_ptr(),32,None))?;
+   sqlite_ok(sqlite3_bind_text(s.0,4,audience.as_ptr(),audience.len() as i32,None))?;
    let rc=sqlite3_step(s.0);
    if rc==SQLITE_DONE{s.finish()?;return Some(None)}
    if rc!=SQLITE_ROW||sqlite3_column_type(s.0,0)!=3||sqlite3_column_type(s.0,1)!=1||sqlite3_column_type(s.0,2)!=4{return None;}
@@ -284,7 +288,8 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,fence:&edge::Fence,cook
     let path=command.next().unwrap_or("");
     if command.next()!=Some("HTTP/1.1")||command.next().is_some(){return bad_head()}
     let ready=path=="/__rv_mcp_cutover_ready";
-    if !ready&&path!=format!("/repos/{}/mcp-read-v2",fence.slug){
+    let api=path==format!("/repos/{}/api-read-v1",fence.slug);
+    if !ready&&!api&&path!=format!("/repos/{}/mcp-read-v2",fence.slug){
         return answer(404,r#"{"error":"not found"}"#)
     }
     let mut host=None;let mut origin=None;let mut auth=None;let mut protocol=None;let mut edge=None;
@@ -328,7 +333,7 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,fence:&edge::Fence,cook
         return unavailable()
     }
     let token=match auth.as_deref().and_then(|a|a.strip_prefix("Bearer ")){
-        Some(t) if t.len()==51&&t.as_bytes().starts_with(b"rva_mcp_")&&t.as_bytes()[8..].iter().all(|b|alnum(*b))=>t,
+        Some(t) if t.len()==51&&t.as_bytes().starts_with(if api{b"rva_api_"}else{b"rva_mcp_"})&&t.as_bytes()[8..].iter().all(|b|alnum(*b))=>t,
         _=>return no_auth(),
     };
     let principal=match check_live(fence,token){Some(Some(p))=>p,Some(None)=>return no_auth(),None=>return unavailable()};

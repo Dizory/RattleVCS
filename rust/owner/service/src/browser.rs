@@ -20,6 +20,7 @@ enum Operation{Open,Merge,MergeCommit,Source(browser_pr::SourceAction)}
 pub struct BrowserLife{child:Child,life:UnixStream,channel:UnixDatagram,_old:File,_copy:File,claim:Arc<Admission>,pr:Option<RegisteredPr>,live_repositories:bool}
 impl BrowserLife{
  pub fn start_with_merge(claim:&Arc<Admission>,members:&[Arc<Admission>],trust:&Path,program:Program,host:&str,mcp_mask:u16,api_mask:u16,merge:Option<MergePolicy<'_>>,live_repositories:bool,until:Instant)->io::Result<Self>{
+  let api_mask=if api_mask!=0{api_mask|rv_mcp_gateway::rest_read::SCOPES}else{0};
   // The service's ordinary roster is already frozen. Derive peer witnesses
   // from real admissions, never from HTTP paths or user-supplied grants.
   if members.len()>7{return Err(bad())}

@@ -100,6 +100,14 @@ CREATE TABLE ws.rules (
 PRAGMA ws.application_id=1381381971;
 PRAGMA ws.user_version=1;
 
+-- Agent event feed
+CREATE TABLE ws.agent_event_feeds (
+ slug TEXT NOT NULL, agent_id TEXT NOT NULL,
+ generation INTEGER NOT NULL CHECK(generation BETWEEN 0 AND 2147483647),
+ first_sequence INTEGER NOT NULL CHECK(first_sequence BETWEEN 0 AND 32768),
+ PRIMARY KEY(slug,agent_id)
+) STRICT;
+
 -- Organization catalogue
 CREATE TABLE ws.org_organizations (
  id INTEGER PRIMARY KEY AUTOINCREMENT,

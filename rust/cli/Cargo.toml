@@ -12,3 +12,4 @@ path = "src/main.rs"
 
 [dependencies]
 rv-kernel = { path = "../kernel" }
+rv-mcp-gateway = { path = "../gateway" }

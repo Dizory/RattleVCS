@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Internal reader transport to one admitted loopback endpoint. No proxy forwarding or routing from requests.
-use crate::{Reply,bearer,MAX_REPLY};
+use crate::{Reply,api_bearer,bearer,MAX_REPLY};
 use std::{io::{Read,Write},net::{SocketAddrV4,Ipv4Addr,TcpStream,SocketAddr},time::{Duration,Instant}};
 pub struct ReaderSocket{address:SocketAddrV4,authority:String,slug:String,key:String}
 impl ReaderSocket{
@@ -11,9 +11,17 @@ impl ReaderSocket{
   Some(Self{address:SocketAddrV4::new(Ipv4Addr::LOCALHOST,port),authority,slug,key})
  }
  pub fn invoke(&self,token:&str,body:&[u8],until:Instant)->Option<Reply>{
-  if !bearer(token)||body.len()>32768{return None}
+  if !bearer(token){return None}
+  self.request("mcp-read-v2",token,body,until)
+ }
+ pub fn invoke_api(&self,token:&str,body:&[u8],until:Instant)->Option<Reply>{
+  if !api_bearer(token){return None}
+  self.request("api-read-v1",token,body,until)
+ }
+ fn request(&self,route:&'static str,token:&str,body:&[u8],until:Instant)->Option<Reply>{
+  if body.len()>32768{return None}
   let mut s=TcpStream::connect_timeout(&SocketAddr::V4(self.address),left(until)?.min(Duration::from_secs(2))).ok()?;
-  let mut raw=format!("POST /repos/{}/mcp-read-v2 HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {}\r\nX-Rattle-Edge-Key: {}\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\nMCP-Protocol-Version: 2025-11-25\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",self.slug,self.authority,token,self.key,body.len()).into_bytes();
+  let mut raw=format!("POST /repos/{}/{route} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {}\r\nX-Rattle-Edge-Key: {}\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\nMCP-Protocol-Version: 2025-11-25\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",self.slug,self.authority,token,self.key,body.len()).into_bytes();
   raw.extend_from_slice(body);
   let result=(||{let mut offset=0;while offset<raw.len(){s.set_write_timeout(Some(left(until)?)).ok()?;let n=s.write(&raw[offset..]).ok()?;if n==0{return None}offset+=n}Some(())})();
   raw.fill(0);result?;
