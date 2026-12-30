@@ -8,7 +8,7 @@ use super::{
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
-const MAX_GRAPH: usize = 512;
+const MAX_GRAPH: usize = crate::ordinary_limits::GRAPH_OBJECTS;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CompareMode {

@@ -9,13 +9,10 @@ use std::{
     os::unix::{fs::{MetadataExt,OpenOptionsExt}}, time::{Duration,Instant},
 };
 
-const COUNT:usize=128;
-use crate::ordinary_limits::{canonical_limit,LOOSE_BYTES as COMPRESSED};
-const TREE_ROWS:usize=64;
-const GRAPH:usize=1024*1024;
-const STORED_COUNT:usize=512;
-const STORED_BYTES:u64=8*1024*1024;
-const MAX_PENDING:usize=COUNT*16;
+use crate::ordinary_limits::{
+    canonical_limit, LOOSE_BYTES as COMPRESSED, GRAPH_OBJECTS as COUNT, GRAPH_BYTES as GRAPH,
+    GRAPH_PENDING as MAX_PENDING, STORED_OBJECTS as STORED_COUNT, STORED_BYTES,
+};
 
 type Id=[u8;20];
 
@@ -65,19 +62,6 @@ fn fmt_id(s:&str)->Option<Id>{
 
 fn hex_len(s:&str,n:usize)->bool{
     s.len()==n && s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))
-}
-
-fn localized_name(raw:&[u8])->bool{
-    if !graph_links::name_ok(raw){return false}
-    let Ok(name)=std::str::from_utf8(raw)else{return false};
-    let mut combining=false;
-    for c in name.chars(){
-        if c.is_alphanumeric(){combining=true;continue}
-        if matches!(c,'\u{0300}'..='\u{036f}') {if !combining{return false}continue}
-        if matches!(c,'_'|'-'|'.'|' '|'№'){combining=false;continue}
-        return false
-    }
-    !name.starts_with(' ')&&!name.ends_with(' ')
 }
 
 fn loose(repo:&Repo,id:&Id)->io::Result<Option<File>>{
@@ -176,19 +160,9 @@ fn links(body:&[u8],kind:Kind,pending:&mut Vec<(Id,Kind)>)->Result<Vec<Id>,ReadE
             parents.push(parent);pending.push((parent,Kind::Commit));
         }
     }else{
-        let count=u32::from_be_bytes(links[1..5].try_into().expect("validated tree header")) as usize;
-        if count>TREE_ROWS{return Err(ReadError::TooLarge)}
-        let mut at=5;let mut names=BTreeSet::new();
-        for _ in 0..count {
-            let mode=links[at];let size=links[at+1] as usize;at+=2;
-            let name=&links[at..at+size];at+=size;
-            if !localized_name(name)||!names.insert(name){return Err(ReadError::Invalid)}
-            let id:Id=links[at..at+20].try_into().expect("validated tree child");
-            at+=20;
-            if id==[0;20]||mode>2{return Err(ReadError::Invalid)}
-            pending.push((id,if mode==0{Kind::Tree}else{Kind::Blob}))
+        for link in rv_kernel::ordinary_tree::decode(&links[1..]).ok_or(ReadError::Invalid)? {
+            pending.push((link.oid,if link.is_tree{Kind::Tree}else{Kind::Blob}));
         }
-        if at!=links.len(){return Err(ReadError::Invalid)}
     }
     Ok(parents)
 }
@@ -213,7 +187,7 @@ fn fast(nodes:&BTreeMap<Id,Node>,old:Id,new:Id,until:Instant)->Result<(),ReadErr
 }
 
 /// Verify pinned source/target and every object reachable from advertised
-/// branch tips, within the original ordinary-repository PR writer limits.
+/// branch tips, within the same ordinary-repository limits as stock Git transport.
 /// For merge additionally require a strict fast-forward. Caller must hold
 /// the exact exclusive repository gate until recheck and publication.
 pub fn prepare_pr(
@@ -253,9 +227,7 @@ pub fn prepare_pr(
         if nodes.len()>=COUNT{return Err(ReadError::TooLarge)}
         let (raw,witness,offset)=read_object(&repo,&packs,&id,kind,until)?;
         size=size.checked_add(4+raw.len()).ok_or(ReadError::TooLarge)?;
-        // This is a conservative bound on complete no-delta export too:
-        // PACK header/trailer, bounded entry headers and stored blocks
-        // fit under 2MiB for the verified <=1MiB canonical collection.
+        // The shared graph bound guarantees room for the ordinary stored export.
         if size>GRAPH{return Err(ReadError::TooLarge)}
         let parents=links(&raw[offset..],kind,&mut pending)?;
         if pending.len()>MAX_PENDING{return Err(ReadError::TooLarge)}

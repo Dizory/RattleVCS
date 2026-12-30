@@ -5,7 +5,8 @@ use crate::browser_pr::SourceAction;
 use crate::{core::{self,Core},files::{self,bad,Id},policy::Policy,refs::{self,Fixture,Ref,Snapshot},safe_user,Oid,PackedObjects};
 use std::{collections::BTreeMap,fs::File,io::{self,Write},time::Instant};
 
-pub const LIMIT:u32=32;
+pub const LIMIT:u32=512;
+const MAX_REVIEW_REVISION:u32=32;
 const RECORD:usize=421;
 const REF:usize=53;
 #[derive(Clone,Debug,PartialEq,Eq)]
@@ -61,7 +62,7 @@ impl ResolutionTxn{
 }
 fn encode_revision(raw:&mut Vec<u8>,revision:Option<u32>)->io::Result<()>{
  if let Some(n)=revision{
-  if !(1..=LIMIT).contains(&n){return Err(bad());}
+  if !(1..=MAX_REVIEW_REVISION).contains(&n){return Err(bad());}
   raw.extend_from_slice(&n.to_be_bytes());
  }
  Ok(())
@@ -175,13 +176,14 @@ pub(crate) fn complete_receipts(dir:&File,mid:u64,root:Id,db:Id,pin:[u8;32],dyna
  for n in 1..=count {
   core::time(until)?;
   let intent=filename(n,b'i');let published=filename(n,b'p');let aborted=filename(n,b'a');
-  if !names.contains(&intent)||names.contains(&published)==names.contains(&aborted){return Err(bad());}
+  let has_published=names.binary_search(&published).is_ok();
+  if names.binary_search(&intent).is_err()||has_published==names.binary_search(&aborted).is_ok(){return Err(bad());}
   let f=files::at(dir,&intent,files::RD)?;
   if files::owned(&f,false,mid)?.mode()&0o7777!=0o400{return Err(bad());}
   let row=Intent::read(&files::content(&f,RECORD,mid)?.0)?;
   if row.n!=n||row.root!=root||row.db!=db||row.packs!=pin{return Err(bad());}
   if dynamic&&!dynamic_row(&row,named_dynamic){return Err(bad());}
-  let (terminal,phase)=if names.contains(&published){(published,b'p')}else{(aborted,b'a')};
+  let (terminal,phase)=if has_published{(published,b'p')}else{(aborted,b'a')};
   let t=files::at(dir,&terminal,files::RD)?;
   if files::owned(&t,false,mid)?.mode()&0o7777!=0o400||files::content(&t,RECORD+1,mid)?.0!=row.terminal(phase){return Err(bad());}
  }
@@ -686,7 +688,7 @@ impl Journal<'_>{
   let names=files::list(&self.f.ledger,2*LIMIT as usize)?;
   for name in &names{
    let n=entry(name)?;
-   if !names.contains(&filename(n,b'p'))&&!names.contains(&filename(n,b'a')){return Err(bad());}
+   if !names.binary_search(&filename(n,b'p')).is_ok()&&!names.binary_search(&filename(n,b'a')).is_ok(){return Err(bad());}
   }
   let current=self.recover(false)?.map_err(|_|bad())?;
   let mut rows=Vec::new();

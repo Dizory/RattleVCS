@@ -108,7 +108,7 @@ fn run()->io::Result<()>{
   None
  };
  let repo=gitread::Source::new(claim.repo_path().to_owned(),&slug,claim.registration())?;
- let rv=guest::Guest;let wire=wire::NamedWire::new(guest::Guest);let incoming=push::Incoming{index:guest::Guest,reader:guest::Guest};let packed_guest=guest::Guest;
+ let rv=guest::Guest;let wire=wire::NamedWire::new(guest::Guest);let incoming=push::Incoming;
  let anchored=repo.storage(until)?;let (object_root,_)=repo.objects()?;
  let packs=fence::PackedObjects::open(&object_root,until)?;let pin=packs.pin();
  packs.verify_live(&object_root,until)?;
@@ -120,7 +120,7 @@ fn run()->io::Result<()>{
  if snap.effective!=known{return Err(bad())}
  wire.advertise(&snap,false,until)?;
  let all=snap.tips.iter().copied().collect::<Vec<_>>();
- let cat=packed::Catalogue::load(&packed_guest,&anchored,until)?;
+ let cat=packed::Catalogue::load(&anchored,until)?;
  repo.pack(&all,&rv,&cat,until).map_err(|_|bad())?;
  if repo.storage(until)?.baseline!=anchored.baseline{return Err(bad())}
  drop((gate,cat,packs));
@@ -195,7 +195,7 @@ fn run()->io::Result<()>{
   }
  }
  let mcp=service::Mcp::new(claim.clone(),reader,lanes,get("--mcp-authority")?.into(),key)?;
- let git=http::Smart{slug:slug.clone(),repo,expected:cache.expected.clone(),rv,wire,incoming,claim,packed_guest,packed_baseline:anchored.baseline,writer_pack_pin:pin,write_halted:cache.halted.clone(),multi_mode};
+ let git=http::Smart{slug:slug.clone(),repo,expected:cache.expected.clone(),rv,wire,incoming,claim,packed_baseline:anchored.baseline,writer_pack_pin:pin,write_halted:cache.halted.clone(),multi_mode};
  if let Some(created)=service::run(mcp,git,roster,lfs,browser,hooks,port,count,epoch.as_mut())?{
   if !live_repositories||memberships.contains_key(&created){return Err(bad())}
   let until=Instant::now()+Duration::from_secs(8);

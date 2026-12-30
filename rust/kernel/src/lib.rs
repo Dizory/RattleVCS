@@ -59,7 +59,7 @@ fn unpack(d:&[u8])->Option<Vec<u8>>{
     let mut o=Vec::new();o.push(43);o.push(t);add(&mut o,p);Some(o)
 }
 
-pub mod pack_reader { pub use super::pack_impl::{read,names,index_packet}; }
+pub mod pack_reader { pub use super::pack_impl::{read,names,index_packet,receive,VerifiedPack,MAX_IDX,MAX_PACK}; }
 #[path="pack.rs"] mod pack_impl;
 pub fn canonical(kind:u8,body:&[u8])->Option<Vec<u8>> {
  let mut result=pack(kind,body)?; Some(result.split_off(1))

@@ -2,9 +2,11 @@
 //! Bounded, streaming, read-only census. The caller must fence ALL writers.
 use crate::{core,files::{self,bad,Stamp}};
 use std::{ffi::c_void,fs::File,io::{self,Read},os::unix::fs::MetadataExt,time::Instant};
-const MAX_NODES:usize=4096;
-const MAX_FILE:u64=8*1024*1024;
-const MAX_BYTES:u64=32*1024*1024;
+use rv_kernel::ordinary_limits::{INCOMING_PACK, STORED_OBJECTS, STORED_BYTES};
+// Source and active replicas, plus journals, SQLite files and metadata.
+const MAX_NODES:usize=2*STORED_OBJECTS+4096;
+const MAX_FILE:u64=INCOMING_PACK as u64;
+const MAX_BYTES:u64=2*STORED_BYTES+32*1024*1024;
 extern "C" {
  fn EVP_MD_CTX_new()->*mut c_void;
  fn EVP_MD_CTX_free(ctx:*mut c_void);

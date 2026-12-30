@@ -3,7 +3,12 @@
 //! Never expose generated objects to the caller or persist them on GET.
 use super::{hex, Catalogue, Repo, Rows};
 use rv_kernel::merge::{self, Conflict, Id, Refusal};
+use rv_kernel::ordinary_limits::{EXPORT_PACK, GRAPH_BYTES};
 use std::time::Instant;
+
+// Repository reads charge both the stored representation and decoded body.
+// The merge kernel separately enforces the canonical graph budget.
+const GRAPH_READ_WORK: usize = EXPORT_PACK + GRAPH_BYTES;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum MergePreview {
@@ -59,7 +64,9 @@ pub(crate) fn preview(
         return MergePreview::Unsupported;
     };
     let mut total = 0;
-    let read = |id: Id, kind: &[u8]| repo.object(&hex(&id), kind, &mut total, until, Some(pack));
+    let read = |id: Id, kind: &[u8]| {
+        repo.object_with_budget(&hex(&id), kind, &mut total, until, Some(pack), GRAPH_READ_WORK)
+    };
     match merge::prepare(roots.into_iter(), target, source, read, until) {
         Ok(plan) if hex(&plan.ancestor) == ancestor => MergePreview::Clean {
             tree: hex(&plan.tree),
@@ -94,7 +101,9 @@ pub(crate) fn editor(
         }
     }
     let mut total = 0;
-    let read = |id: Id, kind: &[u8]| repo.object(&hex(&id), kind, &mut total, until, Some(pack));
+    let read = |id: Id, kind: &[u8]| {
+        repo.object_with_budget(&hex(&id), kind, &mut total, until, Some(pack), GRAPH_READ_WORK)
+    };
     let plan = merge::resolution(roots.into_iter(), target, source, read, until).ok()?;
     (hex(&plan.ancestor) == ancestor).then_some(plan)
 }

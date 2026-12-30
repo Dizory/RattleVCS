@@ -107,11 +107,11 @@ struct Budget{n:usize,bytes:u64,until:Instant}
 fn copy_children(a:&File,b:&File,am:u64,bm:u64,depth:u8,budget:&mut Budget,skip_lease:bool)->io::Result<()>{
  core::time(budget.until)?;let before=files::owned(a,true,am)?;group(a)?;group(b)?;
  if depth>16{return Err(bad())}
- let names=files::list(a,2048usize.saturating_sub(budget.n))?;
+ let names=files::list(a,COPY_NODES.saturating_sub(budget.n))?;
  for n in names{
   if depth==0&&skip_lease&&n==LEASE{continue}
   core::time(budget.until)?;
-  if n.is_empty()||!n.bytes().all(|c|c.is_ascii_alphanumeric()||b"._-".contains(&c))||budget.n>=2048{return Err(bad())}
+  if n.is_empty()||!n.bytes().all(|c|c.is_ascii_alphanumeric()||b"._-".contains(&c))||budget.n>=COPY_NODES{return Err(bad())}
   budget.n+=1;
   let src=files::at(a,&n,files::RD)?;group(&src)?;let md=src.metadata()?;
   if md.is_dir(){
@@ -123,14 +123,14 @@ fn copy_children(a:&File,b:&File,am:u64,bm:u64,depth:u8,budget:&mut Budget,skip_
    files::owned(&src,false,am)?;
    let mode=md.mode()&0o7777;
    if !matches!(mode,0o400|0o600){return Err(bad())}
-   let bytes=files::content(&src,2*1024*1024,am)?.0;
+   let bytes=files::content(&src,COPY_FILE,am)?.0;
    budget.bytes=budget.bytes.checked_add(bytes.len() as u64).ok_or_else(bad)?;
-   if budget.bytes>16*1024*1024{return Err(bad())}
+   if budget.bytes>COPY_BYTES{return Err(bad())}
    let mut dst=files::at(b,&n,files::WR|files::CREATE|files::EXCL)?;
    if id(&src)?==id(&dst)?{return Err(bad())}
    group(&dst)?;dst.write_all(&bytes)?;
    dst.set_permissions(std::fs::Permissions::from_mode(mode))?;dst.sync_all()?;
-   let actual=files::get(b,&n,2*1024*1024,bm)?.0;
+   let actual=files::get(b,&n,COPY_FILE,bm)?.0;
    if actual!=bytes{return Err(bad())}
   }
  }

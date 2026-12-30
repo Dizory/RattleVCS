@@ -4,14 +4,12 @@
 #![cfg(all(target_os="linux",any(target_arch="x86_64",target_arch="aarch64")))]
 mod branch_policy;
 pub mod checks;
-#[path="../../ordinary_limits.rs"]
-mod ordinary_limits;
+use rv_kernel::ordinary_limits;
 pub use branch_policy::good_short as valid_branch;
-mod graph_links;
+use rv_kernel::graph_links;
 pub mod json;
 mod named_refs;
 mod oid;
-mod pack;
 mod packed_refs;
 mod printable;
 mod refs;

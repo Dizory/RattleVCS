@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! History of an exact file path under a verified first-parent branch pin.
 use super::{
-    commit, graph_links, search, Catalogue, Repo, MAX_COMMITS, MAX_PARTS, MAX_PATH, READ_TOTAL,
+    commit, graph_links, search, Catalogue, Repo, MAX_COMMITS, MAX_PARTS, MAX_PATH,
 };
 use crate::ReadError::{self, Invalid, TooLarge, Unavailable};
 use std::{
@@ -120,11 +120,9 @@ struct Reader<'a> {
 
 impl Reader<'_> {
     fn required<T>(&self, value: Option<T>) -> Result<T> {
-        value.ok_or(if self.bytes > READ_TOTAL {
-            TooLarge
-        } else {
-            Unavailable
-        })
+        // History and comparison share the existing preview work limit.
+        if self.bytes > 8 * 1024 * 1024 { return Err(TooLarge); }
+        value.ok_or(Unavailable)
     }
 
     fn object(&mut self, id: &str, kind: &[u8]) -> Result<Vec<u8>> {
@@ -176,7 +174,7 @@ impl Reader<'_> {
 
     fn content(&mut self, id: &str) -> Result<FileContent> {
         let raw = self.object(id, b"blob")?;
-        if raw.len() > crate::ordinary_limits::BLOB_BYTES {
+        if raw.len() > crate::ordinary_limits::PREVIEW_BYTES {
             return Ok(FileContent::Limited);
         }
         if search::lfs(&raw) {

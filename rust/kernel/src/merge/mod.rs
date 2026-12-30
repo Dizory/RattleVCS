@@ -21,8 +21,7 @@ use std::collections::BTreeMap;
 use std::time::Instant;
 
 pub type Id = [u8; 20];
-pub const MAX_OBJECTS: usize = 128;
-pub const MAX_BYTES: usize = 1024 * 1024;
+pub use crate::ordinary_limits::{GRAPH_OBJECTS as MAX_OBJECTS, GRAPH_BYTES as MAX_BYTES};
 const MAX_CONFLICTS: usize = 32;
 // Enough for two parents, two server identities and the bounded web form.
 const COMMIT_ROOM: usize = 2048;

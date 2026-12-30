@@ -1,13 +1,12 @@
-use crate::{auth,gitread::{Source,Failure}, guest::Guest,wire::{Plan,PlanError,NamedWire},linux,push,refs::{Snapshot,BranchMap},packed::{self,Storage,Catalogue}};
+use crate::{auth,gitread::{Source,Failure}, guest::Guest,wire::{Plan,PlanError,NamedWire},push,refs::{Snapshot,BranchMap},packed::{self,Storage,Catalogue}};
 use rv_owner_custody::{self as fence,FixtureOutcome};
-use std::{path::PathBuf,sync::{Mutex,atomic::{AtomicBool,AtomicUsize,Ordering}}};
-use std::{io::{self,Read,Write},net::{TcpListener,TcpStream},thread,time::{Duration,Instant}};
+use std::sync::{Mutex,atomic::{AtomicBool,Ordering}};
+use std::{io::{self,Read,Write},net::TcpStream,time::{Duration,Instant}};
 
 const HEADER_CAP:usize=4096;
-const BODY_CAP:usize=32_768;
+const BODY_CAP:usize=256*1024;
 const HEADER_TIMEOUT:Duration=Duration::from_secs(3);
 const WORK:Duration=Duration::from_secs(60);
-const WORKERS:usize=4;
 const ADVERT:&str="application/x-git-upload-pack-advertisement";
 const UPLOAD:&str="application/x-git-upload-pack-result";
 const JSON:&str="application/json; charset=utf-8";
@@ -70,7 +69,7 @@ fn parse(socket:&mut TcpStream,host:&str,slug:&str)->Result<Request,Bad> {
             "host" if !found_host && val==host => found_host=true,
             "origin" if !origin && val.strip_prefix("http://")==Some(host)=>origin=true,
             "authorization" if authorization.is_none() && val.len()<=128=>authorization=Some(val.to_owned()),
-            "content-length" if len.is_none() && (1..=6).contains(&val.len()) && val.bytes().all(|x|x.is_ascii_digit())=>
+            "content-length" if len.is_none() && (1..=9).contains(&val.len()) && val.bytes().all(|x|x.is_ascii_digit())=>
                 len=Some(val.parse::<usize>().map_err(|_|Bad::Invalid)?),
             "content-type" if ctype.is_none()=>ctype=Some(val),
             "git-protocol" if protocol.is_none() && matches!(val,"version=0"|"version=1"|"version=2")=>protocol=Some(val),
@@ -142,7 +141,10 @@ impl Reply {
         }
     }
     pub(super) fn send(self,mut socket:TcpStream) {
-        let stop=Instant::now()+Duration::from_secs(3);
+        // A stock clone can receive up to the ordinary full-pack limit.
+        // Keep the worker's response deadline bounded independently of reads.
+        let seconds=if self.mime==UPLOAD && self.body.len()>1024*1024 {30}else{3};
+        let stop=Instant::now()+Duration::from_secs(seconds);
         let head=format!("HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\n\
             Cache-Control: no-store\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\n{}\r\n",
             self.status,self.mime,self.body.len(),self.extra);
@@ -167,7 +169,6 @@ pub struct Smart {
     pub expected:std::sync::Arc<Mutex<BranchMap>>,
     pub claim:std::sync::Arc<fence::Admission>,
     pub rv:Guest,
-    pub packed_guest:Guest,
     pub packed_baseline:packed::Baseline,
     pub writer_pack_pin:[u8;32],
     pub wire:NamedWire,
@@ -242,11 +243,11 @@ impl Smart {
         if !self.claim.same_roster(&source.claim){return Err(refused())}
         self.claim.receipts_complete_publish(gate,self.writer_pack_pin,stop)?;
         let original=source.storage(stop).map_err(|_|refused())?;
-        let capsule=Catalogue::load(&source.packed_guest,&original,stop)?;
+        let capsule=Catalogue::load(&original,stop)?;
         let pack=source.repo.pack(&[copy.tip],&source.rv,&capsule,stop).map_err(|_|refused())?;
         let count=u32::from_be_bytes(pack.get(8..12).and_then(|b|b.try_into().ok()).ok_or_else(refused)?) as usize;
         let target=self.storage(stop).map_err(|_|refused())?;
-        let catalogue=Catalogue::load(&self.packed_guest,&target,stop)?;
+        let catalogue=Catalogue::load(&target,stop)?;
         let plan=crate::wire::Receive{branch:copy.branch.to_owned(),old:copy.before,new:copy.tip,pack:&pack,count};
         let objects=self.incoming.prepare(&self.repo,snapshot,&self.rv,&catalogue,&plan,stop,copy.inaugural)?;
         source.storage(stop).map_err(|_|refused())?;
@@ -287,7 +288,7 @@ impl Smart {
         if self.multi_mode||strict_receipts {self.claim.receipts_complete_read(&guard,self.writer_pack_pin,stop)?;self.storage(stop).map_err(|_|bad())?;}
         self.view(stop).map_err(|_|bad())?;guard.verify()
     }
-    fn receive_request(&self,who:&auth::Credentials,view:&Snapshot,cat:&Catalogue<'_>,body:&[u8],stop:Instant,guard:Option<fence::ReadGate<'_>>)->Reply {
+    fn receive_request(&self,who:&auth::Credentials,view:&Snapshot,cat:&Catalogue,body:&[u8],stop:Instant,guard:Option<fence::ReadGate<'_>>)->Reply {
         let inaugural=self.claim.dynamic_new()&&view.effective.is_empty();
         let plan=match self.wire.receive(view,body,stop,inaugural){Ok(p)=>p,Err(e)=>return Reply::wire(e)};
         if self.claim.dynamic_new()&&((inaugural&&(plan.branch!="main"||plan.count==0))||(!inaugural&&!self.claim.named_dynamic()&&(plan.branch!="main"||plan.count==0||plan.old.is_none()))){return Reply::receive(&plan.branch,false)}
@@ -358,7 +359,7 @@ impl Smart {
             match fence::permit_read_registered(&self.claim,&who.username,&who.pat,start){FixtureOutcome::Permitted=>{},FixtureOutcome::Denied=>return Reply::unauthorized(),_=>return Reply::unavailable()}
         }
         if req.post {
-            let want=req.length.unwrap_or(0);let mut bytes=[0u8;4096];
+            let want=req.length.unwrap_or(0);let mut bytes=[0u8;16384];
             while req.initial_body.len()<want {let capacity=(want-req.initial_body.len()).min(bytes.len());
                 let n=match bytes_until(socket,&mut bytes[..capacity],start){Ok(n) if n>0=>n,_=>return Reply::parse(Bad::Invalid)};
                 req.initial_body.extend_from_slice(&bytes[..n]);}
@@ -372,7 +373,12 @@ impl Smart {
         }else{None};
         let view=match self.view(start){Ok(s)=>s,Err(e)=>return e};
         let capsule=match self.storage(start){Ok(s)=>s,Err(e)=>return e};
-        let cat=match Catalogue::load(&self.packed_guest,&capsule,start){
+        // Stock Git probes authentication with an empty packet before
+        // starting a large chunked receive request. It has no ref update.
+        if req.post && req.receive && req.initial_body==b"0000" {
+            return Reply::success("application/x-git-receive-pack-result",Vec::new());
+        }
+        let cat=match Catalogue::load(&capsule,start){
             Ok(s)=>s,Err(_)=>return Reply::unavailable(),
         };
         let answer=if req.post {
@@ -381,10 +387,25 @@ impl Smart {
             }
             match self.wire.plan(&view,&req.initial_body,start) {
                 Ok(Plan::Continue)=>Reply::success(UPLOAD,NAK.to_vec()),
-                Ok(Plan::Final(wants))=>{
-                    let pack=match self.repo.pack(&wants,&self.rv,&cat,start) {Ok(p)=>p,Err(e)=>return Reply::tip(e)};
-                    let mut body=Vec::with_capacity(pack.len()+NAK.len());
+                Ok(Plan::FindCommon{wants,haves})=>{
+                    let common=match self.repo.common_commits(&wants,&haves,&self.rv,&cat,start){
+                        Ok(ids)=>ids,Err(_)=>return Reply::tip(Failure::Unavailable),
+                    };
+                    let mut body=Vec::new();
+                    for id in common {
+                        body.extend_from_slice(format!("0038ACK {} common\n",crate::gitread::hex(&id)).as_bytes());
+                    }
                     body.extend_from_slice(NAK);
+                    Reply::success(UPLOAD,body)
+                },
+                Ok(Plan::Final{wants,haves})=>{
+                    let (pack,ack)=match self.repo.pack_with_haves(&wants,&haves,&self.rv,&cat,start) {Ok(p)=>p,Err(e)=>return Reply::tip(e)};
+                    let mut body=Vec::with_capacity(pack.len()+49);
+                    if let Some(id)=ack {
+                        body.extend_from_slice(format!("0031ACK {}\n",crate::gitread::hex(&id)).as_bytes());
+                    } else {
+                        body.extend_from_slice(NAK);
+                    }
                     body.extend_from_slice(&pack);
                     Reply::success(UPLOAD,body)
                 },

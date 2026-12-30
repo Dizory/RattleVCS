@@ -104,6 +104,30 @@ fn identity_end(d: &[u8], i: usize, prefix: &[u8]) -> Option<usize> {
     None
 }
 
+// Optional Git headers (including gpgsig and mergetag continuation rows)
+// are opaque object bytes. Only the leading tree and parents are links.
+fn message_offset(d: &[u8], mut at: usize) -> Option<usize> {
+    let mut have_header = false;
+    while at <= MAX_COMMIT_HEADER {
+        let rest = d.get(at..d.len().min(MAX_COMMIT_HEADER + 1))?;
+        let end = rest.iter().position(|&b| b == b'\n')?;
+        let row = &rest[..end];
+        at += end + 1;
+        if row.is_empty() { return Some(at); }
+        if row.contains(&0) { return None; }
+        if row[0] == b' ' {
+            if !have_header { return None; }
+            continue;
+        }
+        let boundary = row.iter().position(|&b| b == b' ')?;
+        let key = &row[..boundary];
+        if key.is_empty() || matches!(key, b"tree"|b"parent"|b"author"|b"committer") ||
+            !key.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'-') { return None; }
+        have_header = true;
+    }
+    None
+}
+
 fn commit_scan(d: &[u8], out: &mut Vec<u8>, emit: bool) -> Option<()> {
     if d.len() < 46 || !super::starts(d,b"tree ") || d[45] != b'\n'
         || !super::hex_id(&d[5..45]) {
@@ -126,9 +150,9 @@ fn commit_scan(d: &[u8], out: &mut Vec<u8>, emit: bool) -> Option<()> {
     }
     let a = identity_end(d,i,b"author ")?;
     let c = identity_end(d,a+1,b"committer ")?;
-    if c+1 >= d.len() || d[c+1] != b'\n' { return None; }
+    let start = message_offset(d,c+1)?;
     if emit {
-        write_u32(out,c+2);
+        write_u32(out,start);
         out.push(count as u8);
         add_oid(out,&d[5..45]);
         i = 46;
@@ -140,6 +164,23 @@ fn commit_scan(d: &[u8], out: &mut Vec<u8>, emit: bool) -> Option<()> {
         }
     }
     Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signed_and_encoded_commits_keep_their_true_message_offset() {
+        let leading=b"Ctree 0123456789abcdef0123456789abcdef01234567\nauthor QA <qa@example.org> 1 +0000\ncommitter QA <qa@example.org> 1 +0000\n";
+        let input=[leading.as_slice(), b"encoding UTF-8\ngpgsig -----BEGIN PGP SIGNATURE-----\n opaque\n -----END PGP SIGNATURE-----\n\nMessage\n"].concat();
+        let output=packet(&input).unwrap();
+        let start=u32::from_be_bytes(output[1..5].try_into().unwrap()) as usize;
+        assert_eq!(&input[start+1..],b"Message\n");
+        for invalid in [b" detached\n\nm".as_slice(), b"parent forged\n\nm", b"gpgsig x\0y\n\nm", b"gpgsig unterminated"] {
+            assert!(packet(&[leading.as_slice(),invalid].concat()).is_none());
+        }
+    }
 }
 
 pub fn commit_ok(d: &[u8]) -> bool {

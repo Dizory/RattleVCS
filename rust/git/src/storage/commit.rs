@@ -8,6 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 type Result<T> = std::result::Result<T, ReadError>;
+const MAX_SNAPSHOT_ROWS: usize = 2 * crate::ordinary_limits::GRAPH_OBJECTS;
+const MAX_SNAPSHOT_PATH_BYTES: usize = 2 * 1024 * 1024;
 
 pub struct ChangedFile {
     pub path: String,
@@ -129,7 +131,7 @@ impl<'a> Reader<'a> {
             // Count expanded paths, not just distinct object IDs. Sibling
             // directories can refer to the same tree any number of times.
             self.trees += 1;
-            if self.trees > 256 || depth >= MAX_PARTS {
+            if self.trees > MAX_SNAPSHOT_ROWS || depth >= MAX_PARTS {
                 return Err(TooLarge);
             }
             let rows = self
@@ -137,7 +139,7 @@ impl<'a> Reader<'a> {
                 .native_tree(&id, &mut self.bytes, self.until, Some(self.pack))
                 .ok_or(Unavailable)?;
             self.entries += rows.len();
-            if self.entries > 4096 {
+            if self.entries > MAX_SNAPSHOT_ROWS {
                 return Err(TooLarge);
             }
             for row in rows {
@@ -145,7 +147,7 @@ impl<'a> Reader<'a> {
                 let path = format!("{prefix}{name}");
                 self.names += path.len();
                 if path.len() > MAX_PATH
-                    || self.names > 256 * 1024
+                    || self.names > MAX_SNAPSHOT_PATH_BYTES
                     || name.chars().any(search::unicode::name)
                 {
                     return Err(TooLarge);
@@ -174,7 +176,7 @@ impl<'a> Reader<'a> {
         }
         let a = self.blob(old)?;
         let b = self.blob(new)?;
-        if a.len().max(b.len()) > crate::ordinary_limits::BLOB_BYTES {
+        if a.len().max(b.len()) > crate::ordinary_limits::PREVIEW_BYTES {
             return Ok(FilePatch::Limited);
         }
         if search::lfs(&a) || search::lfs(&b) {

@@ -1,20 +1,15 @@
 // SPDX-License-Identifier: MIT
-//! Host-only adaptation of the already verified smart packed read catalogue.
-//! The exact RPO1 guest owns PACK/IDX syntax, all decompression/delta logic
-//! and ordinary Git integrity. This host pins what the guest saw to the
-//! named writer's anchored filesystem and durable terminal witness.
+//! Capture anchored immutable PACK/IDX pairs and bind their identities to
+//! ordinary Git publication and recovery. The native kernel checks objects.
 use crate::{core,files::{self,bad,Id,Stamp},sha256,Oid};
-use std::{cell::Cell,collections::BTreeMap,fs::File,io,path::PathBuf,process::Command,time::Instant};
+use std::{cell::Cell,collections::BTreeMap,fs::File,io,time::Instant};
 
-const PAIR_PIN:&str="f8689f72795ff75a45621e4a76511a77960565eae9e05cee63485c458db8fad7";
-const PACK_BYTES:usize=512*1024;
-const IDX_BYTES:usize=64*1024;
-const META_BYTES:usize=512*1024;
-const MAX_PAIRS:usize=4;
-const TOTAL_PAIR_BYTES:usize=2*1024*1024;
-const MAX_NAMES:usize=512;
-const REPLAY_BYTES:usize=32*1024*1024;
-use rv_kernel::ordinary_limits::body_limit;
+use rv_kernel::{ordinary_limits::{
+ body_limit, INCOMING_PACK as PACK_BYTES, PACK_INDEX as IDX_BYTES,
+ PACK_AUX_BYTES as META_BYTES, PACK_PAIRS as MAX_PAIRS,
+ PACK_PAIRS_BYTES as TOTAL_PAIR_BYTES, STORED_OBJECTS as MAX_NAMES,
+ PACK_READ_WORK,
+}, pack_reader::VerifiedPack};
 
 #[derive(Default)]
 struct Parts {
@@ -95,13 +90,12 @@ fn fingerprint(root:Id,stamps:&BTreeMap<String,Stamp>)->io::Result<[u8;32]>{
  }
  Ok(sha256(&bytes).ok_or_else(bad)?.0)
 }
-struct Pair{frame:Vec<u8>,names:Vec<Oid>}
 /// Local, bounded operation snapshot. Object lookups are for a verified
 /// source graph, not a user-facing arbitrary object endpoint.
 pub struct PackedObjects{
  mid:u64,
  storage:Storage,
- pairs:Vec<Pair>,
+ pairs:Vec<VerifiedPack>,
  budget:Cell<usize>,
  merge_cache:Option<rv_kernel::merge::PackedCache>,
  count:usize,
@@ -118,41 +112,25 @@ impl PackedObjects{
   let mid=files::mount(objects)?;
   let storage=capture(objects,mid,until,initial)?;
   let pin=fingerprint(storage.root,&storage.stamps)?;
-  let mut cat=Self{mid,storage,pairs:Vec::new(),budget:Cell::new(REPLAY_BYTES),merge_cache:None,count:0,pin,initial};
+  let mut cat=Self{mid,storage,pairs:Vec::new(),budget:Cell::new(PACK_READ_WORK),merge_cache:None,count:0,pin,initial};
   for (key,parts) in &cat.storage.paths{
    let (idx,iw)=parts.idx.as_ref().ok_or_else(bad)?;
    let (pack,pw)=parts.pack.as_ref().ok_or_else(bad)?;
    let (idx,idx_now)=files::content(idx,IDX_BYTES,mid)?;
    let (pack,pack_now)=files::content(pack,PACK_BYTES,mid)?;
    if &idx_now!=iw||&pack_now!=pw||pack.len()<32||core::hex(&pack[pack.len()-20..])!=*key{return Err(bad());}
-   let mut frame=Vec::with_capacity(12+idx.len()+pack.len());
-   frame.extend_from_slice(b"RPO1");
-   frame.extend_from_slice(&(idx.len() as u32).to_be_bytes());
-   frame.extend_from_slice(&(pack.len() as u32).to_be_bytes());
-   frame.extend_from_slice(&idx);frame.extend_from_slice(&pack);
-   let out=cat.call(&frame,"list",None,2+MAX_NAMES*20,until)?;
-   if out.get(..2)!=Some(&[b'+',0])||(out.len()-2)%20!=0{return Err(bad());}
-   let mut names=Vec::<Oid>::new();
-   for chunk in out[2..].chunks_exact(20){
-    let next=chunk.try_into().map_err(|_|bad())?;
-    if next==[0;20]||names.last().is_some_and(|prev|prev>=&next){return Err(bad());}
-    names.push(next);
-   }
-   cat.count+=names.len();
+   let pair=VerifiedPack::open(idx,pack).ok_or_else(bad)?;
+   cat.count+=pair.count();
    if cat.count>MAX_NAMES{return Err(bad());}
-   cat.pairs.push(Pair{frame,names});
+   cat.pairs.push(pair);
   }
   cat.verify_live(objects,until)?;
   Ok(cat)
  }
- fn call(&self,frame:&[u8],verb:&str,id:Option<&Oid>,limit:usize,until:Instant)->io::Result<Vec<u8>>{
-  self.budget.set(self.budget.get().checked_sub(frame.len()).ok_or_else(bad)?);
-  core::pair(frame,verb,id,limit,until)
- }
  pub(crate) fn retain_merge_reads(&mut self){self.merge_cache=Some(Default::default());}
  pub fn count(&self)->usize{self.count}
  pub(crate) fn contains(&self,id:&Oid)->bool{
-  self.pairs.iter().any(|p|p.names.binary_search(id).is_ok())
+  self.pairs.iter().any(|p|p.contains(id))
  }
  pub fn stored_bytes(&self)->u64{self.storage.bytes}
  pub fn pin(&self)->[u8;32]{self.pin}
@@ -162,13 +140,13 @@ impl PackedObjects{
   Ok(())
  }
  pub fn object(&self,id:&Oid,kind:&[u8],until:Instant)->io::Result<Vec<u8>>{
-  let backing=self.pairs.iter().find(|p|p.names.binary_search(id).is_ok()).ok_or_else(bad)?;
+  let backing=self.pairs.iter().find(|p|p.contains(id)).ok_or_else(bad)?;
   let want=match kind{b"commit"=>1,b"tree"=>2,b"blob"=>3,_=>return Err(bad())};
   core::time(until)?;
   if let Some(raw)=self.merge_cache.as_ref().and_then(|cache|cache.get(*id,want)){return Ok(raw);}
-  let mut out=self.call(&backing.frame,"get",Some(id),body_limit(kind)+2,until)?;
-  if out.get(..2)!=Some(&[b'+',want]){return Err(bad());}
-  let raw=out.split_off(2);
+  let (actual,raw)=backing.read(id,&self.budget).ok_or_else(bad)?;
+  if actual!=want||raw.len()>body_limit(kind){return Err(bad());}
+  core::time(until)?;
   if let Some(cache)=&self.merge_cache{cache.remember(*id,want,&raw);}
   Ok(raw)
  }
