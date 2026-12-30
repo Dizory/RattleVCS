@@ -110,7 +110,9 @@ def current_form(browser):
 
 def grant(owner, root, user, level):
     path = root + "/settings/set"
-    data = form(owner.page(root + "/settings"), path, "csrf", "nonce")
+    access = [row for row in forms(owner.page(root + "/settings"), path) if '<select name="username"' in row]
+    require(len(access) == 1, "repository access assignment form")
+    data = fields(access[0], "csrf", "nonce")
     owner.page(path, dict(data, username=user, level=level), 303)
 
 
