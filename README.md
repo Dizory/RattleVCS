@@ -10,6 +10,12 @@ Changes on this development branch are separate from that release.
 See the [physical ARM64 test report (Russian)](docs/arm64-030.ru.md)
 and [machine-readable results](docs/arm64-030.json) for the scope of each run.
 
+The [development Forge guide (Russian)](docs/forge-team.ru.md) covers the
+private repository catalogue, forks, boards, notifications, workflows and
+delivery of versioned snapshots. See also [Git limits](docs/native-ordinary-git.md),
+[repository administration](docs/native-repository-lifecycle.md),
+[teams](docs/native-organizations.md) and [REST, MCP and CLI](docs/native-forge-clients.md).
+
 On the primary repository, sign in and open **Code search** to find literal,
 case-sensitive text or paths in a branch. Narrow the search with a folder.
 Content hits link to the matching line in the file preview (through line
