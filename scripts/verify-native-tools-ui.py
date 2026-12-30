@@ -123,13 +123,15 @@ def run(owner, out):
         browser = pw.chromium.launch(args=["--host-resolver-rules=MAP " + host + " 127.0.0.1"])
         errors = []
         shots = {"projects?project=1": "board", "environments?id=1": "work", "actions": "actions",
-                 "extensions": "extensions", "insights": "activity", "": "code"}
+                 "extensions": "extensions", "insights": "activity", "": "code", "issues": "issues",
+                 "issues/2": "ticket", "actions?delivery=1": "delivery", "/": "catalogue", "/account": "account"}
         routes = ["", "projects?project=1", "projects?manage=1", "projects?project=1&issue=2",
                   "environments", "environments?id=1", "environments?id=1&file=docs%2Fstart.md",
                   "extensions", "actions", "actions?edit=1", "actions?run=1", "rules", "security",
                   "webhooks", "webhooks?edit=0", "notifications?tab=all", "insights", "organizations",
                   "releases", "releases?edit=1", "packages", "pages", "pages?manage=1",
-                  "dependencies", "dependencies?manage=1", "actions?delivery=1"]
+                  "dependencies", "dependencies?manage=1", "actions?delivery=1",
+                  "issues", "issues/2", "/account", "/u/owner", "/"]
         for locale, theme in (("ru", "dark"), ("en", "light")):
             ctx = browser.new_context(color_scheme=theme, service_workers="block", ignore_https_errors=True)
             session = next(x for x in owner.cookie.split("; ") if x.startswith("__Host-rvsession="))
@@ -139,7 +141,7 @@ def run(owner, out):
             page.on("pageerror", lambda err: errors.append(("page", str(err))))
             page.on("console", lambda m: errors.append(("console", m.type, m.text[:100])) if m.type in ("error","warning") else None)
             for path in routes:
-                url = origin + repo + ("/" + path if path else "")
+                url = origin + (path if path.startswith("/") else repo + ("/" + path if path else ""))
                 response = page.goto(url)
                 check(response.ok and page.url == url and "RattleVCS Forge" in page.title(), "render " + path)
                 expect(page.locator("main")).to_be_visible()
@@ -180,6 +182,7 @@ def run(owner, out):
                     page.locator(".ws-apps details summary").first.click()
                     check_width(page, errors)
             page.set_viewport_size(dict(width=390, height=844))
+            page.goto(origin + repo + "/projects")
             page.locator(".ws-switch summary").press("Enter")
             page.locator('.ws-menu a[href$="/environments"]').click()
             page.locator('.ws-feed a[href$="environments?id=1"]').click()
