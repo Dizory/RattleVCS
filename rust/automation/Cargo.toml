@@ -1,0 +1,10 @@
+[package]
+name = "rv-automation"
+edition = "2021"
+license = "MIT"
+rust-version = "1.85"
+version = "0.1.0"
+publish = false
+
+[lib]
+path = "src/lib.rs"

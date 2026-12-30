@@ -8,11 +8,17 @@ use std::{
     os::unix::fs::MetadataExt,
 };
 pub(super) fn check(auth: &File, mid: u64) -> io::Result<()> {
-    let names = files::list(auth, 3)?;
+    let names = files::list(auth, 4)?;
     if names == [".rv-lfs-instance-v1", "auth.sqlite3"] {
         return Ok(());
     }
-    if names != [".rv-lfs-instance-v1", "auth.sqlite3", "workspace.sqlite3"] {
+    if names == [".rv-lfs-instance-v1", ".rv-workspace-key-v1", "auth.sqlite3", "workspace.sqlite3"] {
+        let key = files::at(auth, ".rv-workspace-key-v1", files::RD)?;
+        let meta = files::owned(&key,false,mid)?;
+        if meta.mode() & 0o7777 != 0o600 || meta.gid()!=auth.metadata()?.gid() || meta.len()!=32 {
+            return Err(bad());
+        }
+    } else if names != [".rv-lfs-instance-v1", "auth.sqlite3", "workspace.sqlite3"] {
         return Err(bad());
     }
     let mut db = files::at(auth, "workspace.sqlite3", files::RD)?;

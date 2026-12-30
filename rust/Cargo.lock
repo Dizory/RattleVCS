@@ -3,9 +3,14 @@
 version = 4
 
 [[package]]
+name = "rv-automation"
+version = "0.1.0"
+
+[[package]]
 name = "rv-browser"
 version = "0.1.0"
 dependencies = [
+ "rv-automation",
  "rv-git",
  "rv-ui",
 ]
@@ -89,6 +94,7 @@ dependencies = [
 name = "rv-owner-custody"
 version = "0.1.0"
 dependencies = [
+ "rv-automation",
  "rv-git",
  "rv-kernel",
  "rv-large",
