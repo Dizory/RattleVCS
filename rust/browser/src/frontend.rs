@@ -102,6 +102,7 @@ pub(super) fn valid_viewed_location(location: &str) -> bool {
 }
 pub fn target(src:&str)->&str{
     if owned_fd::account_route(src,"GET"){return src}
+    if owned_fd::catalogue_target(src){return src}
     if src=="/login?reset"||owned_fd::settings_page(src).is_some(){return src}
     if let Some((op, Some(query))) = repository_target(src) {
         if (op == "history" || op.starts_with("commit/"))

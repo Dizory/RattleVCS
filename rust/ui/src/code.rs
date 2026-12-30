@@ -246,6 +246,10 @@ pub struct ForkLinks<'a>{pub create:bool,pub parent:Option<Slug<'a>>,pub sync:bo
 #[derive(Clone,Copy)]
 pub enum EditorLinks{None,Create,File}
 pub fn render_with_controls(c:Chrome<'_>,s:Code<'_>,fork:ForkLinks<'_>,editor:EditorLinks,archived:bool)->Result<String,Denial>{
+    render_with_details(c,s,fork,editor,archived,None)
+}
+pub fn render_with_details(c:Chrome<'_>,s:Code<'_>,fork:ForkLinks<'_>,editor:EditorLinks,archived:bool,
+    details:Option<repository_catalog::Card<'_>>)->Result<String,Denial>{
     if !c.visible_repos.contains(&s.repo.slug){return Err(Denial::UnknownRepository)}
     let l=c.locale;let slug=s.repo.slug;let clone=clone_url(s);
     let prefix=if clone.starts_with('/'){fill(REPO_0,&[&l.tr("code.git_address_prefix")])}else{String::new()};
@@ -293,6 +297,9 @@ pub fn render_with_controls(c:Chrome<'_>,s:Code<'_>,fork:ForkLinks<'_>,editor:Ed
     let toolbar=fill(REPO_5,&[&l.tr("code.tools"),&branch_picker(l,s),&tag_link,&(compare+&search+&changes),&menu]);
     let mut heading=header(l,slug,"code",slug.0,"","",&fork_origin,&toolbar);
     if archived{let _=write!(heading,"<p class=\"ws-warning\" role=\"status\">{}</p>",l.tr("code.archived"));}
+    if let Some(card)=details.filter(|_|s.path.is_empty()){
+        heading.push_str(&repository_catalog::about(c,slug,card,s.repo.features.admin));
+    }
     let body=if s.branches.is_empty()&&s.commits.is_empty()&&s.path.is_empty(){
         heading+&fill(REPO_6,&[&l.tr("code.files"),&empty(l,"branch","code.no_branches","code.files_after_push"),&empty_import(l,s,&clone),&panel])
     }else{

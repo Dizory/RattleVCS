@@ -123,6 +123,7 @@ fn render(
     page: usize,
     conflict: bool,
     archive: Option<workspace::repository_archive::State>,
+    details: Option<&workspace::repository_catalog::Card>,
 ) -> Option<String> {
     let tokens = format!("<p><a class=\"button button-neutral\" href=\"/r/{slug}/tokens\">{}</a></p>",
         l.t("Токены Git этого репозитория", "Git tokens for this repository"));
@@ -176,6 +177,9 @@ fn render(
     let mut html = rv_ui::members::repository_access(c, repo, &users, &grants, Some(forms)).ok()?;
     // The local release checker is part of this server, not the renderer.
     let end = html.rfind("</main>")?;
+    if let Some(details) = details {
+        html.insert_str(end, &rv_ui::repository_catalog::repository_settings(c.locale, slug, c.session.csrf, details.view()));
+    }
     if let Some(archive) = archive {
         html.insert_str(end, &workspace::repository_archive::card(l, slug.as_str(), &v.who.csrf, archive));
     }
@@ -209,11 +213,12 @@ fn show(
     let Some(nonce) = pending.mint(slug, session, &approved.snapshot) else {
         return unavailable();
     };
-    let archive=if f.maintenance().is_some_and(|h|h.active_member(slug)){
+    let (archive,details)=if f.maintenance().is_some_and(|h|h.active_member(slug)){
         let Some(state)=workspace::repository_archive::read(f,slug)else{return unavailable()};
-        Some(state)
-    }else{None};
-    let Some(html) = render(l, slug, &approved, nonce, number, conflict, archive) else {
+        let Some(details)=workspace::repository_catalog::load(f,slug,&approved.who.name)else{return unavailable()};
+        (Some(state),Some(details))
+    }else{(None,None)};
+    let Some(html) = render(l, slug, &approved, nonce, number, conflict, archive,details.as_ref()) else {
         return unavailable();
     };
     if html.len() > MAX_VIEW {

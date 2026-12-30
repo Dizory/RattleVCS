@@ -147,7 +147,7 @@ pub fn page(f:&volume::Fence,path:&str,cookies:&[&str],mut features:Features)->R
 
 /// Feature flags belong to the owning router only.
 #[derive(Clone,Copy,Default)]
-pub struct CodeFeatures<'a>{pub lfs:bool,pub branch_create:bool,pub branch_delete:bool,pub archive:bool,pub archived:bool,pub discussions:bool,pub search:bool,pub peer_read:bool,pub fork_create:bool,pub fork_parent:Option<&'a str>,pub fork_review:bool,pub file_edit:bool}
+pub struct CodeFeatures<'a>{pub lfs:bool,pub branch_create:bool,pub branch_delete:bool,pub archive:bool,pub archived:bool,pub discussions:bool,pub search:bool,pub peer_read:bool,pub fork_create:bool,pub fork_parent:Option<&'a str>,pub fork_review:bool,pub file_edit:bool,pub catalogue:Option<&'a workspace::repository_catalog::Card>}
 pub(super) fn render_code(a:&facts::Actor,slug:&str,loc:ui::Locale,f:&facts::CodeFacts,origin:&str,flags:CodeFeatures<'_>)->Option<String>{
  let permission=if flags.archived {code::Permission::Viewer}else{permission(a.access)?};
  let visible:Vec<_>=a.visible.iter().map(|s|ui::Slug::from_catalog(s)).collect::<Option<_>>()?;
@@ -169,10 +169,10 @@ pub(super) fn render_code(a:&facts::Actor,slug:&str,loc:ui::Locale,f:&facts::Cod
   facts::CodeNode::Text(text) if rv_git::editable_text(text)&&rv_git::valid_edit_path(&f.path)=>code::EditorLinks::File,
   _=>code::EditorLinks::None,
  }}else{code::EditorLinks::None};
- code::render_with_controls(c,code::Code{repo:r,permission,branch:&f.branch,branches:&branches,path:&f.path,node,commits:&committed,tip,readme,tags:None,
+ code::render_with_details(c,code::Code{repo:r,permission,branch:&f.branch,branches:&branches,path:&f.path,node,commits:&committed,tip,readme,tags:None,
  actions:code::Actions{named_branches:flags.branch_create,delete_branch:flags.branch_delete,lfs:flags.lfs,archive:flags.archive,commit_details:!flags.peer_read},canonical_origin:Some(origin)},
  code::ForkLinks{create:flags.fork_create&&a.access==3&&tip.is_some(),parent:flags.fork_parent.and_then(ui::Slug::from_catalog),
-  sync:a.access>=2&&!flags.archived,review:flags.fork_review},editor,flags.archived).ok()
+  sync:a.access>=2&&!flags.archived,review:flags.fork_review},editor,flags.archived,flags.catalogue.map(|c|c.view())).ok()
 }
 pub(super) const MAX_CODE_PAGE:usize=1024*1024;
 pub fn code_page(f:&volume::Fence,path:&str,cookies:&[&str],flags:CodeFeatures<'_>)->Reply{
@@ -186,11 +186,18 @@ pub fn code_page(f:&volume::Fence,path:&str,cookies:&[&str],flags:CodeFeatures<'
  let Ok(branches)=repo.branches()else{return unavailable()};
  if target.moved(&branches){return answer(409,l.t("Ветка изменилась. Откройте поиск заново.","The branch moved. Reopen search."))}
  let Some(view)=facts::code_facts(&repo,target,branches)else{return unavailable()};
- let Some(archive)=workspace::repository_archive::read(f,slug)else{return unavailable()};
+ let catalogue=if view.path.is_empty()&&f.maintenance().is_some_and(|h|h.active_member(slug)){
+  let Some(value)=workspace::repository_catalog::load(f,slug,&repo.actor.name)else{return unavailable()};
+  Some(value)
+ }else{None};
+ let archived=if let Some(value)=&catalogue{value.archived}else{
+  let Some(archive)=workspace::repository_archive::read(f,slug)else{return unavailable()};
+  archive.archived
+ };
  let fork_parent=f.maintenance().and_then(|h|h.fork_parent(slug,&repo.actor.visible));
  let fork_review=repo.actor.access>=2&&fork_parent.is_some_and(|parent|
   f.maintenance().is_some_and(|h|h.anchor==parent&&h.pr_open())&&maintenance_pages::access(f,parent,cookies).flatten().is_some_and(|access|access>=2));
- let Some(body)=render_code(&repo.actor,slug,loc,&view,&f.origin,CodeFeatures{fork_parent,fork_review,archived:archive.archived,..flags})else{return unavailable()};
+ let Some(body)=render_code(&repo.actor,slug,loc,&view,&f.origin,CodeFeatures{fork_parent,fork_review,archived,catalogue:catalogue.as_ref(),..flags})else{return unavailable()};
  if body.len()>MAX_CODE_PAGE{return unavailable()}
  match repo.authorized(){Some(true)=>(200,body),Some(false)=>not_found(),None=>unavailable()}
 }

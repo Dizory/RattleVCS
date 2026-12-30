@@ -7,6 +7,7 @@ mod approved;
 mod approved_code;
 pub mod code;
 pub mod account;
+pub mod repository_catalog;
 pub mod compare;
 pub mod commit;
 pub mod file_history;
@@ -400,25 +401,34 @@ pub fn repositories_with_reviews(
     allow_create: bool,
     inbox: Option<(Slug<'_>, &[pr::Pull<'_>])>,
 ) -> Result<String, Denial> {
-    if results.iter().any(|r|!c.visible_repos.contains(r)){return Err(Denial::UnknownRepository)}
+    let rows=results.iter().map(|&slug|repository_catalog::Row{slug,details:None}).collect::<Vec<_>>();
+    repository_catalogue(c,&rows,allow_create,inbox,None)
+}
+
+pub fn repository_catalogue(c:Chrome<'_>,results:&[repository_catalog::Row<'_>],allow_create:bool,
+    inbox:Option<(Slug<'_>,&[pr::Pull<'_>])>,search:Option<repository_catalog::Search<'_>>)->Result<String,Denial>{
+    if results.iter().any(|r|!c.visible_repos.contains(&r.slug)){return Err(Denial::UnknownRepository)}
     let requests = match inbox {
         Some((slug, _)) if !c.visible_repos.contains(&slug) => return Err(Denial::UnknownRepository),
-        Some((slug, pulls)) if c.query.is_empty() && results.contains(&slug) => pr::inbox(c, slug, pulls),
+        Some((slug, pulls)) if c.query.is_empty() && results.iter().any(|r|r.slug==slug) => pr::inbox(c, slug, pulls),
         _ => String::new(),
     };
     let l=c.locale;let who=c.session.actor.role;let mut rows=String::new();
-    for &r in results {rows.push_str(&fill(REPOS_0,&[&r.url(),&icon("repo"),r.0,&icon("chevron")]));}
-    let listing=if !rows.is_empty(){list("repo-list",&rows)}else if !c.query.is_empty(){
+    for &r in results {rows.push_str(&fill(REPOS_0,&[&r.slug.url(),&icon("repo"),&repository_catalog::row(l,r),&icon("chevron")]));}
+    let narrowed=!c.query.is_empty()||search.is_some_and(|s|s.filter!=repository_catalog::Filter::All||!s.topic.is_empty());
+    let listing=if !rows.is_empty(){list("repo-list",&rows)}else if narrowed{
         empty(l,"search","repos.empty_search","repos.empty_search_hint")
     }else{
         empty(l,"repo","repos.empty",if who==Role::Owner{"repos.empty_owner_hint"}else{"repos.empty_reader_hint"})
     };
     let create=if allow_create&&who==Role::Owner {fill(REPOS_1,&[&icon("plus"),&l.tr("repos.new"),&l.tr("repos.create_lede"),
         &csrf(c.session.csrf),&l.tr("repos.create_name"),&l.tr("repos.create_tip"),&icon("plus"),&l.tr("repos.create")])}else{String::new()};
-    let results_line=if c.query.is_empty(){String::new()}else{fill(REPOS_2,&[&l.tr("repos.query"),&escape(c.query),&l.tr("repos.reset")])};
-    let heading=l.tr(if c.query.is_empty(){"repos.available"}else{"repos.results"});
+    let controls=search.map_or_else(String::new,|s|repository_catalog::filters(c,s));
+    let results_line=if c.query.is_empty(){controls}else{controls+&fill(REPOS_2,&[&l.tr("repos.query"),&escape(c.query),&l.tr("repos.reset")])};
+    let heading=l.tr(if narrowed{"repos.results"}else{"repos.available"});
     let body=fill(REPOS_3,&[&l.tr("nav.repos"),&create,&l.tr("repos.lede"),&requests,&heading,&results.len().to_string(),&results_line,&listing]);
-    Ok(document(l,l.text("nav.repos"),&shell(c,Active::Repos,None,&body)))
+    let return_to=search.map(|state|state.return_to(c.query));
+    Ok(document(l,l.text("nav.repos"),&shell_at(c,Active::Repos,None,&body,return_to.as_deref())))
 }
 
 /// Standalone views keep the legacy action names. The native browser

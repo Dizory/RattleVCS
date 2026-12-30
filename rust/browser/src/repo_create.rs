@@ -368,7 +368,39 @@ pub fn ready(f:&volume::Fence)->Option<()>{
 
 struct Catalogue {
  visible: Vec<String>,
+ details: Vec<workspace::repository_catalog::Card>,
  reviews: Vec<repo_facts::Pull>,
+}
+
+#[derive(Default)]
+struct HomeQuery {
+ text: String,
+ filter: rv_ui::repository_catalog::Filter,
+ topic: String,
+}
+impl HomeQuery {
+ fn from_url(path:&str)->Option<Self>{
+  if path==PROJECTS{return Some(Self::default());}
+  let mut params=frontend::fields(path.strip_prefix("/?")?.as_bytes())?;
+  let text=params.remove("q").unwrap_or_default().trim().to_owned();
+  let filter=rv_ui::repository_catalog::Filter::parse(&params.remove("filter").unwrap_or_default())?;
+  let topic=params.remove("topic").unwrap_or_default();
+  if !params.is_empty()||text.len()>256||text.chars().count()>64||text.chars().any(char::is_control)
+    ||!topic.is_empty()&&!workspace::repository_catalog::topic(&topic){return None;}
+  Some(Self{text,filter,topic})
+ }
+ fn narrowed(&self)->bool{
+  !self.text.is_empty()||!self.topic.is_empty()||self.filter!=rv_ui::repository_catalog::Filter::All
+ }
+ fn matches(&self,slug:&str,details:&workspace::repository_catalog::Card,lower:&str)->bool{
+  use rv_ui::repository_catalog::Filter;
+  let flag=match self.filter{
+   Filter::All=>true,Filter::Starred=>details.starred,Filter::Pinned=>details.pinned,
+   Filter::Active=>!details.archived,Filter::Archived=>details.archived,
+  };
+  flag&&(self.topic.is_empty()||details.topics.contains(&self.topic))
+    &&(slug.contains(lower)||details.description.to_lowercase().contains(lower))
+ }
 }
 
 pub(super) fn visible(db:&Db,f:&volume::Fence,d:&[u8;32],name:&str,csrf:&str)->Option<Vec<String>>{
@@ -381,29 +413,31 @@ pub(super) fn visible(db:&Db,f:&volume::Fence,d:&[u8;32],name:&str,csrf:&str)->O
  Some(mine)
 }
 
-fn snapshot(f:&volume::Fence,d:&[u8;32],inbox:bool)->Option<Option<Catalogue>>{
+fn snapshot(f:&volume::Fence,d:&[u8;32],inbox:bool,details:bool)->Option<Option<Catalogue>>{
  let h=f.maintenance()?;
  let Some(who)=human_auth::live_session(f,d)? else{return Some(None)};
- let db=Db::open(f,false)?;db.check_schema(f,false)?;
+ let (db,attached)=workspace::open_acl(f,false)?;
  let mine=visible(&db,f,d,&who.0,&who.1)?;
+ let cards=if details{
+  mine.iter().map(|slug|workspace::repository_catalog::read(&db,attached,slug,&who.0)).collect::<Option<Vec<_>>>()?
+ }else{Vec::new()};
  // The active owner serves PRs only for its primary repository. No titles
  // or counts from a hidden repository are queried, even for an old request.
  let reviews=if inbox && h.is_hot() && mine.contains(&f.slug) && h.agent_grants(&f.slug).is_some(){
   repo_facts::review_inbox(&db,f,&who.0)?
  }else{Vec::new()};
- human_auth::finish(f,db)?;
+ workspace::finish_acl(f,db,attached,false)?;
  if human_auth::live_session(f,d)?.as_ref()!=Some(&who){return Some(None)}
- Some(Some(Catalogue{visible:mine,reviews}))
+ Some(Some(Catalogue{visible:mine,details:cards,reviews}))
 }
 
 #[allow(clippy::too_many_arguments)]
 pub fn route(stream:&mut TcpStream,tail:Vec<u8>,f:&volume::Fence,p:&mut Pending,method:&str,path:&str,origin:Option<&str>,
  site:Option<&str>,mode:Option<&str>,dest:Option<&str>,ct:Option<&str>,len:Option<&str>,cookies:&[&str])->Reply{
- let (path,query)=if let Some(q)=path.strip_prefix("/?q="){
-  let Some(raw)=browser_issue::unquote(q.as_bytes(),256)else{return bad_view()};
-  let trimmed=raw.trim();if trimmed.chars().count()>64||trimmed.chars().any(|c|(c as u32)<32||c as u32==127){return bad_view()}
-  (PROJECTS,trimmed.to_string())
- }else{(path,String::new())};
+ let (path,query)=if owned_fd::catalogue_target(path){
+  let Some(query)=HomeQuery::from_url(path)else{return bad_view()};
+  (PROJECTS,query)
+ }else{(path,HomeQuery::default())};
  if !matches!(path,PATH|PROJECTS|"/repos"){return not_found()}
  if !matches!(method,"GET"|"POST")||(path==PROJECTS&&method!="GET")||(path=="/repos"&&method!="POST"){return method_denied()}
  let l=browser_discussion::locale(cookies);
@@ -416,11 +450,11 @@ pub fn route(stream:&mut TcpStream,tail:Vec<u8>,f:&volume::Fence,p:&mut Pending,
  if method=="GET"{
   if !tail.is_empty()||ct.is_some()||len.is_some_and(|s|s!="0"){return bad_head()}
   if path==PROJECTS{
-   let Catalogue{visible:rows,reviews}=match snapshot(f,&d,query.is_empty()){
+   let Catalogue{visible:rows,details,reviews}=match snapshot(f,&d,!query.narrowed(),true){
     Some(Some(a))=>a,
     // A password reset invalidates existing browser cookies. Treat the
     // plain landing page just like a fresh visit, without exposing a list.
-    Some(None) if query.is_empty()=>return answer(303,"/login"),
+    Some(None) if !query.narrowed()=>return answer(303,"/login"),
     Some(None)=>return browser_denied_lang(l),
     None=>return unavailable(),
    };
@@ -429,15 +463,20 @@ pub fn route(stream:&mut TcpStream,tail:Vec<u8>,f:&volume::Fence,p:&mut Pending,
    let Some(csrf)=rv_ui::Csrf::from_session(&who.2)else{return unavailable()};
    let loc=if l.ru{rv_ui::Locale::Ru}else{rv_ui::Locale::En};
    let chrome=rv_ui::Chrome{locale:loc,diff_layout:Default::default(),session:rv_ui::Session{actor:rv_ui::Account{name:&who.0,role:who.1},csrf},
-       visible_repos:&slugs,query:&query,notice:None};
-   let lower=query.to_lowercase();let matched:Vec<_>=rows.iter().zip(&slugs).filter(|(s,_)|s.contains(&lower)).map(|(_,slug)|*slug).collect();
+       visible_repos:&slugs,query:&query.text,notice:None};
+   let lower=query.text.to_lowercase();
+   let matched:Vec<_>=slugs.iter().zip(&details).filter(|(slug,card)|query.matches(slug.as_str(),card,&lower))
+    .map(|(&slug,card)|rv_ui::repository_catalog::Row{slug,details:Some(card.view())}).collect();
+   let visible_topics=details.iter().flat_map(|card|card.topics.iter().cloned())
+    .collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>();
+   let filters=rv_ui::repository_catalog::Search{filter:query.filter,topic:&query.topic,visible_topics:&visible_topics};
    let pulls:Vec<_>=reviews.iter().map(repo_pages::pull).collect();
    let inbox=if pulls.is_empty(){None}else{
     let Some(slug)=rv_ui::Slug::from_catalog(&f.slug) else{return unavailable()};
     Some((slug,pulls.as_slice()))
    };
-   let Ok(body)=rv_ui::repositories_with_reviews(chrome,&matched,!h.is_hot()||live,inbox)else{return unavailable()};
-   return match (snapshot(f,&d,false),frontend::actor(f,&d)){
+   let Ok(body)=rv_ui::repository_catalogue(chrome,&matched,!h.is_hot()||live,inbox,Some(filters))else{return unavailable()};
+   return match (snapshot(f,&d,false,false),frontend::actor(f,&d)){
     (Some(Some(b)),Some(Some(s))) if b.visible==rows&&s==who=>(200,body),
     (Some(_),Some(_))=>browser_denied_lang(l),_=>unavailable()
    }

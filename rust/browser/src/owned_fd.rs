@@ -162,6 +162,19 @@ pub fn profile_name(path:&str)->Option<&str>{
  (name.len()<=32&&name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
   &&name.bytes().all(|c|c.is_ascii_lowercase()||c.is_ascii_digit()||matches!(c,b'.'|b'_'|b'-'))).then_some(name)
 }
+pub fn catalogue_target(path:&str)->bool{
+ if path=="/"{return true;}
+ if path.len()>4096||path.bytes().any(|b|!(33..127).contains(&b)||b==b'#'){return false;}
+ let Some(query)=path.strip_prefix("/?")else{return false};
+ let mut seen=0;
+ for field in query.split('&'){
+  let Some((name,_))=field.split_once('=')else{return false};
+  let bit=match name{"q"=>1,"filter"=>2,"topic"=>4,_=>return false};
+  if seen&bit!=0{return false;}
+  seen|=bit;
+ }
+ seen!=0
+}
 #[path="collaboration_routes.rs"]
 mod collaboration_routes;
 pub use collaboration_routes::Action as Collaboration;
@@ -174,7 +187,7 @@ pub fn lane<'a>(path:&'a str,method:&str)->Option<(Lane,Option<&'a str>)>{
  if account_route(path,method){return Some((Lane::Gate,None));}
  if let Some((slug,_))=public_events::request(path){return (method=="GET").then_some((Lane::Nested,Some(slug)))}
  if matches!(path,"/diff-view"|"/reviewed-file"){return (method=="POST").then_some((Lane::Gate,None))}
- if path.starts_with("/?q=")||matches!(path,"/"|"/login"|"/login?reset"|"/logout"|"/locale"|"/favicon.ico"|"/assets/forge-mark.svg"|"/assets/forge.css"|"/assets/forge-instrument-sans-regular.woff2"|"/assets/forge-instrument-sans-bold.woff2"|"/assets/forge-instrument-mono.woff2"){return Some((Lane::Gate,None))}
+ if catalogue_target(path)||matches!(path,"/login"|"/login?reset"|"/logout"|"/locale"|"/favicon.ico"|"/assets/forge-mark.svg"|"/assets/forge.css"|"/assets/forge-instrument-sans-regular.woff2"|"/assets/forge-instrument-sans-bold.woff2"|"/assets/forge-instrument-mono.woff2"){return Some((Lane::Gate,None))}
  if method=="GET"&&settings_page(path).is_some(){
   return Some((Lane::Gate,path.strip_prefix("/r/").and_then(|r|r.split_once('/')).map(|(slug,_)|slug)))
  }
@@ -205,7 +218,7 @@ pub fn lane<'a>(path:&'a str,method:&str)->Option<(Lane,Option<&'a str>)>{
   return (method=="GET"&&review_path(path).is_some()).then_some((Lane::Nested,Some(name)))
  }
  if op=="compare" && method=="GET"{return Some((Lane::Nested,Some(name)))}
- if op=="settings/archive"{return (method=="POST"&&!q).then_some((Lane::Gate,Some(name)))}
+ if matches!(op,"settings/archive"|"settings/details"|"preferences"){return (method=="POST"&&!q).then_some((Lane::Gate,Some(name)))}
  if q && method=="GET" && op.strip_prefix("commit/").is_some_and(|id|
   id.len()==40 && id.bytes().all(|b|b.is_ascii_digit()||matches!(b,b'a'..=b'f')) && id.bytes().any(|b|b!=b'0')
  ){
@@ -237,7 +250,7 @@ pub fn member_page(path:&str,method:&str,name:&str)->bool{
  let Some((_,op))=bare.strip_prefix("/r/").and_then(|route|route.split_once('/'))else{return false};
  match op{
   "settings"|"tokens"|"history"|"compare"=>method=="GET",
-  "settings/set"|"settings/archive"|"tokens/issue"|"tokens/revoke"=>method=="POST",
+  "settings/set"|"settings/archive"|"settings/details"|"preferences"|"tokens/issue"|"tokens/revoke"=>method=="POST",
   section if workspace_section(section)=>matches!(method,"GET"|"POST"),
   "search"|"fork"|"fork/sync"|"fork/review"|"template"|"edit"=>matches!(method,"GET"|"POST"),
   _ if Collaboration::from_path(op).is_some()=>method=="POST",

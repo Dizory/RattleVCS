@@ -46,11 +46,13 @@ pub fn profile_settings(c: Chrome<'_>, display: &str, bio: &str, version: i64) -
     let token = csrf(c.session.csrf);
     let navigation = navigation(l, false);
     let body = format!("<section class=\"account-hub\"><header class=\"page-heading\"><h1>{title}</h1><p>{profile}</p></header>{navigation}\
+        <nav class=\"account-catalogue-links\" aria-label=\"{}\"><a href=\"/?filter=starred\">{}</a><a href=\"/?filter=pinned\">{}</a></nav>\
         <section class=\"panel account-card\"><p>{}</p><form class=\"account-fields\" method=\"post\" action=\"/account/profile\">{token}\
         <input type=\"hidden\" name=\"version\" value=\"{version}\"><label for=\"account-display\">{}\
         <input type=\"text\" id=\"account-display\" name=\"display_name\" maxlength=\"80\" value=\"{display}\" autocomplete=\"nickname\"></label>\
         <label for=\"account-bio\">{}<textarea id=\"account-bio\" name=\"bio\" rows=\"4\" maxlength=\"320\">\n{bio}</textarea></label>\
         <button class=\"btn btn-primary\">{}</button></form></section></section>",
+        t("Personal repositories","Мои репозитории"),t("Starred repositories","Репозитории со звездой"),t("Pinned repositories","Закреплённые репозитории"),
         t("Other signed-in Forge users can see these fields.","Эти поля видят вошедшие пользователи Forge."),
         t("Display name","Отображаемое имя"),t("Bio","О себе"),t("Save profile","Сохранить профиль"));
     document(
