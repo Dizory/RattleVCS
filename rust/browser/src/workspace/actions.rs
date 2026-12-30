@@ -359,13 +359,14 @@ fn run_page(c: &Context, id: i64) -> Result<(String, String)> {
         );
     }
     let mut html = heading(&title, &tools);
+    let (_,tip)=c.branches.iter().find(|(b,_)|b==&branch).ok_or(Error::Conflict)?;
+    let link=ui::workspace::commit_link(c.slug,&branch,tip,&oid).ok_or(Error::Io)?;
     let _ = write!(
         html,
-        r#"<section class="ws-panel"><div class="ws-tools">{} <code>{}</code> <a href="/r/{}/commit/{}"><code>{}</code></a></div><p>{} · {} · {} · {ms} {} · v{v}</p><pre class="ws-log">{}</pre><details><summary>{}</summary><pre class="ws-log">{}</pre></details></section><a href="{base}">{}</a>"#,
+        r#"<section class="ws-panel"><div class="ws-tools">{} <code>{}</code> <a href="{}"><code>{}</code></a></div><p>{} · {} · {} · {ms} {} · v{v}</p><pre class="ws-log">{}</pre><details><summary>{}</summary><pre class="ws-log">{}</pre></details></section><a href="{base}">{}</a>"#,
         status(c, &state),
         e(&branch),
-        c.slug,
-        e(&oid),
+        e(&link),
         e(oid.get(..10).ok_or(Error::Io)?),
         e(&actor),
         source(c, &trigger),

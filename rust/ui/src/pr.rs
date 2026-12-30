@@ -84,6 +84,7 @@ pub struct PullList<'a>{
 }
 #[derive(Clone,Copy,Default)]
 pub struct Compare<'a>{
+    pub gate:Option<&'a MergeGate>,
     pub versions:Versions<'a>,
     pub threads:Option<&'a ThreadOverview>,
     pub reviews:Option<&'a ReviewSummary>,
@@ -101,6 +102,34 @@ pub struct Compare<'a>{
     pub conflict_reason:Option<ConflictReason>,pub conflicts_truncated:bool,
     pub ahead:Option<u32>,pub behind:Option<u32>,pub commits:&'a [Commit<'a>],pub commits_truncated:bool,
     pub changes:Option<&'a [Change<'a>]>,pub changes_truncated:bool,pub patches_truncated:bool,
+}
+pub struct MergeGate {
+    pub approvals:i64,
+    pub approved:bool,
+    pub required:Option<String>,
+    pub run:Option<i64>,
+    pub passed:bool,
+}
+impl MergeGate {
+    pub fn ready(&self)->bool { self.approved && self.passed }
+    fn banner(&self,locale:Locale,slug:Slug<'_>)->String {
+        let t=|ru:&'static str,en:&'static str| workspace::bilingual(locale,ru,en);
+        let repo=slug.url();
+        let mut html=format!(r#"<div class="pr-policy"><a href="{repo}/rules">{}</a>"#,
+            t("Ветка защищена","Protected branch"));
+        if self.approvals>0 {
+            let _=write!(html,"<span>{} · {} {}</span>",
+                if self.approved{t("Одобрено","Approved")}else{t("Требуется ревью","Review required")},
+                t("Минимум одобрений","Minimum approvals"),self.approvals);
+        }
+        if let Some(name)=&self.required {
+            let url=self.run.map_or_else(||format!("{repo}/actions"),|id|format!("{repo}/actions?run={id}"));
+            let status=if self.passed{t("Пройдено","Passed")}else if self.run.is_some(){t("Не пройдено","Failed")}else{t("Ожидает запуска","Waiting for a run")};
+            let _=write!(html,r#"<a href="{url}">{} · {status}</a>"#,escape(name));
+        }
+        html.push_str("</div>");
+        html
+    }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UpdateKind {
@@ -365,6 +394,7 @@ fn comparison(c:Chrome<'_>,s:PullDetail<'_>,native:Option<bool>)->String{
     if editable{title="pull.conflicted";copy="resolve.editable"}
     else if m==Merge::Conflicted&&native_merge&&open&&still_reviewed{copy="resolve.local_only"}
     let merge=match (resolved.or(s.source_oid),s.target_oid) {
+        _ if x.gate.is_some_and(|g|!g.ready())=>String::new(),
         (Some(src),Some(dst)) if native_merge && !large && open && s.repo.features.compare &&
             s.publication==Publication::None && !x.merge_conflict && m==Merge::FastForward && (still_reviewed || resolved.is_some()) &&
             src!=dst && p.source!=p.target && x.merge_base==Some(dst) && x.behind==Some(0) && x.ahead.is_some_and(|n|n>0) =>
@@ -447,6 +477,7 @@ fn comparison(c:Chrome<'_>,s:PullDetail<'_>,native:Option<bool>)->String{
     if native_merge && !large && open && matches!(m,Merge::Conflicted|Merge::Unsupported) && still_reviewed && !x.merge_conflict {
         evidence.push_str(&merge::instructions(l,s));
     }
+    if let Some(policy)=x.gate{evidence.push_str(&policy.banner(l,s.repo.slug));}
     fill(PULL_COMPARE_8,&[&l.tr("pull.compare"),&review,variant,&l.tr(title),&l.tr(copy),&evidence,&metrics(l,x),&summary,&files,&patch,&actions,&commit_panel])
 }
 fn comments(c:Chrome<'_>,s:PullDetail<'_>,activity:&str)->String{

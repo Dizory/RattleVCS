@@ -3361,6 +3361,12 @@ textarea:hover { border-color: var(--muted); }
 }
 
 /* Checks and repository policy */
+.gh-app .pr-policy {
+  display:flex; flex-wrap:wrap; gap:.3rem 1rem; padding:.75rem .85rem;
+  margin-block:.85rem; border:1px solid var(--wb-rule); border-radius:.45rem;
+  color:var(--wb-muted); font-size:.875rem; overflow-wrap:anywhere;
+}
+.gh-app .pr-policy a { color:var(--gh-link); }
 .gh-app .ws :is(.ws-editor,.ws-jobs) {
   display:grid; grid-template-columns:minmax(0,1fr) minmax(17rem, .68fr);
   gap:1.25rem; align-items:start;

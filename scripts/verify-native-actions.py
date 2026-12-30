@@ -64,7 +64,10 @@ def run(client, reopen):
                       expected_source=tip, expected_target=base, title="Approved and checked", body="")
         pr = client.page(repo + "/pulls/create", create, 303)
         number = int(pr.split("/")[-1])
-        endpoint, merge = api["activity"](client.page(pr), "merge", number)
+        card = client.page(pr)
+        check("Review required" in card and 'id="pull-merge"' not in card, "unmet rule hides confirmation")
+        endpoint = repo + "/pulls/merge"
+        merge = dict(csrf=csrf, slug="sandbox", id=str(number), expected_source=tip, expected_target=base)
         client.page(endpoint, merge, 403)
 
         # A writer who did not author the pull is eligible. Stale reviews
@@ -85,8 +88,10 @@ def run(client, reopen):
         updated = dict(definition, script="require ci.txt\ntext ci.txt", id=1, version=1)
         client.page(actions, updated, 303)
         client.page(actions, dict(updated, enabled=0, version=2), 409)
+        check("Waiting for a run" in client.page(pr), "previous workflow version cannot satisfy a requirement")
         client.page(endpoint, merge, 403)
         client.page(actions, dict(command, pin=tip + ":checks/change", version=2), 303)
+        endpoint, merge = api["activity"](client.page(pr), "merge", number)
         client.page(endpoint, merge, 303)
         check(git("ls-remote", "--heads", "origin", "checks/base").startswith(tip), "only reviewed tip landed")
         check("Passed" in client.page(actions + "?run=5"), "post-merge trigger")

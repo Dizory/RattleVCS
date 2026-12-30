@@ -302,6 +302,14 @@ pub(super) fn page(
             h.pr_merge()
         }
     });
+    let gate;
+    if row.state==pr::State::Open && f.maintenance().is_some() {
+        let source=preview.resolution.map(|v|v.as_str()).unwrap_or(&row.src);
+        gate=match workspace::merge_gate(f,slug,row,preview.versions.selected.unwrap_or(0),source){
+            Some(v)=>v,None=>return unavailable(),
+        };
+        preview.gate=gate.as_ref();
+    }
     let Some(page) =
         repo_pages::render_with_review(&repo.actor, slug, loc, &data, features, preview)
     else {

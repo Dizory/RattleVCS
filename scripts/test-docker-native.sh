@@ -240,6 +240,12 @@ for epoch in 1 2; do
     phase="release-$epoch"
     nsenter -t "$pid" -n python3 -IB "$scripts/verify-native-release.py" \
         "$ip" "${check_pr[@]}" < "$root/fixture-login"
+    phase="organizations-$epoch"
+    nsenter -t "$pid" -n python3 -IB "$scripts/verify-native-organizations.py" \
+        "$ip" "$root/org-state" "${check_pr[@]}" < "$root/fixture-login"
+    phase="actions-$epoch"
+    nsenter -t "$pid" -n python3 -IB "$scripts/verify-native-actions.py" \
+        "$ip" "${check_pr[@]}" < "$root/fixture-login"
     if [[ $epoch == 2 ]]; then
         phase=one-time-password
         nsenter -t "$pid" -n python3 -IB "$(dirname "$(realpath "$0")")/verify-native-login.py" \

@@ -8,6 +8,8 @@ use std::fmt::Write as _;
 use Val::{Num as N, Text as T};
 mod activity;
 mod actions;
+#[path="../../review_gate.rs"]
+mod review_gate;
 mod archive;
 mod organizations;
 mod projects;
@@ -442,6 +444,25 @@ fn handle(
         return Some(not_found());
     }
     Some(reply)
+}
+pub(super) fn merge_gate(f:&volume::Fence,slug:&str,row:&repo_facts::Pull,version:u32,source:&str)->Option<Option<ui::pr::MergeGate>> {
+    if !store::exists(f)?{return Some(None)}
+    let db=store::open(f,false)?;
+    let rule=store::query::<3>(&db,
+        "SELECT r.approvals,r.check_id,coalesce(w.name,'') FROM ws.rules r LEFT JOIN ws.workflows w ON w.slug=r.slug AND w.id=r.check_id WHERE r.slug=?1 AND r.branch=?2",
+        &[T(slug),T(&row.target)],1).ok()?.pop();
+    let Some([approvals,check,name])=rule else{return Some(None)};
+    let approvals=approvals.parse::<i64>().ok()?;
+    let votes=store::query::<2>(&db,review_gate::QUERY,&[T(slug),N(i64::from(row.id.get()))],129).ok()?
+        .into_iter().map(|[a,b]|(a,b)).collect::<Vec<_>>();
+    let approved=review_gate::approved(&votes,version,source,&row.dst,approvals);
+    let run=store::query::<2>(&db,
+        "SELECT r.id,r.status FROM ws.runs r JOIN ws.workflows w ON w.id=r.workflow AND w.slug=r.slug AND w.version=r.version AND w.enabled=1
+         WHERE r.slug=?1 AND r.workflow=?2 AND r.oid=?3 ORDER BY r.id DESC LIMIT 1",&[T(slug),T(&check),T(source)],1).ok()?.pop();
+    let passed=check=="0"||run.as_ref().is_some_and(|r|r[1]=="success");
+    let run=run.and_then(|r|r[0].parse().ok());
+    store::finish(db,f)?;
+    Some(Some(ui::pr::MergeGate{approvals,approved,required:(check!="0").then_some(name),run,passed}))
 }
 pub(super) fn route(
     f: &volume::Fence,

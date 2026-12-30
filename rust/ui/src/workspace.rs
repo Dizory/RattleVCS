@@ -3,6 +3,11 @@
 //! view that owns the corresponding form or table.
 use super::*;
 
+/// Keep activity links pinned to a verified tip of the named branch.
+pub fn commit_link(slug:&str,branch:&str,tip:&str,oid:&str)->Option<String>{
+    Some(commit::url(Slug::from_catalog(slug)?,branch,code::Oid::from_git(tip)?,code::Oid::from_git(oid)?))
+}
+
 pub fn bilingual<'a>(l: Locale, ru: &'a str, en: &'a str) -> &'a str {
     if l == Locale::Ru {
         ru
