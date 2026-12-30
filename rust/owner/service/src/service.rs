@@ -89,16 +89,19 @@ fn accept(h:&str)->(bool,bool){
  }
  (j,s)
 }
-// Legacy exact REST write routes. The separate API audience remains intact;
-// operations go to RWC2A, not fabricated MCP tokens or the browser cookie lane.
-fn rest_operation(path:&str,slug:&str)->Option<u8>{
+// Exact REST writes with separate authorizations for the roster writer and
+// the registered PR publisher.
+enum RestWrite{Roster(u8),OpenPull}
+fn rest_operation(path:&str,slug:&str)->Option<RestWrite>{
  let tail=path.strip_prefix("/repos/")?.strip_prefix(slug)?.strip_prefix("/api/v1/")?;
- Some(match tail{
+ Some(RestWrite::Roster(match tail{
   "issue_create"=>1,"issue_comment"=>2,"discussion_create"|"discussions"=>3,"discussion_reply"|"discussions/replies"=>4,
   "issue_close"=>5,"issue_reopen"=>6,"pr_comment"=>7,"pr_close"=>8,"discussion_answer"|"discussions/answer"=>9,
   "wake_claim"=>10,"wake_status"=>11,"wake_finish"=>12,
-  "wake/claim"=>13,"wake/status"=>14,"wake/finish"=>15,_=>return None,
- })
+  "wake/claim"=>13,"wake/status"=>14,"wake/finish"=>15,
+  "pr_open"=>return Some(RestWrite::OpenPull),
+  _=>return None,
+ }))
 }
 pub struct Mcp{slug:String,host:String,key:Key,claim:Arc<Admission>,reader:ReaderLife,gateway:Gateway<OwnerLanes>}
 impl Mcp{
@@ -179,11 +182,13 @@ impl Mcp{
    body.extend_from_slice(&temp[..n]);
   }
   let stop=Instant::now()+Duration::from_secs(22);
-  let out=if let Some(op)=rest{
-   self.gateway.backend().rest(token,op,&body,stop).unwrap_or_else(unavailable)
-  }else if let Some(op)=read{
-   self.gateway.backend().rest_read(token,op,&body,stop).unwrap_or_else(unavailable)
-  }else{self.gateway.dispatch(&path,token,&body,stop)};
+  let backend=self.gateway.backend();
+  let out=match (rest,read){
+   (Some(RestWrite::Roster(op)),_)=>backend.rest(token,op,&body,stop).unwrap_or_else(unavailable),
+   (Some(RestWrite::OpenPull),_)=>backend.rest_open_pull(token,&body,stop).unwrap_or_else(unavailable),
+   (None,Some(op))=>backend.rest_read(token,op,&body,stop).unwrap_or_else(unavailable),
+   (None,None)=>self.gateway.dispatch(&path,token,&body,stop),
+  };
   if self.alive(){out}else{unavailable()}
  }
  pub fn serve(&mut self,mut stream:TcpStream){let out=self.request(&mut stream);send(&mut stream,out)}

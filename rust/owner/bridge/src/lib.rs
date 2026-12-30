@@ -5,16 +5,16 @@ use std::{io,path::Path,sync::Arc,time::Instant};
 use rv_mcp_gateway::{Lane,Reply,Lanes,reader_socket::ReaderSocket,rest_read};
 use rv_owner_custody::Admission;
 mod pr_grant;
-pub struct OwnerLanes{effects:Option<Arc<dyn rv_owner_pr::EffectSink+Send+Sync>>,pr:Option<pr_grant::Grant>,claim:Arc<Admission>,reader:ReaderSocket,write:Option<roster_write::Lane>,api_read:bool}
+pub struct OwnerLanes{effects:Option<Arc<dyn rv_owner_pr::EffectSink+Send+Sync>>,pr:Option<pr_grant::Grant>,claim:Arc<Admission>,reader:ReaderSocket,write:Option<roster_write::Lane>,api_mask:i64}
 impl OwnerLanes{
  // Configuration (all paths, masks, SHA and reader edge key) is supplied by the
  // operator during offline registration, never by HTTP arguments or bearer contents.
- pub fn read_only(claim:Arc<Admission>,reader:ReaderSocket)->Self{Self{claim,reader,write:None,pr:None,effects:None,api_read:false}}
+ pub fn read_only(claim:Arc<Admission>,reader:ReaderSocket)->Self{Self{claim,reader,write:None,pr:None,effects:None,api_mask:0}}
  #[allow(clippy::too_many_arguments)]
  pub fn with_writer(claim:Arc<Admission>,reader:ReaderSocket,cwd:&Path,worker:pin::Program,authority:&str,
  write_mask:i64,api_mask:i64,extended:bool,until:Instant)->io::Result<Self>{
   let write={let g=claim.enter()?;roster_write::Lane::open(&claim,&g,cwd,guest::Guest(worker),authority,write_mask,api_mask,true,extended,until)?};
-  Ok(Self{claim,reader,write:Some(write),pr:None,effects:None,api_read:api_mask!=0})
+  Ok(Self{claim,reader,write:Some(write),pr:None,effects:None,api_mask})
  }
  /// Install only boot-time, operator-supplied repo-bound policy. Default is off.
  pub fn enable_pr(mut self,protected_dir:&Path,pin:[u8;32],config:rv_owner_pr::Config)->io::Result<Self>{
@@ -30,9 +30,19 @@ impl OwnerLanes{
   let(status,bytes)=self.write.as_ref()?.api(&self.claim,token.as_bytes(),op,body,until).ok()?;
   Some(Reply{status,body:bytes})
  }
- pub fn accepts_rest_reads(&self)->bool{self.api_read}
+ pub fn accepts_rest_reads(&self)->bool{self.api_mask!=0}
  pub fn rest_read(&self,token:&str,op:rest_read::Request,body:&[u8],until:Instant)->Option<Reply>{
-  self.api_read.then(||rest_read::invoke(&self.reader,op,token,body,until))
+  self.accepts_rest_reads().then(||rest_read::invoke(&self.reader,op,token,body,until))
+ }
+ pub fn rest_open_pull(&self,token:&str,body:&[u8],until:Instant)->Option<Reply>{
+  const PR_WRITE:i64=256;
+  if self.api_mask&PR_WRITE==0{return None}
+  let grant=self.pr.as_ref()?;
+  grant.current(&self.claim).ok()?;
+  let lane=rv_owner_pr::Lane::new(&self.claim,grant.pin,grant.config);
+  let lane=match &self.effects{Some(s)=>lane.with_effects(&**s),None=>lane};
+  let out=lane.rest_open(token,body,until);
+  Some(Reply{status:out.status,body:out.body})
  }
 }
 impl Lanes for OwnerLanes{

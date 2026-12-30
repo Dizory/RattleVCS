@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Native, private PR MCP route. One pre-admitted owner; no credentials in
+//! Native, private PR publisher. One pre-admitted owner; no credentials in
 //! argv; no listener, separate authority, implicit retry or provider.
 mod json;
 use json::{Field,Params};
@@ -110,7 +110,20 @@ fn fast_forward(p:&Params)->Option<PrCall>{
  Some(PrCall::Merge{number:*n as u32,from,base})
 }
 fn bearer(token:&str)->bool{
- token.len()==51&&token.starts_with("rva_mcp_")&&token[8..].bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'))
+ bearer_for(token,"rva_mcp_")
+}
+fn bearer_for(token:&str,prefix:&str)->bool{
+ token.len()==51&&token.starts_with(prefix)&&token[8..].bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'))
+}
+fn mcp_result(id:&str,out:PrReply)->Reply{
+ match out{
+  PrReply::Done{body,..}=>success_tool(id,&body),
+  PrReply::Unauthorized=>auth(),
+  PrReply::Denied|PrReply::Bad|PrReply::Stale|PrReply::Limit|PrReply::Existing(_)=>error_tool(id,INVALID),
+  PrReply::Busy|PrReply::Queue=>error_tool(id,BUSY),
+  PrReply::Unavailable=>unavailable(),
+  PrReply::Uncertain=>error_tool(id,UNCERTAIN),
+ }
 }
 
 impl<'a> Lane<'a>{
@@ -119,53 +132,74 @@ impl<'a> Lane<'a>{
  }
  pub fn with_effects(mut self,sink:&'a dyn EffectSink)->Self{self.effects=Some(sink);self}
  fn allow_ff(&self)->bool{self.config.ff_merge&&self.effects.is_some()}
- fn uncertain(&self,id:&str,gate:&PublishGate<'_>)->Reply{
+ fn uncertain(&self,gate:&PublishGate<'_>)->PrReply{
   if let Some(sink)=self.effects{let _=sink.under_gate(Effect::PublicationUncertain,gate);}
-  error_tool(id,UNCERTAIN)
+  PrReply::Uncertain
  }
- fn principal(&self,token:&str,until:Instant)->Result<PrPrincipal,Reply>{
-  match owner::transport_pr_principal(self.admission,token.as_bytes(),PrAudience::Mcp,until){
-   Some(Some(p))=>Ok(p),Some(None)=>Err(auth()),None=>Err(unavailable()),
+ fn principal(&self,token:&str,audience:PrAudience,until:Instant)->Result<PrPrincipal,PrReply>{
+  match owner::transport_pr_principal(self.admission,token.as_bytes(),audience,until){
+   Some(Some(p))=>Ok(p),Some(None)=>Err(PrReply::Unauthorized),None=>Err(PrReply::Unavailable),
   }
  }
- fn publish(&self,id:&str,who:&PrPrincipal,token:&str,input:PrCall,until:Instant)->Reply{
-  if Instant::now()>=until{return unavailable()}
-  let Ok(gate)=self.admission.enter()else{return error_tool(id,BUSY)};
+ fn publish(&self,who:&PrPrincipal,token:&str,audience:PrAudience,input:PrCall,until:Instant)->PrReply{
+  if Instant::now()>=until{return PrReply::Unavailable}
+  let Ok(gate)=self.admission.enter()else{return PrReply::Busy};
   // A fresh revision/membership check follows the acquired EX gate.
-  match self.principal(token,until){Ok(p) if &p==who=>{},Ok(_)=>return auth(),Err(r)=>return r}
+  match self.principal(token,audience,until){Ok(p) if &p==who=>{},Ok(_)=>return PrReply::Unauthorized,Err(r)=>return r}
   let merge=match &input{PrCall::Merge{base,from,..}=>Some((*base,*from)),_=>None};
-  let answer=owner::call_pr_registered(self.admission,&gate,token.as_bytes(),PrAudience::Mcp,input,self.startup_pack_pin,until);
+  let answer=owner::call_pr_registered(self.admission,&gate,token.as_bytes(),audience,input,self.startup_pack_pin,until);
   match answer{
-   PrReply::Done{body,ref_after,..}=>{
+   PrReply::Done{ref ref_after,..}=>{
     match (merge,ref_after) {
-     (Some((expected_before,from)),Some((branch,new))) if from==new=>{
-      let landed=Effect::RefLanded{branch:&branch,expected_before,new};
+     (Some((expected_before,from)),Some((branch,new))) if from==*new=>{
+      let landed=Effect::RefLanded{branch,expected_before,new:*new};
       if !self.effects.is_some_and(|sink|sink.under_gate(landed,&gate)){
-       return self.uncertain(id,&gate);
+       return self.uncertain(&gate);
       }
      },
      (None,None)=>{},
-     _=>return self.uncertain(id,&gate),
+     _=>return self.uncertain(&gate),
     }
     // Cache update precedes this response-authorization check: an invalid
     // bearer must not cause an already durable ref to disappear from view.
     // No implicit retry, even if only delivery of success is lost.
-    match self.principal(token,until){
-     Ok(p) if &p==who=>success_tool(id,&body),Ok(_)=>auth(),Err(r)=>r,
+    match self.principal(token,audience,until){
+     Ok(p) if &p==who=>answer,Ok(_)=>PrReply::Unauthorized,Err(r)=>r,
     }
    },
-   PrReply::Unauthorized=>auth(),
-   PrReply::Denied|PrReply::Bad|PrReply::Stale|PrReply::Limit|PrReply::Existing(_)=>error_tool(id,INVALID),
-   PrReply::Busy|PrReply::Queue=>error_tool(id,BUSY),
-   PrReply::Unavailable=>unavailable(),
-   PrReply::Uncertain=>self.uncertain(id,&gate),
+   PrReply::Uncertain=>self.uncertain(&gate),
+   result=>result,
   }
  }
+
+ /// This REST action can only open a pinned pull request. Publication and
+ /// credential revalidation use the same path as the existing MCP action.
+ pub fn rest_open(&self,token:&str,body:&[u8],until:Instant)->Reply{
+  if !bearer_for(token,"rva_api_"){return auth()}
+  if !self.config.open{return unavailable()}
+  let audience=PrAudience::Api;
+  let who=match self.principal(token,audience,until){Ok(p)=>p,Err(PrReply::Unauthorized)=>return auth(),Err(_)=>return unavailable()};
+  if who.mask!=WRITE{return Reply::json(403,r#"{"error":"not permitted"}"#)}
+  if body.len()>CAP{return Reply::json(413,r#"{"error":"too large"}"#)}
+  let Some(input)=json::params(body).and_then(|p|open(&p))else{return Reply::json(400,r#"{"error":"invalid pull request"}"#)};
+  match self.publish(&who,token,audience,input,until){
+   PrReply::Done{body,..} if json::params(body.as_bytes()).is_some()=>Reply{status:200,body:body.into_bytes()},
+   PrReply::Unauthorized=>auth(),
+   PrReply::Denied=>Reply::json(403,r#"{"error":"not permitted"}"#),
+   PrReply::Bad=>Reply::json(400,r#"{"error":"invalid pull request"}"#),
+   PrReply::Stale|PrReply::Existing(_)|PrReply::Limit|PrReply::Busy|PrReply::Queue=>
+    Reply::json(409,r#"{"error":"pull request conflicts with current state"}"#),
+   PrReply::Uncertain|PrReply::Done{..}=>Reply::json(503,r#"{"error":"publication status uncertain; inspect current state before retrying"}"#),
+   PrReply::Unavailable=>unavailable(),
+  }
+ }
+
  pub fn call(&self,token:&str,body:&[u8],until:Instant)->Reply{
   if !bearer(token){return auth()}
   let until=until.min(Instant::now()+Duration::from_secs(30));
   if !self.config.open&&!self.allow_ff(){return unavailable()}
-  let who=match self.principal(token,until){Ok(p)=>p,Err(r)=>return r};
+  let audience=PrAudience::Mcp;
+  let who=match self.principal(token,audience,until){Ok(p)=>p,Err(PrReply::Unauthorized)=>return auth(),Err(_)=>return unavailable()};
   if body.is_empty()||body.len()>CAP{return invalid_request()}
   let Some(p)=json::params(body)else{return invalid_request()};
   if !p.iter().all(|(name,_)|matches!(name.as_str(),"jsonrpc"|"id"|"method"|"params"))||text(&p,"jsonrpc")!=Some("2.0"){
@@ -181,7 +215,10 @@ impl<'a> Lane<'a>{
     let mut list=Vec::new();
     if self.config.open&&who.mask&WRITE!=0{list.push(OPEN)}
     if self.allow_ff()&&who.mask&MERGE!=0{list.push(FF)}
-    match self.principal(token,until){Ok(p) if p==who=>success(&id,&format!(r#"{{"tools":[{}]}}"#,list.join(","))),Ok(_)=>auth(),Err(r)=>r}
+    match self.principal(token,audience,until){
+     Ok(p) if p==who=>success(&id,&format!(r#"{{"tools":[{}]}}"#,list.join(","))),
+     Ok(_)|Err(PrReply::Unauthorized)=>auth(),Err(_)=>unavailable(),
+    }
    },
    Some("tools/call") if count(options,2,&["name","arguments"])=>{
     let Some(p)=args(options,"arguments")else{return error_tool(&id,INVALID)};
@@ -190,7 +227,7 @@ impl<'a> Lane<'a>{
      Some("pr_merge") if self.allow_ff()&&who.mask&MERGE!=0=>fast_forward(p),
      _=>None,
     };
-    match input{Some(op)=>self.publish(&id,&who,token,op,until),None=>error_tool(&id,INVALID)}
+    match input{Some(op)=>mcp_result(&id,self.publish(&who,token,audience,op,until)),None=>error_tool(&id,INVALID)}
    },
    Some("tools/list"|"tools/call")=>semantic_error(&id,-32602,"Invalid parameters"),
    _=>semantic_error(&id,-32601,"Unsupported method"),

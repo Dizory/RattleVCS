@@ -9,7 +9,7 @@ The paired owner profile with the API writer enabled also serves scoped REST rea
 | List and read issues or pull requests | Forge API with issue.read or pr.read |
 | Create, comment on, close or reopen issues | Forge API with issue.write |
 | Comment on or close pull requests | Forge API with pr.write |
-| Open a pull request with both reviewed branch tips | Forge MCP with pr.write and the operator's PR opening grant |
+| Open a pull request with both reviewed branch tips | Forge API or Forge MCP with pr.write and the operator's PR opening grant |
 | Poll new repository events | Forge API with wake.consume and explicit event polling approval at issuance |
 
 Use the installed native client with a scoped bearer on standard input. Supply the public HTTPS origin with its DNS name and the repository slug with each command.
@@ -34,6 +34,8 @@ The REST base is `/repos/SLUG/api/v1`. Its GET returns repository identity. Send
 
 POST `issue_create` with `title` and `body`, `issue_comment` with `number` and `body`, or `issue_close` and `issue_reopen` with `number`. Close and reopen return the issue with its committed state. Comment receipts include the repository slug, the reply number, and the parent `issue_number` or `pr_number`. `pr_comment` and `pr_close` use the separate pr.write scope.
 
+POST `pr_open` with `source`, `expected_source`, `target`, `expected_target`, `title`, and `body`. Both expected tips are full lowercase Git SHA-1 object identifiers. The server verifies both refs under the owner's publication gate. Moving a selected ref or opening a duplicate pull request returns HTTP 409. `rv forge open-pull SOURCE SOURCE_OID TARGET TARGET_OID TITLE [BODY]` sends an API credential to this endpoint and an MCP credential to the existing MCP action.
+
 A malformed request returns HTTP 400, an invalid or revoked credential returns 401, and a valid writer outside the operation's permitted scope or an archived repository returns 403. A state conflict returns 409. The CLI checks successful write receipts before printing them. After an interrupted response, read the object with an appropriately scoped credential to check whether the write reached the server.
 
 ## Event polling
@@ -45,3 +47,5 @@ Send GET to `/repos/SLUG/api/v1/events`, with optional `?after=CURSOR`. Pass the
 ## Verification
 
 `scripts/verify-native-integrations.py IP PATH_TO_RV STATE_PATH` runs in the isolated paired fixture using the built CLI. Pass the disposable owner password on standard input. Repeat with `--reopen` after a clean restart. The script tests the HTTPS client, credentials and their audiences, scoped REST reading and writing, MCP discovery and PR opening, a review comment, cursor resumption and revocation.
+
+`scripts/verify-native-forge-pulls.py PATH_TO_RV` verifies REST and CLI pull request writes, pinned refs, archived repository rejection, and revocation on the fixture's loopback ingress. Pass the disposable owner password on standard input.

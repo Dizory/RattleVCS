@@ -461,7 +461,7 @@ fn registered(claim:&Admission,gate:&PublishGate<'_>,caller:Caller<'_>,input:PrC
     let existing=sql::n(&db,b"SELECT coalesce(max(number),0) FROM main.pull_requests WHERE slug=?1 AND source=?2 AND target=?3 AND status='open'\0",
                           &[T(slug),T(&source),T(&target)])?;
     if existing!=0{
-     if matches!(&caller,Caller::Browser{..}){
+     if matches!(&caller,Caller::Browser{..}|Caller::Agent{audience:PrAudience::Api,..}){
       if !caller.authorized(&db,slug,&who,WRITE)?{return Some(PrReply::Denied)}
       gate.verify(claim).ok()?;db.signed_id()?;
       let id=u32::try_from(existing).ok().filter(|n|(1..=2147483647).contains(n))?;

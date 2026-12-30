@@ -2,16 +2,30 @@
 //! Validate mutation receipts before a CLI reports a write as successful.
 use super::{json, text, value, Field};
 
-#[derive(Clone, Copy)]
 pub enum Receipt {
-    Issue { number: Option<i32>, open: bool },
-    IssueComment { issue: i32 },
-    PullComment { pull: i32 },
-    PullClose { pull: i32 },
+    Issue {
+        number: Option<i32>,
+        open: bool,
+    },
+    IssueComment {
+        issue: i32,
+    },
+    PullComment {
+        pull: i32,
+    },
+    PullClose {
+        pull: i32,
+    },
+    PullOpen {
+        source: String,
+        source_oid: String,
+        target: String,
+        target_oid: String,
+    },
 }
 
 impl Receipt {
-    pub fn validates(self, repo: &str, body: &[u8]) -> bool {
+    pub fn validates(&self, repo: &str, body: &[u8]) -> bool {
         let Some(row) = json::response(body) else {
             return false;
         };
@@ -32,10 +46,23 @@ impl Receipt {
             } => {
                 slug == Some(repo)
                     && issue.is_none_or(|issue| i64::from(issue) == *number)
-                    && status == Some(if open { "open" } else { "closed" })
+                    && status == Some(if *open { "open" } else { "closed" })
             }
             Self::PullClose { pull } => {
-                slug == Some(repo) && *number == i64::from(pull) && status == Some("closed")
+                slug == Some(repo) && *number == i64::from(*pull) && status == Some("closed")
+            }
+            Self::PullOpen {
+                source,
+                source_oid,
+                target,
+                target_oid,
+            } => {
+                slug == Some(repo)
+                    && status == Some("open")
+                    && text(&row, "source") == Some(source)
+                    && text(&row, "source_oid") == Some(source_oid)
+                    && text(&row, "target") == Some(target)
+                    && text(&row, "target_oid") == Some(target_oid)
             }
             Self::IssueComment { .. } | Self::PullComment { .. } => {
                 let (parent, expected) = match self {
@@ -48,7 +75,7 @@ impl Receipt {
                     // author, normalized body, and timestamp.
                     (None, None) => true,
                     (Some(Field::Text(slug)), Some(Field::Int(id))) => {
-                        slug == repo && *id == i64::from(expected)
+                        slug == repo && *id == i64::from(*expected)
                     }
                     _ => false,
                 };
