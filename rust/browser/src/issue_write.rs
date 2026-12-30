@@ -25,10 +25,12 @@ mod viewed;
 mod printable;
 mod volume;
 mod browser_issue;
+mod browser_issue_write;
 mod copy_lease;
 mod browser_discussion;
 mod browser_discussion_write;
 mod human_discussion_events;
+mod repo_collaboration;
 mod human_auth;
 mod pat;
 mod pat_label;
@@ -251,14 +253,17 @@ fn field(t:&str,multi:bool)->Option<String>{
  if multi{Some(t.replace("\r\n","\n").replace('\r',"\n"))}else{let v=t.trim_matches(separator);if v.is_empty(){None}else{Some(v.to_string())}}
 }
 // All event names and payload shapes come from the operation that was applied.
-enum HumanEvent{IssueOpened(i64),IssueReply(i64,i64),PullClosed(i64),PullReply(i64,i64)}
+enum HumanEvent{IssueOpened(i64),IssueReply(i64,i64),IssueClosed(i64),IssueReopened(i64),PullClosed(i64),PullReply(i64,i64),Discussion(human_discussion_events::RootEvent)}
 fn publish(db:&Db,slug:&str,actor:&str,now:i64,event:HumanEvent)->Option<bool>{
  use Val::{Text as T,Num as N};
  let (kind,entity,pay)=match event{
   HumanEvent::IssueOpened(n)=>("issue.opened",format!("issue:{n}"),format!(r#"{{"issue":{n}}}"#)),
   HumanEvent::IssueReply(n,r)=>("issue.reply.created",format!("issue:{n}"),format!(r#"{{"issue":{n},"reply":{r}}}"#)),
+  HumanEvent::IssueClosed(n)=>("issue.closed",format!("issue:{n}"),format!(r#"{{"issue":{n}}}"#)),
+  HumanEvent::IssueReopened(n)=>("issue.reopened",format!("issue:{n}"),format!(r#"{{"issue":{n}}}"#)),
   HumanEvent::PullClosed(n)=>("pr.closed",format!("pr:{n}"),format!(r#"{{"pr":{n}}}"#)),
   HumanEvent::PullReply(n,r)=>("pr.reply.created",format!("pr:{n}"),format!(r#"{{"pr":{n},"reply":{r}}}"#)),
+  HumanEvent::Discussion(event)=>event.metadata(),
  };
  let (entity,pay)=(entity.as_str(),pay.as_str());
  if db.number(b"SELECT count(*) FROM main.forge_events WHERE slug=?1\0",&[T(slug)])?>=8192||db.number(b"SELECT count(*) FROM main.forge_events\0",&[])?>=32768{return Some(false)}
@@ -283,39 +288,6 @@ fn publish(db:&Db,slug:&str,actor:&str,now:i64,event:HumanEvent)->Option<bool>{
   if db.number(b"SELECT changes()\0",&[])?!=eligible{return None}
  }
  Some(true)
-}
-fn apply(fence:&volume::Fence,session:&[u8;32],csrf:&str,op:u8,title:&str,body:&str,mut n:i64)->Option<String>{
- use Val::{Text as T,Num as N};
- let slug=fence.slug.as_str();
- let db=Db::open(fence,true)?;db.check_schema(fence,true)?;
- if op>1{return None}
- let actor=match browser_issue::authorize_write(&db,slug,session,csrf,op==0)?{Some(v)=>v,None=>return Some("403".into())};
- let now=SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs() as i64;let mut reply=0i64;let mut clean=String::new();
- if op==0{
-  let t=match field(title,false){Some(v)=>v,None=>return Some("400".into())};let b=match field(body,true){Some(v)=>v,None=>return Some("400".into())};
-  if db.number(b"SELECT count(*) FROM main.issues WHERE slug=?1\0",&[T(slug)])?>=512||db.number(b"SELECT count(*) FROM main.issues\0",&[])?>=4096{return Some("400".into())}
-  n=db.number(b"SELECT coalesce(max(number),0) FROM main.issues WHERE slug=?1\0",&[T(slug)])?.checked_add(1)?;if n<=0||n>2147483647{return Some("400".into())}
-  db.exec(b"INSERT INTO main.issues(slug,number,title,body,author,status,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,'open',?6,?6)\0",&[T(slug),N(n),T(&t),T(&b),T(&actor),N(now)])?;
- }else{
-  if n<=0||n>2147483647{return Some("400".into())}
-  if db.number(b"SELECT count(*) FROM main.issues WHERE slug=?1 AND number=?2\0",&[T(slug),N(n)])?!=1{return Some("403".into())}
-  let open=db.number(b"SELECT count(*) FROM main.issues WHERE slug=?1 AND number=?2 AND status='open'\0",&[T(slug),N(n)])?==1;
-  if !open{return Some("400".into())}
-   if body.len()>2048 || body.chars().all(|c|separator(c)||matches!(c,'\t'|'\r'|'\n')){return Some("400".into())}
-   clean=match field(body,true){Some(v)=>v,None=>return Some("400".into())};
-   if db.number(b"SELECT count(*) FROM main.issue_comments WHERE slug=?1 AND issue_number=?2\0",&[T(slug),N(n)])?>=128 || db.number(b"SELECT count(*) FROM main.issue_comments\0",&[])?>=16384{return Some("400".into())}
-   reply=db.number(b"SELECT coalesce(max(number),0) FROM main.issue_comments WHERE slug=?1 AND issue_number=?2\0",&[T(slug),N(n)])?.checked_add(1)?;if reply<=0||reply>2147483647{return None}
-   db.exec(b"INSERT INTO main.issue_comments(slug,issue_number,number,author,body,created_at) VALUES(?1,?2,?3,?4,?5,?6)\0",&[T(slug),N(n),N(reply),T(&actor),T(&clean),N(now)])?;
-   db.exec(b"UPDATE main.issues SET updated_at=max(updated_at,?3) WHERE slug=?1 AND number=?2\0",&[T(slug),N(n),N(now)])?;
- }
- let event=if op==1{HumanEvent::IssueReply(n,reply)}else{HumanEvent::IssueOpened(n)};
- if !publish(&db,slug,&actor,now,event)?{return Some("409".into())}
- let pages=db.scalar(b"PRAGMA main.page_count\0",None)??;
- let page=db.scalar(b"PRAGMA main.page_size\0",None)??;
- if pages<=0||page<512||page>65536||pages.checked_mul(page)?>64*1024*1024{return None}
- db.identity(fence)?;
- db.control(b"COMMIT\0")?;db.close()?;fence.live()?;
- Some(format!("200 {}",n))
 }
 use std::net::{TcpListener,TcpStream};use std::time::{Instant,Duration};
 type Reply=(u16,String);
@@ -497,6 +469,15 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
    if result.0==200{*delivery=Delivery::Code}
    return result
   }
+  if let Some(action)=owned_fd::Collaboration::from_path(op){
+   if method!="POST"||state.owner.is_none()||peer_read||repo!=route||!repo_collaboration::available(f,slug){return not_found()}
+   if origin!=Some(f.origin.as_str())||site!=Some("same-origin")||mode!=Some("navigate")||dest!=Some("document"){return untrusted()}
+   if ct!=Some("application/x-www-form-urlencoded"){return bad_head()}
+   let Some(size)=len.and_then(copy_lease::decimal).and_then(|n|usize::try_from(n).ok())else{return bad_head()};
+   if size>16384{return answer(413,"Form too large")}
+   let Some(raw)=input_body(stream,initial,size)else{return bad_head()};
+   return repo_collaboration::post(f,slug,action,&raw,&cookies)
+  }
   if matches!(op,"pulls/create"|"pulls/merge"|"pulls/merge-commit"|"pulls/update-branch"|"pulls/resolve"|"pulls/comment"|"pulls/close"){
    let Some(socket)=state.owner else{return not_found()};
    if method!="POST"||peer_read||repo!=route||slug!=f.slug{return not_found()}
@@ -545,7 +526,9 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
    let activity=primary&&f.maintenance().is_some_and(|h|h.pr_open());
    let merge=primary&&f.maintenance().is_some_and(|h|h.pr_merge());
    let pr_actions=rv_ui::pr::Actions{comment:activity,close:activity,merge,..Default::default()};
-   let result=repo_pages::page(f,path,&cookies,repo_pages::Features{discussions:true,peer_read,pr_actions,..Default::default()});
+   let collaboration=state.owner.is_some()&&!peer_read&&repo_collaboration::available(f,slug);
+   let result=repo_pages::page(f,path,&cookies,repo_pages::Features{discussions:true,peer_read,pr_actions,collaboration,issue_projects:collaboration&&slug==f.slug,..Default::default()});
+   if result.0==200&&matches!(op.split('/').next(),Some("issues"|"discussions")){*delivery=Delivery::Code}
    if primary&&owned_fd::pull_snapshot(op).is_some()&&matches!(result.0,200|409){
     *delivery=Delivery::PullReview;
    }

@@ -132,6 +132,10 @@ pub fn settings_page(path: &str) -> Option<usize> {
 pub fn workspace_section(op:&str)->bool{
  matches!(op,"projects"|"notifications"|"insights"|"releases"|"packages"|"archive.zip")
 }
+#[path="collaboration_routes.rs"]
+mod collaboration_routes;
+pub use collaboration_routes::Action as Collaboration;
+
 pub fn lane<'a>(path:&'a str,method:&str)->Option<(Lane,Option<&'a str>)>{
  if path.len()>4096||!path.is_ascii()||path.bytes().any(|b|!(33..127).contains(&b))||path.contains('#'){return None}
  if matches!(path,"/diff-view"|"/reviewed-file"){return (method=="POST").then_some((Lane::Gate,None))}
@@ -151,6 +155,7 @@ pub fn lane<'a>(path:&'a str,method:&str)->Option<(Lane,Option<&'a str>)>{
  let (p,q)=path.split_once('?').map_or((path,false),|(p,_)|(p,true));let rest=p.strip_prefix("/r/")?;
  let (name,op)=rest.split_once('/').unwrap_or((rest,""));if !slug(name)||p.ends_with('/'){return None}
  if workspace_section(op){return (method=="GET"||method=="POST"&&!q).then_some((Lane::Nested,Some(name)))}
+ if Collaboration::from_path(op).is_some(){return (method=="POST"&&!q).then_some((Lane::Nested,Some(name)))}
  if op=="search" && (method=="GET" || (method=="POST" && !q)){return Some((Lane::Nested,Some(name)))}
  if op=="history" && method=="GET" && q{return Some((Lane::Nested,Some(name)))}
  if matches!(op,"pulls/create"|"pulls/merge"|"pulls/merge-commit"|"pulls/update-branch"|"pulls/resolve"|"pulls/comment"|"pulls/close"){return (method=="POST"&&!q).then_some((Lane::Nested,Some(name)))}
@@ -181,7 +186,7 @@ pub fn peer_read(path:&str,method:&str,name:&str)->bool{
  if after.strip_prefix('/').is_some_and(|op|pull_review(op)||conflict_number(op).is_some()||review_card(op).is_some()){return false}
  after.is_empty()||matches!(after.strip_prefix('/').and_then(|p|p.split('/').next()),Some("issues"|"discussions"|"pulls"))
 }
-/// A live Git member has its own Git/PAT/ACL. Anchor-only agent and PR
+/// A live Git member has its own Git, collaboration, PAT and ACL. Anchor-only agent and PR
 /// publication grants never cross over to this membership.
 pub fn member_page(path:&str,method:&str,name:&str)->bool{
  if peer_read(path,method,name){return true}
@@ -194,6 +199,7 @@ pub fn member_page(path:&str,method:&str,name:&str)->bool{
   "settings/set"|"tokens/issue"|"tokens/revoke"=>method=="POST",
   section if workspace_section(section)=>matches!(method,"GET"|"POST"),
   "search"=>matches!(method,"GET"|"POST"),
+  _ if Collaboration::from_path(op).is_some()=>method=="POST",
   _=>method=="GET"&&op.starts_with("commit/"),
  }
 }
@@ -207,6 +213,23 @@ pub fn member_page(path:&str,method:&str,name:&str)->bool{
   }
   for p in ["/r/beta/settings","/r/beta/tokens","/native/agents/beta","/r/alpha","/r/betax","/r/beta/mcp","/r/beta/large","/git/beta.git/info/refs"]{
    assert!(!peer_read(p,"GET","beta"),"{p}");
+  }
+ }
+ #[test]
+ fn collaboration_forms_are_nested_post_only_and_never_peer_reads() {
+  for op in [
+   "issues/create","issues/comment","issues/close","issues/reopen","issues/edit","issues/edit-comment",
+   "discussions/category","discussions/create","discussions/reply","discussions/answer","discussions/lock",
+   "discussions/unlock","discussions/hide-topic","discussions/hide-reply","discussions/edit","discussions/edit-reply"
+  ] {
+   let path=format!("/r/alpha/{op}");
+   assert_eq!(lane(&path,"POST"),Some((Lane::Nested,Some("alpha"))));
+   assert!(lane(&path,"GET").is_none());
+   assert!(lane(&format!("{path}?id=4"),"POST").is_none());
+   assert!(!peer_read(&path,"POST","alpha"));
+   assert!(member_page(&path,"POST","alpha"));
+   assert!(!member_page(&path,"POST","beta"));
+   assert!(!member_page(&format!("{path}?id=4"),"POST","alpha"));
   }
  }
  #[test]
