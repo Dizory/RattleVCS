@@ -5,6 +5,7 @@
 mod branch_policy;
 pub mod checks;
 use rv_kernel::ordinary_limits;
+pub use rv_kernel::ordinary_limits::RELEASE_TAGS as MAX_RELEASE_TAGS;
 pub use branch_policy::good_short as valid_branch;
 use rv_kernel::graph_links;
 pub mod json;

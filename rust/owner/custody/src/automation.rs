@@ -14,10 +14,54 @@ use super::{
 };
 use std::ffi::CString;
 use std::fs::{self, File};
+use std::io;
 use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
 use std::time::{Duration, Instant};
 #[path = "../../../review_gate.rs"]
 mod review_gate;
+#[path = "../../../release_name.rs"]
+mod release_name;
+
+pub struct PublishedRelease {
+    pub tag: String,
+    pub branch: String,
+    pub pin: Oid,
+}
+
+/// A read-only release snapshot for the admitted repository. The transport
+/// checks the caller's live Git grant and each pin's reachability separately.
+pub fn published_releases(claim: &Admission, until: Instant) -> io::Result<Vec<PublishedRelease>> {
+    use rv_kernel::ordinary_limits::RELEASE_TAGS;
+    let rows = (|| {
+        claim.verify().ok()?;
+        core::time(until).ok()?;
+        let Some(db) = catalog(claim, false)? else { return Some(Vec::new()); };
+        let query = db.pr_stmt(
+            b"SELECT tag,branch,oid FROM releases WHERE slug=?1 AND channel IN ('stable','preview') AND published>0 ORDER BY tag COLLATE BINARY LIMIT ?2\0",
+            &[T(claim.slug()), N(RELEASE_TAGS as i64 + 1)], true,
+        )?;
+        let mut rows: Vec<PublishedRelease> = Vec::new();
+        loop {
+            core::time(until).ok()?;
+            match query.step() {
+                DONE => break,
+                ROW if rows.len() < RELEASE_TAGS => {},
+                _ => return None,
+            }
+            let tag = query.text_pr(0, 64)?;
+            let branch = query.text_pr(1, 192)?;
+            let pin = core::oid(query.text_pr(2, 40)?.as_bytes())?;
+            if !release_name::valid(&tag) || !rv_git::valid_branch(branch.as_bytes()) ||
+               rows.last().is_some_and(|previous| previous.tag >= tag) { return None; }
+            rows.push(PublishedRelease { tag, branch, pin });
+        }
+        query.finish()?;
+        db.signed_id()?;
+        claim.verify().ok()?;
+        Some(rows)
+    })();
+    rows.ok_or_else(|| io::Error::other("published release catalogue unavailable"))
+}
 
 pub(crate) fn catalog(claim: &Admission, write: bool) -> Option<Option<Db>> {
     let dir = claim.auth_path().ok()?.parent()?;

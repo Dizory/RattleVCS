@@ -17,7 +17,9 @@ const MAX_SNAPSHOT: usize = 272 * 1024;
 const MAX_UPLOAD: usize = 256 * 1024;
 const MAX_CONTROL: usize = 2048;
 pub(crate) const MAX_HAVES: usize = 4096;
-use rv_kernel::ordinary_limits::{GRAPH_OBJECTS, INCOMING_PACK as MAX_PACK};
+use rv_kernel::ordinary_limits::{GRAPH_OBJECTS, INCOMING_PACK as MAX_PACK, RELEASE_TAGS};
+use rv_owner_custody::PublishedRelease;
+pub(crate) const MAX_WANTS:usize=MAX_REFS+RELEASE_TAGS;
 const BAD: u8 = 2;
 const UNPUBLISHED: u8 = 3;
 const POLICY: u8 = 4;
@@ -200,7 +202,7 @@ fn one_ref(out: &mut Vec<u8>, value: &[u8], reference: &[u8], caps: Option<&[u8]
     pkt(out, &row);
 }
 
-fn advertise(s: &Snapshot, upload: bool, v1: bool) -> Vec<u8> {
+fn advertise(s: &Snapshot, upload: bool, v1: bool, tags: &[PublishedRelease]) -> Vec<u8> {
     let mut out = Vec::new();
     pkt(&mut out, if upload { b"# service=git-upload-pack\n" } else { b"# service=git-receive-pack\n" });
     out.extend_from_slice(b"0000");
@@ -218,6 +220,12 @@ fn advertise(s: &Snapshot, upload: bool, v1: bool) -> Vec<u8> {
             reference.extend_from_slice(row.name);
             one_ref(&mut out, row.value, &reference, if !upload && i == 0 { Some(RECEIVE_CAPS) } else { None });
         }
+        if upload {
+            for tag in tags {
+                one_ref(&mut out, crate::gitread::hex(&tag.pin).as_bytes(),
+                    format!("refs/tags/{}",tag.tag).as_bytes(), None);
+            }
+        }
     }
     out.extend_from_slice(b"0000");
     out
@@ -227,8 +235,9 @@ fn no_lf(line: &[u8]) -> &[u8] {
     if !line.is_empty() && line[line.len()-1] == b'\n' { &line[..line.len()-1] } else { line }
 }
 
-fn upload(input: &[u8], s: &Snapshot) -> Result<Vec<u8>,u8> {
+fn upload(input: &[u8], s: &Snapshot, tags: &[PublishedRelease]) -> Result<Vec<u8>,u8> {
     if input.is_empty() || input.len() > MAX_UPLOAD { return Err(BAD); }
+    let pins=tags.iter().map(|tag|crate::gitread::hex(&tag.pin)).collect::<Vec<_>>();
     let mut pos = 0;
     let mut stage = 0;
     let mut seen = 0;
@@ -251,7 +260,7 @@ fn upload(input: &[u8], s: &Snapshot) -> Result<Vec<u8>,u8> {
         let line = no_lf(&input[pos + 4..pos + n]);
         pos += n;
         if stage == 0 && starts(line, b"want ") {
-            if line.len() < 45 || seen >= MAX_REFS { return Err(BAD); }
+            if line.len() < 45 || seen >= MAX_WANTS { return Err(BAD); }
             let value = &line[5..45];
             if !oid(value, false) { return Err(BAD); }
             let rest = &line[45..];
@@ -266,7 +275,7 @@ fn upload(input: &[u8], s: &Snapshot) -> Result<Vec<u8>,u8> {
                     }
                 }
             }
-            if !s.contains_tip(value) { allowed = false; }
+            if !s.contains_tip(value) && !pins.iter().any(|id|id.as_bytes()==value) { allowed = false; }
             if !listed(&unique, value) { unique.push(value); }
             seen += 1;
         } else if stage == 1 && starts(line, b"have ") {
@@ -378,7 +387,8 @@ fn receive(input: &mut impl Read, s: &Snapshot) -> Result<Vec<u8>,u8> {
     Ok(out)
 }
 
-pub fn run(op: &str, bytes:&[u8]) -> Result<Vec<u8>,u8> {
+pub fn run(op: &str, bytes:&[u8], tags: &[PublishedRelease]) -> Result<Vec<u8>,u8> {
+    if tags.len()>RELEASE_TAGS { return Err(BAD); }
     let mut stdin = std::io::Cursor::new(bytes);
     let mut header = [0u8;8];
     stdin.read_exact(&mut header).map_err(|_| BAD)?;
@@ -391,15 +401,15 @@ pub fn run(op: &str, bytes:&[u8]) -> Result<Vec<u8>,u8> {
     if op == "plan-upload" {
         let mut wire = Vec::new();
         stdin.take((MAX_UPLOAD+1) as u64).read_to_end(&mut wire).map_err(|_| BAD)?;
-        upload(&wire, &s)
+        upload(&wire, &s,tags)
     } else if op == "plan-receive" {
         receive(&mut stdin, &s)
     } else {
         let mut trailing = [0u8;1];
         if stdin.read(&mut trailing).map_err(|_| BAD)? != 0 { return Err(BAD); }
-        if op == "advertise-upload-v0" { Ok(advertise(&s,true,false)) }
-        else if op == "advertise-upload-v1" { Ok(advertise(&s,true,true)) }
-        else if op == "advertise-receive" { Ok(advertise(&s,false,false)) }
+        if op == "advertise-upload-v0" { Ok(advertise(&s,true,false,tags)) }
+        else if op == "advertise-upload-v1" { Ok(advertise(&s,true,true,tags)) }
+        else if op == "advertise-receive" { Ok(advertise(&s,false,false,&[])) }
         else { Err(BAD) }
     }
 }
@@ -407,6 +417,24 @@ pub fn run(op: &str, bytes:&[u8]) -> Result<Vec<u8>,u8> {
 
 #[cfg(test)]mod one_step_branch_wire_tests{
  use super::*;
+
+ #[test]fn release_pins_only_enter_upload_advertisement_and_wants(){
+  let tip=[b'1';40];
+  let s=Snapshot{refs:vec![RefRow{name:b"main",value:&tip}],dirs:vec![],locks:vec![]};
+  let tags=[PublishedRelease{tag:"v1.0".into(),branch:"main".into(),pin:[0x22;20]}];
+  let read=advertise(&s,true,false,&tags);
+  let write=advertise(&s,false,false,&tags);
+  let tag=b"refs/tags/v1.0";
+  assert!(read.windows(tag.len()).any(|x|x==tag));
+  assert!(!write.windows(tag.len()).any(|x|x==tag));
+  let pin=crate::gitread::hex(&tags[0].pin);
+  let mut request=Vec::new();pkt(&mut request,format!("want {pin}\n").as_bytes());
+  request.extend_from_slice(b"0000");pkt(&mut request,b"done\n");
+  assert!(upload(&request,&s,&tags).is_ok());
+  assert_eq!(upload(&request,&s,&[]),Err(UNPUBLISHED));
+  let update=format!("{} {} refs/tags/v1.0\0report-status", "0".repeat(40),pin);
+  assert_eq!(command(update.as_bytes(),&s),Err(POLICY));
+ }
 
  #[test]fn detailed_negotiation_preserves_have_candidates_in_both_rounds(){
   let tip=[b'1';40];let other=[b'2';40];
@@ -418,7 +446,7 @@ pub fn run(op: &str, bytes:&[u8]) -> Result<Vec<u8>,u8> {
   let mut round=request.clone();round.extend_from_slice(b"0000");
   let mut done=request;pkt(&mut done,b"done\n");
   for (input,marker) in [(round,b'C'),(done,b'D')]{
-   let plan=upload(&input,&snapshot).unwrap();
+   let plan=upload(&input,&snapshot,&[]).unwrap();
    assert_eq!(&plan[..9],&[b'R',b'N',b'U',b'2',marker,0,1,0,1]);
    assert_eq!(&plan[9..],&[tip,other].concat());
   }

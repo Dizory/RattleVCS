@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 use crate::{push,gitread::oid, guest::Guest, refs::{ADVERT_LIMIT,Snapshot}};
+use crate::wire_rules::{MAX_WANTS,MAX_HAVES};
+use rv_owner_custody::PublishedRelease;
 use std::{collections::BTreeSet,io,time::Instant};
 
 pub enum Plan {
@@ -16,17 +18,20 @@ pub struct NamedWire(Guest);
 fn invalid()->io::Error {io::Error::new(io::ErrorKind::InvalidData,"native named wire verifier refused")}
 impl NamedWire {
     pub fn new(guest:Guest)->Self { Self(guest) }
-    fn call(&self,verb:&str,frame:&[u8],limit:usize,stop:Instant)->io::Result<(i32,Vec<u8>)> {
+    fn call(&self,verb:&str,frame:&[u8],tags:&[PublishedRelease],limit:usize,stop:Instant)->io::Result<(i32,Vec<u8>)> {
         if Instant::now()>=stop{return Err(invalid())}
-        match crate::wire_rules::run(verb,frame){
+        match crate::wire_rules::run(verb,frame,tags){
          Ok(out) if out.len()<=limit&&Instant::now()<stop=>Ok((0,out)),
          Err(code)=>Ok((code as i32,Vec::new())),
          _=>Err(invalid())
         }
     }
     pub fn advertise(&self,snapshot:&Snapshot,v1:bool,stop:Instant)->io::Result<Vec<u8>> {
+        self.advertise_tags(snapshot,&[],v1,stop)
+    }
+    pub fn advertise_tags(&self,snapshot:&Snapshot,tags:&[PublishedRelease],v1:bool,stop:Instant)->io::Result<Vec<u8>> {
         let verb=if v1 {"advertise-upload-v1"} else {"advertise-upload-v0"};
-        let (exit,bytes)=self.call(verb,&snapshot.frame,ADVERT_LIMIT,stop)?;
+        let (exit,bytes)=self.call(verb,&snapshot.frame,tags,ADVERT_LIMIT,stop)?;
         let prefix=b"001e# service=git-upload-pack\n0000";
         if exit!=0 || !bytes.starts_with(prefix) || !bytes.ends_with(b"0000")
            || bytes.len()<=prefix.len()+4
@@ -34,10 +39,10 @@ impl NamedWire {
         { return Err(invalid()); }
         Ok(bytes)
     }
-    pub fn plan(&self,snap:&Snapshot,body:&[u8],stop:Instant)->Result<Plan,PlanError> {
+    pub fn plan(&self,snap:&Snapshot,tags:&[PublishedRelease],body:&[u8],stop:Instant)->Result<Plan,PlanError> {
         let mut input=snap.frame.clone();
         input.extend_from_slice(body);
-        let (status,result)=self.call("plan-upload",&input,9+40*(128+crate::wire_rules::MAX_HAVES),stop)
+        let (status,result)=self.call("plan-upload",&input,tags,9+40*(MAX_WANTS+MAX_HAVES),stop)
             .map_err(|_|PlanError::Unavailable)?;
         match status {
             3=>return Err(PlanError::Unpublished),
@@ -53,14 +58,15 @@ impl NamedWire {
         if result.len()<9 || result.get(..4)!=Some(b"RNU2") { return Err(PlanError::Unavailable); }
         let count=u16::from_be_bytes([result[5],result[6]]) as usize;
         let known=u16::from_be_bytes([result[7],result[8]]) as usize;
-        if !(1..=128).contains(&count) || known>crate::wire_rules::MAX_HAVES ||
+        if !(1..=MAX_WANTS).contains(&count) || known>MAX_HAVES ||
            result.len()!=9+40*(count+known) { return Err(PlanError::Unavailable); }
         let mut verified=Vec::with_capacity(count);
         let mut unique=BTreeSet::new();
         let (wants,haves)=result[9..].split_at(40*count);
         for row in wants.chunks_exact(40) {
             let id=oid(row).map_err(|_|PlanError::Unavailable)?;
-            if !snap.tips.contains(&id) || !unique.insert(id) { return Err(PlanError::Unavailable); }
+            let visible=snap.tips.contains(&id)||tags.iter().any(|tag|tag.pin==id);
+            if !visible || !unique.insert(id) { return Err(PlanError::Unavailable); }
             verified.push(id);
         }
         match result[4] {
@@ -79,7 +85,7 @@ impl NamedWire {
 
 impl NamedWire {
     pub fn advertise_receive(&self,snapshot:&Snapshot,stop:Instant)->io::Result<Vec<u8>>{
-        let (code,bytes)=self.call("advertise-receive",&snapshot.frame,ADVERT_LIMIT,stop)?;
+        let (code,bytes)=self.call("advertise-receive",&snapshot.frame,&[],ADVERT_LIMIT,stop)?;
         let prefix=b"001f# service=git-receive-pack\n0000";
         if code!=0||!bytes.starts_with(prefix)||!bytes.ends_with(b"0000")||bytes.len()<=prefix.len()+4 {
             return Err(invalid());
@@ -89,7 +95,7 @@ impl NamedWire {
     pub fn receive<'a>(&self,snap:&Snapshot,body:&'a [u8],stop:Instant,inaugural:bool)->Result<Receive<'a>,PlanError>{
         let mut input=snap.frame.clone();
         input.extend_from_slice(body);
-        let (code,out)=self.call("plan-receive",&input,100+192,stop).map_err(|_|PlanError::Unavailable)?;
+        let (code,out)=self.call("plan-receive",&input,&[],100+192,stop).map_err(|_|PlanError::Unavailable)?;
         match code{
             0=>{},
             3=>return Err(PlanError::Unpublished),

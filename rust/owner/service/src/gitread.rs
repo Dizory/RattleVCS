@@ -8,6 +8,8 @@ use std::time::Instant;
 
 pub(crate) use rv_kernel::ordinary_limits::{LOOSE_BYTES as COMPRESSED,METADATA_BYTES as OBJECT};
 use rv_kernel::ordinary_limits::{canonical_limit, GRAPH_BYTES, GRAPH_OBJECTS, GRAPH_PENDING, EXPORT_PACK};
+use crate::wire_rules::MAX_WANTS;
+use rv_owner_custody::PublishedRelease;
 
 #[derive(Debug)]
 pub enum Failure { Stale, Unavailable }
@@ -106,25 +108,50 @@ impl Source {
     }
     pub fn common_commits(&self,wants:&[Id],haves:&[Id],guest:&Guest,cat:&Catalogue,stop:Instant)
         ->io::Result<Vec<Id>> {
-        let mut pending=wants.to_vec();
+        self.reachable_commits(wants,haves,guest,cat,stop,&mut BTreeMap::new())
+    }
+    fn reachable_commits(&self,roots:&[Id],ids:&[Id],guest:&Guest,cat:&Catalogue,stop:Instant,
+                         history:&mut BTreeMap<Id,Vec<Id>>)->io::Result<Vec<Id>> {
+        let mut pending=roots.to_vec();
         let mut seen=BTreeSet::new();
-        let mut candidates=haves.iter().copied().collect::<BTreeSet<_>>();
+        let mut candidates=ids.iter().copied().collect::<BTreeSet<_>>();
         let mut matches=Vec::new();
         while let Some(id)=pending.pop() {
             if candidates.is_empty(){break;}
             if Instant::now()>=stop || pending.len()>GRAPH_PENDING {return Err(bad());}
             if !seen.insert(id){continue;}
             if seen.len()>GRAPH_OBJECTS{return Err(bad());}
-            let body=self.object(&id,b"commit",guest,cat,stop)?;
-            let (_,parents)=commit_links(&body,guest,stop)?;
+            if !history.contains_key(&id) {
+                if history.len()>=GRAPH_OBJECTS{return Err(bad());}
+                let body=self.object(&id,b"commit",guest,cat,stop)?;
+                let (_,parents)=commit_links(&body,guest,stop)?;
+                history.insert(id,parents);
+            }
             if candidates.remove(&id){matches.push(id);}
-            pending.extend(parents);
+            pending.extend(&history[&id]);
         }
         Ok(matches)
     }
+    pub fn reachable_release_tags(&self,snap:&Snapshot,mut tags:Vec<PublishedRelease>,guest:&Guest,
+                                   cat:&Catalogue,stop:Instant)->io::Result<Vec<PublishedRelease>> {
+        let mut by_tip=BTreeMap::<Id,Vec<Id>>::new();
+        for tag in &tags {
+            if let Some(tip)=snap.effective.get(&tag.branch) {
+                by_tip.entry(*tip).or_default().push(tag.pin);
+            }
+        }
+        let mut history=BTreeMap::new();
+        let mut approved=BTreeSet::new();
+        for (tip,pins) in by_tip {
+            let found=self.reachable_commits(&[tip],&pins,guest,cat,stop,&mut history)?;
+            approved.extend(found.into_iter().map(|pin|(tip,pin)));
+        }
+        tags.retain(|tag|snap.effective.get(&tag.branch).is_some_and(|tip|approved.contains(&(*tip,tag.pin))));
+        Ok(tags)
+    }
     pub fn pack_with_haves(&self,wants:&[Id],haves:&[Id],guest:&Guest,cat:&Catalogue,stop:Instant)
         ->Result<(Vec<u8>,Option<Id>),Failure> {
-        if wants.is_empty() || wants.len()>128 { return Err(Failure::Unavailable); }
+        if wants.is_empty() || wants.len()>MAX_WANTS { return Err(Failure::Unavailable); }
         self.collect_pack(wants,haves,guest,cat,stop).map_err(|_|Failure::Unavailable)
     }
     fn collect_pack(&self,wants:&[Id],haves:&[Id],guest:&Guest,cat:&Catalogue,stop:Instant)
