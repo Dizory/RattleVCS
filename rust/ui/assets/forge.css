@@ -3333,3 +3333,20 @@ textarea:hover { border-color: var(--muted); }
   .gh-app .wb-tab-strip:has(>a:nth-child(6)) a .icon { display:block; }
   .gh-app .wb-tab-strip:has(>a:nth-child(6)) a .wb-tab-short { display:none; }
 }
+.gh-app .ws .ws-panel { margin-block:1rem; padding:1.1rem; border:1px solid var(--wb-rule); border-radius:.6rem; }
+.gh-app .ws .ws-panel h2 { font-size:1.16rem; }
+.gh-app .ws .ws-panel summary,.gh-app .ws .ws-tools summary { cursor:pointer; color:var(--gh-link); }
+.gh-app .ws .ws-panel :is(p,form) { margin-block:.85rem; }
+.gh-app .ws .ws-panel form { align-items:end; }
+.gh-app .ws .ws-panel form label { flex:1 1 11rem; }
+.gh-app .ws .ws-notes { white-space:pre-wrap; overflow-wrap:anywhere; }
+.gh-app .ws .ws-release { max-width:52rem; }
+.gh-app .ws .ws-release form { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:1rem; }
+.gh-app .ws .ws-release label:nth-of-type(n+3) { grid-column:1/-1; }
+.gh-app .ws .ws-release button { justify-self:start; }
+.gh-app .ws .ws-digest { font-size:.75rem; color:var(--wb-muted); }
+@media(max-width:49rem){
+  .gh-app .gh-appbar .ws-inbox { margin-left:auto; }
+  .gh-app .gh-appbar .ws-inbox + .wb-profile { margin-left:0; }
+  .gh-app .ws .ws-release form { grid-template-columns:minmax(0,1fr); }
+}

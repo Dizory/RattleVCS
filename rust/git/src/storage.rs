@@ -7,6 +7,7 @@ pub(crate) mod merge;
 pub mod search;
 pub mod commit;
 pub mod file_history;
+pub mod snapshot;
 pub use packed_storage::Catalogue;
 use std::fs::{self,File,OpenOptions};
 use std::io::{self,Read};

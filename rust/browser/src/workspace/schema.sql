@@ -59,5 +59,22 @@ CREATE TABLE ws.cursors (
  slug TEXT NOT NULL, user TEXT NOT NULL, auth_seq INTEGER NOT NULL,
  local_seq INTEGER NOT NULL, PRIMARY KEY(slug,user)
 ) STRICT;
+CREATE TABLE ws.releases (
+ id INTEGER PRIMARY KEY, slug TEXT NOT NULL, tag TEXT NOT NULL,
+ title TEXT NOT NULL, notes TEXT NOT NULL, branch TEXT NOT NULL, oid TEXT NOT NULL,
+ channel TEXT NOT NULL CHECK(channel IN ('draft','stable','preview')),
+ author TEXT NOT NULL, created INTEGER NOT NULL, published INTEGER NOT NULL,
+ version INTEGER NOT NULL, UNIQUE(slug,tag)
+) STRICT;
+CREATE TABLE ws.packages (
+ id INTEGER PRIMARY KEY, slug TEXT NOT NULL, name TEXT NOT NULL, version TEXT NOT NULL,
+ path TEXT NOT NULL, branch TEXT NOT NULL, oid TEXT NOT NULL, digest TEXT NOT NULL,
+ size INTEGER NOT NULL, publisher TEXT NOT NULL, created INTEGER NOT NULL,
+ withdrawn INTEGER NOT NULL DEFAULT 0, UNIQUE(slug,name,version)
+) STRICT;
+CREATE TABLE ws.release_files (
+ slug TEXT NOT NULL, release INTEGER NOT NULL REFERENCES releases(id) ON DELETE CASCADE,
+ package INTEGER NOT NULL REFERENCES packages(id), PRIMARY KEY(slug,release,package)
+) STRICT;
 PRAGMA ws.application_id=1381381971;
 PRAGMA ws.user_version=1;

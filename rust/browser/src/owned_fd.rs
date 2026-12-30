@@ -130,7 +130,7 @@ pub fn settings_page(path: &str) -> Option<usize> {
 }
 
 pub fn workspace_section(op:&str)->bool{
- matches!(op,"projects"|"notifications"|"insights")
+ matches!(op,"projects"|"notifications"|"insights"|"releases"|"packages"|"archive.zip")
 }
 pub fn lane<'a>(path:&'a str,method:&str)->Option<(Lane,Option<&'a str>)>{
  if path.len()>4096||!path.is_ascii()||path.bytes().any(|b|!(33..127).contains(&b))||path.contains('#'){return None}

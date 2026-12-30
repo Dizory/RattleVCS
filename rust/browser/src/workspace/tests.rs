@@ -20,6 +20,8 @@ fn ctx<'a>(db: &'a Db, a: &'a repo_facts::Actor, slug: &'a str, op: &'a str) -> 
         slug,
         actor: a,
         op,
+        repo: None,
+        branches: &[],
         words: browser_discussion::Words { ru: false },
         now: 1890000000,
     }
@@ -194,4 +196,64 @@ fn strict_wire_fields() {
     for n in ["-3", "+4", "0001", "4294967296", " 1", ""] {
         assert_eq!(number(n), Err(Error::Invalid))
     }
+}
+
+#[test]
+fn publication_uses_an_exact_revision_and_hides_drafts() {
+    let db = fixture();
+    let owner = account("owner", 3);
+    let read = account("sam", 1);
+    let mut c = ctx(&db, &owner, "one", "releases");
+    let reader = ctx(&db, &read, "one", "releases");
+    let oid = "a".repeat(40);
+    let refs = vec![("main".to_owned(), oid.clone())];
+    c.branches = &refs;
+    let create =
+        format!("action=draft&title=Stable%20build&notes=%3Cnote%3E&tag=v1.0&pin={oid}%3Amain");
+    assert_eq!(do_it(&reader, &create), Err(Error::Denied));
+    assert_eq!(
+        do_it(&c, &create.replace("v1.0", "v..1")),
+        Err(Error::Invalid)
+    );
+    assert_eq!(
+        do_it(&c, &create.replace(&oid, &"c".repeat(40))),
+        Err(Error::Conflict)
+    );
+    assert_eq!(do_it(&c, &create).unwrap(), "/r/one/releases?edit=1");
+    assert!(page(&c, "edit=1").contains("&lt;note&gt;"));
+    assert!(!page(&reader, "").contains("Stable build"));
+    assert!(matches!(
+        release::export(&reader, Fields::parse(b"download=1").unwrap()),
+        Err(Error::Missing)
+    ));
+    c.exec("INSERT INTO ws.packages VALUES(1,'one','rv','1','build/rv.zip','main',?1,'sha',5,'owner',1,0),(2,'two','other','1','a','main',?1,'sha',1,'owner',1,0)",&[T(&oid)]).unwrap();
+    assert_eq!(
+        do_it(&c, "action=attach&id=1&version=1&package=2"),
+        Err(Error::Conflict)
+    );
+    do_it(&c, "action=attach&id=1&version=1&package=1").unwrap();
+    let publish = "action=publish&channel=stable&id=1&version=2";
+    assert_eq!(
+        do_it(&c, &publish.replace("version=2", "version=1")),
+        Err(Error::Conflict)
+    );
+    c.branches = &[];
+    assert_eq!(do_it(&c, publish), Err(Error::Conflict));
+    c.branches = &refs;
+    do_it(&c, publish).unwrap();
+    assert!(page(&reader, "").contains("Stable build"));
+    assert!(page(&reader, "").contains("packages?download=1"));
+    assert!(!page(&reader, "").contains("packages?download=2"));
+    assert_eq!(
+        do_it(&c, "action=discard&id=1&version=3"),
+        Err(Error::Conflict)
+    );
+    let registry = ctx(&db, &owner, "one", "packages");
+    assert_eq!(
+        do_it(&registry, "action=withdraw&package=1&digest=sha"),
+        Err(Error::Conflict)
+    );
+    assert!(
+        matches!(release::export(&reader,Fields::parse(b"download=1").unwrap()),Ok(archive::Export::Zip{oid:o,..}) if o==oid)
+    );
 }

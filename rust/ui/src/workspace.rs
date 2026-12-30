@@ -35,6 +35,8 @@ pub fn page(
     let mut links = String::new();
     for (op, ru, en) in [
         ("projects", "Доска", "Board"),
+        ("releases", "Релизы", "Releases"),
+        ("packages", "Пакеты", "Packages"),
         ("notifications", "Уведомления", "Notifications"),
         ("insights", "Активность", "Activity"),
     ] {
@@ -49,7 +51,7 @@ pub fn page(
     let at = format!("{base}/{section}");
     document(
         c.locale,
-        &format!("{} · {}", escape(title), r.slug.0),
+        &format!("{} · {}", title, r.slug.0),
         &shell_at(c, Active::Repos, Some(r), &body, Some(&at)),
     )
 }

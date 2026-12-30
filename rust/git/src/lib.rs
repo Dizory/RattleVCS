@@ -38,6 +38,7 @@ pub use direct::{
 };
 pub use storage::commit::{CommitReport,ChangedFile,FilePatch};
 pub use storage::file_history::{FileChange, FileContent, FileHistory, FileSnapshot, LineOrigin};
+pub use storage::snapshot::{prepare_snapshot, PreparedSnapshot, SourceFile, SourceSnapshot};
 pub use storage::search::{SearchHit,SearchLocation,SearchReport};
 
 const MAX:usize=16*1024*1024;

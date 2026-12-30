@@ -32,6 +32,9 @@ fn label<'a>(c: &Context, kind: &'a str) -> &'a str {
         "label.created" => ("Создана метка", "Label created"),
         "milestone.created" => ("Создан этап", "Milestone created"),
         "milestone.changed" => ("Изменено состояние этапа", "Milestone updated"),
+        "release.published" => ("Опубликован релиз", "Release published"),
+        "package.published" => ("Опубликован пакет", "Package published"),
+        "package.withdrawn" => ("Отозван пакет", "Package withdrawn"),
         _ => return kind,
     };
     c.t(ru, en)
@@ -145,7 +148,7 @@ items AS (SELECT f.*,CASE substr(f.subject,1,instr(f.subject,':')-1)
  ORDER BY f.stamp DESC,f.src,f.seq DESC LIMIT 65 OFFSET ?4)
 SELECT k.src,k.seq,k.kind,k.actor,k.stamp,k.route,k.n,k.seen,k.saved,
  coalesce(i.title,p.title,CASE WHEN d.hidden=0 THEN d.title END,
- CASE WHEN k.kind IN ('project.created','project.column','label.created','milestone.created') THEN k.detail END,''),
+ CASE WHEN k.kind IN ('project.created','project.column','label.created','milestone.created','release.published','package.published') THEN k.detail END,''),
  CASE WHEN k.kind='issue.assigned' THEN k.detail=?2
  ELSE coalesce(i.author,p.author,CASE WHEN d.hidden=0 THEN d.author END,'')=?2 OR
  (i.number IS NOT NULL AND EXISTS (SELECT 1 FROM main.issue_comments WHERE slug=?1 AND issue_number=k.n AND author=?2)) OR

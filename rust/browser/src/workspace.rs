@@ -7,7 +7,10 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use Val::{Num as N, Text as T};
 mod activity;
+mod archive;
 mod projects;
+mod release;
+pub(super) use archive::Download;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -145,6 +148,8 @@ struct Context<'a> {
     op: &'a str,
     words: browser_discussion::Words,
     now: i64,
+    repo: Option<&'a git_session::Repository<'a>>,
+    branches: &'a [(String, String)],
 }
 impl Context<'_> {
     fn t<'a>(&self, ru: &'a str, en: &'a str) -> &'a str {
@@ -200,6 +205,7 @@ impl Context<'_> {
             "projects" => projects::view(self, q),
             "notifications" => activity::inbox(self, q),
             "insights" => activity::insights(self, q),
+            "releases" | "packages" => release::view(self, q),
             _ => Err(Error::Missing),
         }
     }
@@ -208,6 +214,7 @@ impl Context<'_> {
         let location = match self.op {
             "notifications" => activity::apply(self, &act, &mut f)?,
             "projects" if self.can_write() => projects::apply(self, &act, &mut f)?,
+            "releases" | "packages" if self.can_write() => release::apply(self, &act, &mut f)?,
             _ => return Err(Error::Denied),
         };
         f.done()?;
@@ -256,6 +263,7 @@ fn handle(
     query: Option<&str>,
     raw: Option<&[u8]>,
     cookies: &[&str],
+    delivery: &mut Delivery,
 ) -> Option<Reply> {
     let d = match human_auth::cookie(cookies) {
         Some(Some(v)) => v,
@@ -301,11 +309,18 @@ fn handle(
         .collect::<Option<Vec<_>>>()?;
     let (chrome, r) =
         git_session::chrome(actor, &visible, slug, "main", loc, ui::RepoTab::Projects)?;
+    let branches = if matches!(op, "releases" | "packages") {
+        repo.branches().ok()?
+    } else {
+        Vec::new()
+    };
     let db = store::open(f, raw.is_some())?;
     if repo_facts::actor(&db, f, slug, &d)?.as_ref() != Some(actor) {
         return Some(not_found());
     }
     let ctx = Context {
+        repo: Some(&repo),
+        branches: &branches,
         db: &db,
         slug,
         actor,
@@ -318,6 +333,7 @@ fn handle(
             .try_into()
             .ok()?,
     };
+    let mut download = None;
     let result = if let Some(token) = csrf.as_deref() {
         if browser_issue::authorize_write(&db, slug, &d, token, false)?.as_deref()
             != Some(&actor.name)
@@ -325,6 +341,13 @@ fn handle(
             return Some(denied());
         }
         ctx.apply(fields).map(|p| (303, p))
+    } else if op == "archive.zip"
+        || matches!(op, "releases" | "packages") && fields.0.contains_key("download")
+    {
+        release::export(&ctx, fields).map(|file| {
+            download = Some(file);
+            (200, String::new())
+        })
     } else {
         ctx.view(fields)
             .map(|(title, content)| (200, ui::workspace::page(chrome, r, op, &title, &content)))
@@ -352,6 +375,22 @@ fn handle(
         return Some(not_found());
     }
     store::finish(db, f)?;
+    if let Some(export) = download {
+        let file = match export.build(&repo, slug) {
+            Ok(file) => file,
+            Err(Error::Conflict) => {
+                return Some(answer(409, "The selected revision is no longer available."))
+            }
+            Err(Error::Missing | Error::Invalid) => return Some(not_found()),
+            Err(Error::Full) => return Some(answer(413, "Source archive is too large.")),
+            Err(_) => return None,
+        };
+        if !repo.authorized()? {
+            return Some(not_found());
+        }
+        *delivery = Delivery::Download(file);
+        return Some(reply);
+    }
     if !repo.authorized()? {
         return Some(not_found());
     }
@@ -364,6 +403,7 @@ pub(super) fn route(
     query: Option<&str>,
     raw: Option<&[u8]>,
     cookies: &[&str],
+    delivery: &mut Delivery,
 ) -> Reply {
-    handle(f, slug, op, query, raw, cookies).unwrap_or_else(unavailable)
+    handle(f, slug, op, query, raw, cookies, delivery).unwrap_or_else(unavailable)
 }
