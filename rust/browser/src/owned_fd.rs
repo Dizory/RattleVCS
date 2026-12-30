@@ -181,7 +181,7 @@ pub fn peer_read(path:&str,method:&str,name:&str)->bool{
  if after.strip_prefix('/').is_some_and(|op|pull_review(op)||conflict_number(op).is_some()||review_card(op).is_some()){return false}
  after.is_empty()||matches!(after.strip_prefix('/').and_then(|p|p.split('/').next()),Some("issues"|"discussions"|"pulls"))
 }
-/// A live Git member has its own Git/PAT/ACL. Anchor-only agent and PR
+/// A live Git member has its own Git, collaboration, PAT and ACL. Anchor-only agent and PR
 /// publication grants never cross over to this membership.
 pub fn member_page(path:&str,method:&str,name:&str)->bool{
  if peer_read(path,method,name){return true}
@@ -193,6 +193,7 @@ pub fn member_page(path:&str,method:&str,name:&str)->bool{
   "settings"|"tokens"|"history"|"compare"=>method=="GET",
   "settings/set"|"tokens/issue"|"tokens/revoke"=>method=="POST",
   "search"=>matches!(method,"GET"|"POST"),
+  _ if Collaboration::from_path(op).is_some()=>method=="POST",
   _=>method=="GET"&&op.starts_with("commit/"),
  }
 }
@@ -220,6 +221,9 @@ pub fn member_page(path:&str,method:&str,name:&str)->bool{
    assert!(lane(&path,"GET").is_none());
    assert!(lane(&format!("{path}?id=4"),"POST").is_none());
    assert!(!peer_read(&path,"POST","alpha"));
+   assert!(member_page(&path,"POST","alpha"));
+   assert!(!member_page(&path,"POST","beta"));
+   assert!(!member_page(&format!("{path}?id=4"),"POST","alpha"));
   }
  }
  #[test]

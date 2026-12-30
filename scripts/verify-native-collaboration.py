@@ -44,16 +44,16 @@ def owner_post(owner, page, action, values):
         return owner.page(action, dict(fields, **expired.renewed), 303)
 
 
-def account(owner, name, role, access):
+def account(owner, name, role, access, settings=SETTINGS):
     password = secrets.token_hex(24)
     check(owner_post(owner, "/settings", "/users", dict(username=name, password=password, role=role))
           == "/settings", "created fixture account")
-    grant(owner, name, access)
+    grant(owner, name, access, settings)
     return login(owner.ip, name, password)
 
 
-def grant(owner, name, access):
-    check(owner_post(owner, SETTINGS, SETTINGS + "/set", dict(username=name, level=access)) == SETTINGS,
+def grant(owner, name, access, settings=SETTINGS):
+    check(owner_post(owner, settings, settings + "/set", dict(username=name, level=access)) == settings,
           "updated repository grant")
 
 
@@ -173,6 +173,55 @@ def reopened(owner):
     check("Duplicate content" in owner.page(DISCUSSIONS + "/audit"), "audit survived restart")
 
 
+def member(owner, slug, reopen):
+    check(re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", slug) and not slug.endswith("-") and slug != REPO.rsplit("/", 1)[1],
+          "disposable registered member slug")
+    root = "/r/" + slug
+    issues = root + "/issues"
+    discussions = root + "/discussions"
+    issue = issues + "/1"
+    topic = discussions + "/1"
+    if reopen:
+        page = owner.page(issue)
+        check("Member bore issue" in page and "Member confirmation." in page and "Reopen issue" in page,
+              "member issue and comment survived owner restart")
+        page = owner.page(topic)
+        check("Member bore question" in page and "Mount the fixture first." in page and "Accepted answer" in page,
+              "member discussion and accepted reply survived owner restart")
+        return
+
+    writer = account(owner, "member-collaborator", "writer", "contributor", root + "/settings")
+    writer.page(ISSUES, status=404)
+    create = form(writer.page(issues), issues + "/create")
+    draft = dict(create, title="Member bore issue", description="Verify member scope.")
+    writer.page(ISSUES + "/create", dict(draft, slug="sandbox"), 403)
+    writer.page(issues + "/create", dict(draft, slug="sandbox"), 400)
+    check(writer.page(issues + "/create", draft, 303) == issue, "contributor creates an issue in member")
+    comment = form(writer.page(issue), issues + "/comment", "id")
+    check(writer.page(issues + "/comment", dict(comment, body="Member confirmation."), 303)
+          == issue + "#issue-comment-1", "comment stays in member")
+    close = form(writer.page(issue), issues + "/close", "id")
+    check(writer.page(issues + "/close", close, 303) == issue, "contributor closes member issue")
+    category = form(owner.page(discussions), discussions + "/category")
+    check(owner.page(discussions + "/category", dict(category, name="Member Q&A", kind="qa"), 303)
+          == discussions + "?category=1", "owner creates member category")
+    create = form(writer.page(discussions), discussions + "/create")
+    check(writer.page(discussions + "/create", dict(create, category="1", title="Member bore question",
+                                                    body="Which setup first?"), 303)
+          == topic, "topic stays in member")
+    reply = form(writer.page(topic), discussions + "/reply", "id")
+    check(writer.page(discussions + "/reply", dict(reply, body="Mount the fixture first."), 303)
+          == topic + "#discussion-reply-1", "reply stays in member")
+    answer = form(writer.page(topic), discussions + "/answer", "id", "reply", for_reply=1)
+    check(writer.page(discussions + "/answer", answer, 303) == topic + "#discussion-reply-1",
+          "topic author accepts the member reply")
+    check("Member bore issue" not in owner.page(ISSUES) and "Member bore question" not in owner.page(DISCUSSIONS),
+          "member rows are absent from anchor lists")
+    grant(owner, "member-collaborator", "none", root + "/settings")
+    writer.page(issue, status=404)
+    writer.page(discussions + "/reply", dict(reply, body="Refused after member revoke."), 403)
+
+
 def stored(path):
     expected = [
         "issue.opened", "issue.reply.created", "issue.closed", "issue.reopened",
@@ -203,13 +252,16 @@ if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--stored":
         stored(sys.argv[2])
     else:
-        check(len(sys.argv) in (2, 3) and (len(sys.argv) == 2 or sys.argv[2] == "--reopen"),
-              "usage: verify-native-collaboration.py IP [--reopen]")
+        check(len(sys.argv) == 2 or (len(sys.argv) == 3 and sys.argv[2] == "--reopen")
+              or (len(sys.argv) == 4 and sys.argv[2] in ("--member", "--member-reopen")),
+              "usage: verify-native-collaboration.py IP [--reopen | --member SLUG | --member-reopen SLUG]")
         ip = ipaddress.IPv4Address(sys.argv[1])
         check(ip.is_private, "isolated fixture address")
         password = sys.stdin.readline().rstrip("\r\n")
         owner = login(str(ip), "owner", password)
-        if len(sys.argv) == 3:
+        if len(sys.argv) == 4:
+            member(owner, sys.argv[3], sys.argv[2] == "--member-reopen")
+        elif len(sys.argv) == 3:
             reopened(owner)
         else:
             exercise(owner)

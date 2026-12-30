@@ -451,13 +451,13 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
    return result
   }
   if let Some(action)=owned_fd::Collaboration::from_path(op){
-   if method!="POST"||state.owner.is_none()||peer_read||repo!=route||slug!=f.slug{return not_found()}
+   if method!="POST"||state.owner.is_none()||peer_read||repo!=route||!repo_collaboration::available(f,slug){return not_found()}
    if origin!=Some(f.origin.as_str())||site!=Some("same-origin")||mode!=Some("navigate")||dest!=Some("document"){return untrusted()}
    if ct!=Some("application/x-www-form-urlencoded"){return bad_head()}
    let Some(size)=len.and_then(copy_lease::decimal).and_then(|n|usize::try_from(n).ok())else{return bad_head()};
    if size>16384{return answer(413,"Form too large")}
    let Some(raw)=input_body(stream,initial,size)else{return bad_head()};
-   return repo_collaboration::post(f,action,&raw,&cookies)
+   return repo_collaboration::post(f,slug,action,&raw,&cookies)
   }
   if matches!(op,"pulls/create"|"pulls/merge"|"pulls/merge-commit"|"pulls/update-branch"|"pulls/resolve"|"pulls/comment"|"pulls/close"){
    let Some(socket)=state.owner else{return not_found()};
@@ -507,8 +507,8 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
    let activity=primary&&f.maintenance().is_some_and(|h|h.pr_open());
    let merge=primary&&f.maintenance().is_some_and(|h|h.pr_merge());
    let pr_actions=rv_ui::pr::Actions{comment:activity,close:activity,merge,..Default::default()};
-   let collaboration=state.owner.is_some()&&!peer_read&&slug==f.slug;
-   let result=repo_pages::page(f,path,&cookies,repo_pages::Features{discussions:true,peer_read,pr_actions,collaboration,issue_projects:collaboration,..Default::default()});
+   let collaboration=state.owner.is_some()&&!peer_read&&repo_collaboration::available(f,slug);
+   let result=repo_pages::page(f,path,&cookies,repo_pages::Features{discussions:true,peer_read,pr_actions,collaboration,issue_projects:collaboration&&slug==f.slug,..Default::default()});
    if result.0==200&&matches!(op.split('/').next(),Some("issues"|"discussions")){*delivery=Delivery::Code}
    if primary&&owned_fd::pull_snapshot(op).is_some()&&matches!(result.0,200|409){
     *delivery=Delivery::PullReview;

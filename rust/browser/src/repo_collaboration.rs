@@ -200,21 +200,31 @@ pub(super) fn location(slug: &str, section: &str, topic: i64, anchor: &str, repl
     format!("/r/{slug}/{section}/{topic}{after}#{anchor}-{reply}")
 }
 
-fn apply(f: &volume::Fence, session: &[u8; 32], csrf: &str, route: Route, fields: &mut Fields) -> Result<String> {
+pub(super) fn available(f: &volume::Fence, slug: &str) -> bool {
+    f.maintenance().is_some_and(|h| {
+        h.is_hot() && if slug == f.slug {
+            h.agent_grants(slug).is_some()
+        } else {
+            h.active_member(slug)
+        }
+    })
+}
+
+fn apply(f: &volume::Fence, slug: &str, session: &[u8; 32], csrf: &str, route: Route, fields: &mut Fields) -> Result<String> {
     let h = f.maintenance().ok_or(Error::Unavailable)?;
     let _gate = h.hot_gate().ok_or(Error::Unavailable)?.ok_or(Error::Denied)?;
-    if h.agent_grants(&f.slug).is_none() {
+    if !available(f, slug) {
         return Err(Error::Missing);
     }
     let db = Db::open(f, true).ok_or(Error::Unavailable)?;
     db.check_schema(f, true).ok_or(Error::Unavailable)?;
-    let actor = browser_issue::authenticate_write(&db, &f.slug, session, csrf)
+    let actor = browser_issue::authenticate_write(&db, slug, session, csrf)
         .ok_or(Error::Unavailable)?.ok_or(Error::Denied)?;
     let catalog = repo_create::registered(&db).ok_or(Error::Unavailable)?;
     repo_create::census(h, &catalog, None, false).ok_or(Error::Unavailable)?;
     let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()
         .and_then(|d| d.as_secs().try_into().ok()).ok_or(Error::Unavailable)?;
-    let tx = Transaction { db: &db, slug: &f.slug, actor: &actor, now };
+    let tx = Transaction { db: &db, slug, actor: &actor, now };
     let location = match route {
         Route::IssueCreate | Route::IssueComment | Route::IssueClose | Route::IssueReopen |
         Route::IssueEdit | Route::IssueCommentEdit => browser_issue_write::apply(&tx, route, fields),
@@ -232,10 +242,10 @@ fn apply(f: &volume::Fence, session: &[u8; 32], csrf: &str, route: Route, fields
     Ok(location)
 }
 
-pub(super) fn post(f: &volume::Fence, route: Route, raw: &[u8], cookies: &[&str]) -> Reply {
+pub(super) fn post(f: &volume::Fence, slug: &str, route: Route, raw: &[u8], cookies: &[&str]) -> Reply {
     let l = browser_discussion::locale(cookies);
     let Some(mut fields) = Fields::parse(raw) else { return bad_head() };
-    if !fields.take("slug").is_ok_and(|slug| slug == f.slug) {
+    if !fields.take("slug").is_ok_and(|scope| scope == slug) {
         return bad_head();
     }
     let Ok(csrf) = fields.take("csrf") else { return bad_head() };
@@ -247,7 +257,7 @@ pub(super) fn post(f: &volume::Fence, route: Route, raw: &[u8], cookies: &[&str]
         Some(None) => return browser_denied_lang(l),
         None => return bad_head(),
     };
-    match apply(f, &session, &csrf, route, &mut fields) {
+    match apply(f, slug, &session, &csrf, route, &mut fields) {
         Ok(url) => (303, url),
         Err(Error::Invalid) => answer(400, l.t("Проверьте поля и длину текста.", "Check the form fields and text length.")),
         Err(Error::Denied) => browser_denied_lang(l),
