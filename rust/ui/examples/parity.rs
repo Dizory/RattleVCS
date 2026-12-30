@@ -111,6 +111,8 @@ fn main() {
     };
     let html=match args[1].as_str() {
         "login"=>login(l,None),
+        "new-password"=>password_reset(l,"owner","synthetic",None),
+        "new-password-error"=>password_reset(l,"owner","synthetic",Some(ResetError::Mismatch)),
         "login-error"=>login(l,Some(Notice{text:"Login <failed> & retry.",russian_fallback:false})),
         "repos"=>repositories(c,&shown,true).unwrap(),
         "repos-search"=>repositories(Chrome{query:"<field>",..c},&shown[..1],true).unwrap(),

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Browser sessions using the exact .29 database and OS OpenSSL primitives.
 use super::*;
+mod recovery;
 use Val::{Blob as B,Num as N,Text as T};
 
 unsafe extern "C" {
@@ -39,7 +40,7 @@ pub struct Ticket(Bytes<43>);
 impl Ticket {
  pub fn text(&self)->&str{str::from_utf8(&self.0.0).expect("canonical URL token")}
 }
-pub enum Header { Install(Ticket), Clear, Locale(rv_ui::Locale), DiffLayout(rv_ui::commit::Layout), Viewed(super::viewed::Cookie) }
+pub enum Header { Install(Ticket), BeginReset(Secret), EndReset, Clear, Locale(rv_ui::Locale), DiffLayout(rv_ui::commit::Layout), Viewed(super::viewed::Cookie) }
 pub struct Brake {
  all:std::collections::VecDeque<Instant>,
  names:std::collections::VecDeque<(String,std::collections::VecDeque<Instant>)>,
@@ -156,7 +157,22 @@ pub(super) fn live_session(f:&volume::Fence,digest:&[u8;32])->Option<Option<(Str
  let result=current(&db,digest,now()?)?;finish(f,db)?;Some(result)
 }
 enum LoginError { Bad, Busy, Storage }
-fn login(f:&volume::Fence,brake:&mut Brake,name:&str,pass:&[u8],prior:Option<[u8;32]>)->Result<Ticket,LoginError>{
+
+// A password check can race a new operator reset or role revision. All
+// three transitions recheck the complete snapshot inside the write lock.
+fn checked_write(f:&volume::Fence,name:&str,before:&Credentials)->Result<Db,LoginError>{
+ use LoginError::{Bad,Storage};
+ let db=Db::open(f,true).ok_or(Storage)?;db.check_schema(f,true).ok_or(Storage)?;
+ let live=credentials(&db,name).ok_or(Storage)?;
+ let still=live.is_some_and(|live|live.role==before.role&&live.rev==before.rev&&
+  equal(&live.salt.0,&before.salt.0)&&equal(&live.key.0,&before.key.0));
+ if !still{return Err(Bad)}
+ Ok(db)
+}
+fn throttled(l:browser_discussion::Words)->Reply{
+ answer(429,l.t("Слишком много попыток. Повторите позже.","Too many attempts. Retry later."))
+}
+fn login(f:&volume::Fence,brake:&mut Brake,name:&str,pass:&[u8],prior:Option<[u8;32]>)->Result<Header,LoginError>{
  use LoginError::{Bad,Busy,Storage};
  if name.chars().count()>32{return Err(Bad)}
  if !brake.permitted(name){return Err(Busy)}
@@ -165,16 +181,18 @@ fn login(f:&volume::Fence,brake:&mut Brake,name:&str,pass:&[u8],prior:Option<[u8
  let (salt,expected)=before.as_ref().map_or((&[0u8;16],&[0u8;32]),|x|(&x.salt.0,&x.key.0));
  let tested=kdf(pass,salt).ok_or(Storage)?;
  let matched=equal(&tested.0,expected);
- let Some(before)=before.filter(|_|matched) else{brake.failed(name);return Err(Bad)};
- // Expensive KDF ran outside the SQLite write reservation. A second checked
- // transaction rejects intervening resets or role revisions before issuing.
+ if !matched || before.is_none(){
+  let result=match recovery::code_expiry(pass){
+   Some(expiry)=>recovery::exchange(f,name,pass,expiry,before.as_ref()),
+   None=>Err(Bad),
+  };
+  if matches!(result,Err(Bad)){brake.failed(name)}
+  return result
+ }
+ let before=before.ok_or(Storage)?;
  let tok=new_ticket().ok_or(Storage)?;let csrf=new_ticket().ok_or(Storage)?;
  let digest=sha(tok.text().as_bytes()).ok_or(Storage)?;
- let db=Db::open(f,true).ok_or(Storage)?;db.check_schema(f,true).ok_or(Storage)?;
- let live=credentials(&db,name).ok_or(Storage)?;
- let still=live.is_some_and(|live|live.role==before.role&&live.rev==before.rev&&
-  equal(&live.salt.0,&before.salt.0)&&equal(&live.key.0,&before.key.0));
- if !still{brake.failed(name);return Err(Bad)}
+ let db=checked_write(f,name,&before).map_err(|e|{if matches!(e,Bad){brake.failed(name)} e})?;
  let time=now().ok_or(Storage)?;
  db.exec(b"DELETE FROM main.sessions WHERE expires_at<=?1\0",&[N(time)]).ok_or(Storage)?;
  db.exec(INSERT,&[B(&digest),T(name),N(before.rev),T(csrf.text()),N(time.checked_add(MAX_SECONDS).ok_or(Storage)?)]).ok_or(Storage)?;
@@ -186,7 +204,7 @@ fn login(f:&volume::Fence,brake:&mut Brake,name:&str,pass:&[u8],prior:Option<[u8
  }
  check_pages(&db).ok_or(Storage)?;
  finish(f,db).ok_or(Storage)?;
- Ok(tok)
+ Ok(Header::Install(tok))
 }
 fn logout(f:&volume::Fence,digest:&[u8;32],csrf:&str)->Option<bool>{
  let Some(want):Option<&[u8;43]>=csrf.as_bytes().try_into().ok() else{return Some(false)};
@@ -238,7 +256,8 @@ pub(super) fn sign_in_page(l:browser_discussion::Words,bad:bool)->String{
 pub fn route(stream:&mut TcpStream,initial:Vec<u8>,f:&volume::Fence,brake:&mut Brake,head:&mut Option<Header>,method:&str,path:&str,
                  origin:Option<&str>,site:Option<&str>,mode:Option<&str>,dest:Option<&str>,ct:Option<&str>,len:Option<&str>,cookies:&[&str])->Reply{
  let l=browser_discussion::locale(cookies);
- let view=method=="GET"&&path=="/login";
+ let reset=path=="/login?reset";
+ let view=method=="GET"&&(path=="/login"||reset);
  if !view&&method!="POST"{return method_denied()}
  if mode!=Some("navigate")||dest!=Some("document")||
     (if view{!matches!(site,Some("none")|Some("same-origin"))}else{origin.is_none()||site!=Some("same-origin")}){return untrusted()}
@@ -246,6 +265,7 @@ pub fn route(stream:&mut TcpStream,initial:Vec<u8>,f:&volume::Fence,brake:&mut B
  let Some(prior)=cookie(cookies) else{return bad_head()};
  if view{
   if !initial.is_empty()||ct.is_some()||len.is_some_and(|s|s!="0"){return bad_head()}
+  if reset{return recovery::route(f,brake,head,cookies,None,l)}
   let account=match prior{None=>None,Some(d)=>match live_session(f,&d){Some(a)=>a,None=>return unavailable()}};
   if let (Some(d),Some(a))=(prior,account){
    return match live_session(f,&d){Some(Some(b)) if a==b=>answer(303,"/"),Some(_)=>(200,sign_in_page(l,false)),None=>unavailable()}
@@ -256,14 +276,17 @@ pub fn route(stream:&mut TcpStream,initial:Vec<u8>,f:&volume::Fence,brake:&mut B
  let Some(n)=len.and_then(|s| if !s.is_empty()&&s.len()<=5&&s.bytes().all(|c|c.is_ascii_digit()){s.parse::<usize>().ok()}else{None}) else{return bad_head()};
  if n>MAX_FORM{return answer(413,l.t("Форма слишком большая.","Form too large."))}
  let Some(raw)=input_body(stream,initial,n).map(Secret) else{return bad_head()};
+ if reset{return recovery::route(f,brake,head,cookies,Some(raw),l)}
  let signing_in=path=="/login";
  let Some((name,pass))=decode(&raw.0,signing_in) else{return bad_head()};
  drop(raw);
  if signing_in{
   return match login(f,brake,&name,&pass.0,prior){
-   Ok(t)=>{*head=Some(Header::Install(t));answer(303,"/")},
+   Ok(h@Header::Install(_))=>{*head=Some(h);answer(303,"/")},
+   Ok(h@Header::BeginReset(_))=>{*head=Some(h);answer(303,"/login?reset")},
+   Ok(_)=>unavailable(),
    Err(LoginError::Bad)=>(401,sign_in_page(l,true)),
-   Err(LoginError::Busy)=>answer(429,l.t("Слишком много попыток. Повторите позже.","Too many attempts. Retry later.")),
+   Err(LoginError::Busy)=>throttled(l),
    Err(LoginError::Storage)=>unavailable(),
   }
  }
@@ -302,12 +325,16 @@ pub(super) fn service_digest(aud:&str,prefix:&str,key:&Ticket)->Option<[u8;32]>{
 }
 
 pub(super) fn valid_account_password(b:&[u8])->bool{
- password(b)&&!(b.len()==47&&b.starts_with(b"rvp_")&&b[4..].iter().copied().all(alnum))
+ password(b)&&recovery::code_expiry(b).is_none()&&!(b.len()==47&&b.starts_with(b"rvp_")&&b[4..].iter().copied().all(alnum))
+}
+fn random_salt()->Option<Bytes<16>>{
+ let mut salt=Bytes([0u8;16]);
+ if unsafe{RAND_bytes(salt.0.as_mut_ptr(),16)}!=1{return None}
+ Some(salt)
 }
 pub(super) fn password_record(p:&[u8])->Option<(Bytes<16>,Bytes<32>)>{
  if !valid_account_password(p){return None}
- let mut salt=Bytes([0u8;16]);
- if unsafe{RAND_bytes(salt.0.as_mut_ptr(),16)}!=1{return None}
+ let salt=random_salt()?;
  let key=kdf(p,&salt.0)?;
  Some((salt,key))
 }

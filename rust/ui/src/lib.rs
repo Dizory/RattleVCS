@@ -34,9 +34,9 @@ pub const HTML_HEADERS: &[(&str, &str)] = &[
     ("X-Frame-Options", "DENY"),
     ("Content-Security-Policy", "default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"),
 ];
-// Append this directive only to the anonymous login page's response.
+// Append this directive only to sign-in and password setup HTML.
 // The exact script is static. Localized labels stay in the button markup.
-pub const SIGNIN_SCRIPT_POLICY: &str = "script-src 'sha256-Qjp8sqrIb/N4d2xLT550fFu3BMlGwN8gESVUcqthHvw='";
+pub const SIGNIN_SCRIPT_POLICY: &str = "script-src 'sha256-jeAsUV2y9x7nKdLRJvl0r5w6rS0GcIgQE8jo4GjdJMc='";
 const SIGNIN_SCRIPT: &str = include_str!("../assets/signin.js");
 pub const CSS_PATH: &str = "/assets/forge.css";
 pub const FAVICON_PATH: &str = "/assets/forge-mark.svg";
@@ -228,14 +228,74 @@ fn language(l:Locale,token:Option<Csrf<'_>>,return_to:&str)->String {
     fill(LANGUAGE_PICKER_1,&[&token.map_or_else(String::new,csrf),&escape(return_to),&l.tr("chrome.language"),&options,
         &l.tr("chrome.apply_language"),&l.tr("chrome.apply")])
 }
-pub fn login(l:Locale, message:Option<Notice<'_>>)->String {
-    let msg=notice(message);
-    let aria=if msg.is_empty(){""}else{r#" aria-describedby="signin-feedback""#};
-    let feedback=if msg.is_empty(){String::new()}else{fill(LOGIN_0,&[&msg])};
-    let body=fill(LOGIN_1,&[MARK,&l.tr("login.heading"),aria,&feedback,&l.tr("login.username"),&l.tr("login.password"),
-        &l.tr("login.show_password"),&l.tr("login.hide_password"),&l.tr("login.submit"),
-        &icon("lock"),&l.tr("login.private"),&language(l,None,"/login"),SIGNIN_SCRIPT]);
-    document(l,l.text("login.title"),&body)
+fn password_input(l: Locale, new: bool, repeat: bool) -> String {
+    let (id, name, label, show, hide) = if repeat {
+        ("repeat", "repeat_password", "login.reset_confirm", "login.reset_show_confirm", "login.reset_hide_confirm")
+    } else {
+        ("signin", "password", if new { "login.reset_label" } else { "login.password" },
+            "login.show_password", "login.hide_password")
+    };
+    let autocomplete = if new { "new-password" } else { "current-password" };
+    let limit = if new { r#" minlength="12" maxlength="512""# } else { "" };
+    format!(r#"<div class="signin-field">
+      <label for="{id}-password">{}</label>
+      <div class="signin-secret">
+        <input id="{id}-password" name="{name}" type="password" autocomplete="{autocomplete}" autocapitalize="none" autocorrect="off" spellcheck="false" required{limit}>
+        <button id="{id}-reveal" type="button" aria-controls="{id}-password" aria-label="{}" data-hide="{}" hidden>
+          {PASSWORD_ICONS}
+        </button>
+      </div>
+    </div>"#, l.tr(label), l.tr(show), l.tr(hide))
+}
+
+fn login_form(l: Locale, message: Option<Notice<'_>>, fields: &str, reset: bool) -> String {
+    let (heading, title, action, submit) = if reset {
+        ("login.reset_heading", "login.reset_heading", "/login?reset", "login.reset_submit")
+    } else {
+        ("login.heading", "login.title", "/login", "login.submit")
+    };
+    let msg = notice(message);
+    let aria = if msg.is_empty() { "" } else { r#" aria-describedby="signin-feedback""# };
+    let feedback = if msg.is_empty() { String::new() } else { fill(LOGIN_0, &[&msg]) };
+    let body = fill(LOGIN_1, &[
+        MARK, &l.tr(heading), action, aria, &feedback, fields, &l.tr(submit), &icon("lock"),
+        &l.tr("login.private"), &language(l, None, action), SIGNIN_SCRIPT,
+    ]);
+    document(l, l.text(title), &body)
+}
+
+pub fn login(l: Locale, message: Option<Notice<'_>>) -> String {
+    let fields = format!(r#"<div class="signin-field">
+      <label for="signin-username">{}</label>
+      <input id="signin-username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+    </div>
+    {}"#, l.tr("login.username"), password_input(l, false, false));
+    login_form(l, message, &fields, false)
+}
+
+#[derive(Clone, Copy)]
+pub enum ResetError {
+    Mismatch,
+    Policy,
+}
+
+/// Only a per-form CSRF proof is rendered. The reset credential stays in
+/// an HttpOnly cookie and is never part of a URL, script or form value.
+pub fn password_reset(l: Locale, username: &str, proof: &str, error: Option<ResetError>) -> String {
+    let message = error.map(|err| Notice {
+        text: l.text(match err {
+            ResetError::Policy => "login.reset_policy",
+            ResetError::Mismatch => "login.reset_mismatch",
+        }),
+        russian_fallback: false,
+    });
+    let fields = format!(r#"<p class="signin-hint">{}</p>
+    <input type="hidden" name="username" autocomplete="username" value="{}">
+    {}
+    {}
+    {}"#, l.named("login.reset_hint", "{user}", username), escape(username),
+        hidden("csrf", proof), password_input(l, true, false), password_input(l, true, true));
+    login_form(l, message, &fields, true)
 }
 fn global_search(l:Locale,query:&str,id:&'static str)->String {
     fill(GLOBAL_SEARCH_0,&[id,&l.tr("chrome.global_search"),id,&escape(query),&l.tr("chrome.find_repo_placeholder"),&l.tr("chrome.find"),&icon("search")])

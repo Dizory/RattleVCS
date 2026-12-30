@@ -131,19 +131,23 @@ pub(crate) const LOGIN_0: &[&str] = &[
 pub(crate) const LOGIN_1: &[&str] = &[
     "<div class=\"forge-signin\">\n<main id=\"content\" class=\"auth-card signin-wrap\" tabindex=\"-1\">\n  <header class=\"signin-header\">\n    ",
     "\n    <h1 id=\"signin-title\">",
-    "</h1>\n  </header>\n  <form id=\"signin-form\" class=\"signin-form\" action=\"/login\" method=\"post\" aria-labelledby=\"signin-title\"",
+    "</h1>\n  </header>\n  <form id=\"signin-form\" class=\"signin-form\" action=\"",
+    "\" method=\"post\" aria-labelledby=\"signin-title\"",
     ">\n    ",
-    "\n    <div class=\"signin-field\">\n      <label for=\"signin-username\">",
-    "</label>\n      <input id=\"signin-username\" name=\"username\" autocomplete=\"username\" autocapitalize=\"none\" spellcheck=\"false\" required>\n    </div>\n    <div class=\"signin-field\">\n      <label for=\"signin-password\">",
-    "</label>\n      <div class=\"signin-secret\">\n        <input id=\"signin-password\" name=\"password\" type=\"password\" autocomplete=\"current-password\" autocapitalize=\"none\" autocorrect=\"off\" spellcheck=\"false\" required>\n        <button id=\"signin-reveal\" type=\"button\" aria-controls=\"signin-password\" aria-label=\"",
-    "\" data-hide=\"",
-    "\" hidden>\n          <svg class=\"eye\" width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" aria-hidden=\"true\" focusable=\"false\">\n            <path d=\"M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z\"/><circle cx=\"12\" cy=\"12\" r=\"3\"/>\n          </svg>\n          <svg class=\"eye-off\" width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" aria-hidden=\"true\" focusable=\"false\">\n            <path d=\"m3 3 18 18M9.6 5.3A10 10 0 0 1 12 5c6.5 0 10 7 10 7a19 19 0 0 1-3.1 4M6.1 6.8A18 18 0 0 0 2 12s3.5 7 10 7c1.9 0 3.6-.6 5-1.4M9.9 9.9a3 3 0 0 0 4.2 4.2\"/>\n          </svg>\n        </button>\n      </div>\n    </div>\n    <button class=\"button button-primary signin-submit\" type=\"submit\">",
+    "\n    ",
+    "\n    <button class=\"button button-primary signin-submit\" type=\"submit\">",
     "</button>\n  </form>\n  <footer class=\"signin-tail\">\n    <p>",
     "<span>",
     "</span></p>\n    ",
     "\n  </footer>\n</main>\n</div>\n<script>",
     "</script>",
 ];
+pub(crate) const PASSWORD_ICONS: &str = r#"<svg class="eye" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>
+          </svg>
+          <svg class="eye-off" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <path d="m3 3 18 18M9.6 5.3A10 10 0 0 1 12 5c6.5 0 10 7 10 7a19 19 0 0 1-3.1 4M6.1 6.8A18 18 0 0 0 2 12s3.5 7 10 7c1.9 0 3.6-.6 5-1.4M9.9 9.9a3 3 0 0 0 4.2 4.2"/>
+          </svg>"#;
 pub(crate) const EMPTY_0: &[&str] = &[
     "<div class=\"empty\"><span class=\"empty-icon\">",
     "</span><strong>",
@@ -820,6 +824,15 @@ pub(crate) static CATALOG: &[(&str, &str, &str)] = &[
     ("login.invalid", "Could not sign in. Check your username and password.", "Не удалось войти. Проверьте имя и пароль."),
     ("login.password", "Password", "Пароль"),
     ("login.private", "Private space for Git repositories", "Приватное пространство для Git-репозиториев"),
+    ("login.reset_confirm", "Confirm new password", "Повторите пароль"),
+    ("login.reset_heading", "Set a new password", "Новый пароль"),
+    ("login.reset_hide_confirm", "Hide password confirmation", "Скрыть повтор пароля"),
+    ("login.reset_hint", "Use 12+ characters for {user}.", "Пароль для {user} от 12 символов."),
+    ("login.reset_label", "New password", "Новый пароль"),
+    ("login.reset_mismatch", "The passwords don’t match.", "Пароли не совпадают."),
+    ("login.reset_policy", "Use 12+ characters (up to 512 UTF-8 bytes). No codes or tokens.", "От 12 символов до 512 байт UTF-8. Код и токен не подходят."),
+    ("login.reset_show_confirm", "Show password confirmation", "Показать повтор пароля"),
+    ("login.reset_submit", "Save password", "Сохранить пароль"),
     ("login.show_password", "Show password", "Показать пароль"),
     ("login.submit", "Sign in", "Войти"),
     ("login.title", "Sign in", "Вход"),

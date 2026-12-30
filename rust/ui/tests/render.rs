@@ -31,6 +31,25 @@ fn c<'a>(role:Role,repos:&'a[Slug<'a>])->Chrome<'a>{Chrome{locale:Locale::En,dif
     assert!(HTML_HEADERS.contains(&("Cache-Control","no-store")));
     assert!(HTML_HEADERS.contains(&("Referrer-Policy","same-origin")));
 }
+#[test]
+fn password_setup_is_an_independent_localized_form() {
+    for l in [Locale::Ru, Locale::En] {
+        let page = password_reset(l, "<name>", "form-proof", Some(ResetError::Mismatch));
+        assert!(page.contains(r#"action="/login?reset" method="post""#));
+        assert!(page.contains(r#"name="return_to" value="/login?reset""#));
+        assert!(page.contains(r#"name="csrf" value="form-proof""#));
+        assert!(page.contains(r#"aria-controls="repeat-password""#));
+        assert!(page.contains("&lt;name&gt;") && !page.contains("<name>"));
+        assert_eq!(page.matches(r#"autocomplete="new-password""#).count(), 2);
+        assert_eq!(page.matches("<script>").count(), 1);
+        assert!(!page.contains("current-password") && !page.contains("__Host-rvreset"));
+        assert!(page.contains(if l == Locale::Ru {
+            "Пароли не совпадают"
+        } else {
+            "The passwords don’t match"
+        }));
+    }
+}
 #[test] fn malformed_csrf_and_slug_are_refused(){
     for bad in [""," short ","abc<script>", "Aééé", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA!"]{assert!(Csrf::from_session(bad).is_none());}
     for bad in ["","-x","X","x-","x/y","x%2Fy","x?y","x;y","<x>","x\n"]{assert!(Slug::from_catalog(bad).is_none());}

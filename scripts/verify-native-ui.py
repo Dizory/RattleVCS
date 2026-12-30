@@ -16,8 +16,9 @@ ROOT = Path(__file__).resolve().parents[1] / "rust"
 ORIGIN = "https://rv.invalid"
 REVIEW_DIALOGS = ("pull-verdict", "pull-verdict-author", "pull-verdict-past")
 PR_LINE_VIEWS = ("pull-line", "pull-line-merged", "pull-line-resolved", "pull-line-reader", "pull-line-starter")
+AUTH_VIEWS = ("login", "login-error", "new-password", "new-password-error")
 VIEWS = (
-    "login", "login-error", "repos", "repos-search", "accounts", "repo-settings",
+    *AUTH_VIEWS, "repos", "repos-search", "accounts", "repo-settings",
     "member-accounts", "member-access", "member-empty",
     "tokens", "tokens-issued", "tokens-scoped", "code-tree", "code-file",
     "code-markdown", "pull-list", "pull-detail", "pull-stale", "pull-draft-recovery", *REVIEW_DIALOGS, "pull-review", "pull-moved", "pull-merged",
@@ -1007,6 +1008,32 @@ def check_resolution(page, view):
     assert not form.locator(".resolve-pending:visible").count()
 
 
+def check_login_layout(page, lang, view):
+    # Exercise the actual two-line rejection message, not just a short
+    # renderer fixture. At 125% zoom a 1920-wide desktop can be 1534 x 712.
+    if view == "login-error":
+        page.locator("#signin-feedback .notice span").evaluate(
+            "(span, msg) => span.textContent = msg", "Не удалось войти. Проверьте имя и пароль."
+            if lang == "ru" else "Could not sign in. Check your username and password.")
+    for width, height in ((1534, 712), (1366, 668), (1280, 600), (375, 667), (320, 568), (850, 390)):
+        page.set_viewport_size({"width": width, "height": height})
+        assert page.evaluate("""() => {
+            const d = document.documentElement;
+            const form = document.querySelector('.signin-form').getBoundingClientRect();
+            const bottom = document.querySelector('.language-picker').getBoundingClientRect().bottom;
+            return d.scrollWidth <= innerWidth && d.scrollHeight <= innerHeight &&
+                form.top >= 0 && form.bottom <= innerHeight && bottom <= innerHeight &&
+                [...document.querySelectorAll('.signin-field input, .signin-submit')].every(
+                    e => e.getBoundingClientRect().height >= 44);
+        }"""), (lang, view, width, height)
+    # A very short on-screen keyboard must leave a reachable submit button.
+    page.set_viewport_size({"width": 320, "height": 280})
+    page.locator(".signin-submit").scroll_into_view_if_needed()
+    assert page.locator(".signin-submit").evaluate(
+        "e => e.getBoundingClientRect().top >= 0 && e.getBoundingClientRect().bottom <= innerHeight + 1")
+    page.evaluate("window.scrollTo(0, 0)")
+
+
 def check_reveal(page, lang):
     form = page.locator("#signin-form")
     field = form.locator("#signin-password")
@@ -1038,7 +1065,21 @@ def check_reveal(page, lang):
     form.evaluate("f => f.reset()")
     assert field.get_attribute("type") == "password" and field.input_value() == ""
     assert toggle.locator(".eye").is_visible()
-    assert form.evaluate("f => Array.from(new FormData(f).keys()).join(',') === 'username,password'")
+    keys = form.evaluate("f => Array.from(new FormData(f).keys()).join(',')")
+    if form.get_attribute("action") == "/login?reset":
+        assert keys == "username,csrf,password,repeat_password"
+        assert form.locator('input[autocomplete="new-password"]').count() == 2
+        second = form.locator("#repeat-password")
+        second.fill("Another example")
+        form.locator("#repeat-reveal").click()
+        assert field.get_attribute("type") == "password" and second.get_attribute("type") == "text"
+        toggle.click()
+        assert field.get_attribute("type") == "text" and second.get_attribute("type") == "text"
+        toggle.press("Escape")
+        assert field.get_attribute("type") == second.get_attribute("type") == "password"
+        form.evaluate("f => f.reset()")
+    else:
+        assert keys == "username,password"
 
 
 def check_view(page, lang, view):
@@ -1054,7 +1095,7 @@ def check_view(page, lang, view):
         }""")
     assert page.locator("main#content h1").count() == 1
     assert page.locator("iframe, object, embed, script[src]").count() == 0
-    assert page.locator("script").count() == int(view in ("login", "login-error"))
+    assert page.locator("script").count() == int(view in AUTH_VIEWS)
     assert page.locator("[id]").evaluate_all("es => new Set(es.map(e => e.id)).size === es.length")
     assert page.locator("form").evaluate_all("fs => fs.every(f => new URL(f.action).origin === location.origin)")
     assert page.locator("select[name=locale]").input_value() == lang
@@ -1522,7 +1563,7 @@ def main():
             content_type, body = assets[request.url]
             return route.fulfill(content_type=content_type, body=body)
         if request.method == "GET" and request.url == url and request.resource_type == "document":
-            policy = CSP + "; " + signin_policy if view in ("login", "login-error") else CSP
+            policy = CSP + "; " + signin_policy if view in AUTH_VIEWS else CSP
             return route.fulfill(content_type="text/html; charset=utf-8", body=html,
                                  headers={"Content-Security-Policy": policy})
         errors.append(f"Unexpected request to {request.url}")
@@ -1551,6 +1592,8 @@ def main():
                 page.evaluate("document.fonts.ready")
                 split = view.startswith("split-")
                 check_view(page, lang, view.removeprefix("split-"))
+                if view in AUTH_VIEWS:
+                    check_login_layout(page, lang, view)
                 check_diff_controls(page, lang, split)
                 check_viewed_files(page, lang, view.removeprefix("split-"))
                 for width in WIDTHS:
@@ -1558,7 +1601,7 @@ def main():
                     page.emulate_media(color_scheme="dark" if width in (390, 1024) else "light")
                     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), width
                     check_typography(page, view)
-                    if view in ("login", "login-error"):
+                    if view in AUTH_VIEWS:
                         check_reveal(page, lang)
                     if split:
                         check_split_layout(page, width)

@@ -1274,15 +1274,22 @@ textarea:hover { border-color: var(--muted); }
   --border: var(--signin-rule);
   --control: var(--signin-control);
   --focus: var(--signin-ring);
+  display: flex;
+  flex-direction: column;
   min-block-size: 100vh;
   min-block-size: 100svh;
-  padding: clamp(3.25rem, 13svh, 7rem) max(1.125rem, env(safe-area-inset-right))
-    max(2.25rem, env(safe-area-inset-bottom)) max(1.125rem, env(safe-area-inset-left));
+  padding: max(1rem, env(safe-area-inset-top)) max(1.125rem, env(safe-area-inset-right))
+    max(1rem, env(safe-area-inset-bottom)) max(1.125rem, env(safe-area-inset-left));
   color: var(--signin-ink);
   background: var(--signin-surface);
   font-family: var(--font-ui);
 }
-.forge-signin .signin-wrap { max-inline-size: 22rem; inline-size: 100%; margin-inline: auto; }
+/* Distribute only spare space. A validation notice or a zoomed viewport
+   takes that space back before the document needs to scroll. */
+.forge-signin::before, .forge-signin::after { content: ""; flex: 1 0 0px; }
+.forge-signin::before { max-block-size: 6rem; }
+.forge-signin::after { flex-grow: 1.3; }
+.forge-signin .signin-wrap { flex: none; max-inline-size: 22rem; inline-size: 100%; margin-inline: auto; }
 .forge-signin .signin-header { display: grid; justify-items: center; gap: 1.12rem; margin-block-end: 1.45rem; text-align: center; }
 .forge-signin .brand-mark { inline-size: 3.05rem; block-size: 3.05rem; }
 .forge-signin h1 { font-size: 1.5rem; line-height: 1.22; font-weight: var(--base-text-weight-normal, 400); text-wrap: balance; }
@@ -1293,16 +1300,16 @@ textarea:hover { border-color: var(--muted); }
 .forge-signin .signin-field input:hover { border-color: var(--signin-muted); }
 .forge-signin .signin-secret { position: relative; display: grid; min-inline-size: 0; }
 .forge-signin .signin-secret input { inline-size: 100%; padding-inline-end: 3rem; }
-.forge-signin #signin-reveal:not([hidden]) {
+.forge-signin .signin-secret button:not([hidden]) {
   position: absolute; inset-block: 1px; inset-inline-end: 1px; inline-size: 2.625rem;
   display: grid; place-items: center; padding: 0; border: 0; border-radius: .45rem;
   color: var(--signin-muted); background: transparent;
 }
-.forge-signin #signin-reveal svg {
+.forge-signin .signin-secret button svg {
   fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round;
 }
-.forge-signin #signin-reveal:not([hidden]):hover { color: var(--signin-ink); background: var(--signin-panel); }
-.forge-signin #signin-reveal:focus-visible { outline: 2px solid var(--signin-ring); outline-offset: -3px; }
+.forge-signin .signin-secret button:not([hidden]):hover { color: var(--signin-ink); background: var(--signin-panel); }
+.forge-signin .signin-secret button:focus-visible { outline: 2px solid var(--signin-ring); outline-offset: -3px; }
 .forge-signin .signin-secret input[type=password] + button .eye-off,
 .forge-signin .signin-secret input[type=text] + button .eye { display: none; }
 .forge-signin .signin-secret:has(button:not([hidden])) input::-ms-reveal { display: none; }
@@ -1329,6 +1336,7 @@ textarea:hover { border-color: var(--muted); }
   overflow-wrap: anywhere;
 }
 .forge-signin .signin-feedback .notice .icon { color: currentColor; margin-block-start: .16rem; }
+.forge-signin .signin-hint { overflow-wrap: anywhere; color: var(--signin-muted); }
 .forge-signin .signin-tail { display: grid; justify-items: center; gap: .6rem; margin-block-start: 1.3rem; color: var(--signin-muted); text-align: center; }
 .forge-signin .signin-tail p { display: flex; gap: .36rem; justify-content: center; align-items: center; font-size: .8125rem; }
 .forge-signin .signin-tail p .icon { inline-size: .85rem; block-size: .85rem; }
@@ -1374,11 +1382,45 @@ textarea:hover { border-color: var(--muted); }
   }
 }
 @media (max-width: 32rem) {
-  .forge-signin { padding-block-start: clamp(2.1rem, 9svh, 3.85rem); }
+  .forge-signin::before { max-block-size: 3rem; }
+}
+@media (max-height: 44rem) {
+  .forge-signin .brand-mark { inline-size: 2.5rem; block-size: 2.5rem; }
+  .forge-signin .signin-header { gap: .625rem; margin-block-end: 1rem; }
+  .forge-signin .signin-form { gap: .8rem; padding: 1rem; }
+  .forge-signin .signin-field { gap: .3rem; }
+  .forge-signin .signin-tail { gap: .4rem; margin-block-start: .875rem; }
+}
+@media (max-height: 39rem) {
+  .forge-signin { padding-block: max(.625rem, env(safe-area-inset-top)) max(.625rem, env(safe-area-inset-bottom)); }
+  .forge-signin .signin-header { display: flex; justify-content: center; align-items: center; margin-block-end: .75rem; }
+  .forge-signin .brand-mark { inline-size: 2rem; block-size: 2rem; }
+  .forge-signin h1 { font-size: 1.25rem; }
+  .forge-signin .signin-feedback .notice { padding: .5rem .625rem; }
 }
 @media (max-width: 22rem) {
   .forge-signin .signin-form { padding: .95rem; }
   .forge-signin .signin-field input,.forge-signin .signin-tail .language-picker select { font-size: 1rem; }
+}
+
+@media (max-height: 33rem) {
+  .forge-signin .signin-form { gap: .625rem; }
+}
+
+/* Short landscape windows have enough room beside the form. Keep the
+   submit button in reach and let the page grow for larger text or a keyboard. */
+@media (max-height: 31rem) and (min-width: 42rem) {
+  .forge-signin .signin-wrap {
+    max-inline-size: 45rem;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 22rem);
+    grid-template-rows: 1fr 1fr;
+    column-gap: 1.5rem;
+    align-items: center;
+  }
+  .forge-signin .signin-header { grid-row: 1; align-self: end; margin: 0 0 .75rem; }
+  .forge-signin .signin-tail { grid-row: 2; align-self: start; margin: .5rem 0 0; }
+  .forge-signin .signin-form { grid-area: 1 / 2 / 3; }
 }
 
 /* Commit detail. Keep the file list and both line numbers usable on narrow screens. */

@@ -374,7 +374,7 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
  let mut lines=s.split("\r\n");let mut first=lines.next().unwrap_or("").split(' ');
  let method=first.next().unwrap_or("");let path=first.next().unwrap_or("");
  if first.next()!=Some("HTTP/1.1")||first.next().is_some(){return bad_head()}
- let auth_path=matches!(path,"/login"|"/logout");
+ let auth_path=matches!(path,"/login"|"/login?reset"|"/logout");
  if !auth_path&&head.len()>8192{return bad_head()}
  let mut host=None;let mut origin=None;let mut key=None;let mut len=None;let mut ct=None;
  let mut site=None;let mut mode=None;let mut dest=None;let mut cookies=Vec::new();
@@ -438,7 +438,7 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
   return (200,human_auth::sign_in_page(browser_discussion::locale(&cookies),false))
  }
  if auth_path{
-  if path=="/login"{*delivery=Delivery::SignIn}
+  if matches!(path,"/login"|"/login?reset"){*delivery=Delivery::SignIn}
   return human_auth::route(stream,initial,f,&mut state.brake,cookie_head,method,path,origin,site,mode,dest,ct,len,&cookies);
  }
  if path=="/settings"||path.starts_with("/settings?")||matches!(path,"/users"|"/roles"){
@@ -581,6 +581,8 @@ fn send(stream:&mut TcpStream,mut code:u16,mut body:&str,auth_head:Option<human_
  };
  let cookie=if code==303 {match auth_head {
  Some(human_auth::Header::Install(t)) if body=="/"=>Some(human_auth::Header::Install(t)),
+ Some(human_auth::Header::BeginReset(key)) if body=="/login?reset"&&matches!(delivery,Delivery::SignIn)=>Some(human_auth::Header::BeginReset(key)),
+ Some(human_auth::Header::EndReset) if body=="/login"&&matches!(delivery,Delivery::SignIn)=>Some(human_auth::Header::EndReset),
  Some(human_auth::Header::Clear) if body=="/login"=>Some(human_auth::Header::Clear),
  Some(human_auth::Header::Locale(l)) if frontend::target(body)==body=>Some(human_auth::Header::Locale(l)),
  Some(human_auth::Header::DiffLayout(layout)) if frontend::valid_diff_location(body)=>Some(human_auth::Header::DiffLayout(layout)),
@@ -628,6 +630,13 @@ fn send(stream:&mut TcpStream,mut code:u16,mut body:&str,auth_head:Option<human_
   },
   Some(human_auth::Header::Viewed(marks))=>{
    parts.extend_from_slice(&[b"Set-Cookie: __Host-rvreview=",marks.bytes(),b"; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=31536000\r\n"]);
+  },
+  Some(human_auth::Header::BeginReset(key))=>{
+   parts.extend_from_slice(&[b"Set-Cookie: __Host-rvreset=",&key.0,
+    b"; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=900\r\n"]);
+  },
+  Some(human_auth::Header::EndReset)=>{
+   parts.push(b"Set-Cookie: __Host-rvreset=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0\r\n");
   },
   Some(human_auth::Header::Clear)=>{
    parts.push(b"Set-Cookie: __Host-rvsession=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0\r\n");

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
-(() => {
-  const field = document.getElementById("signin-password");
-  const button = document.getElementById("signin-reveal");
+document.querySelectorAll(".signin-secret button[aria-controls]").forEach(button => {
+  const field = document.getElementById(button.getAttribute("aria-controls"));
   const showLabel = button.getAttribute("aria-label");
   const hideLabel = button.dataset.hide;
 
@@ -31,4 +30,4 @@
   window.addEventListener("pageshow", conceal);
   reveal(false);
   button.hidden = false;
-})();
+});

@@ -341,7 +341,14 @@ pub fn route(stream:&mut TcpStream,tail:Vec<u8>,f:&volume::Fence,p:&mut Pending,
  if method=="GET"{
   if !tail.is_empty()||ct.is_some()||len.is_some_and(|s|s!="0"){return bad_head()}
   if path==PROJECTS{
-   let Catalogue{visible:rows,reviews}=match snapshot(f,&d,query.is_empty()){Some(Some(a))=>a,Some(None)=>return browser_denied_lang(l),None=>return unavailable()};
+   let Catalogue{visible:rows,reviews}=match snapshot(f,&d,query.is_empty()){
+    Some(Some(a))=>a,
+    // A password reset invalidates existing browser cookies. Treat the
+    // plain landing page just like a fresh visit, without exposing a list.
+    Some(None) if query.is_empty()=>return answer(303,"/login"),
+    Some(None)=>return browser_denied_lang(l),
+    None=>return unavailable(),
+   };
    let who=match frontend::actor(f,&d){Some(Some(a))=>a,Some(None)=>return answer(303,"/login"),None=>return unavailable()};
    let Some(slugs):Option<Vec<_>>=rows.iter().map(|s|rv_ui::Slug::from_catalog(s)).collect()else{return unavailable()};
    let Some(csrf)=rv_ui::Csrf::from_session(&who.2)else{return unavailable()};
