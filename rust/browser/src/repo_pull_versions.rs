@@ -168,6 +168,7 @@ fn movement(raw: &[u8]) -> Option<(Change<'_>, Kind)> {
                     )
         }
         b"RPE1" => before.is_some() || branch == "main",
+        b"RPT1" => before.is_none() && branch == "main",
         _ => false,
     };
     if ordinary {
@@ -378,6 +379,11 @@ mod tests {
         let mut sync = record(b"RPB1", "main", 2, 4, 0);
         sync[..4].copy_from_slice(b"RPF2");
         let versions = versions(&row, &[fork, created, incoming.clone(), edit, sync]).unwrap();
+        let mut template = record(b"RPB1", "main", 0, 2, 0);
+        template[..4].copy_from_slice(b"RPT1");
+        assert!(movement(&template).is_none());
+        template[56] = 0;
+        assert_eq!(movement(&template).unwrap().0.before, None);
         assert_eq!(versions.len(), 2);
         assert_eq!(versions[1].source, rv_git::merge_hex([3; 20]));
         assert_eq!(versions[1].target, rv_git::merge_hex([4; 20]));
