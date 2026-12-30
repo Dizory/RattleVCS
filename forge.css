@@ -1318,6 +1318,21 @@ textarea:hover { border-color: var(--muted); }
 .forge-signin .signin-field > :is(label, span) { font-size: .875rem; }
 .forge-signin .signin-field input { min-inline-size: 0; min-block-size: 2.75rem; border: 1px solid var(--signin-control); border-radius: .5rem; padding-inline: .66rem; color: var(--signin-ink); background: var(--signin-surface); font-size: 1rem; }
 .forge-signin .signin-field input:hover { border-color: var(--signin-muted); }
+.forge-signin .signin-secret { position: relative; display: grid; min-inline-size: 0; }
+.forge-signin .signin-secret input { inline-size: 100%; padding-inline-end: 3rem; }
+.forge-signin #signin-reveal:not([hidden]) {
+  position: absolute; inset-block: 1px; inset-inline-end: 1px; inline-size: 2.625rem;
+  display: grid; place-items: center; padding: 0; border: 0; border-radius: .45rem;
+  color: var(--signin-muted); background: transparent;
+}
+.forge-signin #signin-reveal svg {
+  fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round;
+}
+.forge-signin #signin-reveal:not([hidden]):hover { color: var(--signin-ink); background: var(--signin-panel); }
+.forge-signin #signin-reveal:focus-visible { outline: 2px solid var(--signin-ring); outline-offset: -3px; }
+.forge-signin .signin-secret input[type=password] + button .eye-off,
+.forge-signin .signin-secret input[type=text] + button .eye { display: none; }
+.forge-signin .signin-secret:has(button:not([hidden])) input::-ms-reveal { display: none; }
 .forge-signin .signin-submit {
   font-size: .875rem;
   min-block-size: 2.75rem;

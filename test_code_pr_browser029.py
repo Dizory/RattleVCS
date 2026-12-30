@@ -88,7 +88,7 @@ async function exercise(browser,mobile) {
  };
  phase=name+' login';
  await go('/login');
- await weights('400',['.forge-signin h1','.signin-field label','.signin-field > span']);
+ await weights('400',['.forge-signin h1','label[for=signin-username]','label[for=signin-password]']);
  await weights('500',['.signin-submit']);
  if(mobile) {
     await p.locator('.auth-card .language-picker select').selectOption('ru');

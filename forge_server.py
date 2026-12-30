@@ -40,6 +40,8 @@ LARGE_TAGS_ROUTE = re.compile(r"/r/([a-z0-9][a-z0-9-]{0,62})/large-tags")
 REPO_SETTINGS = re.compile(r"/r/([a-z0-9][a-z0-9-]{0,62})/settings")
 REPO_CAP = 256
 CSP = "default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+# Only the fixed password visibility control may run on sign-in pages.
+SIGNIN_CSP = CSP + "; script-src 'sha256-Qjp8sqrIb/N4d2xLT550fFu3BMlGwN8gESVUcqthHvw='"
 READ_SERVICES = {("GET","/info/refs?service=git-upload-pack"),("POST","/git-upload-pack")}
 WRITE_SERVICES = {("GET","/info/refs?service=git-receive-pack"),("POST","/git-receive-pack")}
 
@@ -214,10 +216,10 @@ class Handler(BaseHTTPRequestHandler):
                 return True  # Never acknowledge unauthenticated requests here.
         self.reply(417,b"Expectation not supported");return False
     def send_error(self,code,*unused):self.reply(code,b"Request rejected")
-    def reply(self,status,body=b"",content_type="text/plain; charset=utf-8",challenge=False,extra=()):
+    def reply(self,status,body=b"",content_type="text/plain; charset=utf-8",challenge=False,extra=(),*,signin=False):
         chunks=body if isinstance(body,tuple) else (body,)
         self.close_connection=True;self.send_response(status)
-        headers=[("Content-Type",content_type),("Content-Length",str(sum(map(len,chunks)))),("Cache-Control","no-store"),("Connection","close"),("Content-Security-Policy",CSP),("X-Content-Type-Options","nosniff"),("Referrer-Policy","same-origin"),("X-Frame-Options","DENY")]
+        headers=[("Content-Type",content_type),("Content-Length",str(sum(map(len,chunks)))),("Cache-Control","no-store"),("Connection","close"),("Content-Security-Policy",SIGNIN_CSP if signin else CSP),("X-Content-Type-Options","nosniff"),("Referrer-Policy","same-origin"),("X-Frame-Options","DENY")]
         if challenge: headers.append(("WWW-Authenticate",'Basic realm="RattleVCS Forge", charset="UTF-8"'))
         for k,v in headers+list(extra):self.send_header(k,v)
         self.end_headers()
@@ -255,7 +257,8 @@ class Handler(BaseHTTPRequestHandler):
             kw["mentions_enabled"]=forge_agent_mentions.available(self.server)
             kw["wake_settings_available"]=forge_wake_ui.available(self.server)
             kw["webhook_settings_available"]=forge_webhook_routes.available(self.server)
-        self.reply(status,ui.render(view,kw).encode(),"text/html; charset=utf-8")
+        self.reply(status,ui.render(view,kw).encode(),"text/html; charset=utf-8",
+                   signin=view == "login" and session is None and status in (200, 401))
     def basic(self,slug):
         hh=self.headers.get_all("Authorization",[])
         if len(hh)!=1 or len(hh[0])>1800:return None

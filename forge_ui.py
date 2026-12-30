@@ -1,4 +1,4 @@
-"""No-script HTML views for the private Forge console."""
+"""Server-rendered views for the private Forge console."""
 
 import re
 from datetime import datetime, timezone
@@ -261,6 +261,45 @@ def _shell(active, section, body, ctx):
     </div>'''
 
 
+# A fixed, hash-pinned enhancement. No request or translation data enters
+# the script. Without it the regular password field and form still work.
+SIGNIN_SCRIPT = r"""// SPDX-License-Identifier: MIT
+(() => {
+  const field = document.getElementById("signin-password");
+  const button = document.getElementById("signin-reveal");
+  const showLabel = button.getAttribute("aria-label");
+  const hideLabel = button.dataset.hide;
+
+  function reveal(visible) {
+    field.type = visible ? "text" : "password";
+    button.title = visible ? hideLabel : showLabel;
+    button.setAttribute("aria-label", button.title);
+  }
+
+  function conceal() {
+    if (field.type !== "password") reveal(false);
+  }
+
+  button.addEventListener("mousedown", event => {
+    if (document.activeElement === field) event.preventDefault();
+  });
+  button.addEventListener("click", () => reveal(field.type === "password"));
+  field.form.addEventListener("keydown", event => {
+    if (event.key === "Escape") conceal();
+  });
+  field.form.addEventListener("submit", conceal);
+  field.form.addEventListener("reset", conceal);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) conceal();
+  });
+  window.addEventListener("pagehide", conceal);
+  window.addEventListener("pageshow", conceal);
+  reveal(false);
+  button.hidden = false;
+})();
+"""
+
+
 def _login(ctx):
     message = _notice(ctx.get("message"))
     notice = f'<div class="signin-feedback" id="signin-feedback">{message}</div>' if message else ""
@@ -277,10 +316,20 @@ def _login(ctx):
       <label for="signin-username">{_tr("login.username")}</label>
       <input id="signin-username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required>
     </div>
-    <label class="signin-field">
-      <span>{_tr("login.password")}</span>
-      <input name="password" type="password" autocomplete="current-password" required>
-    </label>
+    <div class="signin-field">
+      <label for="signin-password">{_tr("login.password")}</label>
+      <div class="signin-secret">
+        <input id="signin-password" name="password" type="password" autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false" required>
+        <button id="signin-reveal" type="button" aria-controls="signin-password" aria-label="{_tr("login.show_password")}" data-hide="{_tr("login.hide_password")}" hidden>
+          <svg class="eye" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>
+          </svg>
+          <svg class="eye-off" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <path d="m3 3 18 18M9.6 5.3A10 10 0 0 1 12 5c6.5 0 10 7 10 7a19 19 0 0 1-3.1 4M6.1 6.8A18 18 0 0 0 2 12s3.5 7 10 7c1.9 0 3.6-.6 5-1.4M9.9 9.9a3 3 0 0 0 4.2 4.2"/>
+          </svg>
+        </button>
+      </div>
+    </div>
     <button class="button button-primary signin-submit" type="submit">{_tr("login.submit")}</button>
   </form>
   <footer class="signin-tail">
@@ -288,7 +337,8 @@ def _login(ctx):
     {_language_picker(ctx)}
   </footer>
 </main>
-</div>'''
+</div>
+<script>{SIGNIN_SCRIPT}</script>'''
 
 
 

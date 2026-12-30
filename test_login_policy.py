@@ -1,7 +1,7 @@
 """Model WHATWG append-a-request-Origin-header for navigational same-origin HTTPS forms ONLY.
 This fast regression is not a GUI browser; test_login_browser.py is the real browser variant.
 """
-import base64,http.client,os,secrets,tempfile,threading,unittest
+import base64,hashlib,http.client,os,re,secrets,tempfile,threading,unittest
 from pathlib import Path
 from urllib.parse import urlencode
 import forge_auth,forge_server
@@ -22,6 +22,26 @@ class LoginPolicy(unittest.TestCase):
             c.request("POST" if fields is not None else "GET",path,body=body,headers=h)
             with c.getresponse() as r:return r.status,r.read(),dict(r.getheaders())
         finally:c.close()
+    def test_password_visibility_is_only_enabled_on_the_login_page(self):
+        for path,fields in (("/",None),("/login",None),("/login",dict(username="owner",password="invalid"))):
+            status,body,headers=self.req(path,fields,[("Origin",ORIGIN)] if fields else [])
+            self.assertEqual(status,401 if fields else 200)
+            scripts=re.findall(b"<script>(.*?)</script>",body,re.S)
+            self.assertEqual(len(scripts),1)
+            digest=base64.b64encode(hashlib.sha256(scripts[0]).digest()).decode("ascii")
+            self.assertEqual(headers["Content-Security-Policy"],forge_server.CSP+"; script-src 'sha256-"+digest+"'")
+            self.assertNotIn(b".value",scripts[0])
+            self.assertNotIn(b"fetch(",scripts[0])
+        status,body,headers=self.req("/login",dict(username="owner",password=self.passwd),[("Origin",ORIGIN)])
+        self.assertEqual(status,303)
+        self.assertEqual(headers["Content-Security-Policy"],forge_server.CSP)
+        cookie=headers["Set-Cookie"].split(";",1)[0]
+        status,body,headers=self.req("/",extra=[("Cookie",cookie)])
+        self.assertEqual(status,200)
+        self.assertEqual(headers["Content-Security-Policy"],forge_server.CSP)
+        self.assertNotIn(b"<script",body)
+        self.assertNotIn(b"signin-reveal",body)
+
     def test_form_navigation_and_origin_rejections(self):
         _,_,h=self.req("/")
         # Fetch step "append a request Origin header" on a document form navigation:

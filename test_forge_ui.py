@@ -6,7 +6,7 @@ import re
 import unittest
 from urllib.parse import parse_qs, urlsplit
 
-from forge_ui import _repo_section_url, render
+from forge_ui import SIGNIN_SCRIPT, _repo_section_url, render
 
 
 class Markup(HTMLParser):
@@ -33,10 +33,22 @@ class ForgeMarkupTests(unittest.TestCase):
         self.assertIn('<html lang="ru">', html)
         self.assertIn('/assets/forge.css', html)
         self.assertEqual([(x["method"], x["action"]) for x in doc.start("form")], [("post", "/login")])
-        self.assertIn({"name": "password", "type": "password", "autocomplete": "current-password", "required": None},
-                      doc.start("input"))
+        fields = [x for x in doc.start("input") if x.get("name") == "password"]
+        self.assertEqual(len(fields), 1)
+        self.assertEqual(fields[0]["type"], "password")
+        self.assertEqual(fields[0]["autocomplete"], "current-password")
+        self.assertIn("required", fields[0])
+        self.assertNotIn("value", fields[0])
+        controls = [x for x in doc.start("button") if x.get("id") == "signin-reveal"]
+        self.assertEqual(len(controls), 1)
+        self.assertEqual(controls[0]["type"], "button")
+        self.assertEqual(controls[0]["aria-controls"], fields[0]["id"])
+        self.assertEqual(controls[0]["aria-label"], "Показать пароль")
+        self.assertEqual(controls[0]["data-hide"], "Скрыть пароль")
+        self.assertIn("hidden", controls[0])
         self.assertFalse(doc.start("img"))
-        self.assertFalse(doc.start("script"))
+        self.assertEqual(doc.start("script"), [{}])
+        self.assertIn(f"<script>{SIGNIN_SCRIPT}</script>", html)
         self.assertNotIn("do-not-render", html)
 
     def test_repo_creation_and_csrf_roles(self):

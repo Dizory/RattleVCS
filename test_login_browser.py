@@ -76,6 +76,31 @@ def fill_login(page, origin, password, expected_policy):
     return form.locator('button[type="submit"]')
 
 
+def check_reveal(page, password, mobile):
+    field = page.locator("#signin-password")
+    toggle = page.locator("#signin-reveal")
+    assert field.get_attribute("type") == "password"
+    assert toggle.is_visible() and toggle.get_attribute("aria-label") == "Показать пароль"
+    assert toggle.evaluate("b => b.type === 'button' && b.form.id === 'signin-form'")
+    initial = field.bounding_box()
+    press = toggle.tap if mobile else toggle.click
+    press()
+    assert field.get_attribute("type") == "text" and field.input_value() == password
+    assert field.bounding_box() == initial
+    assert toggle.get_attribute("aria-label") == "Скрыть пароль"
+    assert page.locator(".eye-off").is_visible() and not page.locator(".eye").is_visible()
+    press()
+    assert field.get_attribute("type") == "password" and field.input_value() == password
+    toggle.press("Space")
+    assert field.get_attribute("type") == "text"
+    toggle.press("Escape")
+    assert field.get_attribute("type") == "password"
+    toggle.press("Enter")
+    assert field.get_attribute("type") == "text" and field.input_value() == password
+    assert field.evaluate("e => Array.from(new FormData(e.form).keys()).join(',') === 'username,password'")
+    # Submit the real form while revealed to check the native login path.
+
+
 def run(chromium, sync_playwright, expect):
     with tempfile.TemporaryDirectory(prefix="rv-login-browser-") as temp, sync_playwright() as pw:
         work = Path(temp)
@@ -127,8 +152,12 @@ def run(chromium, sync_playwright, expect):
                     assert not context.cookies()
                     expect(page.locator(".forge-signin h1")).to_have_css("font-weight", "400")
                     expect(button).to_have_css("font-weight", "500")
+                    check_reveal(page, password, name == "mobile")
+                    assert not seen and not context.cookies()
+                    require_no_overflow(page, name)
                     click_form(page, origin, "/login", button, 303)
                     expect(page.get_by_role("heading", name="Репозитории", exact=True)).to_be_visible()
+                    assert not page.locator("script,#signin-reveal").count()
                     cookies = context.cookies()
                     assert len(cookies) == 1 and cookies[0]["name"] == "__Host-rvsession" and cookies[0]["secure"]
                     assert cookies[0]["httpOnly"] and cookies[0]["sameSite"] == "Strict"
@@ -145,6 +174,7 @@ def run(chromium, sync_playwright, expect):
                     click_form(page, origin, "/logout", navigation.locator('form[action="/logout"] button'), 303)
                     expect(page.get_by_role("heading", name="Вход в Forge", exact=True)).to_be_visible()
                     assert not context.cookies(), "Logout did not clear the browser cookie"
+                    assert page.locator("#signin-password").get_attribute("type") == "password"
                     assert seen == [(path, (origin,)) for path in ("/login", "/repos", "/logout")], (
                         "Browser did not send intact same-origin metadata for all three real forms"
                     )
