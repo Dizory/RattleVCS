@@ -23,7 +23,7 @@ impl BrowserLife{
   let api_mask=if api_mask!=0{api_mask|rv_mcp_gateway::rest_read::SCOPES}else{0};
   // The service's ordinary roster is already frozen. Derive peer witnesses
   // from real admissions, never from HTTP paths or user-supplied grants.
-  if members.len()>7{return Err(bad())}
+  if members.len()>=rv_owner_custody::repository_limits::repository_capacity(live_repositories){return Err(bad())}
   let mut peers=Vec::new();
   for peer in members{
    let gate=peer.enter()?;

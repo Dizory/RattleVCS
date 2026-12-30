@@ -57,7 +57,7 @@ pub fn lfs(source:&Path,working:&Path,journal:&Path,ctl:&Path,original_lfs:&Path
  }
  let until=Instant::now()+Duration::from_secs(30);
  let mut owners=Admission::cold_registry_named(source,working,journal,ctl,name,until)?;
- ok(!owners.is_empty()&&owners.len()<=8)?;
+ ok(!owners.is_empty()&&owners.len()<=rv_owner_custody::repository_limits::MAX_REPOSITORIES)?;
  let index=owners.iter().position(|o|o.slug()==name&&!o.dynamic_new()).ok_or_else(bad)?;
  let anchor=owners.remove(index);
  // No mount identity change between validating directory backing and
@@ -77,7 +77,7 @@ fn existing_journals(control:&Path)->io::Result<()>{
   let mut out=Vec::new();
   for e in std::fs::read_dir(format!("/proc/self/fd/{}",f.as_raw_fd()))?{
    let n=e?.file_name().into_string().map_err(|_|bad())?;
-   ok(out.len()<7&&slug(&n))?;out.push(n);
+   ok(out.len()<rv_owner_custody::repository_limits::MAX_REPOSITORIES-1&&slug(&n))?;out.push(n);
   }
   out.sort();Ok(out)
  }

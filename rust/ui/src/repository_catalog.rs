@@ -56,10 +56,17 @@ pub struct Search<'a> {
     pub filter: Filter,
     pub topic: &'a str,
     pub visible_topics: &'a [String],
+    pub page: usize,
+    pub pages: usize,
+    pub count: usize,
 }
 
 impl Search<'_> {
     pub(super) fn return_to(self, query: &str) -> String {
+        self.page_url(query, self.page)
+    }
+
+    fn page_url(self, query: &str, page: usize) -> String {
         let mut fields = Vec::new();
         if !query.is_empty() {
             fields.push(format!("q={}", form_pct(query)));
@@ -70,12 +77,53 @@ impl Search<'_> {
         if !self.topic.is_empty() {
             fields.push(format!("topic={}", form_pct(self.topic)));
         }
+        if page > 1 {
+            fields.push(format!("page={page}"));
+        }
         if fields.is_empty() {
             String::from("/")
         } else {
             format!("/?{}", fields.join("&"))
         }
     }
+}
+
+pub(super) fn pagination(c: Chrome<'_>, state: Search<'_>) -> String {
+    if state.pages <= 1 {
+        return String::new();
+    }
+    let l = c.locale;
+    let t = |en, ru| words(l, en, ru);
+    let mut html = format!(
+        "<nav class=\"catalogue-pagination\" aria-label=\"{}\">",
+        t("Repository pages", "Страницы репозиториев")
+    );
+    if state.page > 1 {
+        let url = escape(&state.page_url(c.query, state.page - 1));
+        let _ = write!(
+            html,
+            "<a rel=\"prev\" class=\"btn button-neutral\" href=\"{url}\">{}</a>",
+            t("Previous page", "Предыдущая страница")
+        );
+    }
+    let _ = write!(
+        html,
+        "<span>{} {} {} {}</span>",
+        t("Page", "Страница"),
+        state.page,
+        t("of", "из"),
+        state.pages
+    );
+    if state.page < state.pages {
+        let url = escape(&state.page_url(c.query, state.page + 1));
+        let _ = write!(
+            html,
+            "<a rel=\"next\" class=\"btn button-neutral\" href=\"{url}\">{}</a>",
+            t("Next page", "Следующая страница")
+        );
+    }
+    html.push_str("</nav>");
+    html
 }
 
 fn words(l: Locale, en: &'static str, ru: &'static str) -> &'static str {

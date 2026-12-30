@@ -216,7 +216,7 @@ fn checked_pair(claim:&Admission,orig_lfs:&Path,new_lfs:&Path,enrolled:&Path)->R
 /// and creates its own immutable READY witness. Existing records are refused.
 pub fn enroll_binding(claim:&Admission,siblings:&[Admission],orig_lfs:&Path,new_lfs:&Path,enrolled:&Path)->Result<()>{
  claim.verify()?;
- if claim.dynamic_new()||siblings.len()>7{return Err(Fail(503))}
+ if claim.dynamic_new()||siblings.len()>=rv_owner_custody::repository_limits::MAX_REPOSITORIES{return Err(Fail(503))}
  let mut known=std::collections::BTreeSet::from([claim.slug()]);
  for sibling in siblings{
   sibling.verify()?;
@@ -252,7 +252,7 @@ impl Store{
  pub fn open_roster(claim:Arc<Admission>,siblings:Vec<Arc<Admission>>,orig_lfs:&Path,new_lfs:&Path,enrolled:&Path,
              halted:Arc<AtomicBool>,stopping:Arc<AtomicBool>)->Result<Self>{
   claim.verify()?;
-  if siblings.len()>7{return Err(Fail(503));}
+  if siblings.len()>=rv_owner_custody::repository_limits::MAX_REPOSITORIES{return Err(Fail(503));}
   let mut members=std::collections::BTreeMap::new();
   for sibling in siblings {
    sibling.verify()?;

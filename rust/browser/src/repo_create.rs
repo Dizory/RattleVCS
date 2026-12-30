@@ -4,7 +4,8 @@ use super::*;
 use copy_lease as fs;
 use std::fs::File;
 use std::sync::atomic::{AtomicU8,Ordering};
-use Val::Text as T;
+use super::repository_limits::{MAX_REPOSITORIES as MAX,repository_capacity};
+use Val::{Num as N,Text as T};
 
 const GUARD:&str=".rv-native-repo-maint-v1";
 const DONE:&str=".rv-native-repo-maint-done-v1";
@@ -16,7 +17,7 @@ const MAX_BODY:usize=1024;
 const PATH:&str="/repos/new";
 const IMPORT_PATH:&str="/repos/new?import";
 const PROJECTS:&str="/";
-const MAX:usize=8;
+const PAGE_SIZE:usize=12;
 static BREAK:AtomicU8=AtomicU8::new(0);
 unsafe extern "C"{fn RAND_bytes(buf:*mut u8,len:i32)->i32;fn kill(pid:i32,signal:i32)->i32;fn getpid()->i32;}
 
@@ -50,7 +51,7 @@ impl Intent{
  }
 }
 pub(super) fn registered(db:&Db)->Option<Vec<String>>{
- let q=db.prepare(b"SELECT slug FROM main.repositories ORDER BY slug COLLATE BINARY LIMIT 9\0",true)?;
+ let q=db.bound(b"SELECT slug FROM main.repositories ORDER BY slug COLLATE BINARY LIMIT ?1\0",&[N((MAX+1) as i64)],true)?;
  let mut rows=Vec::new();
  loop{match unsafe{sqlite3_step(q.0)}{
   SQLITE_DONE=>break,
@@ -282,19 +283,21 @@ pub fn recover(f:&volume::Fence)->Option<()>{
  human_auth::finish(f,db)?;finalize(h,&rows)
 }
 
-enum Outcome{Done,Denied,Conflict,Fault}
+enum Outcome{Done,Denied,Conflict,Full,Fault}
 fn publish(f:&volume::Fence,d:&[u8;32],csrf:&str,selected:&str)->Outcome{
  (||{
   let h=f.maintenance()?;
+  let live=h.live_repositories();
   if fs::entry(&h.root,GUARD)?.is_some()||fs::entry(&h.root,DONE)?.is_some(){return Some(Outcome::Conflict)}
   let db=Db::open(f,true)?;db.check_schema(f,true)?;
   if !owner(&db,f,d,csrf)?{return Some(Outcome::Denied)}
   let mut rows=registered(&db)?;
   census(h,&rows,None,false)?;
-  if !fs::slug(selected)||rows.len()>=MAX||rows.iter().any(|x|x==selected){return Some(Outcome::Conflict)}
+  if !fs::slug(selected)||rows.iter().any(|x|x==selected){return Some(Outcome::Conflict)}
+  if rows.len()>=repository_capacity(live){return Some(Outcome::Full)}
   let target=format!("{selected}.git");
   fs::absent(&h.repos,&target)?;fs::absent(&h.registry,selected)?;
-  let i=Intent::new(selected,h.live_repositories())?;
+  let i=Intent::new(selected,live)?;
   if i.live{
    let journals=h.journal_root()?;
    fs::absent(&journals,selected)?;
@@ -343,7 +346,8 @@ impl Pending{
    },
    Outcome::Done=>answer(303,PROJECTS),
    Outcome::Denied=>browser_denied_lang(l),
-   Outcome::Conflict=>answer(409,l.t("Это имя занято или достигнут лимит репозиториев.","The name is taken or the repository limit has been reached.")),
+   Outcome::Conflict=>answer(409,l.t("Имя репозитория занято или каталог изменился. Обновите страницу.","The name is taken or the catalogue changed. Reload the page.")),
+   Outcome::Full=>answer(409,&format!("{} {}",l.t("Достигнут предел репозиториев в этой установке.","This installation has reached its repository limit."),repository_capacity(live))),
    Outcome::Fault=>{
     if live{self.1=Some(Completion::Uncertain);}
     answer(503,l.t("Проверьте журнал регистрации репозитория.","Inspect the repository registration journal."))
@@ -384,6 +388,7 @@ struct HomeQuery {
  text: String,
  filter: rv_ui::repository_catalog::Filter,
  topic: String,
+ page:Option<usize>,
 }
 impl HomeQuery {
  fn from_url(path:&str)->Option<Self>{
@@ -392,9 +397,13 @@ impl HomeQuery {
   let text=params.remove("q").unwrap_or_default().trim().to_owned();
   let filter=rv_ui::repository_catalog::Filter::parse(&params.remove("filter").unwrap_or_default())?;
   let topic=params.remove("topic").unwrap_or_default();
+  let page=match params.remove("page"){
+   Some(raw)=>Some(usize::try_from(fs::decimal(&raw)?).ok().filter(|n|(1..=MAX.div_ceil(PAGE_SIZE)).contains(n))?),
+   None=>None,
+  };
   if !params.is_empty()||text.len()>256||text.chars().count()>64||text.chars().any(char::is_control)
     ||!topic.is_empty()&&!workspace::repository_catalog::topic(&topic){return None;}
-  Some(Self{text,filter,topic})
+  Some(Self{text,filter,topic,page})
  }
  fn narrowed(&self)->bool{
   !self.text.is_empty()||!self.topic.is_empty()||self.filter!=rv_ui::repository_catalog::Filter::All
@@ -461,7 +470,8 @@ pub fn route(stream:&mut TcpStream,tail:Vec<u8>,f:&volume::Fence,p:&mut Pending,
  if method=="GET"{
   if !tail.is_empty()||ct.is_some()||len.is_some_and(|s|s!="0"){return bad_head()}
   if path==PROJECTS{
-   let Catalogue{visible:rows,details,reviews}=match snapshot(f,&d,!query.narrowed(),true){
+   let requested=query.page.unwrap_or(1);
+   let Catalogue{visible:rows,details,reviews}=match snapshot(f,&d,!query.narrowed()&&requested==1,true){
     Some(Some(a))=>a,
     // A password reset invalidates existing browser cookies. Treat the
     // plain landing page just like a fresh visit, without exposing a list.
@@ -480,13 +490,18 @@ pub fn route(stream:&mut TcpStream,tail:Vec<u8>,f:&volume::Fence,p:&mut Pending,
     .map(|(&slug,card)|rv_ui::repository_catalog::Row{slug,details:Some(card.view())}).collect();
    let visible_topics=details.iter().flat_map(|card|card.topics.iter().cloned())
     .collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>();
-   let filters=rv_ui::repository_catalog::Search{filter:query.filter,topic:&query.topic,visible_topics:&visible_topics};
+   let count=matched.len();
+   let pages=count.div_ceil(PAGE_SIZE).max(1);
+   let page=requested.min(pages);
+   let start=(page-1)*PAGE_SIZE;
+   let slice=&matched[start..count.min(start+PAGE_SIZE)];
+   let filters=rv_ui::repository_catalog::Search{filter:query.filter,topic:&query.topic,visible_topics:&visible_topics,page,pages,count};
    let pulls:Vec<_>=reviews.iter().map(repo_pages::pull).collect();
    let inbox=if pulls.is_empty(){None}else{
     let Some(slug)=rv_ui::Slug::from_catalog(&f.slug) else{return unavailable()};
     Some((slug,pulls.as_slice()))
    };
-   let Ok(body)=rv_ui::repository_catalogue(chrome,&matched,!h.is_hot()||live,live,inbox,Some(filters))else{return unavailable()};
+   let Ok(body)=rv_ui::repository_catalogue(chrome,slice,!h.is_hot()||live,live,inbox,Some(filters))else{return unavailable()};
    return match (snapshot(f,&d,false,false),frontend::actor(f,&d)){
     (Some(Some(b)),Some(Some(s))) if b.visible==rows&&s==who=>(200,body),
     (Some(_),Some(_))=>browser_denied_lang(l),_=>unavailable()

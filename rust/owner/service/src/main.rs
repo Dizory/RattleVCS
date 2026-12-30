@@ -59,7 +59,7 @@ fn run()->io::Result<()>{
  let classic_mode=match options.get("--classic-large-read").map(String::as_str){None|Some("0")=>false,Some("1") if multi_mode=>true,Some(_)=>return Err(bad())};
  let select=if live_repositories{fence::Admission::cold_registry_named_existing}else if multi_mode{fence::Admission::cold_registry_named}else{fence::Admission::cold_registry};
  let mut claims=select(&path("--source-forge")?,&path("--forge-copy")?,&path("--enrollment")?,&path("--registry")?,&slug,until)?;
- if claims.is_empty()||claims.len()>8||(!multi_mode&&claims.len()!=1){return Err(bad())}
+ if claims.is_empty()||claims.len()>fence::repository_limits::repository_capacity(live_repositories)||(!multi_mode&&claims.len()!=1){return Err(bad())}
  let index=claims.iter().position(|c|c.slug()==slug&&!c.dynamic_new()).ok_or_else(bad)?;
  let claim=Arc::new(claims.remove(index));
  let mut memberships=BTreeMap::new();

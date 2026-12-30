@@ -1,6 +1,12 @@
 # Private repositories in the native Docker Application
 
-An owner can create a private repository from the repository catalogue. Names contain 1–63 lowercase ASCII letters, digits or hyphens and must start and end with a letter or digit. The paired installation admits up to eight repositories including the original anchor. Each new repository starts with an empty `main` and has its own access settings and Git tokens. The clone and push instructions are on the code page.
+An owner can create a private repository from the repository catalogue. Names contain 1–63 lowercase ASCII letters, digits or hyphens and must start and end with a letter or digit. The live paired application admits up to 32 repositories including the original anchor. Its catalogue shows 12 results per page after repository permissions and filters are applied. Each new repository starts with an empty `main` and has its own access settings and Git tokens. The clone and push instructions are on the code page.
+
+At capacity, creation returns HTTP 409 before a new registration is written. Existing repositories and their Git and LFS lanes remain available. Archived repositories still count toward the limit. The older eight-member enrollment and MCP profiles retain their previous limits and trust rules.
+
+The live profile reuses the same owner, browser and anchor workers for the larger catalogue. Git object and pack limits, the shared data and entry budgets for the stopped-state census, and startup and shutdown deadlines continue to apply. Those bounds depend on repository contents and storage performance. The repository count alone cannot guarantee verified replacement for every combination of data sizes.
+
+`scripts/verify-native-capacity.py` checks the live profile on an isolated native pair by creating 32 repositories, verifying the capacity response, pushing with stock Git, and checking LFS and permission-filtered pagination. Repeat with `--reopen` after a verified replacement. The `--legacy` fixture checks the original single-anchor profile in a separate disposable instance.
 
 Open **Git tokens** in the account menu and choose the repository. A viewer can issue a read token. A contributor can issue a write token while they hold the contributor grant. Owners manage a member's access in its settings. Each token belongs to one user and one repository. A grant change and a token revocation take effect under the same publication gate used by Git.
 

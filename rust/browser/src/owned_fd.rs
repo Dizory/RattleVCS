@@ -169,7 +169,7 @@ pub fn catalogue_target(path:&str)->bool{
  let mut seen=0;
  for field in query.split('&'){
   let Some((name,_))=field.split_once('=')else{return false};
-  let bit=match name{"q"=>1,"filter"=>2,"topic"=>4,_=>return false};
+  let bit=match name{"q"=>1,"filter"=>2,"topic"=>4,"page"=>8,_=>return false};
   if seen&bit!=0{return false;}
   seen|=bit;
  }

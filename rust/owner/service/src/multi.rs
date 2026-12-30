@@ -17,7 +17,7 @@ fn private_child(root:&File,path:&Path,name:&str)->io::Result<(File,PathBuf)>{
 }
 impl Roster{
  pub fn open(enabled:bool,classic_enabled:bool,classic_writer:Option<&str>,siblings:Vec<fence::Admission>,anchor:&Arc<fence::Admission>,halted:Arc<AtomicBool>,until:Instant)->io::Result<Self>{
-  if (!enabled&&!siblings.is_empty())||siblings.len()>7{return Err(bad())}
+  if (!enabled&&!siblings.is_empty())||siblings.len()>=fence::repository_limits::MAX_REPOSITORIES{return Err(bad())}
   if classic_writer.is_some()&&!classic_enabled{return Err(bad())}
   let mut names=BTreeSet::from([anchor.registration().to_vec()]);let mut others=BTreeMap::new();let mut classic=BTreeMap::new();
   for claim in siblings{
@@ -57,7 +57,7 @@ impl Roster{
   if self.others.is_empty(){return if root.is_none(){Ok(())}else{Err(bad())};}
   let root=root.ok_or_else(bad)?;
   let trusted=linux::repo_root(root)?;linux::private_directory(&trusted,linux::mount(&trusted)?)?;
-  let roster=linux::bounded_names(&trusted,7)?.into_iter().collect::<BTreeSet<_>>();
+  let roster=linux::bounded_names(&trusted,fence::repository_limits::LEGACY_MAX_REPOSITORIES-1)?.into_iter().collect::<BTreeSet<_>>();
   if roster!=self.others.keys().cloned().collect(){return Err(bad())}
   for (slug,m) in &mut self.others{
    let (dir,at)=private_child(&trusted,root,slug)?;

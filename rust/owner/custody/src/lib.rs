@@ -13,6 +13,8 @@ mod core;
 mod graph;
 mod packed;
 mod admission;
+#[path="../../../repository_limits.rs"]
+pub mod repository_limits;
 pub use admission::{Admission,PublishGate,CatalogueReadMember,ReadGate};
 pub use admission::{LargeAdmission,LargeReadGate,LargeWriteAdmission,ClassicRosterWriter};
 pub use packed::PackedObjects;

@@ -56,6 +56,8 @@ mod ssh_keys;
 mod repo_create;
 mod repo_import;
 mod maintenance_pages;
+#[path="../../repository_limits.rs"]
+mod repository_limits;
 use std::ffi::c_void;
 use std::io::{self, Read, Write};
 use std::process::ExitCode;
@@ -919,17 +921,17 @@ fn main()->ExitCode{
  unsafe{volume::umask(0o077);}
  // The external profile is paired-anchor only. Fresh trust and the
  // durable catalogue are separate fixed production directories.
- if (25..=33).contains(&a.len())&&matches!(a[1].as_str(),"--borrow-owner-service-catalogue-fd-external-pr-merge-v1"|"--borrow-owner-service-catalogue-fd-external-pr-merge-v2"){
+ if a.len()>=25&&matches!(a[1].as_str(),"--borrow-owner-service-catalogue-fd-external-pr-merge-v1"|"--borrow-owner-service-catalogue-fd-external-pr-merge-v2"){
   let Some(external)=external_trust::External::parse(&a[5..11])else{return ExitCode::from(3)};
   let open=match a[13].as_str(){"0"=>false,"1"=>true,_=>return ExitCode::from(3)};
   let config=copy_lease::MergeConfig{trust:std::path::Path::new(&a[11]),pack:&a[12],open,merge_commit:a[1].ends_with("-v2"),fingerprint:&a[14]};
   return if serve_owned_fd(&a[2],&a[3],&a[4],&a[15..],Some(config),Some(external)){ExitCode::SUCCESS}else{ExitCode::from(3)};
  }
- if (21..=29).contains(&a.len())&&a[1]=="--borrow-owner-service-catalogue-fd-external-v1"{
+ if a.len()>=21&&a[1]=="--borrow-owner-service-catalogue-fd-external-v1"{
   let Some(external)=external_trust::External::parse(&a[5..11])else{return ExitCode::from(3)};
   return if serve_owned_fd(&a[2],&a[3],&a[4],&a[11..],None,Some(external)){ExitCode::SUCCESS}else{ExitCode::from(3)};
  }
- if (19..=27).contains(&a.len())&&matches!(a[1].as_str(),"--borrow-owner-service-catalogue-fd-pr-merge-v1"|"--borrow-owner-service-catalogue-fd-pr-merge-v2"){
+ if a.len()>=19&&matches!(a[1].as_str(),"--borrow-owner-service-catalogue-fd-pr-merge-v1"|"--borrow-owner-service-catalogue-fd-pr-merge-v2"){
   let open=match a[7].as_str(){"0"=>false,"1"=>true,_=>return ExitCode::from(3)};
   let config=copy_lease::MergeConfig{trust:std::path::Path::new(&a[5]),pack:&a[6],open,merge_commit:a[1].ends_with("-v2"),fingerprint:&a[8]};
   return if serve_owned_fd(&a[2],&a[3],&a[4],&a[9..],Some(config),None){ExitCode::SUCCESS}else{ExitCode::from(3)};

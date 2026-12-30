@@ -8,7 +8,7 @@ use std::{collections::BTreeSet,ffi::CString,fs::File,io,os::unix::{ffi::OsStrEx
 
 pub(super) const FILE:&str="catalogue-v1";
 const HEADER:&str="RattleVCS Registered isolated catalogue v1";
-const MAX_REPOS:usize=8;
+use crate::repository_limits::{LEGACY_MAX_REPOSITORIES,MAX_REPOSITORIES};
 const MAX_WIRE:usize=4096;
 fn read(side:&File,mid:u64)->io::Result<(Vec<u8>,Id)>{
     let f=files::at(side,FILE,files::RD)?;
@@ -20,6 +20,7 @@ fn read(side:&File,mid:u64)->io::Result<(Vec<u8>,Id)>{
     Ok((bytes,ident))
 }
 pub(super) fn rows(witness:&AuthWitness,want:&[&str],until:Instant)->io::Result<()>{
+    if !(1..=MAX_REPOSITORIES).contains(&want.len()){return Err(bad());}
     core::time(until)?;
     let check=|| -> Option<()> {
         let file=witness.path().ok()?;
@@ -27,7 +28,7 @@ pub(super) fn rows(witness:&AuthWitness,want:&[&str],until:Instant)->io::Result<
         if unsafe{sqlite3_db_readonly(db.0,c"main".as_ptr().cast())}!=1{return None;}
         db.exec("PRAGMA query_only=ON; BEGIN DEFERRED;")?;
         verify_schema(&db)?;
-        let stmt=db.query(b"SELECT slug FROM main.repositories ORDER BY slug COLLATE BINARY LIMIT 9\0")?;
+        let stmt=db.query(b"SELECT slug FROM main.repositories ORDER BY slug COLLATE BINARY\0")?;
         for slug in want {
             core::time(until).ok()?;
             if stmt.step()!=ROW||stmt.field(0,TEXT,63)?!=slug.as_bytes(){return None;}
@@ -79,7 +80,7 @@ impl Catalogue {
         // Bound and obtain the complete explicit declaration before opening
         // any repo that was not already the single selected active slug.
         let declared=lines.collect::<Vec<_>>();
-        if !(1..=MAX_REPOS).contains(&declared.len()){return Err(bad());}
+        if !(1..=LEGACY_MAX_REPOSITORIES).contains(&declared.len()){return Err(bad());}
         let slugs=declared.iter().map(|line|{
             line.split_once(' ').map(|(k,_)|k).filter(|s|safe_slug(s.as_bytes())).ok_or_else(bad)
         }).collect::<io::Result<Vec<_>>>()?;

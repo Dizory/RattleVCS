@@ -190,7 +190,9 @@ fn take_fd(s:&str)->Option<i32>{
 }
 impl Hot{
  fn open(args:&[String],source:(u64,u64),dest:(u64,u64),root:&Path,old:&Path,merge:bool)->Option<(Self,File,File)>{
-  if !(10..=18).contains(&args.len()){return None;}
+  let live_repositories=args.get(9)?=="catalogue:live";
+  let first_member=9+usize::from(live_repositories);
+  if !(first_member+1..=first_member+super::repository_limits::repository_capacity(live_repositories)).contains(&args.len()){return None;}
   let a=take_fd(&args[0])?;let b=take_fd(&args[1])?;let c=take_fd(&args[2])?;
   if [a,b,c].iter().any(|k|[a,b,c].iter().filter(|x|*x==k).count()!=1){return None;}
   for fd in [a,b,c]{if unsafe{fcntl(fd,2,1)}<0{return None;}}
@@ -205,9 +207,7 @@ impl Hot{
   let gate_id=(decimal(&args[7])?,decimal(&args[8])?);
   let mut allowed=Vec::new();
   let mut peers=Vec::new();
-  let live_repositories=args[9]=="catalogue:live";
-  if args.len()>17&&!live_repositories{return None}
-  for value in &args[9+usize::from(live_repositories)..]{
+  for value in &args[first_member..]{
    if let Some(raw)=value.strip_prefix("read:"){
     let mut fields=raw.split(':');
     let (n,nonce)=(fields.next()?,fields.next()?);

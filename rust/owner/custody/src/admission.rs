@@ -259,19 +259,24 @@ impl Admission{
  pub fn registration(&self)->&[u8]{&self.reg}
  pub fn registration_witness(&self)->Option<[u8;32]>{Some(sha256(&self.reg)?.0)}
  pub(crate) fn side(&self)->(&File,u64){(&self.side,self.side_mid)}
- pub fn verify(&self)->io::Result<()>{
-  self.original.verify()?;self.copy.verify()?;self.old_db.path()?;self.new_db.path()?;
+ fn verified_side(&self)->io::Result<File>{
   let side=files::bare_dir(&self.side_path)?;
   if id(&side)?!=self.side_id||files::mount(&side)?!=self.side_mid{return Err(bad());}
+  Ok(side)
+ }
+ fn verify_dynamic_side(&self,side:&File)->io::Result<()>{
+  exact(side,if self.dynamic_new(){vec!["binding",INNER,RECEIPTS]}else{vec!["binding",GATE,INNER,RECEIPTS]})?;
+  if read(side,"binding",self.side_mid,512)?!=self.binding||id(&lock_file(side,INNER,self.side_mid)?)?!=self.inner||
+     id(&files::directory(side,RECEIPTS,self.side_mid)?)?!=self.ledger{return Err(bad());}
+  Ok(())
+ }
+ pub fn verify(&self)->io::Result<()>{
+  let side=self.verified_side()?;
   if let Some(d)=&self.dynamic {
-   exact(&side,if self.dynamic_new(){vec!["binding",INNER,RECEIPTS]}else{vec!["binding",GATE,INNER,RECEIPTS]})?;
-   if read(&side,"binding",self.side_mid,512)?!=self.binding||id(&lock_file(&side,INNER,self.side_mid)?)?!=self.inner||
-      id(&files::directory(&side,RECEIPTS,self.side_mid)?)?!=self.ledger{return Err(bad());}
-   for v in [&self.original,&self.copy]{
-    if v.marks()?!=(self.mark.clone(),self.nonce.clone()){return Err(bad());}
-   }
+   self.verify_dynamic_side(&side)?;
    return d.verify();
   }
+  self.original.verify()?;self.copy.verify()?;self.old_db.path()?;self.new_db.path()?;
   Self::side_layout(&side,self.catalogue.is_some(),self.initial)?;
   if self.initial{check_initial(&side,self.side_mid,&self.slug,&self.binding)?;}
   if read(&side,"binding",self.side_mid,512)?!=self.binding||id(&lock_file(&side,GATE,self.side_mid)?)?!=self.gate||

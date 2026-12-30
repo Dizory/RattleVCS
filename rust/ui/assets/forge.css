@@ -3589,6 +3589,7 @@ textarea:hover { border-color: var(--muted); }
 .catalogue-preferences button[aria-pressed="true"] { border-color: var(--gh-link); }
 .catalogue-settings { display: block; }
 .catalogue-settings h2 { margin-block: 0 .65rem; font-size: 1.2rem; }
+.catalogue-pagination { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: .45rem .75rem; border-top: 1px solid var(--border); padding: .65rem .95rem; }
 .repo-import-form, .repo-import-card { padding: .85rem 1rem; }
 .repo-import-card { max-width: 62rem; }
 .repo-import-card h2 { margin-block: 0 .7rem; font-size: 1.2rem; }

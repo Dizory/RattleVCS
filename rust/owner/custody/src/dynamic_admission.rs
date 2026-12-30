@@ -7,10 +7,10 @@ use super::*;
 use std::str;
 use std::collections::{BTreeMap,BTreeSet};
 use std::sync::Arc;
+use crate::repository_limits::MAX_REPOSITORIES;
 
 const REGISTRY:&str="native-enrolled-v2";
 const JOURNALS:&str="native-journals-v2";
-const MAX:usize=8;
 #[derive(Clone)]
 struct Member{identity:Id,reg:Vec<u8>,entry:Option<(Id,Vec<u8>)>}
 pub(super) struct Root{
@@ -59,7 +59,7 @@ impl Root{
   if [o,c,old_side_id].contains(&ctl_id)||[o,c].contains(&old_side_id)||
      read(&ctl,".rv-native-registered-binding",control_mid,512)?!=old_binding{return Err(bad());}
   let rg=files::directory(&ctl,REGISTRY,control_mid)?;
-  let names=files::list(&rg,MAX-1)?;
+  let names=files::list(&rg,MAX_REPOSITORIES-1)?;
   let mut slots=BTreeMap::from([(anchor.to_owned(),Member{identity:repo,reg,entry:None})]);
   let mut nonce_set=BTreeSet::new();
   nonce_set.insert(registration(&a,anchor,original.mid)?.splitn(2,|b|*b==b':').nth(1).ok_or_else(bad)?.to_vec());
@@ -85,7 +85,7 @@ impl Root{
    Ok(f)=>f,Err(e) if !existing_only&&e.kind()==io::ErrorKind::NotFound=>files::mkdir(&ctl,JOURNALS,control_mid)?,
    Err(e)=>return Err(e)
   };
-  let fresh_names=files::list(&journalroot,MAX-1)?;
+  let fresh_names=files::list(&journalroot,MAX_REPOSITORIES-1)?;
   if fresh_names.iter().any(|n|n==anchor||!slots.contains_key(n)){return Err(bad());}
   let r=Arc::new(Self{old_parent:id(&original.repo_parent()?)?,new_parent:id(&copy.repo_parent()?)?,original,copy,old_db,new_db,
    mark,nonce,anchor:anchor.to_owned(),old_repo,old_binding,old_side:old_state.to_owned(),old_side_id,old_mid,gate,
@@ -122,10 +122,18 @@ impl Root{
     gate:r.gate,inner,ledger,catalogue:None,initial:false,followup:false,dynamic:Some(r.clone()),named_dynamic:false};
    out.push(v);
   }
-  for a in &out{a.verify()?;}
+  // Every journal has a distinct durable witness. The volumes, registry,
+  // database and repository parent are one shared witness for this batch.
+  for a in &out{core::time(until)?;a.verify_dynamic_side(&a.verified_side()?)?;}
+  r.verify()?;
+  core::time(until)?;
   Ok(out)
  }
  pub(super) fn verify(&self)->io::Result<()>{
+  self.original.verify()?;self.copy.verify()?;self.old_db.path()?;self.new_db.path()?;
+  for volume in [&self.original,&self.copy]{
+   if volume.marks()?!=(self.mark.clone(),self.nonce.clone()){return Err(bad());}
+  }
   if host_layout::selected(&self.original.path,&self.copy.path)&&
      !host_layout::permitted(&self.original.path,&self.copy.path,&self.old_side,&self.control){return Err(bad());}
   let ctl=files::bare_dir(&self.control)?;
@@ -136,18 +144,23 @@ impl Root{
   if id(&rg)?!=self.registry_id||id(&journals)?!=self.journals_id{return Err(bad());}
   exact(&rg,self.slots.keys().filter(|n|*n!=&self.anchor).map(String::as_str).collect())?;
   exact(&journals,self.slots.keys().filter(|n|*n!=&self.anchor).map(String::as_str).collect())?;
-  if id(&self.original.repo_parent()?)?!=self.old_parent||id(&self.copy.repo_parent()?)?!=self.new_parent{return Err(bad());}
-  let existing=self.original.repo(&self.anchor)?;
+  let old_parent=self.original.repo_parent()?;
+  let new_parent=self.copy.repo_parent()?;
+  if id(&old_parent)?!=self.old_parent||id(&new_parent)?!=self.new_parent{return Err(bad());}
+  let anchor_dir=format!("{}.git",self.anchor);
+  exact(&old_parent,vec![&anchor_dir])?;
+  let existing=files::directory(&old_parent,&anchor_dir,self.original.mid)?;
   if id(&existing)?!=self.old_repo||registration(&existing,&self.anchor,self.original.mid)?!=self.slots[&self.anchor].reg{return Err(bad());}
   let expected=self.slots.keys().map(|n|format!("{n}.git")).collect::<Vec<_>>();
-  exact(&self.copy.repo_parent()?,expected.iter().map(String::as_str).collect())?;
+  exact(&new_parent,expected.iter().map(String::as_str).collect())?;
   for (slug,m) in &self.slots{
-   let f=self.copy.selected_repo(slug)?;
+   let f=files::directory(&new_parent,&format!("{slug}.git"),self.copy.mid)?;
    if id(&f)?!=m.identity||registration(&f,slug,self.copy.mid)?!=m.reg{return Err(bad());}
    if let Some((entry,proof))=&m.entry{
     if id(&files::at(&rg,slug,files::RD)?)?!=*entry||read(&rg,slug,self.control_mid,220)?!=*proof{return Err(bad());}
    }
   }
+  if id(&self.original.repo_parent()?)?!=self.old_parent||id(&self.copy.repo_parent()?)?!=self.new_parent{return Err(bad());}
   self.gate_fd().map(|_|())
  }
  pub(super) fn gate_fd(&self)->io::Result<File>{
