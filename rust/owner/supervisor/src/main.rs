@@ -27,14 +27,14 @@ const PATHS:&[&str]=&["--source-forge","--forge-copy","--enrollment","--registry
 const DIGESTS:&[&str]=&["--reader-sha","--writer-sha","--browser-sha","--local-hook-sha"];
 const AUTHORITY:&[&str]=&["--worker-authority","--mcp-authority","--browser-authority","--lfs-public-host"];
 const BOOLEANS:&[&str]=&["--pr-open","--pr-merge","--browser-merge-commit","--lfs-uploads","--local-hook-register","--multi-repo","--live-repositories","--classic-large-read"];
-const NUMBERS:&[&str]=&["--requests","--writer-mask","--api-mask","--lfs-public-port"];
+const NUMBERS:&[&str]=&["--requests","--writer-mask","--api-mask","--lfs-public-port","--ssh-port"];
 fn validate(k:&str,v:&str)->io::Result<()>{
  if v.is_empty()||v.len()>1024||v.chars().any(|c|c.is_control()){return Err(invalid())}
  if PATHS.contains(&k){if std::path::Path::new(v).is_absolute(){return Ok(())}}
  else if DIGESTS.contains(&k){hex(v)?;return Ok(())}
  else if AUTHORITY.contains(&k){if if k=="--lfs-public-host"{authority_policy::dns_name(v)}else{authority_policy::canonical(v)}{return Ok(())}}
  else if BOOLEANS.contains(&k){if (k=="--local-hook-register"&&v=="0")||(k!="--local-hook-register"&&matches!(v,"0"|"1")){return Ok(())}}
- else if NUMBERS.contains(&k){if let Ok(n)=v.parse::<u16>(){if k=="--requests"{if (1..=192).contains(&n){return Ok(())}}else if k!="--lfs-public-port"||n>0{return Ok(())}}}
+ else if NUMBERS.contains(&k){if let Ok(n)=v.parse::<u16>(){if k=="--requests"{if (1..=192).contains(&n){return Ok(())}}else if !matches!(k,"--lfs-public-port"|"--ssh-port")||n>0{return Ok(())}}}
  else if matches!(k,"--slug"|"--classic-large-write")&&v.len()<=128&&v.bytes().all(|c|c.is_ascii_alphanumeric()||b"-_.".contains(&c)){return Ok(())}
  Err(invalid())
 }
@@ -230,10 +230,10 @@ fn managed() -> io::Result<()> {
     compose::seal()
 }
 fn main(){let a=std::env::args().skip(1).collect::<Vec<_>>();
- if a.as_slice()==["--help"]{println!("rv-owner-supervisor --service ABSOLUTE_ELF --service-sha SHA256 --port PORT [--max-epochs N] [--verified-stop] -- OWNER_OPTIONS\nrv-owner-supervisor --operator-launch-v1\nrv-owner-supervisor --operator-launch-full-v1\nrv-owner-supervisor --operator-launch-full-v2\nrv-owner-supervisor --operator-compose-v2\nrv-owner-supervisor --docker-application [--browser-merge-commit]\nrv-owner-supervisor --compose-health\nExplicit opt-in. Operator launch is minimal PID1 profile and requires a fresh protected namespace-bound permit and verified stop. No automatic enrollment or retry after uncertainty.");return}
+ if a.as_slice()==["--help"]{println!("rv-owner-supervisor --service ABSOLUTE_ELF --service-sha SHA256 --port PORT [--max-epochs N] [--verified-stop] -- OWNER_OPTIONS\nrv-owner-supervisor --operator-launch-v1\nrv-owner-supervisor --operator-launch-full-v1\nrv-owner-supervisor --operator-launch-full-v2\nrv-owner-supervisor --operator-compose-v2\nrv-owner-supervisor --docker-application [--browser-merge-commit] [--ssh-port PORT]\nrv-owner-supervisor --compose-health\nExplicit opt-in. Operator launch is minimal PID1 profile and requires a fresh protected namespace-bound permit and verified stop. No automatic enrollment or retry after uncertainty.");return}
  if a.as_slice()==["--compose-health"]{if compose::probe().is_err(){std::process::exit(1)}return}
- if a.as_slice()==["--docker-application"]||a.as_slice()==["--docker-application","--browser-merge-commit"]{
-  if operator_launch::docker::run(a.len()==2).is_err(){eprintln!("Docker launch or clean handoff refused. Check the last verified stop and mounted stores.");std::process::exit(1)}
+ if a.first().is_some_and(|s|s=="--docker-application"){
+  if docker_options(&a[1..]).and_then(|(merge,ssh)|operator_launch::docker::run(merge,ssh)).is_err(){eprintln!("Docker launch or clean handoff refused. Check the last verified stop and mounted stores.");std::process::exit(1)}
   return
  }
  if a.as_slice()==[compose::FLAG]{
@@ -249,7 +249,27 @@ fn main(){let a=std::env::args().skip(1).collect::<Vec<_>>();
  }else{parse(a)};
  if selected.and_then(|config| run(config, None)).is_err(){eprintln!("Owner supervisor refused or stopped after an unverified epoch; manual inspection required.");std::process::exit(1)}
 }
+fn docker_options(options:&[String])->io::Result<(bool,Option<u16>)>{
+ let mut options=options.iter().map(String::as_str);
+ let mut merge=false;let mut ssh=None;
+ while let Some(flag)=options.next(){match flag{
+  "--browser-merge-commit" if !merge=>merge=true,
+  "--ssh-port" if ssh.is_none()=>ssh=Some(options.next().and_then(|p|p.parse::<u16>().ok()).filter(|p|*p>0).ok_or_else(invalid)?),
+  _=>return Err(invalid()),
+ }}
+ Ok((merge,ssh))
+}
 #[cfg(test)]mod tests{use super::*;
+ #[test]
+ fn ssh_port_is_a_separate_docker_opt_in(){
+  let flags=|v:&[&str]|v.iter().map(|s|s.to_string()).collect::<Vec<_>>();
+  assert_eq!(docker_options(&[]).unwrap(),(false,None));
+  assert_eq!(docker_options(&flags(&["--browser-merge-commit"])).unwrap(),(true,None));
+  assert_eq!(docker_options(&flags(&["--browser-merge-commit","--ssh-port","2222"])).unwrap(),(true,Some(2222)));
+  for bad in [&["--ssh-port"][..],&["--ssh-port","0"],&["--ssh-port","65536"],&["--ssh-port","22","--ssh-port","2222"]]{
+   assert!(docker_options(&flags(bad)).is_err());
+  }
+ }
  #[test]fn stop_in_a_gap_requires_a_completed_verified_epoch(){
   assert_eq!(stopped_between_epochs(0,true).unwrap(),None);
   assert_eq!(stopped_between_epochs(5,false).unwrap(),None);

@@ -18,12 +18,15 @@ pub struct Worker{pub statements:[Vec<u8>;2],until:Instant}
 impl Worker{
  pub fn connect(until:Instant)->Option<Self>{(Instant::now()<until).then(||Self{statements:[ACL.to_vec(),PAT.to_vec()],until})}
  pub fn decide(self,fields:&PolicyInput)->Option<bool>{self.permission(fields,true)}
- pub fn permission(self,f:&PolicyInput,write:bool)->Option<bool> {
+ pub fn repository_permission(&self,f:&PolicyInput,write:bool)->Option<bool> {
   if Instant::now()>=self.until||f.now<0||!matches!(f.grant.as_slice(),b""|b"viewer"|b"contributor"){return None}
-  let authorized=match f.role.as_slice(){
+  Some(match f.role.as_slice(){
    b"owner"=>true,b"writer"=>if write{f.grant==b"contributor"}else{!f.grant.is_empty()},
    b"reader"=>!write&&!f.grant.is_empty(),b"" if f.grant.is_empty()=>false,_=>return None,
-  };
+  })
+ }
+ pub fn permission(self,f:&PolicyInput,write:bool)->Option<bool> {
+  let authorized=self.repository_permission(f,write)?;
   if f.scope.is_empty(){return (!f.matched&&f.created==0&&f.expires==0).then_some(false)}
   if !matches!(f.scope.as_slice(),b"read"|b"write"){return None}
   Some(authorized&&(!write||f.scope==b"write")&&f.matched&&f.created<=f.now&&f.expires>f.now)

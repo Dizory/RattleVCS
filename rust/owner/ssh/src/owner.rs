@@ -68,11 +68,7 @@ impl Owner {
         let name = operation.service();
         let mime = format!("application/x-{name}-advertisement");
         let bytes = self.request(&format!("{root}/info/refs?service={name}"), name, &mime, None, ADVERTISEMENT_BYTES)?;
-        let preface = format!("# service={name}\n");
-        let header = format!("{:04x}{preface}0000", 4 + preface.len());
-        let refs = bytes.strip_prefix(header.as_bytes()).ok_or_else(invalid)?;
-        if !refs.ends_with(b"0000") || refs.len() <= 4 { return Err(invalid()); }
-        Ok(refs.to_vec())
+        strip_advertisement(&bytes, operation)
     }
 
     pub fn rpc(&self, root: &str, operation: Operation, payload: &[u8]) -> io::Result<Vec<u8>> {
@@ -124,6 +120,15 @@ impl Owner {
         input.read_exact(&mut bytes)?;
         Ok(bytes)
     }
+}
+
+pub fn strip_advertisement(bytes: &[u8], operation: Operation) -> io::Result<Vec<u8>> {
+    let name = operation.service();
+    let preface = format!("# service={name}\n");
+    let header = format!("{:04x}{preface}0000", 4 + preface.len());
+    let refs = bytes.strip_prefix(header.as_bytes()).ok_or_else(invalid)?;
+    if !refs.ends_with(b"0000") || refs.len() <= 4 { return Err(invalid()); }
+    Ok(refs.to_vec())
 }
 
 fn authorization(raw: &[u8]) -> Option<String> {

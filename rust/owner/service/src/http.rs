@@ -20,6 +20,10 @@ struct Request {
     initial_body:Vec<u8>,
     v1:bool,
 }
+enum TransportCredentials {
+    Pat(auth::Credentials),
+    Ssh(fence::ssh_access::Registration),
+}
 enum Bad { Invalid, TooLarge, Method, Missing, UnsupportedType }
 fn bytes_until(socket:&mut TcpStream,buf:&mut [u8],deadline:Instant)->io::Result<usize> {
     let left=deadline.saturating_duration_since(Instant::now());
@@ -92,6 +96,9 @@ fn parse(socket:&mut TcpStream,host:&str,slug:&str)->Result<Request,Bad> {
 pub(super) struct Reply { status:&'static str,mime:&'static str,body:Vec<u8>,extra:&'static str }
 pub(super) struct GraphCopy<'a>{pub branch:&'a str,pub before:Option<[u8;20]>,pub tip:[u8;20],pub inaugural:bool}
 impl Reply {
+    pub(super) fn git_payload(self) -> Option<Vec<u8>> {
+        (self.status == "200 OK" && self.mime.starts_with("application/x-git-")).then_some(self.body)
+    }
     fn error(status:&'static str,text:&'static [u8])->Self {
         Self{status,mime:JSON,body:text.to_vec(),extra:""}
     }
@@ -185,9 +192,13 @@ pub struct Smart {
     pub multi_mode:bool,
 }
 impl Smart {
-    fn permit_write(&self,who:&auth::Credentials,stop:Instant)->Result<(),Reply> {
-        if self.write_halted.load(Ordering::Acquire) {return Err(Reply::uncertain());}
-        let result=fence::permit_registered(&self.claim,&who.username,&who.pat,stop);
+    fn permit(&self,who:&TransportCredentials,write:bool,stop:Instant)->Result<(),Reply> {
+        if write && self.write_halted.load(Ordering::Acquire) {return Err(Reply::uncertain());}
+        let result=match who {
+            TransportCredentials::Pat(c) if write=>fence::permit_registered(&self.claim,&c.username,&c.pat,stop),
+            TransportCredentials::Pat(c)=>fence::permit_read_registered(&self.claim,&c.username,&c.pat,stop),
+            TransportCredentials::Ssh(key)=>fence::ssh_access::permit(&self.claim,key.owner.as_bytes(),&key.id,write,stop),
+        };
         match result{
             FixtureOutcome::Permitted=>Ok(()),
             FixtureOutcome::Denied=>Err(Reply::unauthorized()),
@@ -390,7 +401,7 @@ impl Smart {
         if self.multi_mode||strict_receipts {self.claim.receipts_complete_read(&guard,self.writer_pack_pin,stop)?;self.storage(stop).map_err(|_|bad())?;}
         self.view(stop).map_err(|_|bad())?;guard.verify()
     }
-    fn receive_request(&self,who:&auth::Credentials,view:&Snapshot,cat:&Catalogue,body:&[u8],stop:Instant,guard:Option<fence::ReadGate<'_>>)->Reply {
+    fn receive_request(&self,who:&TransportCredentials,view:&Snapshot,cat:&Catalogue,body:&[u8],stop:Instant,guard:Option<fence::ReadGate<'_>>)->Reply {
         let inaugural=self.claim.dynamic_new()&&view.effective.is_empty();
         let deletion=fence::branch_delete::supported(&self.claim);
         let plan=match self.wire.receive(view,body,stop,inaugural,deletion){Ok(p)=>p,Err(e)=>return Reply::wire(e)};
@@ -405,7 +416,7 @@ impl Smart {
         let Ok(publishing)=self.claim.enter() else {
             return Reply::error("409 Conflict",b"{\"error\":\"competing named update; refresh refs\"}\n");
         };
-        if let Err(e)=self.permit_write(who,stop){return e;}
+        if let Err(e)=self.permit(who,true,stop){return e;}
         if self.multi_mode {
             if fence::pending_pr_guard(&self.claim)!=Some(true)||self.claim.receipts_complete_publish(&publishing,self.writer_pack_pin,stop).is_err(){return self.halt()}
             if self.claim.dynamic_new(){match fence::dynamic_receive_budget(&self.claim,&publishing,stop){
@@ -418,8 +429,11 @@ impl Smart {
         if plan.delete{
             use fence::browser_branch::DeleteOutcome::*;
             let Some(old)=plan.old else{return Reply::wire(PlanError::Malformed)};
-            return match fence::branch_delete::git(&self.claim,&publishing,&who.username,&who.pat,
-                &plan.branch,old,self.writer_pack_pin,stop) {
+            let result=match who {
+                TransportCredentials::Pat(c)=>fence::branch_delete::git(&self.claim,&publishing,&c.username,&c.pat,&plan.branch,old,self.writer_pack_pin,stop),
+                TransportCredentials::Ssh(k)=>fence::branch_delete::ssh(&self.claim,&publishing,k.owner.as_bytes(),&k.id,&plan.branch,old,self.writer_pack_pin,stop),
+            };
+            return match result {
                 Deleted=>if self.confirm_deletion(&publishing,&fresh,&plan.branch,stop){Reply::receive(&plan.branch,true)}else{self.halt()},
                 Denied=>Reply::unauthorized(),
                 Protected=>Reply::deletion_refused(&plan.branch,"branch is protected"),
@@ -448,8 +462,10 @@ impl Smart {
         if !fresh.same_ref_namespace(&ready){return Reply::tip(Failure::Stale);}
         if let Err(e)=self.storage(stop){return e;}
         if self.claim.verify().is_err(){return Reply::unavailable();}
-        let result=fence::publish_registered(&self.claim,&publishing,&who.username,&who.pat,
-                                          &plan.branch,plan.old,plan.new,self.writer_pack_pin,stop);
+        let result=match who {
+            TransportCredentials::Pat(c)=>fence::publish_registered(&self.claim,&publishing,&c.username,&c.pat,&plan.branch,plan.old,plan.new,self.writer_pack_pin,stop),
+            TransportCredentials::Ssh(k)=>fence::ssh_access::publish_ref(&self.claim,&publishing,k.owner.as_bytes(),&k.id,&plan.branch,plan.old,plan.new,self.writer_pack_pin,stop),
+        };
         match result {
             FixtureOutcome::Durable|FixtureOutcome::AlreadyDurable=>{
                 let mut projected=ready.effective.clone();
@@ -478,24 +494,28 @@ impl Smart {
     pub(super) fn request(&self,socket:&mut TcpStream,host:&str)->Reply {
         let mut req=match parse(socket,host,&self.slug) {Ok(v)=>v,Err(e)=>return Reply::parse(e)};
         let who=match req.basic.as_deref().and_then(|b|auth::decode_basic(b).ok()) {
-            Some(c)=>c,None=>return Reply::unauthorized(),
+            Some(c)=>TransportCredentials::Pat(c),None=>return Reply::unauthorized(),
         };
         let start=Instant::now()+WORK;
-        if req.receive {
-            if let Err(reply)=self.permit_write(&who,start){return reply;}
-        } else {
-            match fence::permit_read_registered(&self.claim,&who.username,&who.pat,start){FixtureOutcome::Permitted=>{},FixtureOutcome::Denied=>return Reply::unauthorized(),_=>return Reply::unavailable()}
-        }
+        if let Err(reply)=self.permit(&who,req.receive,start){return reply;}
         if req.post {
             let want=req.length.unwrap_or(0);let mut bytes=[0u8;16384];
             while req.initial_body.len()<want {let capacity=(want-req.initial_body.len()).min(bytes.len());
                 let n=match bytes_until(socket,&mut bytes[..capacity],start){Ok(n) if n>0=>n,_=>return Reply::parse(Bad::Invalid)};
                 req.initial_body.extend_from_slice(&bytes[..n]);}
         }
+        self.request_body(&who,req.receive,req.post,req.v1,&req.initial_body,start)
+    }
+    pub(super) fn ssh_request(&self,key:fence::ssh_access::Registration,receive:bool,post:bool,body:&[u8])->Reply {
+        let start=Instant::now()+WORK;
+        let who=TransportCredentials::Ssh(key);
+        if let Err(reply)=self.permit(&who,receive,start){return reply;}
+        self.request_body(&who,receive,post,false,body,start)
+    }
+    fn request_body(&self,who:&TransportCredentials,receive:bool,post:bool,v1:bool,body:&[u8],start:Instant)->Reply {
         let guard=if self.multi_mode {
             let g=match self.claim.enter_read(){Ok(g)=>g,Err(_)=>return Reply::unavailable()};
-            if req.receive {if let Err(reply)=self.permit_write(&who,start){return reply;}}
-            else {match fence::permit_read_registered(&self.claim,&who.username,&who.pat,start){FixtureOutcome::Permitted=>{},FixtureOutcome::Denied=>return Reply::unauthorized(),_=>return Reply::unavailable()}}
+            if let Err(reply)=self.permit(who,receive,start){return reply;}
             if fence::pending_pr_guard(&self.claim)!=Some(true)||self.claim.receipts_complete_read(&g,self.writer_pack_pin,start).is_err(){return self.halt()}
             Some(g)
         }else{None};
@@ -503,7 +523,7 @@ impl Smart {
         let capsule=match self.storage(start){Ok(s)=>s,Err(e)=>return e};
         // Stock Git probes authentication with an empty packet before
         // starting a large chunked receive request. It has no ref update.
-        if req.post && req.receive && req.initial_body==b"0000" {
+        if post && receive && body==b"0000" {
             return Reply::success("application/x-git-receive-pack-result",Vec::new());
         }
         let cat=match Catalogue::load(&capsule,start){
@@ -511,17 +531,17 @@ impl Smart {
         };
         // The release catalogue contributes only to the upload view. Its
         // pins cannot confer publication authority or act as branch roots.
-        let tags=if req.receive{Vec::new()}else{
+        let tags=if receive{Vec::new()}else{
             match fence::published_releases(&self.claim,start)
                 .and_then(|tags|self.repo.reachable_release_tags(&view,tags,&self.rv,&cat,start)) {
                 Ok(tags)=>tags,Err(_)=>return Reply::unavailable(),
             }
         };
-        let answer=if req.post {
-            if req.receive{
-                return self.receive_request(&who,&view,&cat,&req.initial_body,start,guard);
+        let answer=if post {
+            if receive{
+                return self.receive_request(who,&view,&cat,body,start,guard);
             }
-            match self.wire.plan(&view,&tags,&req.initial_body,start) {
+            match self.wire.plan(&view,&tags,body,start) {
                 Ok(Plan::Continue)=>Reply::success(UPLOAD,NAK.to_vec()),
                 Ok(Plan::FindCommon{wants,haves})=>{
                     let common=match self.repo.common_commits(&wants,&haves,&self.rv,&cat,start){
@@ -547,22 +567,18 @@ impl Smart {
                 },
                 Err(e)=>return Reply::wire(e),
             }
-        } else if req.receive {
+        } else if receive {
             match self.wire.advertise_receive(&view,start,fence::branch_delete::supported(&self.claim)) {
                 Ok(body)=>Reply::success("application/x-git-receive-pack-advertisement",body),
                 Err(_)=>return Reply::unavailable(),
             }
         } else {
             if let Err(e)=self.repo.verify_tips(&view,&self.rv,&cat,start){return Reply::tip(e);}
-            match self.wire.advertise_tags(&view,&tags,req.v1,start) {
+            match self.wire.advertise_tags(&view,&tags,v1,start) {
                 Ok(body)=>Reply::success(ADVERT,body),Err(_)=>return Reply::unavailable(),
             }
         };
-        if req.receive {
-            if let Err(e)=self.permit_write(&who,start){return e;}
-        } else {
-            match fence::permit_read_registered(&self.claim,&who.username,&who.pat,start){FixtureOutcome::Permitted=>{},FixtureOutcome::Denied=>return Reply::unauthorized(),_=>return Reply::unavailable()}
-        }
+        if let Err(e)=self.permit(who,receive,start){return e;}
         if let Err(e)=self.storage(start){return e;}
         if let Some(g)=guard.as_ref(){if fence::pending_pr_guard(&self.claim)!=Some(true)||self.claim.receipts_complete_read(g,self.writer_pack_pin,start).is_err(){return self.halt()}}
         match self.view(start){

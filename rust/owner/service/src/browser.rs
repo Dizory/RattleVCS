@@ -19,7 +19,7 @@ struct RegisteredPr{proof:grant::Evidence,merge_commit:bool,pin:[u8;32],cache:Ar
 enum Operation{Open,Merge,MergeCommit,Squash,Source(browser_pr::SourceAction)}
 pub struct BrowserLife{child:Child,life:UnixStream,channel:UnixDatagram,_old:File,_copy:File,claim:Arc<Admission>,pr:Option<RegisteredPr>,live_repositories:bool}
 impl BrowserLife{
- pub fn start_with_merge(claim:&Arc<Admission>,members:&[Arc<Admission>],trust:&Path,program:Program,host:&str,mcp_mask:u16,api_mask:u16,merge:Option<MergePolicy<'_>>,live_repositories:bool,until:Instant)->io::Result<Self>{
+ pub fn start_with_merge(claim:&Arc<Admission>,members:&[Arc<Admission>],trust:&Path,program:Program,host:&str,mcp_mask:u16,api_mask:u16,merge:Option<MergePolicy<'_>>,live_repositories:bool,ssh_port:Option<u16>,until:Instant)->io::Result<Self>{
   let api_mask=if api_mask!=0{api_mask|rv_mcp_gateway::rest_read::SCOPES}else{0};
   // The service's ordinary roster is already frozen. Derive peer witnesses
   // from real admissions, never from HTTP paths or user-supplied grants.
@@ -66,6 +66,7 @@ impl BrowserLife{
    (false,true)=>"--borrow-owner-service-catalogue-fd-pr-merge-v1",
    (false,false)=>"--borrow-owner-service-catalogue-fd-v1"};
   cmd.env_clear().current_dir(trust).arg(mode).arg(claim.slug()).arg(host).arg(keep[0].to_string());
+  if let Some(port)=ssh_port{cmd.env("RV_BROWSER_SSH_PORT",port.to_string());}
   if let Some(e)=external{e.live().ok_or_else(bad)?;cmd.args(e.args());}
   if let Some((pr,pack,open,fingerprint,proof))=&merge_proof{
    if !proof.live(){return Err(bad())}

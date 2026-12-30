@@ -51,6 +51,8 @@ mod release_status;
 mod agent_id;
 mod accounts;
 mod account;
+#[path="../../ssh_keys.rs"]
+mod ssh_keys;
 mod repo_create;
 mod maintenance_pages;
 use std::ffi::c_void;
@@ -439,6 +441,7 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
  }
  if owned_fd::account_route(path,method){
   if state.owner.is_none(){return not_found()}
+  if path==workspace::ssh_account::PATH&&!workspace::ssh_account::enabled(f){return not_found()}
   if mode!=Some("navigate")||dest!=Some("document"){return untrusted()}
   *delivery=Delivery::Account;
   if method=="GET"{
@@ -447,6 +450,7 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
    return account::page(f,path,&cookies)
   }
   if origin.is_none()||site!=Some("same-origin"){return untrusted()}
+  if path==workspace::ssh_account::PATH&&origin!=Some(f.origin.as_str()){return untrusted()}
   if ct!=Some("application/x-www-form-urlencoded"){return bad_head()}
   let Some(size)=len.and_then(copy_lease::decimal).and_then(|n|usize::try_from(n).ok())else{return bad_head()};
   if size>8192{return answer(413,"Form too large")}

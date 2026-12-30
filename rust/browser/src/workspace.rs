@@ -29,6 +29,7 @@ pub(super) mod editor_drafts;
 pub(super) mod human_profile;
 pub(super) mod repository_catalog;
 pub(super) mod repository_archive;
+pub(super) mod ssh_account;
 #[cfg(test)]
 mod tests;
 

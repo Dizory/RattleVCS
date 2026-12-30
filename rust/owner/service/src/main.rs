@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MIT
 #![cfg(target_os="linux")]
 mod epoch;mod linux;mod auth;mod guest;mod gitread;mod http;mod wire;mod wire_rules;mod push;mod refs;mod packed;mod kernel_core;mod service;mod browser;mod live_hook;mod multi;mod classic_shared;
+mod ssh_broker;
+#[allow(dead_code)]
+#[path="../../../ssh_broker_wire.rs"] mod ssh_broker_wire;
+#[allow(dead_code)]
+#[path="../../../ssh_keys.rs"] mod ssh_keys;
 #[allow(dead_code)]
 #[path="../../../authority_policy.rs"] mod authority_policy;
 use std::{collections::BTreeMap,io,path::{Path,PathBuf},sync::Arc,time::{Instant,Duration}};
@@ -17,7 +22,7 @@ fn hex(value:&str)->io::Result<[u8;32]>{
 fn config()->io::Result<BTreeMap<String,String>>{
  const NAMES:&[&str]=&["--source-forge","--forge-copy","--enrollment","--registry","--slug","--reader-trust","--reader-program","--reader-sha","--worker-authority","--mcp-authority","--port","--requests","--supervised-epoch","--verified-stop","--multi-repo","--live-repositories","--classic-large-read","--classic-large-write","--member-trust","--writer-trust","--writer-program","--writer-sha","--writer-mask","--api-mask","--pr-trust","--pr-open","--pr-merge","--browser-merge-commit","--lfs-original","--lfs-copy","--lfs-enrollment","--lfs-public-host","--lfs-public-port","--lfs-uploads","--browser-trust","--browser-program","--browser-sha","--browser-authority","--local-hook-trust","--local-hook-program","--local-hook-sha","--local-hook-register","--local-hook-roster","--local-hook-member"];
  let mut raw=std::env::args().skip(1);let mut out=BTreeMap::new();
- while let Some(k)=raw.next(){let v=raw.next().ok_or_else(bad)?;if !NAMES.contains(&k.as_str())||out.insert(k,v).is_some(){return Err(bad())}}
+ while let Some(k)=raw.next(){let v=raw.next().ok_or_else(bad)?;if !(NAMES.contains(&k.as_str())||k=="--ssh-port")||out.insert(k,v).is_some(){return Err(bad())}}
  Ok(out)
 }
 fn run()->io::Result<()>{
@@ -166,6 +171,8 @@ fn run()->io::Result<()>{
  };
  let merge_commit=options.contains_key("--browser-merge-commit")&&boolean("--browser-merge-commit")?;
  if merge_commit&&(!options.contains_key("--browser-trust")||!boolean("--pr-open")?||!boolean("--pr-merge")?){return Err(bad());}
+ let ssh_port=options.get("--ssh-port").map(|v|v.parse::<u16>().ok().filter(|p|*p>0&&live_repositories).ok_or_else(bad)).transpose()?;
+ let ssh=ssh_port.map(|_|ssh_broker::Broker::bind()).transpose()?;
  let browser=if options.contains_key("--browser-trust"){
   let program=Program::from_operator(&path("--browser-program")?,hex(get("--browser-sha")?)?)?;
   // Only scopes actually backed by an ingress and supported by browser catalogue.
@@ -175,9 +182,9 @@ fn run()->io::Result<()>{
   Some(if let Some(expected)=merge_witness.as_ref(){
    let pr_trust=path("--pr-trust")?;
    let policy=browser::MergePolicy{trust:&pr_trust,pack_pin:pin,open:boolean("--pr-open")?,merge_commit,expected,cache:cache.clone()};
-   browser::BrowserLife::start_with_merge(&claim,&roster.claims(),&browser_trust,program,browser_host,(mcp_mask&503)|512,api_mask&503,Some(policy),live_repositories,until)?
+   browser::BrowserLife::start_with_merge(&claim,&roster.claims(),&browser_trust,program,browser_host,(mcp_mask&503)|512,api_mask&503,Some(policy),live_repositories,ssh_port,until)?
   }else{
-   browser::BrowserLife::start_with_merge(&claim,&roster.claims(),&browser_trust,program,browser_host,mcp_mask&503,api_mask&503,None,live_repositories,until)?
+   browser::BrowserLife::start_with_merge(&claim,&roster.claims(),&browser_trust,program,browser_host,mcp_mask&503,api_mask&503,None,live_repositories,ssh_port,until)?
   })
  }else{
   if ["--browser-program","--browser-sha","--browser-authority"].iter().any(|k|options.contains_key(*k)){return Err(bad())}
@@ -196,7 +203,7 @@ fn run()->io::Result<()>{
  }
  let mcp=service::Mcp::new(claim.clone(),reader,lanes,get("--mcp-authority")?.into(),key)?;
  let git=http::Smart{slug:slug.clone(),repo,expected:cache.expected.clone(),rv,wire,incoming,claim,packed_baseline:anchored.baseline,writer_pack_pin:pin,write_halted:cache.halted.clone(),multi_mode};
- if let Some(created)=service::run(mcp,git,roster,lfs,browser,hooks,port,count,epoch.as_mut())?{
+ if let Some(created)=service::run(mcp,git,roster,lfs,browser,hooks,ssh,port,count,epoch.as_mut())?{
   if !live_repositories||memberships.contains_key(&created){return Err(bad())}
   let until=Instant::now()+Duration::from_secs(8);
   let fresh=select(&path("--source-forge")?,&path("--forge-copy")?,&path("--enrollment")?,&path("--registry")?,&slug,until)?;

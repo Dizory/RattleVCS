@@ -40,6 +40,12 @@ pub fn browser(claim: &Admission, gate: &PublishGate<'_>, request: &Delete<'_>,
         |db, _| pr_sql::browser_writer(db, claim.slug(), &request.session))
 }
 
+pub fn ssh(claim: &Admission, gate: &PublishGate<'_>, user: &[u8], id: &str, branch: &str,
+    expected: Oid, pack_pin: [u8; 32], deadline: Instant) -> Outcome {
+    run(claim, gate, branch, expected, user, pack_pin, deadline,
+        |db, until| super::ssh_access::authorized(db, claim, user, id, true, until))
+}
+
 fn run(claim: &Admission, gate: &PublishGate<'_>, branch: &str, expected: Oid, actor: &[u8],
     pack_pin: [u8; 32], deadline: Instant, mut authenticated: impl FnMut(&super::Db, Instant) -> Option<bool>) -> Outcome {
     if !supported(claim) || !rv_git::valid_branch(branch.as_bytes()) { return Outcome::Protected; }

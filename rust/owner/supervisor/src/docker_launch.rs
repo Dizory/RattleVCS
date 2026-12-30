@@ -208,7 +208,7 @@ fn publish(dir: &File, previous: &[u8], state: &[u8]) -> io::Result<()> {
     dir.sync_all()
 }
 
-pub fn run(merge_commit: bool) -> io::Result<()> {
+pub fn run(merge_commit: bool, ssh_port: Option<u16>) -> io::Result<()> {
     if std::process::id() != 1 || linux::uid() != UID || unsafe { getegid() } != UID {
         return Err(bad());
     }
@@ -231,6 +231,9 @@ pub fn run(merge_commit: bool) -> io::Result<()> {
     argv.extend(["--live-repositories".into(), "1".into()]);
     if merge_commit {
         argv.extend(["--browser-merge-commit".into(), "1".into()]);
+    }
+    if let Some(port) = ssh_port {
+        argv.extend(["--ssh-port".into(), port.to_string()]);
     }
     let config = crate::parse(argv)?;
     if !config.verified_stop || config.epochs.is_some() || config.edge.is_none() {

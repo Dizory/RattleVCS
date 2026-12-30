@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: MIT
+# Optional overlay for a verified native Docker Application service named server.
+services:
+  server:
+    command: [--docker-application, --browser-merge-commit, --ssh-port, "${RV_SSH_PORT:-2222}"]
+    volumes:
+      - type: bind
+        source: ${RV_SSH_RUN:?dedicated owner-owned socket directory}
+        target: /run/rattlevcs-git-ssh
+        bind: {create_host_path: false}
+  git-ssh:
+    image: ${RV_SSH_IMAGE:?verified image built from rust/owner/ssh/Dockerfile}
+    entrypoint: [/usr/sbin/sshd, -De, -f, /etc/ssh/sshd_config.registered]
+    depends_on:
+      server: {condition: service_healthy}
+    ports:
+      - "${RV_SSH_BIND:-127.0.0.1}:${RV_SSH_PORT:-2222}:2222"
+    networks: [git_ssh]
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [SETUID, SETGID, SYS_CHROOT, KILL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /run/sshd:mode=0755,size=1m,nosuid,nodev,noexec
+    volumes:
+      - type: bind
+        source: ${RV_SSH_RUN:?dedicated owner-owned socket directory}
+        target: /run/rattlevcs-git-ssh
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${RV_SSH_HOST_KEYS:?dedicated root-owned SSH host-key directory}
+        target: /etc/rattlevcs-git-ssh
+        read_only: true
+        bind: {create_host_path: false}
+networks:
+  git_ssh: {}

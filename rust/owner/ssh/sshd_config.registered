@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: MIT
+Port 2222
+AddressFamily inet
+PidFile /run/sshd/sshd.pid
+HostKey /etc/rattlevcs-git-ssh/host_ed25519
+AuthorizedKeysFile none
+AuthorizedKeysCommand /usr/local/bin/rv-ssh-git --authorized-key %t %k
+AuthorizedKeysCommandUser rv-ssh-lookup
+AuthenticationMethods publickey
+AllowUsers git
+PermitRootLogin no
+PubkeyAuthentication yes
+PubkeyAcceptedAlgorithms ssh-ed25519
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+HostbasedAuthentication no
+PermitEmptyPasswords no
+UsePAM no
+StrictModes yes
+DisableForwarding yes
+PermitTTY no
+PermitTunnel no
+PermitUserEnvironment no
+PermitUserRC no
+MaxAuthTries 3
+MaxSessions 1
+LoginGraceTime 15
+LogLevel VERBOSE

@@ -57,6 +57,9 @@ mod file_edit;
 pub use file_edit::publish_file_edit;
 mod branch_create;
 pub mod branch_delete;
+pub mod ssh_access;
+#[path="../../../ssh_keys.rs"]
+mod ssh_keys;
 mod automation;
 mod dispatch;
 pub use dispatch::Outbox;
@@ -243,9 +246,9 @@ fn verify_schema(db:&Db)->Option<()>{
     baseline.finalize()
 }
 
-fn snapshot(db:&Db,queries:&[Vec<u8>;2],digest:&[u8;32],user:&[u8],slug:&[u8])->Option<PolicyInput>{
+fn acl_snapshot(db:&Db,query:&[u8],user:&[u8],slug:&[u8])->Option<PolicyInput>{
     let mut fields=PolicyInput{now:now()?,..PolicyInput::default()};
-    let acl=db.query(&queries[0])?;
+    let acl=db.query(query)?;
     acl.bind_text(1,user)?;
     acl.bind_text(2,slug)?;
     match acl.step(){
@@ -262,6 +265,10 @@ fn snapshot(db:&Db,queries:&[Vec<u8>;2],digest:&[u8;32],user:&[u8],slug:&[u8])->
         _=>return None,
     };
     acl.finish()?;
+    Some(fields)
+}
+fn snapshot(db:&Db,queries:&[Vec<u8>;2],digest:&[u8;32],user:&[u8],slug:&[u8])->Option<PolicyInput>{
+    let mut fields=acl_snapshot(db,&queries[0],user,slug)?;
     let pat=db.query(&queries[1])?;
     pat.bind_blob(1,digest)?;
     pat.bind_text(2,user)?;
@@ -376,15 +383,14 @@ pub fn permit_read_registered(claim:&Admission,user:&[u8],pat:&[u8],deadline:Ins
 // decisions. The sole filesystem writer is the same process owning both
 // the repo lease and the SQLite revocation fence.
 fn publish(
-    anchor:&Anchor,claim:&Admission,gate:&PublishGate<'_>,user:&[u8],digest:&[u8;32],branch:&str,
+    anchor:&Anchor,claim:&Admission,gate:&PublishGate<'_>,user:&[u8],proof:GitProof<'_>,branch:&str,
     old:Option<Oid>,new:Oid,expected_pack:Option<[u8;32]>,deadline:Instant,mut barrier:impl FnMut(&str)->Option<()>,
 )->Option<FixtureOutcome>{
     let until=deadline.min(Instant::now()+Duration::from_secs(30));
-    let slug=claim.slug().as_bytes();
     gate.verify(claim).ok()?;
     if branch.len()>192||old==Some(new)
       ||old==Some([0;20])||new==[0;20]{return Some(FixtureOutcome::Refused);}
-    if !ordinary_permit(anchor,slug,user,digest,until)?{return Some(FixtureOutcome::Denied);}
+    if !proof.permit(anchor,claim,user,until)?{return Some(FixtureOutcome::Denied);}
     let target=refs::Fixture::open(claim).ok()?;
     let guest=core::Core::open().ok()?;
     let branch_policy=policy::Policy::open().ok()?;
@@ -406,7 +412,7 @@ fn publish(
     };
     finish(anchor,snapshot)?;
     if !claim.followup_main()&&current.replay(branch,old,new,user){
-        return Some(if ordinary_permit(anchor,slug,user,digest,until)?{FixtureOutcome::AlreadyDurable}else{FixtureOutcome::Denied});
+        return Some(if proof.permit(anchor,claim,user,until)?{FixtureOutcome::AlreadyDurable}else{FixtureOutcome::Denied});
     }
     if !automation::direct(claim,branch)?{return Some(FixtureOutcome::Refused);}
     if current.snap.tip(branch).map(|r|r.value)!=old||current.consumed>=ledger::LIMIT||current.tombstoned(branch){return Some(FixtureOutcome::Refused);}
@@ -436,7 +442,7 @@ fn publish(
     let db=open_guard(anchor,true)?;
     db.signed_id()?;
     if pr_sql::pending(&db,claim.slug())?.is_some(){return Some(FixtureOutcome::Uncertain);}
-    if !authorize(&db,user,slug,digest,until)?{
+    if !proof.authorize(&db,claim,user,until)?{
         finish(anchor,db)?;return Some(FixtureOutcome::Denied);
     }
     graph.recheck(target.objects(),target.mid,old_oid,new,&packs,until).ok()?;
@@ -449,7 +455,7 @@ fn publish(
     if barrier("prepared").is_none(){return Some(FixtureOutcome::Uncertain);}
     if anchor.verify().is_none()||stage.ready().is_err()||
        graph.recheck(target.objects(),target.mid,old_oid,new,&packs,until).is_err(){return Some(FixtureOutcome::Uncertain);}
-    match authorize(&db,user,slug,digest,until){
+    match proof.authorize(&db,claim,user,until){
         Some(true)=>{},
         Some(false)=>{
             if stage.cancel().is_err()||finish(anchor,db).is_none(){return Some(FixtureOutcome::Uncertain);}
@@ -465,6 +471,22 @@ fn publish(
     Some(FixtureOutcome::Durable)
 }
 
+enum GitProof<'a>{Pat(&'a [u8;32]),Ssh(&'a str)}
+impl GitProof<'_>{
+ fn permit(&self,anchor:&Anchor,claim:&Admission,user:&[u8],until:Instant)->Option<bool>{
+  match self{
+   Self::Pat(digest)=>ordinary_permit(anchor,claim.slug().as_bytes(),user,digest,until),
+   Self::Ssh(id)=>ssh_access::permit_inner(anchor,claim,user,id,true,until),
+  }
+ }
+ fn authorize(&self,db:&Db,claim:&Admission,user:&[u8],until:Instant)->Option<bool>{
+  match self{
+   Self::Pat(digest)=>authorize(db,user,claim.slug().as_bytes(),digest,until),
+   Self::Ssh(id)=>ssh_access::authorized(db,claim,user,id,true,until),
+  }
+ }
+}
+
 /// Single trusted admitted repo and caller-held shared PR/Git gate.
 pub fn publish_registered(claim:&Admission,gate:&PublishGate<'_>,user:&[u8],pat:&[u8],branch:&str,
     old:Option<Oid>,new:Oid,expected_pack:[u8;32],deadline:Instant)->FixtureOutcome{
@@ -472,7 +494,7 @@ pub fn publish_registered(claim:&Admission,gate:&PublishGate<'_>,user:&[u8],pat:
     (||{
         let anchor=Anchor::open(claim.auth_path().ok()?.to_owned())?;
         let digest=sha256(pat)?;
-        publish(&anchor,claim,gate,user,&digest.0,branch,old,new,Some(expected_pack),deadline,|phase| initial_qa(claim,phase))
+        publish(&anchor,claim,gate,user,GitProof::Pat(&digest.0),branch,old,new,Some(expected_pack),deadline,|phase| initial_qa(claim,phase))
     })().unwrap_or(FixtureOutcome::Refused)
 }
 

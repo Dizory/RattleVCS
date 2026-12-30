@@ -61,7 +61,7 @@ fn show(
             })
             .collect::<Vec<_>>();
         human_auth::finish(f, db)?;
-        let html = rv_ui::account::security(chrome(&session, &slugs, l, notice)?, &views);
+        let html = rv_ui::account::security(chrome(&session, &slugs, l, notice)?, &views, workspace::ssh_account::enabled(f));
         Some((status, html))
     })();
     view.unwrap_or_else(unavailable)
@@ -107,6 +107,9 @@ pub(super) fn page(f: &volume::Fence, path: &str, cookies: &[&str]) -> Reply {
     if let Some(name) = owned_fd::profile_name(path) {
         return profile_card(f, &digest, l, name);
     }
+    if path == workspace::ssh_account::PATH {
+        return workspace::ssh_account::page(f, &digest, l);
+    }
     if matches!(path, "/account" | PROFILE_SAVED) {
         let notice = (path == PROFILE_SAVED).then(|| l.t("Профиль сохранён.", "Profile saved."));
         return profile_settings(f, &digest, l, notice, 200);
@@ -146,6 +149,7 @@ fn profile_settings(
             &profile.display_name,
             &profile.bio,
             profile.version,
+            workspace::ssh_account::enabled(f),
         );
         Some((status, html))
     })()
@@ -276,6 +280,9 @@ pub(super) fn post(
         Some(None) => return browser_denied_lang(l),
         None => return bad_head(),
     };
+    if path == workspace::ssh_account::PATH {
+        return workspace::ssh_account::post(f, &digest, l, &raw.0);
+    }
     if path == "/account/profile" {
         let Some((csrf, profile)) = profile_form(&raw.0) else {
             return bad_view();

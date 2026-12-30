@@ -247,6 +247,7 @@ pub(crate) const REPO_3: &[&str] = &[
     "</p>\n        ",
     "",
     "",
+    "",
     "\n      </div>\n    </details>",
 ];
 pub(crate) const REPO_4: &[&str] = &[

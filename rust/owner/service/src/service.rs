@@ -228,7 +228,7 @@ fn stop_boundary(epoch:&mut Option<&mut crate::epoch::Epoch>)->io::Result<bool>{
   crate::epoch::StopPoll::Pending=>std::thread::sleep(Duration::from_millis(5))
  }}
 }
-pub fn run(mut mcp:Mcp,git:crate::http::Smart,mut roster:crate::multi::Roster,lfs:Option<rv_owner_lfs::Lane>,mut browser:Option<crate::browser::BrowserLife>,mut hooks:Vec<crate::live_hook::LiveHook>,port:u16,count:usize,mut epoch:Option<&mut crate::epoch::Epoch>)->io::Result<Option<String>>{
+pub fn run(mut mcp:Mcp,git:crate::http::Smart,mut roster:crate::multi::Roster,lfs:Option<rv_owner_lfs::Lane>,mut browser:Option<crate::browser::BrowserLife>,mut hooks:Vec<crate::live_hook::LiveHook>,ssh:Option<crate::ssh_broker::Broker>,port:u16,count:usize,mut epoch:Option<&mut crate::epoch::Epoch>)->io::Result<Option<String>>{
  let listener=match epoch.as_deref_mut(){Some(e)=>e.listener()?,None=>TcpListener::bind((std::net::Ipv4Addr::LOCALHOST,port))?};listener.set_nonblocking(true)?;
  let actual=listener.local_addr()?.to_string();
  if let Some(e)=epoch.as_deref_mut(){e.ready()?}else{println!("LISTEN {actual}");io::stdout().flush()?;}
@@ -242,6 +242,16 @@ pub fn run(mut mcp:Mcp,git:crate::http::Smart,mut roster:crate::multi::Roster,lf
   }
   if !mcp.alive()||!roster.alive()||browser.as_mut().is_some_and(|b|!b.alive())||(roster.enabled&&git.write_halted.load(std::sync::atomic::Ordering::Acquire)){return Err(bad())}
   if !git.write_halted.load(std::sync::atomic::Ordering::Acquire){outbox.tick(&git.claim);}
+  if let Some(broker)=ssh.as_ref(){
+   if let Some((socket,uid))=broker.accept()?{
+    if stop_boundary(&mut epoch)?{control_stop=true;break}
+    if crate::ssh_broker::Broker::serve(socket,uid,&git,&roster){
+     used+=1;outbox.changed();
+     if used>=count{break}
+    }
+    if stop_boundary(&mut epoch)?{control_stop=true;break}
+   }
+  }
   match listener.accept(){
    Ok((mut stream,_))=>{
     // Close an accepted but not yet admitted connection if stop is pending.
@@ -282,7 +292,7 @@ pub fn run(mut mcp:Mcp,git:crate::http::Smart,mut roster:crate::multi::Roster,lf
     // Loop back through stop_boundary and every owner check before accept.
     match epoch.as_deref() {
      Some(owner) if owner.verified_stop_enabled() && hooks.is_empty() => {
-      owner.wait_idle(&listener, outbox.wake(deadline))?;
+      owner.wait_idle(&listener, ssh.as_ref().map(crate::ssh_broker::Broker::fd), outbox.wake(deadline))?;
      }
      _ => std::thread::sleep(Duration::from_millis(5)),
     }
@@ -292,6 +302,7 @@ pub fn run(mut mcp:Mcp,git:crate::http::Smart,mut roster:crate::multi::Roster,lf
  }
  // Close the owner's copy of the listener before consistency checks.
  if control_stop{drop(listener);}
+ drop(ssh);
  if !git.write_halted.load(std::sync::atomic::Ordering::Acquire){outbox.stop(&git.claim);}
  if !hooks.is_empty(){
   let healthy=!git.write_halted.load(std::sync::atomic::Ordering::Acquire)&&mcp.alive()&&hooks.iter_mut().all(crate::live_hook::LiveHook::alive);

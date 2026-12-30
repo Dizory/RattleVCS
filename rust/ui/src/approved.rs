@@ -445,6 +445,8 @@ pub(crate) static CATALOG: &[(&str, &str, &str)] = &[
     ("code.cannot_get_tip", "Could not determine the current commit.", "Не удалось определить текущий коммит."),
     ("code.choose_branch", "Available branches", "Доступные ветки"),
     ("code.clone_action", "Clone", "Клонировать"),
+    ("code.git_ssh_address", "Git SSH address", "Адрес Git по SSH"),
+    ("code.git_ssh_keys", "Manage SSH keys", "Управление ключами SSH"),
     ("code.commit_history", "Commit history", "История коммитов"),
     ("code.create_branch", "Create branch", "Создать ветку"),
     ("code.current_commit", "Current commit", "Текущий коммит"),

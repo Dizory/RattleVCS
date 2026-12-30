@@ -178,10 +178,10 @@ pub(super) fn render_code(a:&facts::Actor,slug:&str,loc:ui::Locale,f:&facts::Cod
   facts::CodeNode::Text(text) if rv_git::editable_text(text)&&rv_git::valid_edit_path(&f.path)=>code::EditorLinks::File,
   _=>code::EditorLinks::None,
  }}else{code::EditorLinks::None};
- code::render_with_details(c,code::Code{repo:r,permission,branch:&f.branch,branches:&branches,path:&f.path,node,commits:&committed,tip,readme,tags:None,
+ code::render_with_ssh(c,code::Code{repo:r,permission,branch:&f.branch,branches:&branches,path:&f.path,node,commits:&committed,tip,readme,tags:None,
  actions:code::Actions{named_branches:flags.branch_create,delete_branch:flags.branch_delete,lfs:flags.lfs,archive:flags.archive,commit_details:!flags.peer_read},canonical_origin:Some(origin)},
  code::ForkLinks{create:flags.fork_create&&a.access==3&&tip.is_some(),parent:flags.fork_parent.and_then(ui::Slug::from_catalog),
-  sync:a.access>=2&&!flags.archived,review:flags.fork_review},editor,flags.archived,flags.catalogue.map(|c|c.view())).ok()
+  sync:a.access>=2&&!flags.archived,review:flags.fork_review},editor,flags.archived,flags.catalogue.map(|c|c.view()),crate::workspace::ssh_account::port()).ok()
 }
 pub(super) const MAX_CODE_PAGE:usize=1024*1024;
 pub fn code_page(f:&volume::Fence,path:&str,cookies:&[&str],flags:CodeFeatures<'_>)->Reply{

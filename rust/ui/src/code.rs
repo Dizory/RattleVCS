@@ -79,6 +79,18 @@ fn clone_url(s:Code<'_>)->String{
     let path=format!("/git/{}.git",s.repo.slug.0);
     s.canonical_origin.filter(|o|validate_origin(o)).map_or_else(||path.clone(),|o|format!("{o}{path}"))
 }
+
+fn ssh_clone(s:Code<'_>,l:Locale,port:Option<u16>)->Option<String>{
+    let port=port.filter(|p|*p>0&&!s.repo.features.large)?;
+    let authority=s.canonical_origin.filter(|o|validate_origin(o))?.strip_prefix("https://")?;
+    let separator=if authority.starts_with('['){authority.find(']')?+1}else{authority.find(':').unwrap_or(authority.len())};
+    let url=escape(&format!("ssh://git@{host}:{port}/{slug}.git",host=&authority[..separator],slug=s.repo.slug.0));
+    let label=l.tr("code.git_ssh_address");let keys=l.tr("code.git_ssh_keys");
+    Some(format!(r#"<div class="gh-https">SSH</div>
+        <label class="wb-clone-field"><span class="sr-only">{label}</span>
+        <input type="text" readonly value="{url}" spellcheck="false" autocapitalize="none"></label>
+        <p><a href="/account/ssh-keys">{keys}</a></p>"#))
+}
 pub(super) fn commits(l:Locale, records:&[Commit<'_>])->String {
     timeline(l, records, None)
 }
@@ -250,6 +262,10 @@ pub fn render_with_controls(c:Chrome<'_>,s:Code<'_>,fork:ForkLinks<'_>,editor:Ed
 }
 pub fn render_with_details(c:Chrome<'_>,s:Code<'_>,fork:ForkLinks<'_>,editor:EditorLinks,archived:bool,
     details:Option<repository_catalog::Card<'_>>)->Result<String,Denial>{
+    render_with_ssh(c,s,fork,editor,archived,details,None)
+}
+pub fn render_with_ssh(c:Chrome<'_>,s:Code<'_>,fork:ForkLinks<'_>,editor:EditorLinks,archived:bool,
+    details:Option<repository_catalog::Card<'_>>,ssh_port:Option<u16>)->Result<String,Denial>{
     if !c.visible_repos.contains(&s.repo.slug){return Err(Denial::UnknownRepository)}
     let l=c.locale;let slug=s.repo.slug;let clone=clone_url(s);
     let prefix=if clone.starts_with('/'){fill(REPO_0,&[&l.tr("code.git_address_prefix")])}else{String::new()};
@@ -261,7 +277,7 @@ pub fn render_with_details(c:Chrome<'_>,s:Code<'_>,fork:ForkLinks<'_>,editor:Edi
     let cloned=escape(&clone);
     let menu=fill(REPO_3,&[&icon("code"),&l.tr("repo.code"),&icon("down"),&icon("terminal"),&l.tr("code.clone_action"),&l.tr("wb.https"),
         &l.tr("code.git_address"),&cloned,&cloned,&prefix,&l.tr("code.git_login_before_token"),&l.tr("code.git_token"),&l.tr("code.git_token_scope"),
-        &lfs_clone,&archive(l,s),&extra]);
+        &ssh_clone(s,l,ssh_port).unwrap_or_default(),&lfs_clone,&archive(l,s),&extra]);
     let search=if s.repo.features.search {
         let mut href=slug.url()+"/search";if !s.branch.is_empty(){href.push_str(&format!("?branch={}",form_pct(s.branch)))}
         fill(CODE_SEARCH_LINK_0,&[&escape(&href),&icon("search"),&l.tr("code.find_code")])

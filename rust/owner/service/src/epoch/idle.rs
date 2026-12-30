@@ -6,7 +6,7 @@ use std::{
     ffi::c_int,
     io,
     net::TcpListener,
-    os::{fd::AsRawFd, unix::net::UnixStream},
+    os::{fd::{AsRawFd, RawFd}, unix::net::UnixStream},
     time::{Duration, Instant},
 };
 
@@ -31,14 +31,14 @@ fn wait_ms(remaining: Duration) -> c_int {
     remaining.min(RECHECK).as_millis() as c_int
 }
 
-fn wait(listener: &TcpListener, control: &UnixStream, ms: c_int) -> io::Result<bool> {
-    let mut fds = [listener.as_raw_fd(), control.as_raw_fd()].map(|fd| PollFd {
+fn wait(listener: &TcpListener, control: &UnixStream, local: Option<RawFd>, ms: c_int) -> io::Result<bool> {
+    let mut fds = [listener.as_raw_fd(), control.as_raw_fd(), local.unwrap_or(-1)].map(|fd| PollFd {
         fd,
         events: POLLIN,
         revents: 0,
     });
-    // SAFETY: Linux pollfd layout, two live descriptors and two writable
-    // entries for this call. No descriptor is transferred or closed.
+    // SAFETY: Linux pollfd layout and writable entries for the live descriptors.
+    // A negative descriptor disables the optional slot. None are transferred.
     let n = unsafe { poll(fds.as_mut_ptr(), fds.len(), ms) };
     if n < 0 {
         let err = io::Error::last_os_error();
@@ -56,12 +56,12 @@ fn wait(listener: &TcpListener, control: &UnixStream, ms: c_int) -> io::Result<b
 }
 
 impl Epoch {
-    pub fn wait_idle(&self, listener: &TcpListener, deadline: Instant) -> io::Result<()> {
+    pub fn wait_idle(&self, listener: &TcpListener, local: Option<RawFd>, deadline: Instant) -> io::Result<()> {
         if !self.announced || self.listener.is_some() || !self.verified_stop {
             return Err(bad());
         }
         let ms = wait_ms(deadline.saturating_duration_since(Instant::now()));
-        wait(listener, &self.channel, ms)?;
+        wait(listener, &self.channel, local, ms)?;
         Ok(())
     }
 }
@@ -88,7 +88,7 @@ mod tests {
         assert_eq!(wait_ms(Duration::MAX), 500);
         let l = listener();
         let (_parent, channel) = UnixStream::pair().unwrap();
-        assert!(!wait(&l, &channel, 0).unwrap());
+        assert!(!wait(&l, &channel, None, 0).unwrap());
         let e = Epoch {
             listener: None,
             channel,
@@ -97,7 +97,7 @@ mod tests {
             verified_stop: false,
             stop: StopState::default(),
         };
-        assert!(e.wait_idle(&l, Instant::now()).is_err());
+        assert!(e.wait_idle(&l, None, Instant::now()).is_err());
     }
 
     #[test]
@@ -107,17 +107,17 @@ mod tests {
         let mut stop = StopState::default();
         let nonce = [3; 32];
         let _client = TcpStream::connect(l.local_addr().unwrap()).unwrap();
-        assert!(wait(&l, &channel, 0).unwrap());
+        assert!(wait(&l, &channel, None, 0).unwrap());
         parent.write_all(b"R").unwrap();
-        assert!(wait(&l, &channel, 0).unwrap());
+        assert!(wait(&l, &channel, None, 0).unwrap());
         assert_eq!(stop.poll(&channel, &nonce).unwrap(), StopPoll::Pending);
         // The waiter accepted no connection. Only StopState read the byte.
         l.accept().unwrap();
-        assert!(!wait(&l, &channel, 0).unwrap());
+        assert!(!wait(&l, &channel, None, 0).unwrap());
         parent.write_all(b"VS1").unwrap();
         parent.write_all(&nonce).unwrap();
         parent.shutdown(Shutdown::Write).unwrap();
-        assert!(wait(&l, &channel, 0).unwrap());
+        assert!(wait(&l, &channel, None, 0).unwrap());
         assert_eq!(stop.poll(&channel, &nonce).unwrap(), StopPoll::Stop);
     }
 
@@ -134,8 +134,8 @@ mod tests {
             stop: StopState::default(),
         };
         parent.write_all(b"RV").unwrap();
-        assert!(wait(&l, &e.channel, 0).unwrap());
-        e.wait_idle(&l, Instant::now() + RECHECK).unwrap();
+        assert!(wait(&l, &e.channel, None, 0).unwrap());
+        e.wait_idle(&l, None, Instant::now() + RECHECK).unwrap();
         assert_eq!(e.poll_stop().unwrap(), StopPoll::Pending);
         assert_eq!(l.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock);
         drop(parent);
@@ -147,7 +147,7 @@ mod tests {
         let l = listener();
         let (parent, channel) = UnixStream::pair().unwrap();
         drop(parent);
-        assert!(wait(&l, &channel, 0).unwrap());
+        assert!(wait(&l, &channel, None, 0).unwrap());
         assert!(StopState::default().poll(&channel, &[1; 32]).is_err());
     }
 }

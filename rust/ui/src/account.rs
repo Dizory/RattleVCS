@@ -9,6 +9,38 @@ pub struct ActiveSession<'a> {
     pub reference: &'a str,
 }
 
+pub struct SshKey<'a> {
+    pub id: &'a str,
+    pub fingerprint: &'a str,
+    pub label: &'a str,
+}
+
+pub fn ssh_keys(c: Chrome<'_>, keys: &[SshKey<'_>]) -> String {
+    let l = c.locale;
+    let title = language(l, "SSH keys", "Ключи SSH");
+    let notice = language(l, "These keys use your current repository permissions.", "Ключи используют ваши текущие права доступа к репозиториям.");
+    let label = language(l, "Key name", "Название ключа");
+    let public = language(l, "Ed25519 public key", "Открытый ключ Ed25519");
+    let add = language(l, "Add SSH key", "Добавить ключ SSH");
+    let remove = language(l, "Revoke", "Отозвать");
+    let token = csrf(c.session.csrf);
+    let navigation = navigation(l, "ssh", true);
+    let mut list = String::new();
+    for key in keys {
+        let label = escape(key.label);
+        let fingerprint = escape(key.fingerprint);
+        let id = hidden("id", key.id);
+        let _ = write!(list, r#"<li class="account-card"><p><strong>{label}</strong></p><p><code>{fingerprint}</code></p>
+            <form method="post" action="/account/ssh-keys">{token}{id}<button class="btn" name="action" value="remove">{remove}</button></form></li>"#);
+    }
+    let body = format!(r#"<section class="account-hub"><header class="page-heading"><h1>{title}</h1></header>{navigation}
+        <section class="panel account-card"><p>{notice}</p><form class="account-fields" method="post" action="/account/ssh-keys">
+            {token}<label for="ssh-key-label">{label}<input id="ssh-key-label" name="label" maxlength="48" required></label>
+            <label for="ssh-key-public">{public}<textarea id="ssh-key-public" name="key" rows="3" maxlength="512" required spellcheck="false"></textarea></label>
+            <button class="btn btn-primary" name="action" value="add">{add}</button></form></section><ul class="account-activity">{list}</ul></section>"#);
+    document(l, title, &shell_at(c, Active::Profile, None, &body, Some("/account/ssh-keys")))
+}
+
 fn language(l: Locale, en: &'static str, ru: &'static str) -> &'static str {
     match l {
         Locale::En => en,
@@ -16,10 +48,13 @@ fn language(l: Locale, en: &'static str, ru: &'static str) -> &'static str {
     }
 }
 
-fn navigation(l: Locale, security: bool) -> String {
-    format!("<nav class=\"account-tabs\" aria-label=\"{}\"><a href=\"/account\"{}>{}</a><a href=\"/account/security\"{}>{}</a></nav>",
-        language(l,"Account settings","Настройки учётной записи"),current(!security),language(l,"Profile","Профиль"),
-        current(security),language(l,"Password and sessions","Пароль и сеансы"))
+fn navigation(l: Locale, active: &str, ssh: bool) -> String {
+    let ssh_link = if ssh {
+        format!("<a href=\"/account/ssh-keys\"{}>{}</a>", current(active == "ssh"), language(l, "SSH keys", "Ключи SSH"))
+    } else { String::new() };
+    format!("<nav class=\"account-tabs\" aria-label=\"{}\"><a href=\"/account\"{}>{}</a><a href=\"/account/security\"{}>{}</a>{ssh_link}</nav>",
+        language(l,"Account settings","Настройки учётной записи"),current(active=="profile"),language(l,"Profile","Профиль"),
+        current(active=="security"),language(l,"Password and sessions","Пароль и сеансы"))
 }
 
 pub fn author(name: &str) -> String {
@@ -36,7 +71,7 @@ pub fn author(name: &str) -> String {
     }
 }
 
-pub fn profile_settings(c: Chrome<'_>, display: &str, bio: &str, version: i64) -> String {
+pub fn profile_settings(c: Chrome<'_>, display: &str, bio: &str, version: i64, ssh: bool) -> String {
     let l = c.locale;
     let t = |en, ru| language(l, en, ru);
     let title = t("Profile settings", "Настройки профиля");
@@ -44,7 +79,7 @@ pub fn profile_settings(c: Chrome<'_>, display: &str, bio: &str, version: i64) -
     let profile = author(user);
     let (display, bio) = (escape(display), escape(bio));
     let token = csrf(c.session.csrf);
-    let navigation = navigation(l, false);
+    let navigation = navigation(l, "profile", ssh);
     let body = format!("<section class=\"account-hub\"><header class=\"page-heading\"><h1>{title}</h1><p>{profile}</p></header>{navigation}\
         <nav class=\"account-catalogue-links\" aria-label=\"{}\"><a href=\"/?filter=starred\">{}</a><a href=\"/?filter=pinned\">{}</a></nav>\
         <section class=\"panel account-card\"><p>{}</p><form class=\"account-fields\" method=\"post\" action=\"/account/profile\">{token}\
@@ -193,14 +228,14 @@ pub fn profile_card(
     )
 }
 
-pub fn security(c: Chrome<'_>, sessions: &[ActiveSession<'_>]) -> String {
+pub fn security(c: Chrome<'_>, sessions: &[ActiveSession<'_>], ssh: bool) -> String {
     let l = c.locale;
     let t = |en, ru| language(l, en, ru);
     let title = t("Password and sessions", "Пароль и сеансы");
     let token = csrf(c.session.csrf);
     let who = escape(c.session.actor.name);
     let mut body = format!("<section class=\"account-hub\"><header class=\"page-heading\"><h1>{title}</h1><p>@{who}</p></header>");
-    body.push_str(&navigation(l, true));
+    body.push_str(&navigation(l, "security", ssh));
     let _ = write!(body, "<section class=\"panel account-card\"><h2>{}</h2><p>{}</p><form class=\"account-fields\" method=\"post\" action=\"/account/security/password\">{token}",
         t("Change password", "Сменить пароль"),
         t("Use at least 12 characters. Changing your password signs out your other sessions.",

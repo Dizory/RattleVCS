@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: MIT
 //! OpenSSH forced command for the ordinary Git lane. The native owner is
-//! the sole authority for PATs, repository grants, object checks and writes.
+//! the sole authority for repository grants, object checks and writes.
 #![cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
 
 mod framing;
 mod owner;
+#[allow(dead_code)]
+#[path = "../../../ssh_broker_wire.rs"] mod ssh_broker_wire;
+#[allow(dead_code)]
+#[path = "../../../ssh_keys.rs"] mod ssh_keys;
 
 use std::collections::BTreeSet;
 use std::env;
@@ -15,6 +19,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use owner::Owner;
+use ssh_broker_wire::{self as broker, Command};
 
 const MAX_UPLOAD: usize = 256 * 1024;
 const FLUSH: &[u8] = b"0000";
@@ -48,17 +53,37 @@ fn parse_command(command: &str) -> io::Result<(Operation, &str)> {
     let route = argument.strip_prefix('\'').and_then(|s| s.strip_suffix('\''))
         .and_then(|s| s.strip_suffix(".git")).ok_or_else(invalid)?;
     let slug = route.strip_prefix('/').unwrap_or(route);
-    let ascii_alnum = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
-    if slug.len() > 63 || !slug.as_bytes().first().copied().is_some_and(ascii_alnum)
-        || !slug.as_bytes().last().copied().is_some_and(ascii_alnum)
-        || !slug.bytes().all(|b| ascii_alnum(b) || matches!(b, b'-' | b'_' | b'.'))
-    {
+    if !broker::valid_slug(slug) {
         return Err(invalid());
     }
     Ok((operation, slug))
 }
 
-fn forward_upload(owner: &Owner, root: &str, in_stream: &mut BufReader<impl Read>, out: &mut impl Write) -> io::Result<()> {
+enum Gateway<'a> { Legacy(Owner), Registered(&'a str) }
+
+impl Gateway<'_> {
+    fn advertisement(&self, slug: &str, operation: Operation) -> io::Result<Vec<u8>> {
+        match self {
+            Self::Legacy(owner) => owner.advertisement(&format!("/git/{slug}.git"), operation),
+            Self::Registered(id) => {
+                let command = match operation { Operation::Upload => Command::AdvertiseUpload, Operation::Receive => Command::AdvertiseReceive };
+                owner::strip_advertisement(&broker::git(command, id, slug, &[])?, operation)
+            }
+        }
+    }
+
+    fn rpc(&self, slug: &str, operation: Operation, data: &[u8]) -> io::Result<Vec<u8>> {
+        match self {
+            Self::Legacy(owner) => owner.rpc(&format!("/git/{slug}.git"), operation, data),
+            Self::Registered(id) => {
+                let command = match operation { Operation::Upload => Command::Upload, Operation::Receive => Command::Receive };
+                broker::git(command, id, slug, data)
+            }
+        }
+    }
+}
+
+fn forward_upload(owner: &Gateway<'_>, root: &str, in_stream: &mut BufReader<impl Read>, out: &mut impl Write) -> io::Result<()> {
     let mut wants = Vec::new();
     while let Some(packet) = framing::pkt(in_stream)? {
         if packet == FLUSH { break; }
@@ -104,7 +129,7 @@ fn forward_upload(owner: &Owner, root: &str, in_stream: &mut BufReader<impl Read
     Err(invalid())
 }
 
-fn forward_receive(owner: &Owner, root: &str, input: &mut BufReader<impl Read>, out: &mut impl Write) -> io::Result<()> {
+fn forward_receive(owner: &Gateway<'_>, root: &str, input: &mut BufReader<impl Read>, out: &mut impl Write) -> io::Result<()> {
     let Some(mut command) = framing::pkt(input)? else { return Ok(()); };
     if command == FLUSH { return Ok(()); }
     if framing::pkt(input)?.as_deref() != Some(FLUSH) { return Err(invalid()); }
@@ -136,15 +161,37 @@ fn address_and_credential(arguments: &[OsString]) -> io::Result<(&str, &Path)> {
     Ok((address, Path::new(credential)))
 }
 
+fn registration(arguments: &[OsString]) -> Option<&str> {
+    let [flag, command] = arguments else { return None; };
+    if flag != "-c" { return None; }
+    let id = command.to_str()?.strip_prefix("/usr/local/bin/rv-ssh-git --key ")?;
+    ssh_keys::id(id).then_some(id)
+}
+
+fn authorized_key(kind: &OsString, encoded: &OsString) -> io::Result<()> {
+    if kind != ssh_keys::KEY_TYPE { return Err(invalid()); }
+    let encoded = encoded.to_str().ok_or_else(invalid)?;
+    let text = format!("{kind} {encoded}", kind = ssh_keys::KEY_TYPE);
+    if ssh_keys::parse(&text).filter(|key| key.encoded == encoded).is_none() { return Err(invalid()); }
+    let id = broker::lookup(encoded)?;
+    writeln!(io::stdout().lock(), "restrict,command=\"/usr/local/bin/rv-ssh-git --key {id}\" {text}")
+}
+
 fn run() -> io::Result<()> {
+    let arguments = env::args_os().skip(1).collect::<Vec<_>>();
+    if let [mode, kind, encoded] = arguments.as_slice() {
+        if mode == "--authorized-key" { return authorized_key(kind, encoded); }
+    }
     let original = env::var("SSH_ORIGINAL_COMMAND").map_err(|_| invalid())?;
     let (operation, slug) = parse_command(&original)?;
-    let arguments = env::args_os().skip(1).collect::<Vec<_>>();
-    let (address, credential) = address_and_credential(&arguments)?;
-    let address: SocketAddrV4 = address.parse().map_err(|_| invalid())?;
-    if address.ip().octets() != [127, 0, 0, 1] || address.port() == 0 { return Err(invalid()); }
-    let owner = Owner::open(address, credential)?;
-    let root = format!("/git/{slug}.git");
+    let owner = if let Some(id) = registration(&arguments) {
+        Gateway::Registered(id)
+    } else {
+        let (address, credential) = address_and_credential(&arguments)?;
+        let address: SocketAddrV4 = address.parse().map_err(|_| invalid())?;
+        if address.ip().octets() != [127, 0, 0, 1] || address.port() == 0 { return Err(invalid()); }
+        Gateway::Legacy(Owner::open(address, credential)?)
+    };
     // Bound a forced command even when an authenticated peer stops reading
     // or leaves the stdin pipe open mid-frame.
     std::thread::spawn(|| {
@@ -152,12 +199,12 @@ fn run() -> io::Result<()> {
         std::process::exit(1);
     });
     let mut out = io::stdout().lock();
-    out.write_all(&owner.advertisement(&root, operation)?)?;
+    out.write_all(&owner.advertisement(slug, operation)?)?;
     out.flush()?;
     let mut input = BufReader::new(io::stdin().lock());
     match operation {
-        Operation::Upload => forward_upload(&owner, &root, &mut input, &mut out),
-        Operation::Receive => forward_receive(&owner, &root, &mut input, &mut out),
+        Operation::Upload => forward_upload(&owner, slug, &mut input, &mut out),
+        Operation::Receive => forward_receive(&owner, slug, &mut input, &mut out),
     }
 }
 
@@ -189,5 +236,11 @@ mod tests {
         for invalid in ["/bin/sh", "/usr/local/bin/rv-ssh-git a b ; id", "/usr/local/bin/rv-ssh-git a"] {
             assert!(address_and_credential(&arguments(invalid)).is_err());
         }
+        let id = "a".repeat(64);
+        let registered = arguments(&format!("/usr/local/bin/rv-ssh-git --key {id}"));
+        assert_eq!(registration(&registered), Some(id.as_str()));
+        let trailing = arguments(&format!("/usr/local/bin/rv-ssh-git --key {id} ; id"));
+        assert!(registration(&trailing).is_none());
+        assert!(registration(&[OsString::from("--key"), OsString::from(id)]).is_none());
     }
 }
