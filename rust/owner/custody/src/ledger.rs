@@ -71,13 +71,14 @@ fn decode_revision(raw:&[u8],original:usize,versioned:bool)->io::Result<Option<u
  Ok(versioned.then(||u32::from_be_bytes(raw[original..].try_into().unwrap())))
 }
 #[derive(Clone)]
-enum Actor{Git(Vec<u8>),Pr(PrTxn),Resolution(ResolutionTxn)}
+enum Actor{Git(Vec<u8>),BrowserBranch(Vec<u8>),Pr(PrTxn),Resolution(ResolutionTxn)}
 #[derive(Clone)]
 struct Intent{n:u32,root:Id,db:Id,parent:Id,branch:String,old:Option<Ref>,new:Ref,actor:Actor,packs:[u8;32]}
 impl Intent{
  fn bytes(&self)->Vec<u8>{
   let (tag,actor)=match &self.actor{
    Actor::Git(name)=>(b"RPB1",name.clone()),
+   Actor::BrowserBranch(name)=>(b"RPB2",name.clone()),
    Actor::Pr(p)=>(match (p.revision,p.three_way){
     (None,false)=>b"RPP1",(None,true)=>b"RPP2",(Some(_),false)=>b"RPP3",(Some(_),true)=>b"RPP4",
    },p.encode().expect("validated durable PR identity")),
@@ -95,7 +96,7 @@ impl Intent{
   body
  }
  fn read(bytes:&[u8])->io::Result<Self>{
-  if bytes.len()!=RECORD||!matches!(&bytes[..4],b"RPB1"|b"RPP1"|b"RPP2"|b"RPP3"|b"RPP4"|b"RPR1"|b"RPR2"|b"RPU1"|b"RPU2"){return Err(bad());}
+  if bytes.len()!=RECORD||!matches!(&bytes[..4],b"RPB1"|b"RPB2"|b"RPP1"|b"RPP2"|b"RPP3"|b"RPP4"|b"RPR1"|b"RPR2"|b"RPU1"|b"RPU2"){return Err(bad());}
   let pr=bytes.starts_with(b"RPP");
   let n=u32::from_be_bytes(bytes[4..8].try_into().unwrap());
   let root=id(&bytes[8..24]);let db=id(&bytes[24..40]);let parent=id(&bytes[40..56]);
@@ -118,7 +119,11 @@ impl Intent{
    if old.map_or(true,|r|r.value==txn.base)||new.value==txn.base{return Err(bad());}
    Actor::Resolution(txn)
   }else{
-   if !safe_user(actor){return Err(bad());}Actor::Git(actor.to_vec())
+   if !safe_user(actor){return Err(bad());}
+   if bytes.starts_with(b"RPB2"){
+    if old.is_some()||branch=="main"{return Err(bad());}
+    Actor::BrowserBranch(actor.to_vec())
+   }else{Actor::Git(actor.to_vec())}
   };
   Ok(Self{n,root,db,parent,old,new,branch,actor,packs:bytes[389..].try_into().unwrap()})
  }
@@ -178,7 +183,7 @@ fn dynamic_row(r:&Intent,named:bool)->bool{
  if !named{return r.branch=="main"&&matches!(&r.actor,Actor::Git(_))&&(r.n==1)==r.old.is_none();}
  if r.n==1{return r.branch=="main"&&r.old.is_none()&&matches!(&r.actor,Actor::Git(_));}
  if r.branch=="main"&&r.old.is_none(){return false;}
- matches!(&r.actor,Actor::Git(_))||r.old.is_some()
+ matches!(&r.actor,Actor::Git(_)|Actor::BrowserBranch(_))||r.old.is_some()
 }
 fn filename(n:u32,phase:u8)->String{format!("{n:04}.{}",phase as char)}
 fn entry(name:&str)->io::Result<u32>{
@@ -238,7 +243,7 @@ fn versioned_actor(actor:&Actor)->Option<(u32,u32)>{
  match actor{
   Actor::Pr(txn)=>Some((txn.number,txn.revision?)),
   Actor::Resolution(txn)=>Some((txn.number,txn.revision?)),
-  Actor::Git(_)=>None,
+  Actor::Git(_)|Actor::BrowserBranch(_)=>None,
  }
 }
 impl Journal<'_>{
@@ -265,7 +270,7 @@ impl Journal<'_>{
     if r.branch!=row.source||receipt.from!=rev.source||txn.base!=rev.target||
        !matches!(row.status.as_str(),"open"|"closed"|"merged"){return Err(bad());}
    },
-   Actor::Git(_)=>return Err(bad()),
+   Actor::Git(_)|Actor::BrowserBranch(_)=>return Err(bad()),
   }
   Ok(())
  }
@@ -564,6 +569,10 @@ impl Journal<'_>{
  pub fn prepare(&self,cur:&Current,branch:&str,new:Oid,actor:&[u8])->io::Result<Stage<'_>>{
   if !safe_user(actor){return Err(bad());}
   self.prepare_actor(cur,branch,new,Actor::Git(actor.to_vec()))
+ }
+ pub(crate) fn prepare_browser_branch(&self,cur:&Current,branch:&str,new:Oid,actor:&[u8])->io::Result<Stage<'_>>{
+  if !safe_user(actor)||branch=="main"||cur.snap.tip(branch).is_some(){return Err(bad());}
+  self.prepare_actor(cur,branch,new,Actor::BrowserBranch(actor.to_vec()))
  }
  pub(crate) fn prepare_pr(&self,cur:&Current,branch:&str,new:Oid,txn:&PrTxn)->io::Result<Stage<'_>>{
   txn.encode()?;

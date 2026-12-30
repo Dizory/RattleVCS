@@ -252,7 +252,7 @@ pub fn run(mut mcp:Mcp,git:crate::http::Smart,mut roster:crate::multi::Roster,lf
        // handback checks before admitting a potential roster transition.
        roster.final_checks(&git,Instant::now()+Duration::from_secs(8),true)?;
       }
-      if let Some(created)=browser.serve(stream,&path,post)?{return Ok(Some(created))}
+      if let Some(created)=browser.serve(stream,&path,post,&git,&roster)?{return Ok(Some(created))}
      }
      _=>send(&mut stream,response(404,br#"{"error":"not found"}"#)),
     }

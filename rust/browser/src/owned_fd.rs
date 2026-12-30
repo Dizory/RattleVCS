@@ -138,6 +138,7 @@ pub fn lane<'a>(path:&'a str,method:&str)->Option<(Lane,Option<&'a str>)>{
  }
  if method=="POST"&&matches!(path,"/users"|"/roles"){return Some((Lane::Gate,None))}
  if matches!(path,"/repos"|"/repos/new"){return Some((Lane::Gate,None))}
+ if path=="/branches"{return (method=="POST").then_some((Lane::Nested,None))}
  if path=="/tokens"&&method=="GET"{return Some((Lane::Gate,None))}
  if path=="/native/accounts"{return Some((Lane::Stopped,None))}
  if let Some(rest)=path.strip_prefix("/native/agents/"){

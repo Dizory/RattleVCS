@@ -64,6 +64,15 @@ pub(super) fn exchange(
     bytes: &[u8],
     owner_alive: impl Fn() -> bool,
 ) -> Option<Outcome> {
+    exchange_reply(socket, bytes, owner_alive, Outcome::decode)
+}
+
+pub(super) fn exchange_reply<T>(
+    socket: &UnixDatagram,
+    bytes: &[u8],
+    owner_alive: impl Fn() -> bool,
+    decode: impl FnOnce(&[u8]) -> Option<T>,
+) -> Option<T> {
     // The descriptor loop already polls every 200 ms. A datagram socket
     // doesn't signal EOF when the owner dies. Check the separate lifetime
     // stream on each timeout so our borrowed leases are released promptly.
@@ -74,7 +83,7 @@ pub(super) fn exchange(
     let mut reply = [0; 6];
     while Instant::now() < deadline {
         match socket.recv(&mut reply) {
-            Ok(n) => return Outcome::decode(&reply[..n]),
+            Ok(n) => return decode(&reply[..n]),
             Err(e)
                 if matches!(
                     e.kind(),

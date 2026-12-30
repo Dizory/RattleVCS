@@ -197,6 +197,36 @@ impl Smart {
         Ok(snapshot)
     }
     fn halt(&self)->Reply {self.write_halted.store(true,Ordering::Release);Reply::uncertain()}
+    pub(super) fn create_browser_branch(&self,request:&fence::browser_branch::Create<'_>)->fence::browser_branch::Outcome{
+        use fence::browser_branch::Outcome;
+        let stop=Instant::now()+Duration::from_secs(8);
+        let Ok(gate)=self.claim.enter()else{return Outcome::Unavailable};
+        let Ok(before)=self.view(stop)else{return Outcome::Unavailable};
+        let Ok(target)=crate::gitread::oid(request.expected.as_bytes())else{return Outcome::Conflict};
+        if before.effective.get(request.source)!=Some(&target)||before.effective.contains_key(request.target){
+            return Outcome::Conflict
+        }
+        let outcome=fence::create_browser_branch(&self.claim,&gate,request,self.writer_pack_pin,stop);
+        if outcome==Outcome::Created{
+            let mut projected=before.effective.clone();
+            projected.insert(request.target.to_owned(),target);
+            let confirmed=self.repo.capture(&self.rv,stop).is_ok_and(|after|after.effective==projected)
+                &&self.storage(stop).is_ok()
+                &&self.claim.receipts_complete_publish(&gate,self.writer_pack_pin,stop).is_ok()
+                &&self.expected.lock().ok().is_some_and(|mut current|{
+                    if *current!=before.effective{return false}
+                    *current=projected;
+                    true
+                });
+            if !confirmed{
+                self.write_halted.store(true,Ordering::Release);
+                return Outcome::Uncertain
+            }
+        }else if outcome==Outcome::Uncertain{
+            self.write_halted.store(true,Ordering::Release);
+        }
+        outcome
+    }
     pub(super) fn final_check(&self,stop:Instant,strict_receipts:bool)->io::Result<()> {
         let bad=||io::Error::other("registered epoch final validation refused");
         if self.write_halted.load(Ordering::Acquire){return Err(bad())}
