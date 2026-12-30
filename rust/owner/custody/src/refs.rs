@@ -2,13 +2,18 @@
 //! Anchored ordinary branch-only fixture. Rattle owns accepted branch grammar
 //! and namespace collision policy; path operations still reject unsafe leaves.
 use crate::{core::{self,Core},files::{self,bad,Id,Stamp},policy::Policy,Admission,Oid};
-use std::{collections::BTreeMap,fs::File,io,path::PathBuf,time::Instant};
+use rv_kernel::ordinary_limits::{branch_archive_ordinal, BRANCH_ARCHIVE_DIRECTORY, BRANCH_ARCHIVE_NAMESPACE, BRANCH_TRANSACTIONS};
+use std::{collections::{BTreeMap,BTreeSet},fs::File,io,path::PathBuf,time::Instant};
 use std::os::unix::fs::MetadataExt;
 
 pub const MAX_REFS:usize=128;
 pub const MAX_NAMESPACE:usize=1280;
 pub const MAX_PACKED:usize=128*1024;
 pub(crate) const CONFIG:&[u8]=b"[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = true\n";
+
+pub(crate) fn can_delete_branch(branch:&str)->bool{
+ branch!="main"&&branch!="fork-incoming"&&!branch.starts_with("fork-incoming/")
+}
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct Ref{pub value:Oid,pub inode:Id,pub mtime:(i64,i64),pub loose:bool}
@@ -22,18 +27,24 @@ pub fn candidate(f:&File,mid:u64)->io::Result<Ref>{
  if raw.len()!=41||raw[40]!=b'\n'{return Err(bad());}
  Ok(Ref::by(core::oid(&raw[..40]).ok_or_else(bad)?,stamp,true))
 }
-#[derive(Default,PartialEq,Eq)]
+#[derive(Clone,Default,PartialEq,Eq)]
 pub struct Snapshot{
  pub refs:BTreeMap<String,Ref>,
  pub dirs:BTreeMap<String,Id>,
  pub locks:BTreeMap<String,Ref>,
  pub packed:Option<Stamp>,
+ pub packed_branches:BTreeSet<String>,
+ pub archives:BTreeMap<u32,Ref>,
+ pub archive_dir:Option<Id>,
  pub entries:usize,
 }
 impl Snapshot {
  pub fn tip(&self,branch:&str)->Option<Ref>{self.refs.get(branch).copied()}
  pub fn ready(&self)->BTreeMap<String,Oid>{
   self.refs.iter().map(|(name,at)|(name.clone(),at.value)).collect()
+ }
+ pub(crate) fn retained_tips(&self)->impl Iterator<Item=Oid>+'_ {
+  self.refs.values().chain(self.archives.values()).map(|r|r.value)
  }
  pub fn check_candidate(&self,branch:&str,policy:&Policy,until:Instant)->io::Result<()>{
   if !policy.good(branch,until)?{return Err(bad());}
@@ -106,8 +117,8 @@ impl<'p> Fixture<'p>{
   if files::get(&root,".rv-forge-registration",160,self.mid)?.0!=self.claim.registration()||
      files::get(&root,"HEAD",64,self.mid)?.0!=b"ref: refs/heads/main\n"||
      files::get(&root,"config",128,self.mid)?.0!=CONFIG{return Err(bad());}
-  for name in files::list(&refs,2)?{
-   if name=="heads"{continue;}
+  for name in files::list(&refs,3)?{
+   if name=="heads"||name==BRANCH_ARCHIVE_NAMESPACE{continue;}
    if name!="tags"||!files::list(&files::directory(&refs,"tags",self.mid)?,1)?.is_empty(){return Err(bad());}
   }
   if files::optional(&root,"packed-refs.lock")?.is_some(){return Err(bad());}Ok(())
@@ -133,6 +144,7 @@ impl<'p> Fixture<'p>{
    if row.get(40)!=Some(&b' '){return Err(bad());}
    let name=std::str::from_utf8(&row[41..]).map_err(|_|bad())?;
    if name.contains('/')||out.refs.insert(name.to_owned(),Ref::by(oid,stamp,false)).is_some(){return Err(bad());}
+   out.packed_branches.insert(name.to_owned());
   }
   if rows!=out.refs.len(){return Err(bad());}
   out.packed=Some(stamp);
@@ -160,11 +172,32 @@ impl<'p> Fixture<'p>{
   if out.entries>MAX_NAMESPACE{return Err(bad());}
   Ok(())
  }
+ pub(crate) fn archive(&self,create:bool)->io::Result<Option<File>>{
+  let directory=|parent,name|match files::directory(parent,name,self.mid){
+   Ok(dir)=>Ok(Some(dir)),
+   Err(e) if e.kind()==io::ErrorKind::NotFound&&create=>files::mkdir(parent,name,self.mid).map(Some),
+   Err(e) if e.kind()==io::ErrorKind::NotFound=>Ok(None),
+   Err(e)=>Err(e),
+  };
+  let Some(namespace)=directory(&self.refs,BRANCH_ARCHIVE_NAMESPACE)? else{return Ok(None)};
+  if files::list(&namespace,1)?.iter().any(|n|n!=BRANCH_ARCHIVE_DIRECTORY){return Err(bad());}
+  directory(&namespace,BRANCH_ARCHIVE_DIRECTORY)
+ }
  pub fn snapshot(&self,guest:&Core,policy:&Policy,until:Instant)->io::Result<Snapshot>{
   self.verify()?;
   let mut snap=Snapshot::default();
   Self::packed(&self.root,self.mid,guest,until,&mut snap)?;
   Self::walk(self.mid,&self.heads,"",1,&mut snap,until)?;
+  if let Some(dir)=self.archive(false)?{
+   snap.archive_dir=Some(files::inode(&dir,true,self.mid)?);
+   let names=files::list(&dir,BRANCH_TRANSACTIONS as usize)?;
+   for name in &names{
+    core::time(until)?;
+    let n=branch_archive_ordinal(name).ok_or_else(bad)?;
+    snap.archives.insert(n,candidate(&files::at(&dir,name,files::RD)?,self.mid)?);
+   }
+   if files::list(&dir,BRANCH_TRANSACTIONS as usize)?!=names{return Err(bad());}
+  }
   if self.initial_main()||(self.dynamic_new()&&!self.named_dynamic()){ 
    if (self.followup_main()&&snap.refs.is_empty())||snap.packed.is_some()||!snap.dirs.is_empty()||
       snap.refs.keys().any(|n|n!="main")||snap.locks.keys().any(|n|n!="main"){return Err(bad());}

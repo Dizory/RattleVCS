@@ -20,6 +20,16 @@ pub const EXPORT_PACK: usize = 49 * MIB;
 pub const RELEASE_TAGS: usize = 256;
 pub const ADVERTISEMENT_BYTES: usize = 64 * 1024;
 pub const BRANCH_TRANSACTIONS: u32 = 512;
+pub const BRANCH_ARCHIVE_NAMESPACE: &str = "rattlevcs";
+pub const BRANCH_ARCHIVE_DIRECTORY: &str = "archive";
+
+pub fn branch_archive_ordinal(name: &str) -> Option<u32> {
+    if name.len() != 4 || !name.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let number = name.parse().ok()?;
+    (1..=BRANCH_TRANSACTIONS).contains(&number).then_some(number)
+}
 
 pub const STORED_OBJECTS: usize = 16_384;
 pub const STORED_BYTES: u64 = 128 * MIB as u64;

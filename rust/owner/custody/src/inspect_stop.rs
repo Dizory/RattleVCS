@@ -151,7 +151,7 @@ fn inspect_members(owners:&[Admission],anchor:&Admission,guest:&Core,policy:&Pol
   let snapshot=ledger.inspect_copy_born_complete()?;
   member.receipts_complete_read(&gate,packs.pin(),until)?;
   if let Some(tip)=snapshot.tip("main"){
-   let graph=graph::check(fixture.objects(),fixture.mid,snapshot.refs.values().map(|r|r.value),[0;20],tip.value,guest,&packs,until)?;
+   let graph=graph::check(fixture.objects(),fixture.mid,snapshot.retained_tips(),[0;20],tip.value,guest,&packs,until)?;
    graph.recheck(fixture.objects(),fixture.mid,[0;20],tip.value,&packs,until)?;
   }else{
    graph::inventory(fixture.objects(),fixture.mid,&packs,until)?;
@@ -193,7 +193,7 @@ fn with_scoped_inspection<T>(source:&Path,target:&Path,state:&Path,control:&Path
  classified(profile,ReceiptPrRow,claim.receipts_complete_read(&gate,packs.pin(),until))?;
  if classified(profile,BaselineGraph,pack_baseline(source,slug,until))?!=classified(profile,BaselineGraph,pack_baseline(target,slug,until))?{return refuse(BaselineGraph);}
  let tip=classified(profile,BaselineGraph,snap.tip("main").ok_or_else(bad))?.value;
- let proof=classified(profile,BaselineGraph,graph::check(fixture.objects(),fixture.mid,snap.refs.values().map(|r|r.value),[0;20],tip,&guest,&packs,until))?;
+ let proof=classified(profile,BaselineGraph,graph::check(fixture.objects(),fixture.mid,snap.retained_tips(),[0;20],tip,&guest,&packs,until))?;
  match profile{
   Profile::Minimal=>{database(source,until)?;database(target,until)?;}
   Profile::FullAnchor|Profile::Application=>classified(profile,Database,with_database(source,until,|db|{

@@ -77,15 +77,18 @@ fn decode_revision(raw:&[u8],original:usize,versioned:bool)->io::Result<Option<u
  Ok(versioned.then(||u32::from_be_bytes(raw[original..].try_into().unwrap())))
 }
 #[derive(Clone)]
-enum Actor{Git(Vec<u8>),BrowserBranch(Vec<u8>),WebEdit(Vec<u8>),Template(Vec<u8>),Fork{user:Vec<u8>,source:[u8;32]},ForkSync(Vec<u8>),
+enum Actor{Git(Vec<u8>),BrowserBranch(Vec<u8>),Delete{user:Vec<u8>,archive:Id},WebEdit(Vec<u8>),Template(Vec<u8>),Fork{user:Vec<u8>,source:[u8;32]},ForkSync(Vec<u8>),
  ForkReview{user:Vec<u8>,source:[u8;32],base:Oid},Pr(PrTxn),Resolution(ResolutionTxn)}
 #[derive(Clone)]
 struct Intent{n:u32,root:Id,db:Id,parent:Id,branch:String,old:Option<Ref>,new:Ref,actor:Actor,packs:[u8;32]}
 impl Intent{
+ fn deleted(&self)->Option<Id>{match self.actor{Actor::Delete{archive,..}=>Some(archive),_=>None}}
+ fn landed_ref(&self)->Option<Ref>{self.deleted().is_none().then_some(self.new)}
  fn bytes(&self)->Vec<u8>{
   let (tag,actor)=match &self.actor{
    Actor::Git(name)=>(b"RPB1",name.clone()),
    Actor::BrowserBranch(name)=>(b"RPB2",name.clone()),
+   Actor::Delete{user,..}=>(b"RPD1",user.clone()),
    Actor::WebEdit(name)=>(b"RPE1",name.clone()),
    Actor::Template(name)=>(b"RPT1",name.clone()),
    Actor::Fork{user,..}=>(b"RPF1",user.clone()),
@@ -107,7 +110,11 @@ impl Intent{
    body[crate::browser_fork::SOURCE_FIELD].copy_from_slice(source);
    body[88..108].copy_from_slice(base);
   }
-  encode_ref(&mut body,Some(self.new));
+  if let Some(archive)=self.deleted(){
+   body.extend_from_slice(&archive.0.to_be_bytes());
+   body.extend_from_slice(&archive.1.to_be_bytes());
+   body.resize(162,0);
+  }else{encode_ref(&mut body,Some(self.new));}
   body.push(actor.len() as u8);body.extend_from_slice(&actor);body.resize(195,0);
   body.extend_from_slice(&(self.branch.len() as u16).to_be_bytes());
   body.extend_from_slice(self.branch.as_bytes());body.resize(389,0);
@@ -115,25 +122,30 @@ impl Intent{
   body
  }
  fn read(bytes:&[u8])->io::Result<Self>{
-  if bytes.len()!=RECORD||!matches!(&bytes[..4],b"RPB1"|b"RPB2"|b"RPE1"|b"RPT1"|b"RPF1"|b"RPF2"|b"RPF3"|b"RPP1"|b"RPP2"|b"RPP3"|b"RPP4"|b"RPP5"|b"RPP6"|b"RPR1"|b"RPR2"|b"RPU1"|b"RPU2"){return Err(bad());}
+  if bytes.len()!=RECORD||!matches!(&bytes[..4],b"RPB1"|b"RPB2"|b"RPD1"|b"RPE1"|b"RPT1"|b"RPF1"|b"RPF2"|b"RPF3"|b"RPP1"|b"RPP2"|b"RPP3"|b"RPP4"|b"RPP5"|b"RPP6"|b"RPR1"|b"RPR2"|b"RPU1"|b"RPU2"){return Err(bad());}
   let pr=bytes.starts_with(b"RPP");
   let n=u32::from_be_bytes(bytes[4..8].try_into().unwrap());
   let root=id(&bytes[8..24]);let db=id(&bytes[24..40]);let parent=id(&bytes[40..56]);
   let fork=bytes.starts_with(b"RPF1");
   let review=bytes.starts_with(b"RPF3");
+  let delete=bytes.starts_with(b"RPD1");
   let old=if fork||review{
    let start=if fork{88}else{108};
    if bytes[start..109].iter().any(|&v|v!=0){return Err(bad());}
    None
   }else{decode_ref(&bytes[56..109])?};
-  let new=decode_ref(&bytes[109..162])?.filter(|r|r.loose).ok_or_else(bad)?;
+  let archive=delete.then(||id(&bytes[109..125]));
+  let new=if let Some(archive)=archive{
+   if archive.0!=root.0||archive.1==0||bytes[125..162].iter().any(|&v|v!=0){return Err(bad());}
+   old.filter(|r|r.loose).ok_or_else(bad)?
+  }else{decode_ref(&bytes[109..162])?.filter(|r|r.loose).ok_or_else(bad)?};
   let a_len=bytes[162] as usize;
   let n_len=u16::from_be_bytes(bytes[195..197].try_into().unwrap()) as usize;
   if !(1..=LIMIT).contains(&n)||!(1..=32).contains(&a_len)||!(1..=192).contains(&n_len)
    ||bytes[163+a_len..195].iter().any(|&v|v!=0)
    ||bytes[197+n_len..389].iter().any(|&v|v!=0)
    ||new.inode.0!=root.0||parent.0!=root.0||[root.1,db.1,parent.1,new.inode.1].contains(&0)
-   ||old.is_some_and(|r|r.inode.0!=root.0||r.value==new.value||r.inode==new.inode){return Err(bad());}
+   ||!delete&&old.is_some_and(|r|r.inode.0!=root.0||r.value==new.value||r.inode==new.inode){return Err(bad());}
   let branch=std::str::from_utf8(&bytes[197..197+n_len]).map_err(|_|bad())?.to_owned();
   let actor=&bytes[163..163+a_len];
   let actor=if pr{
@@ -150,7 +162,10 @@ impl Intent{
    Actor::Resolution(txn)
   }else{
    if !safe_user(actor){return Err(bad());}
-   if fork{
+   if let Some(archive)=archive{
+    if !super::refs::can_delete_branch(&branch){return Err(bad());}
+    Actor::Delete{user:actor.to_vec(),archive}
+   }else if fork{
     if branch!="main"{return Err(bad());}
     Actor::Fork{user:actor.to_vec(),source:bytes[crate::browser_fork::SOURCE_FIELD].try_into().map_err(|_|bad())?}
    }else if bytes.starts_with(b"RPF2"){
@@ -246,6 +261,12 @@ fn entry(name:&str)->io::Result<u32>{
 }
 pub struct Current{pub snap:Snapshot,pub consumed:u32,pub stock_witness:bool,published:Vec<Intent>,last:BTreeMap<String,Intent>,resolutions:BTreeMap<u32,ResolutionReceipt>}
 impl Current{
+ pub fn tombstoned(&self,branch:&str)->bool{
+  self.last.get(branch).is_some_and(|row|row.deleted().is_some())
+ }
+ pub(crate) fn replay_delete(&self,branch:&str,old:Oid,user:&[u8])->bool{
+  self.last.get(branch).is_some_and(|r|matches!(&r.actor,Actor::Delete{user:actor,..} if actor==user)&&r.new.value==old)
+ }
  pub(crate) fn resolution(&self,number:u32)->Option<&ResolutionReceipt>{self.resolutions.get(&number)}
  pub(crate) fn revision(&self,row:&crate::pr_sql::Row)->Option<crate::pr_revisions::Revision>{
   revision(row,&self.published)
@@ -289,14 +310,14 @@ impl ResolutionReceipt{
 pub(crate) enum PrPhase{Staged,Landed,Aborted}
 fn revision(row:&crate::pr_sql::Row,prior:&[Intent])->Option<crate::pr_revisions::Revision>{
  use crate::pr_revisions::{history,Change};
- let changes:Vec<_>=prior.iter().map(|r|Change{branch:&r.branch,before:r.old.map(|v|v.value),after:r.new.value}).collect();
+ let changes:Vec<_>=prior.iter().filter(|r|r.deleted().is_none()).map(|r|Change{branch:&r.branch,before:r.old.map(|v|v.value),after:r.new.value}).collect();
  history(&row.source,&row.target,row.from,row.base,&changes)?.last().copied()
 }
 fn versioned_actor(actor:&Actor)->Option<(u32,u32)>{
  match actor{
   Actor::Pr(txn)=>Some((txn.number,txn.revision?)),
   Actor::Resolution(txn)=>Some((txn.number,txn.revision?)),
-  Actor::Git(_)|Actor::BrowserBranch(_)|Actor::WebEdit(_)|Actor::Template(_)|Actor::Fork{..}|Actor::ForkSync(_)|Actor::ForkReview{..}=>None,
+  Actor::Git(_)|Actor::BrowserBranch(_)|Actor::Delete{..}|Actor::WebEdit(_)|Actor::Template(_)|Actor::Fork{..}|Actor::ForkSync(_)|Actor::ForkReview{..}=>None,
  }
 }
 impl Journal<'_>{
@@ -323,7 +344,7 @@ impl Journal<'_>{
     if r.branch!=row.source||receipt.from!=rev.source||txn.base!=rev.target||
        !matches!(row.status.as_str(),"open"|"closed"|"merged"){return Err(bad());}
    },
-   Actor::Git(_)|Actor::BrowserBranch(_)|Actor::WebEdit(_)|Actor::Template(_)|Actor::Fork{..}|Actor::ForkSync(_)|Actor::ForkReview{..}=>return Err(bad()),
+   Actor::Git(_)|Actor::BrowserBranch(_)|Actor::Delete{..}|Actor::WebEdit(_)|Actor::Template(_)|Actor::Fork{..}|Actor::ForkSync(_)|Actor::ForkReview{..}=>return Err(bad()),
   }
   Ok(())
  }
@@ -454,6 +475,20 @@ impl Journal<'_>{
   Ok(())
  }
  fn sync_parent(&self,r:&Intent)->io::Result<()>{self.f.sync_parent(&r.branch,r.parent)}
+ fn deleted_on_disk(&self,snap:&Snapshot,row:&Intent)->io::Result<bool>{
+  if snap.archive_dir!=row.deleted()||snap.packed_branches.contains(&row.branch){return Err(bad());}
+  match snap.archives.get(&row.n){
+   Some(archived) if *archived==row.new&&snap.tip(&row.branch).is_none()=>Ok(true),
+   Some(_)=>Err(bad()),
+   None=>Ok(false),
+  }
+ }
+ fn sync_deleted(&self,row:&Intent)->io::Result<()>{
+  self.sync_parent(row)?;
+  let archive=self.f.archive(false)?.ok_or_else(bad)?;
+  if Some(files::inode(&archive,true,self.f.mid)?)!=row.deleted(){return Err(bad());}
+  archive.sync_all()
+ }
  fn abort_lock(&self,r:&Intent)->io::Result<()>{
   let (dir,leaf)=self.f.parent(&r.branch,false)?;
   if files::inode(&dir,true,self.f.mid)?!=r.parent{return Err(bad());}
@@ -482,11 +517,17 @@ impl Journal<'_>{
   let mut expected=baseline.ready();
   let mut history=crate::stop_pr_history::History::default();
   let mut tips=BTreeMap::<String,(Option<Ref>,Id)>::new();
+  let mut deleted=std::collections::BTreeSet::new();
   let mut prior=Vec::new();
   for n in 1..=count{
    core::time(self.until)?;
    let (r,state)=self.select_mode(n,false)?;
-   if expected.get(&r.branch).copied()!=r.old.map(|v|v.value){return Err(bad())}
+   if deleted.contains(&r.branch)||expected.get(&r.branch).copied()!=r.old.map(|v|v.value){return Err(bad())}
+   if r.deleted().is_some(){
+    let landed=self.deleted_on_disk(&snap,&r)?;
+    if Some(if landed{b'p'}else{b'a'})!=state{return Err(bad());}
+    if landed{deleted.insert(r.branch.clone());}
+   }
    if let Actor::Resolution(txn)=r.actor{
     let (db,slug)=pr.ok_or_else(bad)?;
     let row=crate::pr_sql::row(db,slug,txn.number).flatten().ok_or_else(bad)?;
@@ -515,11 +556,13 @@ impl Journal<'_>{
     }
    }
    if tips.get(&r.branch).is_some_and(|(old,parent)|*old!=r.old||*parent!=r.parent){return Err(bad())}
-   let result=match state{Some(b'p')=>{prior.push(r.clone());expected.insert(r.branch.clone(),r.new.value);Some(r.new)},
+   let result=match state{Some(b'p')=>{prior.push(r.clone());
+     if let Some(new)=r.landed_ref(){expected.insert(r.branch.clone(),new.value);}else{expected.remove(&r.branch);}
+     r.landed_ref()},
     Some(b'a')=>r.old,_=>return Err(bad())};
    tips.insert(r.branch,(result,r.parent));
   }
-  if snap.ready()!=expected{return Err(bad())}
+  if snap.ready()!=expected||snap.archives.len()!=deleted.len(){return Err(bad())}
   for (branch,(witness,parent)) in tips{
    if snap.tip(&branch)!=witness{return Err(bad())}
    let (dir,_)=self.f.parent(&branch,false)?;
@@ -540,7 +583,7 @@ impl Journal<'_>{
   self.recover_inner(offline_abort,true)
  }
  fn recover_inner(&self,offline_abort:bool,reviewed:bool)->io::Result<Result<Current,NamedRecovery>>{
-  enum Plan{Finish(Intent),Abort(Intent,bool),Wait}
+  enum Plan{Finish(Intent),Abort(Intent,bool),AbortDelete(Intent),Wait}
   let mut snap=self.snapshot()?;
   let listed=files::list(&self.f.ledger,2*LIMIT as usize)?;
   let mut high=0;
@@ -550,17 +593,18 @@ impl Journal<'_>{
    if !(1..=2).contains(&high){return Err(bad());}
   }else if self.f.initial_main()&&(high>1||(high==0&&!snap.refs.is_empty())){return Err(bad());}
   let mut tips=BTreeMap::<String,(Option<Ref>,Id)>::new();
-  let mut last=BTreeMap::new();
+  let mut last=BTreeMap::<String,Intent>::new();
   let mut resolutions=BTreeMap::new();
   let mut published=Vec::new();
-  let mut records=0;let mut stock_witness=false;
+  let mut records=0;let mut stock_witness=false;let mut archived=0;
   let mut plan=None;
   for n in 1..=high{
    core::time(self.until)?;
    let (r,state)=self.select(n)?;
    if self.f.followup_main()&&n==1&&state!=Some(b'p'){return Err(bad());}
    if self.f.named_dynamic()&&!tips.contains_key(&r.branch)&&r.old.is_some(){return Err(bad());}
-   if tips.get(&r.branch).is_some_and(|(old,parent)|*old!=r.old||*parent!=r.parent){return Err(bad());}
+   if last.get(&r.branch).is_some_and(|prior|prior.deleted().is_some())||
+    tips.get(&r.branch).is_some_and(|(old,parent)|*old!=r.old||*parent!=r.parent){return Err(bad());}
    if !reviewed&&versioned_actor(&r.actor).is_some()&&
       (state.is_none()||state==Some(b'a')&&n==high&&!snap.locks.is_empty()){
     return Ok(Err(NamedRecovery::PreparedNeedsCleanup));
@@ -575,6 +619,22 @@ impl Journal<'_>{
    tips.insert(known.clone(),(r.old,r.parent));
    records+=1;
    if state.is_some(){records+=1;}
+   if r.deleted().is_some(){
+    let landed=self.deleted_on_disk(&snap,&r)?;
+    match (state,landed){
+     (Some(b'p'),true)|(None,true) if state.is_some()||n==high&&!offline_abort&&snap.locks.is_empty()=>{
+      archived+=1;
+      tips.insert(known.clone(),(None,r.parent));last.insert(known,r.clone());published.push(r.clone());
+      if state.is_none(){plan=Some(Plan::Finish(r));}
+     },
+     (Some(b'a'),false)=>{},
+     (None,false) if n==high&&snap.tip(&r.branch)==r.old&&snap.locks.is_empty()=>{
+      plan=Some(if offline_abort{Plan::AbortDelete(r)}else{Plan::Wait});
+     },
+     _=>return Err(bad()),
+    }
+    continue;
+   }
    match state{
     Some(b'p')=>{published.push(r.clone());stock_witness|=matches!(&r.actor,Actor::Git(_));tips.insert(known.clone(),(Some(r.new),r.parent));last.insert(known,r);},
     Some(b'a') if n!=high||snap.locks.is_empty()=>{},
@@ -592,7 +652,7 @@ impl Journal<'_>{
     _=>return Err(bad()),
    }
   }
-  if records!=listed.len()||(!snap.locks.is_empty()&&plan.is_none()){return Err(bad());}
+  if records!=listed.len()||archived!=snap.archives.len()||(!snap.locks.is_empty()&&plan.is_none()){return Err(bad());}
   for (branch,(witness,parent)) in tips {
    if snap.tip(&branch)!=witness{return Err(bad());}
    let (dir,_)=self.f.parent(&branch,false)?;
@@ -604,7 +664,7 @@ impl Journal<'_>{
   match plan{
    Some(Plan::Wait)=>return Ok(Err(NamedRecovery::PreparedNeedsCleanup)),
    Some(Plan::Finish(r))=>{
-    self.sync_parent(&r)?;
+    if r.deleted().is_some(){self.sync_deleted(&r)?;}else{self.sync_parent(&r)?;}
     if self.snapshot()?!=snap{return Err(bad());}
     self.terminal(&r,b'p')?;
    },
@@ -615,6 +675,11 @@ impl Journal<'_>{
     self.abort_lock(&r)?;
     if snap.locks.remove(&r.branch)!=Some(r.new){return Err(bad());}
     snap.entries=snap.entries.checked_sub(1).ok_or_else(bad)?;
+   },
+   Some(Plan::AbortDelete(r))=>{
+    self.sync_deleted(&r)?;
+    if self.snapshot()?!=snap{return Err(bad());}
+    self.terminal(&r,b'a')?;
    },
    None=>{},
   }
@@ -629,6 +694,29 @@ impl Journal<'_>{
  pub(crate) fn prepare_browser_branch(&self,cur:&Current,branch:&str,new:Oid,actor:&[u8])->io::Result<Stage<'_>>{
   if !safe_user(actor)||branch=="main"||cur.snap.tip(branch).is_some(){return Err(bad());}
   self.prepare_actor(cur,branch,new,Actor::BrowserBranch(actor.to_vec()))
+ }
+ pub(crate) fn prepare_delete(&self,cur:&Current,branch:&str,old:Ref,user:&[u8])->io::Result<DeleteStage<'_>>{
+  if cur.consumed>=LIMIT||!safe_user(user)||!refs::can_delete_branch(branch)||!self.policy.good(branch,self.until)?||
+     !old.loose||cur.snap.tip(branch)!=Some(old)||cur.snap.packed_branches.contains(branch)||
+     !cur.snap.locks.is_empty()||self.snapshot()?!=cur.snap{return Err(bad());}
+  let (dir,leaf)=self.f.parent(branch,false)?;
+  let parent=files::inode(&dir,true,self.f.mid)?;
+  let archive=self.f.archive(true)?.ok_or_else(bad)?;
+  let archive_id=files::inode(&archive,true,self.f.mid)?;
+  let mut before=cur.snap.clone();
+  if before.archive_dir.replace(archive_id).is_some_and(|id|id!=archive_id)||self.snapshot()?!=before{return Err(bad());}
+  let n=cur.consumed+1;
+  for phase in [b'i',b'p',b'a']{
+   if files::optional(&self.f.ledger,&filename(n,phase))?.is_some(){return Err(bad());}
+  }
+  let file=files::at(&dir,&leaf,files::RD)?;
+  if refs::candidate(&file,self.f.mid)?!=old{return Err(bad());}
+  file.sync_all()?;
+  dir.sync_all()?;
+  let r=Intent{n,root:self.f.root_id()?,db:self.f.db,parent,branch:branch.to_owned(),old:Some(old),new:old,
+   actor:Actor::Delete{user:user.to_vec(),archive:archive_id},packs:self.packs.pin()};
+  files::write_once(&self.f.ledger,&filename(n,b'i'),self.f.state_mid,&r.bytes())?;
+  Ok(DeleteStage{j:self,r,dir,leaf,archive,before})
  }
  pub(crate) fn prepare_web_edit(&self,cur:&Current,branch:&str,new:Oid,actor:&[u8])->io::Result<Stage<'_>>{
   let initial=self.f.named_dynamic()&&cur.snap.refs.is_empty()&&branch=="main";
@@ -687,7 +775,7 @@ impl Journal<'_>{
   self.prepare_actor(cur,branch,new,Actor::Resolution(txn))
  }
  fn prepare_actor(&self,cur:&Current,branch:&str,new:Oid,actor:Actor)->io::Result<Stage<'_>>{
-  if cur.consumed>=LIMIT||self.snapshot()?!=cur.snap{return Err(bad());}
+  if cur.consumed>=LIMIT||cur.tombstoned(branch)||self.snapshot()?!=cur.snap{return Err(bad());}
   cur.snap.check_candidate(branch,self.policy,self.until)?;
   let (dir,leaf)=self.f.parent(branch,true)?;
   let parent=files::inode(&dir,true,self.f.mid)?;
@@ -699,7 +787,9 @@ impl Journal<'_>{
    let identity=*before.dirs.get(path).ok_or_else(bad)?;
    if allowed.insert(path.to_owned(),identity).is_some_and(|was|was!=identity){return Err(bad());}
   }
-  if before.dirs!=allowed||before.refs!=cur.snap.refs||before.packed!=cur.snap.packed||!before.locks.is_empty(){return Err(bad());}
+  if before.dirs!=allowed||before.refs!=cur.snap.refs||before.packed!=cur.snap.packed||
+     before.packed_branches!=cur.snap.packed_branches||before.archives!=cur.snap.archives||
+     before.archive_dir!=cur.snap.archive_dir||!before.locks.is_empty(){return Err(bad());}
   let n=cur.consumed+1;
   for phase in [b'i',b'p',b'a']{
    if files::optional(&self.f.ledger,&filename(n,phase))?.is_some(){return Err(bad());}
@@ -718,6 +808,33 @@ impl Journal<'_>{
   clean.owned=false;drop(clean);
   files::write_once(&self.f.ledger,&filename(n,b'i'),self.f.state_mid,&r.bytes())?;
   Ok(Stage{j:self,r,dir,leaf,lock,before,moved:false})
+ }
+}
+pub(crate) struct DeleteStage<'a>{j:&'a Journal<'a>,r:Intent,dir:File,leaf:String,archive:File,before:Snapshot}
+impl DeleteStage<'_>{
+ fn ready(&self)->io::Result<()>{
+  let (row,phase)=self.j.select(self.r.n)?;
+  let (parent,_)=self.j.f.parent(&self.r.branch,false)?;
+  if phase.is_some()||row.bytes()!=self.r.bytes()||self.j.snapshot()?!=self.before||
+     files::inode(&parent,true,self.j.f.mid)?!=self.r.parent||
+     files::inode(&self.dir,true,self.j.f.mid)?!=self.r.parent||
+     Some(files::inode(&self.archive,true,self.j.f.mid)?)!=self.r.deleted(){return Err(bad());}
+  Ok(())
+ }
+ pub(crate) fn cancel(self)->io::Result<()>{
+  self.ready()?;
+  self.j.terminal(&self.r,b'a')
+ }
+ pub(crate) fn publish(self)->io::Result<()>{
+  self.ready()?;
+  core::time(self.j.until)?;
+  files::rename_between(&self.dir,&self.leaf,&self.archive,&format!("{:04}",self.r.n),true)?;
+  self.j.sync_deleted(&self.r)?;
+  let mut expected=self.before;
+  expected.refs.remove(&self.r.branch);
+  expected.entries=expected.entries.checked_sub(1).ok_or_else(bad)?;
+  if expected.archives.insert(self.r.n,self.r.new).is_some()||self.j.snapshot()?!=expected{return Err(bad());}
+  self.j.terminal(&self.r,b'p')
  }
 }
 struct PreIntent<'a>{dir:&'a File,name:&'a str,mid:u64,inode:Id,owned:bool}

@@ -137,7 +137,7 @@ pub fn page(f:&volume::Fence,path:&str,cookies:&[&str],mut features:Features)->R
 
 /// Feature flags belong to the owning router only.
 #[derive(Clone,Copy,Default)]
-pub struct CodeFeatures<'a>{pub lfs:bool,pub branch_create:bool,pub archive:bool,pub archived:bool,pub discussions:bool,pub search:bool,pub peer_read:bool,pub fork_create:bool,pub fork_parent:Option<&'a str>,pub fork_review:bool,pub file_edit:bool}
+pub struct CodeFeatures<'a>{pub lfs:bool,pub branch_create:bool,pub branch_delete:bool,pub archive:bool,pub archived:bool,pub discussions:bool,pub search:bool,pub peer_read:bool,pub fork_create:bool,pub fork_parent:Option<&'a str>,pub fork_review:bool,pub file_edit:bool}
 pub(super) fn render_code(a:&facts::Actor,slug:&str,loc:ui::Locale,f:&facts::CodeFacts,origin:&str,flags:CodeFeatures<'_>)->Option<String>{
  let permission=if flags.archived {code::Permission::Viewer}else{permission(a.access)?};
  let visible:Vec<_>=a.visible.iter().map(|s|ui::Slug::from_catalog(s)).collect::<Option<_>>()?;
@@ -160,7 +160,7 @@ pub(super) fn render_code(a:&facts::Actor,slug:&str,loc:ui::Locale,f:&facts::Cod
   _=>code::EditorLinks::None,
  }}else{code::EditorLinks::None};
  code::render_with_controls(c,code::Code{repo:r,permission,branch:&f.branch,branches:&branches,path:&f.path,node,commits:&committed,tip,readme,tags:None,
- actions:code::Actions{named_branches:flags.branch_create,lfs:flags.lfs,archive:flags.archive,commit_details:!flags.peer_read},canonical_origin:Some(origin)},
+ actions:code::Actions{named_branches:flags.branch_create,delete_branch:flags.branch_delete,lfs:flags.lfs,archive:flags.archive,commit_details:!flags.peer_read},canonical_origin:Some(origin)},
  code::ForkLinks{create:flags.fork_create&&a.access==3&&tip.is_some(),parent:flags.fork_parent.and_then(ui::Slug::from_catalog),
   sync:a.access>=2&&!flags.archived,review:flags.fork_review},editor,flags.archived).ok()
 }

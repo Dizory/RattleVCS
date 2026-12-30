@@ -380,7 +380,7 @@ fn main() {
                code::ReadmeStatus::Existing(code::Readme{path:"README.md",preview:code::Node::Text(
                  "# Summary\r\n\r\nA **strong** `inline` *em* _hint_ __bold__ [local](https://bad.invalid) ![alt](https://bad.invalid).\r\n\r\n- item\r\n  2. nested\r\n  - item\r\n\r\n> a\r\n> > b\r\n\r\n~~~ code\r\n<svg>text</svg>\r\n~~~\r\n\r\n---\r\n[safe]: javascript:bad\r\n")})
             }else{code::ReadmeStatus::Existing(code::Readme{path:"README",preview:code::Node::Text("Read <me>")})},
-            tags:Some(&tags),actions:code::Actions{named_branches:true,lfs:true,archive:true,commit_details:true},canonical_origin:Some("https://repo.example.invalid"),
+            tags:Some(&tags),actions:code::Actions{named_branches:true,delete_branch:true,lfs:true,archive:true,commit_details:true},canonical_origin:Some("https://repo.example.invalid"),
         }).unwrap(),
         "pull-list"|"pull-filtered"=>pr::list(c,pr::PullList{repo,search,permission:code::Permission::Owner,branches:&branches,pulls:&pulls,
             before:filtered.then(||42.try_into().unwrap()),truncated:filtered,actions:all_actions}).unwrap(),

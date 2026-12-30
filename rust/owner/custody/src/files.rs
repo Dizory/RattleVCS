@@ -137,11 +137,14 @@ pub fn mkdir(dir:&File,name:&str,mid:u64)->io::Result<File>{
  Ok(next)
 }
 pub fn rename(dir:&File,src:&str,dst:&str,no_replace:bool)->io::Result<()>{
+ rename_between(dir,src,dir,dst,no_replace)
+}
+pub(crate) fn rename_between(from:&File,src:&str,to:&File,dst:&str,no_replace:bool)->io::Result<()>{
  if [src,dst].iter().any(|s|s.is_empty()||s.contains('/')||*s=="."||*s==".."||s.len()>69){return Err(bad());}
  let src=CString::new(src).map_err(|_|bad())?;let dst=CString::new(dst).map_err(|_|bad())?;
- let fd=dir.as_raw_fd();
- let rc=unsafe{if no_replace{renameat2(fd,src.as_ptr(),fd,dst.as_ptr(),1)}
-    else{renameat(fd,src.as_ptr(),fd,dst.as_ptr())}};
+ let fd=from.as_raw_fd();let to=to.as_raw_fd();
+ let rc=unsafe{if no_replace{renameat2(fd,src.as_ptr(),to,dst.as_ptr(),1)}
+    else{renameat(fd,src.as_ptr(),to,dst.as_ptr())}};
  if rc!=0{return Err(io::Error::last_os_error());}
  Ok(())
 }

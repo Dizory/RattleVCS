@@ -86,12 +86,12 @@ pub fn publish_fork_transfer(parent:&Admission,fork:&Admission,gate:&PublishGate
         if destination_tip!=old||current.consumed>=ledger::LIMIT
             ||current.snap.check_candidate(destination_branch,&policy,until).is_err(){return Some(Outcome::Conflict)}
 
-        let roots=current.snap.refs.values().map(|reference|reference.value);
         let old_oid=old.unwrap_or([0;20]);
         let proof=if old.is_some(){
-            graph::check(fixture.objects(),fixture.mid,roots,old_oid,expected_source,&guest,&packs,until)
+            graph::check(fixture.objects(),fixture.mid,current.snap.retained_tips(),old_oid,expected_source,&guest,&packs,until)
         }else{
-            graph::check_new_branch(fixture.objects(),fixture.mid,roots,expected_source,&guest,&packs,until)
+            graph::check_new_branch_retaining(fixture.objects(),fixture.mid,current.snap.refs.values().map(|r|r.value),
+                current.snap.archives.values().map(|r|r.value),expected_source,&guest,&packs,until)
         };
         let Ok(proof)=proof else{return Some(Outcome::Conflict)};
         if journal.snapshot().ok()?!=current.snap||source_tree.snapshot(&guest,&policy,until).ok()?!=source_snapshot{

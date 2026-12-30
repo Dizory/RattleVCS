@@ -294,7 +294,18 @@ impl<'a> Repository<'a> {
         mode: rv_git::CompareMode,
         file: Option<usize>,
     ) -> Result<rv_git::BranchComparison, ReadError> {
-        rv_git::prepare_pull_review(
+        self.archived_review(base, head, mode, file, [None; 2])
+    }
+
+    pub fn archived_review(
+        &self,
+        base: rv_git::BranchPin<'_>,
+        head: rv_git::BranchPin<'_>,
+        mode: rv_git::CompareMode,
+        file: Option<usize>,
+        archives: [Option<rv_git::ArchivedBranch>; 2],
+    ) -> Result<rv_git::BranchComparison, ReadError> {
+        rv_git::prepare_archived_review(
             self.root()?,
             &self.registration,
             base,
@@ -302,6 +313,7 @@ impl<'a> Repository<'a> {
             mode,
             file,
             self.until,
+            archives,
         )?
         .finish(self.root()?, &self.registration, self.until, || {
             self.authorized() == Some(true)

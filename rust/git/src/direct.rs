@@ -294,6 +294,16 @@ pub struct BranchPin<'a> {
     pub tip: &'a str,
 }
 
+/// A retired ref proven by a complete repository-bound journal receipt.
+/// It can witness an authorized historical review without advertising a ref.
+#[derive(Clone, Copy)]
+pub struct ArchivedBranch {
+    pub ordinal: u32,
+    pub tip: [u8; 20],
+    pub directory: (u64, u64),
+    pub inode: (u64, u64),
+}
+
 pub struct PreparedBranchHistory {
     snapshot: PreparedRead,
     rows: Vec<crate::HistoryCommit>,
@@ -331,6 +341,7 @@ impl PreparedBranchHistory {
 pub struct PreparedComparison {
     snapshot: PreparedRead,
     report: crate::BranchComparison,
+    archives: [Option<ArchivedBranch>; 2],
 }
 
 pub fn prepare_comparison(
@@ -342,7 +353,7 @@ pub fn prepare_comparison(
     file: Option<usize>,
     until: Instant,
 ) -> Result<PreparedComparison, ReadError> {
-    prepare_range(root, registration, base, head, Range::Current(mode), file, until)
+    prepare_range(root, registration, base, head, Range::Current(mode), file, until, [None; 2])
 }
 
 /// Read the immutable commit pair of an authorized PR. Names here are
@@ -359,12 +370,25 @@ pub fn prepare_pull_review(
     file: Option<usize>,
     until: Instant,
 ) -> Result<PreparedComparison, ReadError> {
+    prepare_archived_review(root, registration, base, head, mode, file, until, [None; 2])
+}
+
+pub fn prepare_archived_review(
+    root: File,
+    registration: &[u8],
+    base: BranchPin<'_>,
+    head: BranchPin<'_>,
+    mode: crate::CompareMode,
+    file: Option<usize>,
+    until: Instant,
+    archives: [Option<ArchivedBranch>; 2],
+) -> Result<PreparedComparison, ReadError> {
     if !matches!(mode, crate::CompareMode::History | crate::CompareMode::Changes)
         || (mode == crate::CompareMode::History && file.is_some())
     {
         return Err(ReadError::Invalid);
     }
-    prepare_range(root, registration, base, head, Range::Reviewed(mode), file, until)
+    prepare_range(root, registration, base, head, Range::Reviewed(mode), file, until, archives)
 }
 
 enum Range {
@@ -380,6 +404,7 @@ fn prepare_range(
     range: Range,
     file: Option<usize>,
     until: Instant,
+    archives: [Option<ArchivedBranch>; 2],
 ) -> Result<PreparedComparison, ReadError> {
     use storage::commit::branches::Point;
     for pin in [base, head] {
@@ -388,12 +413,20 @@ fn prepare_range(
         }
     }
     let snapshot = prepare_read(root, registration, ReadOp::Branches, &vec![], until)?;
-    let advertised = |name: &str| {
+    let advertised = |name: &str, archive: Option<ArchivedBranch>| {
+        if let Some(archive) = archive {
+            if snapshot.refs.iter().any(|(branch, _)| branch == name) {
+                return Err(ReadError::Stale);
+            }
+            return snapshot.repo.archive_tip(archive).ok_or(ReadError::Stale);
+        }
         snapshot.refs.iter().find(|(n, _)| n == name)
-            .map(|(_, oid)| oid.as_str()).ok_or(ReadError::Stale)
+            .map(|(_, oid)| oid.clone()).ok_or(ReadError::Stale)
     };
-    let base = Point { advertised: advertised(base.name)?, recorded: base.tip };
-    let head = Point { advertised: advertised(head.name)?, recorded: head.tip };
+    let base_advertised = advertised(base.name, archives[0])?;
+    let head_advertised = advertised(head.name, archives[1])?;
+    let base = Point { advertised: &base_advertised, recorded: base.tip };
+    let head = Point { advertised: &head_advertised, recorded: head.tip };
     let mode = match range {
         Range::Current(_) if base.advertised != base.recorded || head.advertised != head.recorded => {
             return Err(ReadError::Stale);
@@ -414,7 +447,11 @@ fn prepare_range(
             ));
         }
     }
-    Ok(PreparedComparison { snapshot: snapshot.with_pack(pack), report })
+    if archives[1].is_some() {
+        report.head_current = false;
+        for commit in &mut report.commits { commit.linkable = false; }
+    }
+    Ok(PreparedComparison { snapshot: snapshot.with_pack(pack), report, archives })
 }
 
 impl PreparedComparison {
@@ -425,6 +462,13 @@ impl PreparedComparison {
         until: Instant,
         authorize: impl FnOnce() -> bool,
     ) -> Result<crate::BranchComparison, ReadError> {
+        if self.archives.iter().any(Option::is_some) {
+            let fresh = fresh_root.try_clone().map_err(|_| ReadError::Stale)?;
+            let repo = storage::Repo::registered(fresh, registration).ok_or(ReadError::Stale)?;
+            if self.archives.into_iter().flatten().any(|archive| repo.archive_tip(archive).is_none()) {
+                return Err(ReadError::Stale);
+            }
+        }
         self.snapshot.validate(fresh_root, registration, until, authorize)?;
         Ok(self.report)
     }

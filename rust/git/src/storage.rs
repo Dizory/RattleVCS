@@ -149,6 +149,21 @@ impl Repo{
  pub fn same_registered(&self,current:&Self)->Option<()>{
   (same(&self.root,&current.root)?&&same(&self.heads,&current.heads)?&&same(&self.objects,&current.objects)?).then_some(())
  }
+ pub fn archive_tip(&self,pin:crate::ArchivedBranch)->Option<String>{
+  use crate::ordinary_limits::{branch_archive_ordinal, BRANCH_ARCHIVE_DIRECTORY, BRANCH_ARCHIVE_NAMESPACE};
+  let name=format!("{:04}",pin.ordinal);
+  if branch_archive_ordinal(&name)!=Some(pin.ordinal){return None}
+  let refs=dir_at(&self.root,"refs",self.mid)?;
+  let namespace=dir_at(&refs,BRANCH_ARCHIVE_NAMESPACE,self.mid)?;
+  let directory=dir_at(&namespace,BRANCH_ARCHIVE_DIRECTORY,self.mid)?;
+  let directory_meta=owner(&directory,self.mid)?;
+  if (directory_meta.dev(),directory_meta.ino())!=pin.directory{return None}
+  let file=file_at(&directory,&name).ok()?;
+  let file_meta=owner(&file,self.mid)?;
+  if !file_meta.is_file()||file_meta.nlink()!=1||(file_meta.dev(),file_meta.ino())!=pin.inode{return None}
+  let tip=crate::merge_hex(pin.tip);
+  (read(&file,41,self.mid)?==format!("{tip}\n").as_bytes()).then_some(tip)
+ }
  pub fn refs(&self,until:Instant)->Option<Rows>{
   let mut state=Refs{rows:Vec::new(),dirs:Vec::new(),locks:Vec::new(),seen:0};
   visit(&self.heads,"",&mut state,self.mid,until)?;

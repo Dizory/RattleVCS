@@ -108,8 +108,13 @@ fn forward_receive(owner: &Owner, root: &str, input: &mut BufReader<impl Read>, 
     let Some(mut command) = framing::pkt(input)? else { return Ok(()); };
     if command == FLUSH { return Ok(()); }
     if framing::pkt(input)?.as_deref() != Some(FLUSH) { return Err(invalid()); }
+    let deletion = command.get(45..85) == Some(&[b'0'; 40]);
     command.extend_from_slice(FLUSH);
-    framing::pack(input, &mut command)?;
+    if deletion {
+        if !input.buffer().is_empty() { return Err(invalid()); }
+    } else {
+        framing::pack(input, &mut command)?;
+    }
     let result = owner.rpc(root, Operation::Receive, &command)?;
     out.write_all(&result)?;
     out.flush()

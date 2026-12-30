@@ -336,7 +336,7 @@ fn change_source(claim:&Admission,gate:&PublishGate<'_>,request:&SourceRequest<'
       (action==SourceAction::Resolve||current.revision(&row).is_none()){None}
   else{return Some(PrReply::Stale);}
  };
- let roots:Vec<_>=if replay.is_some(){vec![base,from]}else{current.snap.refs.values().map(|r|r.value).collect()};
+ let roots:Vec<_>=if replay.is_some(){vec![base,from]}else{current.snap.retained_tips().collect()};
  let plan=if let Some(edits)=&request.replacements{
   let Ok(plan)=graph::prepare_resolution(&j,roots.into_iter(),base,from) else{return Some(PrReply::Stale);};
   if core::hex(&plan.ancestor)!=request.ancestor{return Some(PrReply::Stale);}
@@ -365,7 +365,7 @@ fn change_source(claim:&Admission,gate:&PublishGate<'_>,request:&SourceRequest<'
  let objects=plan.commit(actor,now()?,&subject,"")?;
  let result=objects.commit;
  graph::install_merge(&j,&objects).ok()?;
- let proof=graph::check(f.objects(),f.mid,current.snap.refs.values().map(|r|r.value),from,result,&core,&packs,until).ok()?;
+ let proof=graph::check(f.objects(),f.mid,current.snap.retained_tips(),from,result,&core,&packs,until).ok()?;
  if j.snapshot().ok()?!=current.snap{return Some(PrReply::Stale);}
  if !permitted(&db)?{return Some(PrReply::Denied);}
  if Instant::now()>=until{return Some(PrReply::Busy);}
@@ -457,7 +457,7 @@ fn registered(claim:&Admission,gate:&PublishGate<'_>,caller:Caller<'_>,input:PrC
     if source_at.value!=from||target_at.value!=base||from==base{return Some(PrReply::Stale);}
     // Existing bounded native graph/export check with all actual advertised
     // tips. No ancestry constraint for PR creation.
-    let proofs=graph::check(f.objects(),f.mid,current.snap.refs.values().map(|v|v.value),[0;20],from,&core,&packs,until).ok()?;
+    let proofs=graph::check(f.objects(),f.mid,current.snap.retained_tips(),[0;20],from,&core,&packs,until).ok()?;
     let existing=sql::n(&db,b"SELECT coalesce(max(number),0) FROM main.pull_requests WHERE slug=?1 AND source=?2 AND target=?3 AND status='open'\0",
                           &[T(slug),T(&source),T(&target)])?;
     if existing!=0{
@@ -556,7 +556,7 @@ fn registered(claim:&Admission,gate:&PublishGate<'_>,caller:Caller<'_>,input:PrC
     };
     if subscribed(&db)?{return Some(PrReply::Denied);}
     if current.consumed>=super::ledger::LIMIT{return Some(PrReply::Limit);}
-    let roots=||current.snap.refs.values().map(|v|v.value);
+    let roots=||current.snap.retained_tips();
     let ts=now()?;
     // Merge-commit and squash approvals use separate requests. Their tree
     // identifies an expected result that the owner independently derives.

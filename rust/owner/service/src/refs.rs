@@ -2,6 +2,7 @@
 //! Descriptor-anchored filesystem capture. Branch grammar, namespace-safety
 //! policy and Git pkt-lines are checked by the pinned Rattle RNR1 guest.
 use crate::{gitread::{hex,oid},guest::Guest,linux::{self,Witness}};
+use rv_kernel::ordinary_limits::{branch_archive_ordinal, BRANCH_ARCHIVE_DIRECTORY, BRANCH_ARCHIVE_NAMESPACE, BRANCH_TRANSACTIONS};
 use std::{collections::{BTreeMap,BTreeSet},fs::File,io,os::fd::AsRawFd,time::Instant};
 
 pub use rv_kernel::ordinary_limits::ADVERTISEMENT_BYTES as ADVERT_LIMIT;
@@ -192,10 +193,12 @@ pub fn snapshot(root:&File,dev:u64,marker:&[u8],guest:&Guest,stop:Instant,allow_
     let refs_stamp=linux::witness(&refs)?;
     c.remember("refs",refs_stamp)?;
     let mut tags=false;
+    let mut archives=false;
     for entry in dir_entries(&refs)? {
         match entry?.file_name().to_str() {
             Some("heads")=>{},
             Some("tags")=>tags=true,
+            Some(BRANCH_ARCHIVE_NAMESPACE)=>archives=true,
             _=>return Err(invalid()),
         }
     }
@@ -203,6 +206,29 @@ pub fn snapshot(root:&File,dev:u64,marker:&[u8],guest:&Guest,stop:Instant,allow_
         let tags=linux::child_dir(&refs,"tags",dev)?;
         linux::private_directory(&tags,mid)?;
         c.remember("refs/tags",empty(&tags)?)?;
+    }
+    if archives {
+        let namespace=linux::child_dir(&refs,BRANCH_ARCHIVE_NAMESPACE,dev)?;
+        linux::private_directory(&namespace,mid)?;
+        let before=linux::witness(&namespace)?;
+        let archive_path=format!("refs/{BRANCH_ARCHIVE_NAMESPACE}");
+        c.remember(&archive_path,before)?;
+        let children=linux::bounded_names(&namespace,1)?;
+        if let Some(name)=children.first(){
+            if name!=BRANCH_ARCHIVE_DIRECTORY{return Err(invalid());}
+            let archive=linux::child_dir(&namespace,name,dev)?;
+            linux::private_directory(&archive,mid)?;
+            let stamp=linux::witness(&archive)?;
+            let label=format!("{archive_path}/{name}");
+            c.remember(&label,stamp)?;
+            for entry in linux::bounded_names(&archive,BRANCH_TRANSACTIONS as usize)?{
+                if branch_archive_ordinal(&entry).is_none()||Instant::now()>=stop{return Err(invalid());}
+                let raw=c.regular(&archive,&entry,&format!("{label}/{entry}"),dev,41)?;
+                if raw.len()!=41||raw[40]!=b'\n'||oid(&raw[..40]).is_err(){return Err(invalid());}
+            }
+            settled(&archive,stamp)?;
+        }
+        settled(&namespace,before)?;
     }
     let heads=linux::child_dir(&refs,"heads",dev)?;
     linux::private_directory(&heads,mid)?;

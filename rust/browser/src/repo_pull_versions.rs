@@ -225,11 +225,41 @@ pub(super) fn versions(row: &repo_facts::Pull, records: &[Vec<u8>]) -> Option<Ve
     history_from_records(row, records).map(|(entries, _)| entries)
 }
 
+fn archived(raw: &[u8]) -> Option<(&str, rv_git::ArchivedBranch)> {
+    if raw.len() != 421 || !raw.starts_with(b"RPD1") || raw[56] != 2 || raw[125..162].iter().any(|&v| v != 0) {
+        return None;
+    }
+    let ordinal = u32::from_be_bytes(raw[4..8].try_into().ok()?);
+    let len = u16::from_be_bytes(raw[195..197].try_into().ok()?) as usize;
+    let actor = raw[162] as usize;
+    if !(1..=rv_git::BRANCH_TRANSACTIONS).contains(&ordinal) || !(1..=192).contains(&len)
+        || !(1..=32).contains(&actor) || raw[197 + len..389].iter().any(|&v| v != 0)
+        || raw[163 + actor..195].iter().any(|&v| v != 0) {
+        return None;
+    }
+    let branch = std::str::from_utf8(&raw[197..197 + len]).ok()?;
+    if !rv_git::valid_branch(branch.as_bytes()) || branch == "main" || branch == "fork-incoming" || branch.starts_with("fork-incoming/") {
+        return None;
+    }
+    let read = |o: usize| Some(u64::from_be_bytes(raw[o..o + 8].try_into().ok()?));
+    let directory = (read(109)?, read(117)?);
+    let inode = (read(77)?, read(85)?);
+    let tip = raw[57..77].try_into().ok()?;
+    if tip == [0; 20] || directory.1 == 0 || inode.1 == 0 || directory.0 != inode.0 || directory.0 != read(8)? {
+        return None;
+    }
+    Some((branch, rv_git::ArchivedBranch { ordinal, tip, directory, inode }))
+}
+
 fn history_from_records(row: &repo_facts::Pull, records: &[Vec<u8>]) -> Option<(Vec<Entry>, bool)> {
     let mut changes = Vec::new();
     let mut edits = Vec::new();
     let mut merged = None;
     for raw in records {
+        if raw.starts_with(b"RPD1") {
+            archived(raw)?;
+            continue;
+        }
         let (change, kind) = movement(raw)?;
         match kind {
             Kind::Merge { pr, review, method } if pr == row.id.get() => {
@@ -316,14 +346,26 @@ fn history_from_records(row: &repo_facts::Pull, records: &[Vec<u8>]) -> Option<(
 
 /// Caller holds the publication gate acquired with the authorized PR page.
 pub(super) fn history(f: &volume::Fence, row: &repo_facts::Pull) -> Result<Vec<Entry>, ReadError> {
-    history_with_squash(f, row).map(|(entries, _)| entries)
-}
-
-/// A squash receipt makes the source branch the witness for this review.
-pub(super) fn history_with_squash(f: &volume::Fence, row: &repo_facts::Pull) -> Result<(Vec<Entry>, bool), ReadError> {
     let lease = f.maintenance().ok_or(ReadError::Unavailable)?;
     let records = lease.published_moves(f).ok_or(ReadError::Unavailable)?;
-    history_from_records(row, &records).ok_or(ReadError::Stale)
+    versions(row, &records).ok_or(ReadError::Stale)
+}
+
+/// A retired branch can only witness history under its exact journal receipt.
+pub(super) fn historical_witnesses(f: &volume::Fence, row: &repo_facts::Pull)
+    -> Result<(Vec<Entry>, bool, [Option<rv_git::ArchivedBranch>; 2]), ReadError> {
+    let lease = f.maintenance().ok_or(ReadError::Unavailable)?;
+    let records = lease.published_moves(f).ok_or(ReadError::Unavailable)?;
+    let (entries, squash) = history_from_records(row, &records).ok_or(ReadError::Stale)?;
+    let mut witnesses = [None; 2];
+    for raw in records.iter().filter(|row| row.starts_with(b"RPD1")) {
+        let (branch, pin) = archived(raw).ok_or(ReadError::Stale)?;
+        let slot = if branch == row.source { &mut witnesses[0] }
+                   else if branch == row.target { &mut witnesses[1] }
+                   else { continue };
+        if slot.replace(pin).is_some() || row.state == rv_ui::pr::State::Open { return Err(ReadError::Stale); }
+    }
+    Ok((entries, squash, witnesses))
 }
 
 #[cfg(test)]

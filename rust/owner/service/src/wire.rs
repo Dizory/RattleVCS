@@ -11,7 +11,7 @@ pub enum Plan {
 }
 pub enum PlanError { Unpublished,Malformed,Unavailable }
 pub struct Receive<'a>{
-    pub branch:String,pub old:Option<[u8;20]>,pub new:[u8;20],pub pack:&'a [u8],pub count:usize,
+    pub branch:String,pub old:Option<[u8;20]>,pub new:[u8;20],pub pack:&'a [u8],pub count:usize,pub delete:bool,
 }
 pub struct NamedWire(Guest);
 
@@ -84,18 +84,20 @@ impl NamedWire {
 }
 
 impl NamedWire {
-    pub fn advertise_receive(&self,snapshot:&Snapshot,stop:Instant)->io::Result<Vec<u8>>{
-        let (code,bytes)=self.call("advertise-receive",&snapshot.frame,&[],ADVERT_LIMIT,stop)?;
+    pub fn advertise_receive(&self,snapshot:&Snapshot,stop:Instant,deletion:bool)->io::Result<Vec<u8>>{
+        let verb=if deletion{"advertise-receive-delete"}else{"advertise-receive"};
+        let (code,bytes)=self.call(verb,&snapshot.frame,&[],ADVERT_LIMIT,stop)?;
         let prefix=b"001f# service=git-receive-pack\n0000";
         if code!=0||!bytes.starts_with(prefix)||!bytes.ends_with(b"0000")||bytes.len()<=prefix.len()+4 {
             return Err(invalid());
         }
         Ok(bytes)
     }
-    pub fn receive<'a>(&self,snap:&Snapshot,body:&'a [u8],stop:Instant,inaugural:bool)->Result<Receive<'a>,PlanError>{
+    pub fn receive<'a>(&self,snap:&Snapshot,body:&'a [u8],stop:Instant,inaugural:bool,deletion:bool)->Result<Receive<'a>,PlanError>{
         let mut input=snap.frame.clone();
         input.extend_from_slice(body);
-        let (code,out)=self.call("plan-receive",&input,&[],100+192,stop).map_err(|_|PlanError::Unavailable)?;
+        let verb=if deletion{"plan-receive-delete"}else{"plan-receive"};
+        let (code,out)=self.call(verb,&input,&[],100+192,stop).map_err(|_|PlanError::Unavailable)?;
         match code{
             0=>{},
             3=>return Err(PlanError::Unpublished),
@@ -116,18 +118,21 @@ impl NamedWire {
         let branch=std::str::from_utf8(name).map_err(|_|PlanError::Unavailable)?.to_owned();
         if branch=="HEAD"{return Err(PlanError::Malformed);}
         let at=8+n;
+        let delete=out[4]==b'D';
         let old=if out[4]==b'C'&&out[at..at+40]==[b'0';40] {None}
-                else if out[4]==b'U'{Some(oid(&out[at..at+40]).map_err(|_|PlanError::Unavailable)?)}
+                else if out[4]==b'U'||(deletion&&delete){Some(oid(&out[at..at+40]).map_err(|_|PlanError::Unavailable)?)}
                 else{return Err(PlanError::Unavailable)};
         if snap.effective.get(&branch).copied()!=old{return Err(PlanError::Unpublished);}
-        let new=oid(&out[at+40..at+80]).map_err(|_|PlanError::Unavailable)?;
+        let new=if delete&&out[at+40..at+80]==[b'0';40]{[0;20]}
+                else{oid(&out[at+40..at+80]).map_err(|_|PlanError::Unavailable)?};
         if Some(new)==old{return Err(PlanError::Malformed);}
         let val=|i:usize|->usize{u32::from_be_bytes(out[i..i+4].try_into().expect("fixed RNR1 envelope")) as usize};
         let (offset,len,count)=(val(at+80),val(at+84),val(at+88));
         if !(8..=2052).contains(&offset)||len>push::MAX_PACK||body.len()!=offset+len||count>rv_kernel::ordinary_limits::GRAPH_OBJECTS||
+            (delete&&(new!=[0;20]||old.is_none()||len!=0))||
             (old.is_none()&&count>0&&!inaugural&&!snap.effective.contains_key("main"))||(inaugural&&(!snap.effective.is_empty()||branch!="main"||old.is_some()||count==0))||(count==0&&!matches!(len,0|32))||(count>0&&len<32) {
             return Err(PlanError::Malformed);
         }
-        Ok(Receive{branch,old,new,pack:&body[offset..],count})
+        Ok(Receive{branch,old,new,pack:&body[offset..],count,delete})
     }
 }

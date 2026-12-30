@@ -29,7 +29,7 @@ pub struct Readme<'a> { pub path:&'a str,pub preview:Node<'a> }
 #[derive(Clone, Copy)]
 pub enum ReadmeStatus<'a> { Hidden, Missing, Existing(Readme<'a>) }
 #[derive(Clone, Copy, Default)]
-pub struct Actions { pub named_branches:bool,pub lfs:bool,pub archive:bool,pub commit_details:bool }
+pub struct Actions { pub named_branches:bool,pub delete_branch:bool,pub lfs:bool,pub archive:bool,pub commit_details:bool }
 #[derive(Clone, Copy)]
 pub struct Code<'a> {
     pub repo:RepoChrome<'a>,
@@ -127,6 +127,21 @@ fn new_branch(c:Chrome<'_>,s:Code<'_>)->String{
     }).collect::<String>();
     fill(NEW_BRANCH_1,&[&icon("plus"),&l.tr("code.new_branch"),&icon("down"),&l.tr("code.branch_name_help"),&csrf(c.session.csrf),s.repo.slug.0,
         &l.tr("code.branch_name"),&l.tr("code.source_branch"),&options,&l.tr("code.create_branch")])
+}
+fn delete_branch(c:Chrome<'_>,s:Code<'_>)->String{
+    let Some(tip)=s.tip else{return String::new()};
+    if !s.actions.delete_branch||!s.permission.write()||s.branch=="main"||!s.branches.contains(&s.branch)
+        ||s.branch=="fork-incoming"||s.branch.starts_with("fork-incoming/"){return String::new()}
+    let l=c.locale;
+    let label=workspace::bilingual(l,"Удалить ветку","Delete branch");
+    let confirm=workspace::bilingual(l,"Удалить ветку {branch} из списка веток?", "Remove {branch} from the branch list?");
+    let confirm=confirm.replace("{branch}",&format!("<code>{}</code>",escape(s.branch)));
+    let fields=csrf(c.session.csrf)+&hidden("branch",s.branch)+&hidden("expected",tip.as_str());
+    format!(r#"<details class="repo-disclosure branch-create"><summary><span>{label}</span>{}</summary>
+      <div class="branch-details"><p>{confirm}</p>
+        <form class="branch-create-form" method="post" action="{}/branches/delete">{fields}
+          <button type="submit" class="button">{label}</button>
+        </form></div></details>"#,icon("down"),s.repo.slug.url())
 }
 fn tree(l:Locale,s:Code<'_>,entries:&[Entry<'_>])->String{
     if entries.is_empty(){return empty(l,"folder","code.no_files","code.empty_dir")}
@@ -237,7 +252,7 @@ pub fn render_with_controls(c:Chrome<'_>,s:Code<'_>,fork:ForkLinks<'_>,editor:Ed
     let lfs_clone=if s.actions.lfs{fill(REPO_1,&[&l.tr("code.lfs_before_command"),&l.tr("code.lfs_before_clone")])}else{String::new()};
     let panel=tags(l,s);
     let tag_link=if !panel.is_empty()&&!s.branches.is_empty(){fill(REPO_2,&[&icon("tag"),&l.tr("code.tags")])}else{String::new()};
-    let extra=new_branch(c,s)+&lfs_help(l,s);
+    let extra=new_branch(c,s)+&delete_branch(c,s)+&lfs_help(l,s);
     let extra=if extra.is_empty(){extra}else{fill(REPO_4,&[&extra])};
     let cloned=escape(&clone);
     let menu=fill(REPO_3,&[&icon("code"),&l.tr("repo.code"),&icon("down"),&icon("terminal"),&l.tr("code.clone_action"),&l.tr("wb.https"),

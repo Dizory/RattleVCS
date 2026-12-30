@@ -215,11 +215,11 @@ pub(super) fn page(f: &volume::Fence, path: &str, cookies: &[&str], owner: bool)
     let repo_facts::Data::PullDetail(row, comments, _) = &data else {
         return not_found();
     };
-    let recorded = repo_pull_versions::history_with_squash(f, row);
+    let recorded = repo_pull_versions::historical_witnesses(f, row);
     let verified = recorded.is_ok();
-    let (history, squash) = match recorded {
+    let (history, squash, archives) = match recorded {
         Ok(history) => history,
-        Err(_) if revision.is_none() => (Vec::new(), false),
+        Err(_) if revision.is_none() => (Vec::new(), false, [None; 2]),
         Err(ReadError::Denied) => return not_found(),
         Err(_) => return unavailable(),
     };
@@ -336,7 +336,7 @@ pub(super) fn page(f: &volume::Fence, path: &str, cookies: &[&str], owner: bool)
         }
     };
     let result = repo
-        .pull_review(
+        .archived_review(
             BranchPin {
                 name: base_name,
                 tip: target,
@@ -347,6 +347,7 @@ pub(super) fn page(f: &volume::Fence, path: &str, cookies: &[&str], owner: bool)
             },
             mode,
             file,
+            [base_name,head_name].map(|name| archives[usize::from(name == &row.target)]),
         )
         .and_then(|report| {
             if matches!(tab, ReviewTab::Update | ReviewTab::Range { .. })

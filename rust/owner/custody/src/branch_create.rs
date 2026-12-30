@@ -44,14 +44,15 @@ pub fn create_browser_branch(
         finish(&auth, old)?;
 
         if !super::automation::direct(claim,request.target)? { return Some(Outcome::Denied); }
-        if request.target == "main" || current.snap.tip(request.target).is_some()
+        if request.target == "main" || current.snap.tip(request.target).is_some() || current.tombstoned(request.target)
             || current.snap.tip(request.source).is_none_or(|reference| reference.value != target)
             || current.consumed >= ledger::LIMIT
             || current.snap.check_candidate(request.target, &policy, until).is_err() {
             return Some(Outcome::Conflict);
         }
-        let graph = graph::check_new_branch(fixture.objects(), fixture.mid,
-            current.snap.refs.values().map(|reference| reference.value), target, &guest, &packs, until).ok()?;
+        let graph = graph::check_new_branch_retaining(fixture.objects(), fixture.mid,
+            current.snap.refs.values().map(|reference| reference.value),
+            current.snap.archives.values().map(|reference| reference.value), target, &guest, &packs, until).ok()?;
         if journal.snapshot().ok()? != current.snap { return Some(Outcome::Uncertain); }
 
         let db = open_guard(&auth, true)?;

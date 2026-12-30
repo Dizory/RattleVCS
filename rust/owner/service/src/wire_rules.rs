@@ -11,6 +11,7 @@ const SYM: &[u8] = b"symref=HEAD:refs/heads/main";
 const UPLOAD_CAPS: &[u8] = b"symref=HEAD:refs/heads/main multi_ack_detailed";
 const ZERO: &[u8] = b"0000000000000000000000000000000000000000";
 const RECEIVE_CAPS: &[u8] = b"report-status ofs-delta object-format=sha1";
+const RECEIVE_DELETE_CAPS: &[u8] = b"report-status delete-refs ofs-delta object-format=sha1";
 const MAX_REFS: usize = 128;
 const MAX_ENTRIES: usize = 1280;
 const MAX_SNAPSHOT: usize = 272 * 1024;
@@ -203,12 +204,17 @@ fn one_ref(out: &mut Vec<u8>, value: &[u8], reference: &[u8], caps: Option<&[u8]
 }
 
 fn advertise(s: &Snapshot, upload: bool, v1: bool, tags: &[PublishedRelease]) -> Vec<u8> {
+    advertise_with_delete(s, upload, v1, tags, false)
+}
+
+fn advertise_with_delete(s: &Snapshot, upload: bool, v1: bool, tags: &[PublishedRelease], deletion: bool) -> Vec<u8> {
     let mut out = Vec::new();
+    let receive_caps = if deletion { RECEIVE_DELETE_CAPS } else { RECEIVE_CAPS };
     pkt(&mut out, if upload { b"# service=git-upload-pack\n" } else { b"# service=git-receive-pack\n" });
     out.extend_from_slice(b"0000");
     if v1 { pkt(&mut out, b"version 1\n"); }
     if s.refs.is_empty() {
-        one_ref(&mut out, ZERO, b"capabilities^{}", Some(if upload { b"" } else { RECEIVE_CAPS }));
+        one_ref(&mut out, ZERO, b"capabilities^{}", Some(if upload { b"" } else { receive_caps }));
     } else {
         if upload {
             if let Some(main) = s.tip(MAIN) {
@@ -218,7 +224,7 @@ fn advertise(s: &Snapshot, upload: bool, v1: bool, tags: &[PublishedRelease]) ->
         for (i, row) in s.refs.iter().enumerate() {
             let mut reference = ROOT.to_vec();
             reference.extend_from_slice(row.name);
-            one_ref(&mut out, row.value, &reference, if !upload && i == 0 { Some(RECEIVE_CAPS) } else { None });
+            one_ref(&mut out, row.value, &reference, if !upload && i == 0 { Some(receive_caps) } else { None });
         }
         if upload {
             for tag in tags {
@@ -317,7 +323,7 @@ fn caps(data: &[u8]) -> Option<u8> {
     Some(bits)
 }
 
-fn command<'a>(raw: &'a [u8], s: &Snapshot)
+fn command<'a>(raw: &'a [u8], s: &Snapshot, deletion: bool)
     -> Result<(u8,u8,&'a [u8],&'a [u8],&'a [u8]),u8> {
     let raw = no_lf(raw);
     if raw.len() < 83 || raw[40] != b' ' || raw[81] != b' ' { return Err(BAD); }
@@ -328,12 +334,12 @@ fn command<'a>(raw: &'a [u8], s: &Snapshot)
     let name = parts.next().ok_or(BAD)?;
     let flags = caps(parts.next().ok_or(BAD)?).ok_or(BAD)?;
     if parts.next().is_some() { return Err(BAD); }
-    if !good_wire(name) || new == ZERO || old == new { return Err(POLICY); }
+    if !good_wire(name) || old == new || (!deletion && new == ZERO) { return Err(POLICY); }
     let short = &name[ROOT.len()..];
     if s.locks.iter().any(|lock| *lock == short || collision(lock, short)) { return Err(POLICY); }
     let mode = if let Some(expected) = s.tip(short) {
         if old != expected { return Err(UNPUBLISHED); }
-        b'U'
+        if new == ZERO { b'D' } else { b'U' }
     } else {
         if old != ZERO { return Err(UNPUBLISHED); }
         if s.refs.len() >= MAX_REFS || (short != MAIN && s.tip(MAIN).is_none())
@@ -364,7 +370,7 @@ fn pack_framing(input: &mut impl Read) -> Result<(usize,u32),u8> {
     Ok((total,count))
 }
 
-fn receive(input: &mut impl Read, s: &Snapshot) -> Result<Vec<u8>,u8> {
+fn receive(input: &mut impl Read, s: &Snapshot, deletion: bool) -> Result<Vec<u8>,u8> {
     let mut size = [0u8;4];
     input.read_exact(&mut size).map_err(|_| BAD)?;
     let n = packet_size(&size).ok_or(BAD)?;
@@ -373,8 +379,9 @@ fn receive(input: &mut impl Read, s: &Snapshot) -> Result<Vec<u8>,u8> {
     input.read_exact(&mut raw[..n-4]).map_err(|_| BAD)?;
     input.read_exact(&mut size).map_err(|_| BAD)?;
     if &size != b"0000" { return Err(BAD); }
-    let (mode, flags, name, old, new) = command(&raw[..n-4], s)?;
+    let (mode, flags, name, old, new) = command(&raw[..n-4], s, deletion)?;
     let (total, count) = pack_framing(input)?;
+    if mode == b'D' && total != 0 { return Err(BAD); }
     let mut out = b"RNW1".to_vec();
     out.extend_from_slice(&[mode,flags]);
     out.extend_from_slice(&(name.len() as u16).to_be_bytes());
@@ -402,14 +409,15 @@ pub fn run(op: &str, bytes:&[u8], tags: &[PublishedRelease]) -> Result<Vec<u8>,u
         let mut wire = Vec::new();
         stdin.take((MAX_UPLOAD+1) as u64).read_to_end(&mut wire).map_err(|_| BAD)?;
         upload(&wire, &s,tags)
-    } else if op == "plan-receive" {
-        receive(&mut stdin, &s)
+    } else if matches!(op, "plan-receive" | "plan-receive-delete") {
+        receive(&mut stdin, &s, op == "plan-receive-delete")
     } else {
         let mut trailing = [0u8;1];
         if stdin.read(&mut trailing).map_err(|_| BAD)? != 0 { return Err(BAD); }
         if op == "advertise-upload-v0" { Ok(advertise(&s,true,false,tags)) }
         else if op == "advertise-upload-v1" { Ok(advertise(&s,true,true,tags)) }
         else if op == "advertise-receive" { Ok(advertise(&s,false,false,&[])) }
+        else if op == "advertise-receive-delete" { Ok(advertise_with_delete(&s,false,false,&[],true)) }
         else { Err(BAD) }
     }
 }
@@ -433,7 +441,7 @@ pub fn run(op: &str, bytes:&[u8], tags: &[PublishedRelease]) -> Result<Vec<u8>,u
   assert!(upload(&request,&s,&tags).is_ok());
   assert_eq!(upload(&request,&s,&[]),Err(UNPUBLISHED));
   let update=format!("{} {} refs/tags/v1.0\0report-status", "0".repeat(40),pin);
-  assert_eq!(command(update.as_bytes(),&s),Err(POLICY));
+  assert_eq!(command(update.as_bytes(),&s,false),Err(POLICY));
  }
 
  #[test]fn detailed_negotiation_preserves_have_candidates_in_both_rounds(){
@@ -459,13 +467,13 @@ pub fn run(op: &str, bytes:&[u8], tags: &[PublishedRelease]) -> Result<Vec<u8>,u
    let mut b=old.to_vec();b.push(b' ');b.extend_from_slice(new);b.extend_from_slice(format!(" refs/heads/{branch}\0report-status").as_bytes());b
   };
   let valid=packet(ZERO,&new,"topic/child");
-  assert_eq!(command(&valid,&s).unwrap().0,b'C');
+  assert_eq!(command(&valid,&s,false).unwrap().0,b'C');
   for branch in ["main","feature","feature/child"]{
-   assert!(command(&packet(ZERO,&new,branch),&s).is_err());
+   assert!(command(&packet(ZERO,&new,branch),&s,false).is_err());
   }
-  assert!(command(&packet(&old,&new,"topic"),&s).is_err());
-  assert!(command(&packet(&old,ZERO,"main"),&s).is_err());
+  assert!(command(&packet(&old,&new,"topic"),&s,false).is_err());
+  assert!(command(&packet(&old,ZERO,"main"),&s,false).is_err());
   let locked=Snapshot{refs:s.refs,dirs:vec![],locks:vec![b"topic"]};
-  assert!(command(&valid,&locked).is_err());
+  assert!(command(&valid,&locked,false).is_err());
  }
 }

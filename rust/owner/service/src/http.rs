@@ -114,6 +114,14 @@ impl Reply {
         body.extend_from_slice(b"0000");
         Self::success(MIME,body)
     }
+    fn deletion_refused(branch:&str,reason:&str)->Self {
+        let line=format!("ng refs/heads/{branch} {reason}\n");
+        let mut body=b"000eunpack ok\n".to_vec();
+        body.extend_from_slice(format!("{:04x}",line.len()+4).as_bytes());
+        body.extend_from_slice(line.as_bytes());
+        body.extend_from_slice(b"0000");
+        Self::success("application/x-git-receive-pack-result",body)
+    }
     fn wire(e:PlanError)->Self{
         match e {
             PlanError::Unpublished=>Self::tip(Failure::Stale),
@@ -234,6 +242,29 @@ impl Smart {
         let outcome=fence::create_browser_branch(&self.claim,&gate,request,self.writer_pack_pin,stop);
         self.confirm_browser_publication(&gate,&before,request.target,target,outcome,stop)
     }
+    pub(super) fn delete_browser_branch(&self,request:&fence::browser_branch::Delete<'_>)->fence::browser_branch::DeleteOutcome{
+        use fence::browser_branch::DeleteOutcome::*;
+        let stop=Instant::now()+Duration::from_secs(8);
+        let Ok(gate)=self.claim.enter()else{return Unavailable};
+        let Ok(before)=self.view(stop)else{return Unavailable};
+        let result=fence::branch_delete::browser(&self.claim,&gate,request,self.writer_pack_pin,stop);
+        if result==Deleted&&!self.confirm_deletion(&gate,&before,request.branch,stop)||result==Uncertain{
+            self.write_halted.store(true,Ordering::Release);
+            return Uncertain;
+        }
+        result
+    }
+    fn confirm_deletion(&self,gate:&fence::PublishGate<'_>,before:&Snapshot,branch:&str,stop:Instant)->bool{
+        let mut projected=before.effective.clone();
+        projected.remove(branch);
+        self.repo.capture(&self.rv,stop).ok().is_some_and(|after|after.effective==projected)
+            && self.storage(stop).is_ok()
+            && self.claim.receipts_complete_publish(gate,self.writer_pack_pin,stop).is_ok()
+            && self.expected.lock().ok().is_some_and(|mut tip|{
+                if *tip!=before.effective{return false;}
+                *tip=projected;true
+            })
+    }
     pub(super) fn initialize_browser_repository(&self,source:&Self,request:&fence::browser_fork::Copy<'_>)->fence::browser_branch::Outcome{
         use fence::{browser_branch::Outcome,browser_fork::CopyKind};
         let stop=Instant::now()+Duration::from_secs(8);
@@ -308,7 +339,7 @@ impl Smart {
         self.claim.receipts_complete_publish(gate,self.writer_pack_pin,stop)?;
         let target=self.storage(stop).map_err(|_|refused())?;
         let catalogue=Catalogue::load(&target,stop)?;
-        let mut plan=crate::wire::Receive{branch:copy.branch.to_owned(),old:copy.before,new:copy.tip,pack:&[],count:0};
+        let mut plan=crate::wire::Receive{branch:copy.branch.to_owned(),old:copy.before,new:copy.tip,pack:&[],count:0,delete:false};
         if !copy.inaugural{
             if let Ok(objects)=self.incoming.prepare(&self.repo,snapshot,&self.rv,&catalogue,&plan,stop,false){
                 return objects.install(&self.repo,&self.rv,catalogue.count(),target.stored_bytes,stop)
@@ -360,10 +391,13 @@ impl Smart {
     }
     fn receive_request(&self,who:&auth::Credentials,view:&Snapshot,cat:&Catalogue,body:&[u8],stop:Instant,guard:Option<fence::ReadGate<'_>>)->Reply {
         let inaugural=self.claim.dynamic_new()&&view.effective.is_empty();
-        let plan=match self.wire.receive(view,body,stop,inaugural){Ok(p)=>p,Err(e)=>return Reply::wire(e)};
+        let deletion=fence::branch_delete::supported(&self.claim);
+        let plan=match self.wire.receive(view,body,stop,inaugural,deletion){Ok(p)=>p,Err(e)=>return Reply::wire(e)};
         if self.claim.dynamic_new()&&((inaugural&&(plan.branch!="main"||plan.count==0))||(!inaugural&&!self.claim.named_dynamic()&&(plan.branch!="main"||plan.count==0||plan.old.is_none()))){return Reply::receive(&plan.branch,false)}
-        let prepared=match self.incoming.prepare(&self.repo,view,&self.rv,cat,&plan,stop,inaugural){
-            Ok(q)=>q,Err(_)=>return Reply::receive(&plan.branch,false),
+        let prepared=if plan.delete{None}else{
+            match self.incoming.prepare(&self.repo,view,&self.rv,cat,&plan,stop,inaugural){
+                Ok(q)=>Some(q),Err(_)=>return Reply::receive(&plan.branch,false),
+            }
         };
         if let Some(g)=guard.as_ref(){if self.claim.receipts_complete_read(g,self.writer_pack_pin,stop).is_err(){return self.halt()}}
         drop(guard);
@@ -380,7 +414,23 @@ impl Smart {
         }
         let fresh=match self.view(stop){Ok(v)=>v,Err(e)=>return e};
         if !view.same_ref_namespace(&fresh){return Reply::tip(Failure::Stale);}
+        if plan.delete{
+            use fence::browser_branch::DeleteOutcome::*;
+            let Some(old)=plan.old else{return Reply::wire(PlanError::Malformed)};
+            return match fence::branch_delete::git(&self.claim,&publishing,&who.username,&who.pat,
+                &plan.branch,old,self.writer_pack_pin,stop) {
+                Deleted=>if self.confirm_deletion(&publishing,&fresh,&plan.branch,stop){Reply::receive(&plan.branch,true)}else{self.halt()},
+                Denied=>Reply::unauthorized(),
+                Protected=>Reply::deletion_refused(&plan.branch,"branch is protected"),
+                Dependencies=>Reply::deletion_refused(&plan.branch,"branch is used by an open review or a repository artifact"),
+                Packed=>Reply::deletion_refused(&plan.branch,"branch has a packed reference"),
+                Stale=>Reply::deletion_refused(&plan.branch,"branch moved; refresh refs"),
+                Uncertain=>self.halt(),
+                Unavailable=>Reply::deletion_refused(&plan.branch,"branch deletion unavailable"),
+            };
+        }
         let capsule=match self.storage(stop){Ok(c)=>c,Err(e)=>return e};
+        let Some(prepared)=prepared else{return self.halt()};
         if self.repo.anchored().is_err()||prepared.install(&self.repo,&self.rv,cat.count(),capsule.stored_bytes,stop).is_err(){
             return Reply::receive(&plan.branch,false);
         }
@@ -490,7 +540,7 @@ impl Smart {
                 Err(e)=>return Reply::wire(e),
             }
         } else if req.receive {
-            match self.wire.advertise_receive(&view,start) {
+            match self.wire.advertise_receive(&view,start,fence::branch_delete::supported(&self.claim)) {
                 Ok(body)=>Reply::success("application/x-git-receive-pack-advertisement",body),
                 Err(_)=>return Reply::unavailable(),
             }

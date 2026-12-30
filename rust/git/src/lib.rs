@@ -25,7 +25,7 @@ pub fn hex_id(v:&[u8])->bool{
 mod direct;
 pub use direct::{prepare_read,PreparedRead,ReadError,ReadOp};
 pub use storage::search::valid_query as valid_search_query;
-pub use direct::{prepare_comparison, prepare_pull_review, BranchPin, PreparedComparison};
+pub use direct::{prepare_archived_review, prepare_comparison, prepare_pull_review, ArchivedBranch, BranchPin, PreparedComparison};
 pub use direct::{prepare_branch_history, PreparedBranchHistory};
 pub use storage::commit::insights::{Author as HistoryAuthor, HistoryCommit};
 pub use direct::{prepare_resolution, PreparedResolution};

@@ -102,6 +102,10 @@ pub fn editor_source(path:&str)->Option<&str>{
  let name=path.strip_prefix("/r/")?.strip_suffix("/edit")?;
  slug(name).then_some(name)
 }
+pub fn branch_delete(path:&str)->Option<&str>{
+ let name=path.strip_prefix("/r/")?.strip_suffix("/branches/delete")?;
+ slug(name).then_some(name)
+}
 pub fn repository_copy(path:&str)->Option<(&str,bool)>{
  let (name,op)=path.strip_prefix("/r/")?.split_once('/')?;
  if !slug(name){return None}
@@ -189,6 +193,7 @@ pub fn lane<'a>(path:&'a str,method:&str)->Option<(Lane,Option<&'a str>)>{
  let (p,q)=path.split_once('?').map_or((path,false),|(p,_)|(p,true));let rest=p.strip_prefix("/r/")?;
  let (name,op)=rest.split_once('/').unwrap_or((rest,""));if !slug(name)||p.ends_with('/'){return None}
  if editor_source(p).is_some(){return (method=="GET"&&q||method=="POST"&&!q).then_some((Lane::Nested,Some(name)))}
+ if branch_delete(p).is_some(){return (method=="POST"&&!q).then_some((Lane::Nested,Some(name)))}
  if workspace_section(op){return (method=="GET"||method=="POST"&&!q).then_some((Lane::Nested,Some(name)))}
  if Collaboration::from_path(op).is_some(){return (method=="POST"&&!q).then_some((Lane::Nested,Some(name)))}
  if op=="search" && (method=="GET" || (method=="POST" && !q)){return Some((Lane::Nested,Some(name)))}

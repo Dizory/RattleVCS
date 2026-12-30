@@ -147,9 +147,14 @@ pub fn check_initial(objects:&File,mid:u64,new:Id,guest:&Core,packed:&PackedObje
 /// an absent branch's new closure; keep general check() (PR and cold graph
 /// inspection) limited to existing commits for zero-old requests.
 pub fn check_new_branch(objects:&File,mid:u64,roots:impl Iterator<Item=Id>,new:Id,guest:&Core,packed:&PackedObjects,until:Instant)->io::Result<Proof>{
- check_mode(objects,mid,roots,[0;20],new,guest,packed,until,CheckMode::NewBranch)
+ check_new_branch_retaining(objects,mid,roots,std::iter::empty(),new,guest,packed,until)
 }
-enum CheckMode { Existing, NewBranch, Initial{require_root:bool} }
+pub(crate) fn check_new_branch_retaining(objects:&File,mid:u64,roots:impl Iterator<Item=Id>,archives:impl Iterator<Item=Id>,new:Id,
+ guest:&Core,packed:&PackedObjects,until:Instant)->io::Result<Proof>{
+ let archives=archives.collect();
+ check_mode(objects,mid,roots,[0;20],new,guest,packed,until,CheckMode::NewBranch{archives})
+}
+enum CheckMode { Existing, NewBranch{archives:Vec<Id>}, Initial{require_root:bool} }
 
 fn check_mode(objects:&File,mid:u64,roots:impl Iterator<Item=Id>,old:Id,new:Id,guest:&Core,packed:&PackedObjects,until:Instant,mode:CheckMode)->io::Result<Proof>{
  if old==new||new==[0;20]{return Err(bad());}
@@ -158,7 +163,7 @@ fn check_mode(objects:&File,mid:u64,roots:impl Iterator<Item=Id>,old:Id,new:Id,g
  let initial=matches!(mode,CheckMode::Initial{..});
  if stack.len()>COUNT||(!initial&&stack.is_empty())||(initial&&(!stack.is_empty()||old!=[0;20]||packed.count()!=0)){return Err(bad());}
  if old!=[0;20]||initial{stack.push((new,Kind::Commit));}
- let allow_creation=matches!(mode,CheckMode::NewBranch);
+ let allow_creation=matches!(mode,CheckMode::NewBranch{..});
  let mut nodes=BTreeMap::<Id,Node>::new();
  let mut size=4;
  let mut previous:Option<BTreeSet<Id>>=None;
@@ -167,9 +172,15 @@ fn check_mode(objects:&File,mid:u64,roots:impl Iterator<Item=Id>,old:Id,new:Id,g
   // are eligible ancestry anchors. Candidate loose objects installed by the
   // HTTP lane are not counted as old merely because they exist on disk.
   let Some((id,kind))=stack.pop() else {
-   if allow_creation&&previous.is_none(){
+   if let CheckMode::NewBranch{archives} = &mode {
+    if previous.is_none(){
     previous=Some(nodes.iter().filter(|(_,n)|n.kind==Kind::Commit).map(|(id,_)|*id).collect());
-    if !nodes.contains_key(&new){stack.push((new,Kind::Commit));continue;}
+     // Keep the entire retained graph bounded without making an archive
+     // commit an eligible ancestry anchor for an unrelated branch.
+     stack.extend(archives.iter().map(|id|(*id,Kind::Commit)));
+     if !nodes.contains_key(&new){stack.push((new,Kind::Commit));}
+     if !stack.is_empty(){continue;}
+    }
    }
    break
   };

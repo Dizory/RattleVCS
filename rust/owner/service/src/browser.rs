@@ -134,6 +134,20 @@ impl BrowserLife{
    }).unwrap_or(Outcome::Denied);
    return self.finish_graph_request(out,&mut ack)
   }
+  if let Some(name)=fd::branch_delete(path).filter(|_|post&&&ack[..n]!=b"D"){
+   use rv_owner_custody::browser_branch::{Delete,DeleteOutcome};
+   if !self.alive()||n>rv_owner_custody::browser_branch::LIMIT{return Err(bad())}
+   let out=Delete::decode(&ack[..n]).filter(|r|r.slug==name).and_then(|request|{
+    if name!=self.claim.slug()&&!self.live_repositories{return None}
+    let member=roster.select_named(git,name)?;
+    Some(member.delete_browser_branch(&request))
+   }).unwrap_or(DeleteOutcome::Denied);
+   ack.fill(0);
+   let reply=out.encode();
+   if self.channel.send(&reply)?!=reply.len()||self.channel.recv(&mut ack)?!=1||ack[0]!=b'D'
+    ||out==DeleteOutcome::Uncertain||!self.alive(){return Err(bad())}
+   return Ok(None)
+  }
   if post && self.live_repositories && &ack[..n]!=b"D"{
    if let Some(name)=fd::editor_source(path){
     use rv_owner_custody::{browser_branch::Outcome,browser_edit::Edit};

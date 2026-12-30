@@ -99,7 +99,7 @@ pub fn publish_file_edit(
             timestamp: now()?,
             subject: request.subject,
         };
-        let roots = || current.snap.refs.values().map(|reference| reference.value);
+        let roots = || current.snap.retained_tips();
         let publication = match graph::prepare_edit(&journal, roots(), expected, &instruction) {
             Ok(value) => value,
             Err(EditError::Conflict | EditError::Invalid) => return Some(Err(Outcome::Conflict)),

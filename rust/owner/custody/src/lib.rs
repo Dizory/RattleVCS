@@ -51,6 +51,7 @@ pub mod browser_edit;
 mod file_edit;
 pub use file_edit::publish_file_edit;
 mod branch_create;
+pub mod branch_delete;
 mod automation;
 mod dispatch;
 pub use dispatch::Outbox;
@@ -403,7 +404,7 @@ fn publish(
         return Some(if ordinary_permit(anchor,slug,user,digest,until)?{FixtureOutcome::AlreadyDurable}else{FixtureOutcome::Denied});
     }
     if !automation::direct(claim,branch)?{return Some(FixtureOutcome::Refused);}
-    if current.snap.tip(branch).map(|r|r.value)!=old||current.consumed>=ledger::LIMIT{return Some(FixtureOutcome::Refused);}
+    if current.snap.tip(branch).map(|r|r.value)!=old||current.consumed>=ledger::LIMIT||current.tombstoned(branch){return Some(FixtureOutcome::Refused);}
     if claim.dynamic_new(){
         if current.snap.refs.is_empty(){
             if branch!="main"||old.is_some()||current.consumed!=0{return Some(FixtureOutcome::Refused);}
@@ -420,9 +421,10 @@ fn publish(
     let graph=if (claim.initial_main()&&!claim.followup_main())||(claim.dynamic_new()&&current.snap.refs.is_empty()){
         graph::check_initial(target.objects(),target.mid,new,&guest,&packs,until,!claim.named_dynamic())
     }else if old.is_none(){
-        graph::check_new_branch(target.objects(),target.mid,current.snap.refs.values().map(|r|r.value),new,&guest,&packs,until)
+        graph::check_new_branch_retaining(target.objects(),target.mid,current.snap.refs.values().map(|r|r.value),
+            current.snap.archives.values().map(|r|r.value),new,&guest,&packs,until)
     }else{
-        graph::check(target.objects(),target.mid,current.snap.refs.values().map(|r|r.value),old_oid,new,&guest,&packs,until)
+        graph::check(target.objects(),target.mid,current.snap.retained_tips(),old_oid,new,&guest,&packs,until)
     }.ok()?;
     barrier("before-db")?;
     if journal.snapshot().ok()?!=current.snap||Instant::now()>=until{return None;}
