@@ -38,6 +38,10 @@ mod pr_revisions;
 pub mod browser_pr;
 #[path="../../../browser_branch.rs"]
 pub mod browser_branch;
+#[path="../../../browser_fork.rs"]
+pub mod browser_fork;
+mod fork;
+pub use fork::{permit_browser_fork,create_browser_fork};
 mod branch_create;
 pub use branch_create::create_browser_branch;
 mod pr_registered;

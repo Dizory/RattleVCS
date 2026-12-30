@@ -128,12 +128,19 @@ impl BrowserLife{
     let member=roster.select_named(git,request.slug)?;
     Some(member.create_browser_branch(&request))
    }).unwrap_or(Outcome::Denied);
-   ack.fill(0);
-   let reply=out.encode();
-   if self.channel.send(&reply)?!=reply.len()||self.channel.recv(&mut ack)?!=1||ack[0]!=b'D'||out==Outcome::Uncertain{
-    return Err(bad())
+   return self.finish_graph_request(out,&mut ack)
+  }
+  if post && self.live_repositories && &ack[..n]!=b"D"{
+   if let Some(name)=fd::fork_source(path){
+    use rv_owner_custody::{browser_branch::Outcome,browser_fork::Copy};
+    if !self.alive()||n>rv_owner_custody::browser_fork::LIMIT{return Err(bad())}
+    let out=Copy::decode(&ack[..n]).filter(|request|request.source==name).and_then(|request|{
+     let source=roster.select_named(git,name)?;
+     let target=roster.select_named(git,request.target)?;
+     Some(target.create_browser_fork(source,&request))
+    }).unwrap_or(Outcome::Denied);
+    return self.finish_graph_request(out,&mut ack)
    }
-   return if self.alive(){Ok(None)}else{Err(bad())}
   }
   if &ack[..n]!=b"D"{
    // Only the exact primary-repo POST may ask for one PR transaction.
@@ -156,6 +163,15 @@ impl BrowserLife{
    if out==browser_pr::Outcome::Uncertain{return Err(bad())}
   }
   if !self.alive(){return Err(bad())}Ok(None)
+ }
+ fn finish_graph_request(&mut self,out:rv_owner_custody::browser_branch::Outcome,ack:&mut [u8])->io::Result<Option<String>>{
+  ack.fill(0);
+  let reply=out.encode();
+  if self.channel.send(&reply)?!=reply.len()||self.channel.recv(ack)?!=1||ack[0]!=b'D'
+    ||out==rv_owner_custody::browser_branch::Outcome::Uncertain||!self.alive(){
+   return Err(bad())
+  }
+  Ok(None)
  }
 }
 impl Drop for BrowserLife{fn drop(&mut self){let _=self.life.shutdown(std::net::Shutdown::Both);let stop=Instant::now()+Duration::from_secs(3);while matches!(self.child.try_wait(),Ok(None))&&Instant::now()<stop{std::thread::sleep(Duration::from_millis(5));}if matches!(self.child.try_wait(),Ok(None)){let _=self.child.kill();let _=self.child.wait();}}}

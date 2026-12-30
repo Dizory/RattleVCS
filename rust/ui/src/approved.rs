@@ -472,6 +472,8 @@ pub(crate) static CATALOG: &[(&str, &str, &str)] = &[
     ("code.first_16", "Only the first 16 KiB of text is shown.", "Показаны только первые 16 КиБ текста."),
     ("code.first_parent", "First-parent commits.", "Коммиты по первому родителю."),
     ("code.folder_empty", "This folder is empty.", "Эта папка пуста."),
+    ("code.fork", "Fork", "Создать форк"),
+    ("code.fork_origin", "Forked from", "Форк репозитория"),
     ("code.git_access", "Git access", "Доступ по Git"),
     ("code.git_address", "Repository HTTPS address", "HTTPS-адрес репозитория"),
     ("code.git_address_prefix", "Prefix this path with this server’s HTTPS address.", "Добавьте перед путём HTTPS-адрес этого сервера."),

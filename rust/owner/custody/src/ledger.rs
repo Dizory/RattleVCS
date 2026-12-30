@@ -71,7 +71,7 @@ fn decode_revision(raw:&[u8],original:usize,versioned:bool)->io::Result<Option<u
  Ok(versioned.then(||u32::from_be_bytes(raw[original..].try_into().unwrap())))
 }
 #[derive(Clone)]
-enum Actor{Git(Vec<u8>),BrowserBranch(Vec<u8>),Pr(PrTxn),Resolution(ResolutionTxn)}
+enum Actor{Git(Vec<u8>),BrowserBranch(Vec<u8>),Fork{user:Vec<u8>,source:[u8;32]},Pr(PrTxn),Resolution(ResolutionTxn)}
 #[derive(Clone)]
 struct Intent{n:u32,root:Id,db:Id,parent:Id,branch:String,old:Option<Ref>,new:Ref,actor:Actor,packs:[u8;32]}
 impl Intent{
@@ -79,6 +79,7 @@ impl Intent{
   let (tag,actor)=match &self.actor{
    Actor::Git(name)=>(b"RPB1",name.clone()),
    Actor::BrowserBranch(name)=>(b"RPB2",name.clone()),
+   Actor::Fork{user,..}=>(b"RPF1",user.clone()),
    Actor::Pr(p)=>(match (p.revision,p.three_way){
     (None,false)=>b"RPP1",(None,true)=>b"RPP2",(Some(_),false)=>b"RPP3",(Some(_),true)=>b"RPP4",
    },p.encode().expect("validated durable PR identity")),
@@ -88,6 +89,7 @@ impl Intent{
   body.extend_from_slice(&self.n.to_be_bytes());
   for i in [self.root,self.db,self.parent]{body.extend_from_slice(&i.0.to_be_bytes());body.extend_from_slice(&i.1.to_be_bytes());}
   encode_ref(&mut body,self.old);
+  if let Actor::Fork{source,..}=&self.actor{body[crate::browser_fork::SOURCE_FIELD].copy_from_slice(source);}
   encode_ref(&mut body,Some(self.new));
   body.push(actor.len() as u8);body.extend_from_slice(&actor);body.resize(195,0);
   body.extend_from_slice(&(self.branch.len() as u16).to_be_bytes());
@@ -96,11 +98,15 @@ impl Intent{
   body
  }
  fn read(bytes:&[u8])->io::Result<Self>{
-  if bytes.len()!=RECORD||!matches!(&bytes[..4],b"RPB1"|b"RPB2"|b"RPP1"|b"RPP2"|b"RPP3"|b"RPP4"|b"RPR1"|b"RPR2"|b"RPU1"|b"RPU2"){return Err(bad());}
+  if bytes.len()!=RECORD||!matches!(&bytes[..4],b"RPB1"|b"RPB2"|b"RPF1"|b"RPP1"|b"RPP2"|b"RPP3"|b"RPP4"|b"RPR1"|b"RPR2"|b"RPU1"|b"RPU2"){return Err(bad());}
   let pr=bytes.starts_with(b"RPP");
   let n=u32::from_be_bytes(bytes[4..8].try_into().unwrap());
   let root=id(&bytes[8..24]);let db=id(&bytes[24..40]);let parent=id(&bytes[40..56]);
-  let old=decode_ref(&bytes[56..109])?;
+  let fork=bytes.starts_with(b"RPF1");
+  let old=if fork{
+   if bytes[88..109].iter().any(|&v|v!=0){return Err(bad());}
+   None
+  }else{decode_ref(&bytes[56..109])?};
   let new=decode_ref(&bytes[109..162])?.filter(|r|r.loose).ok_or_else(bad)?;
   let a_len=bytes[162] as usize;
   let n_len=u16::from_be_bytes(bytes[195..197].try_into().unwrap()) as usize;
@@ -120,7 +126,10 @@ impl Intent{
    Actor::Resolution(txn)
   }else{
    if !safe_user(actor){return Err(bad());}
-   if bytes.starts_with(b"RPB2"){
+   if fork{
+    if branch!="main"{return Err(bad());}
+    Actor::Fork{user:actor.to_vec(),source:bytes[crate::browser_fork::SOURCE_FIELD].try_into().map_err(|_|bad())?}
+   }else if bytes.starts_with(b"RPB2"){
     if old.is_some()||branch=="main"{return Err(bad());}
     Actor::BrowserBranch(actor.to_vec())
    }else{Actor::Git(actor.to_vec())}
@@ -181,6 +190,7 @@ pub(crate) fn complete_receipts(dir:&File,mid:u64,root:Id,db:Id,pin:[u8;32],dyna
 }
 fn dynamic_row(r:&Intent,named:bool)->bool{
  if !named{return r.branch=="main"&&matches!(&r.actor,Actor::Git(_))&&(r.n==1)==r.old.is_none();}
+ if matches!(&r.actor,Actor::Fork{..}){return r.branch=="main"&&r.old.is_none();}
  if r.n==1{return r.branch=="main"&&r.old.is_none()&&matches!(&r.actor,Actor::Git(_));}
  if r.branch=="main"&&r.old.is_none(){return false;}
  matches!(&r.actor,Actor::Git(_)|Actor::BrowserBranch(_))||r.old.is_some()
@@ -243,7 +253,7 @@ fn versioned_actor(actor:&Actor)->Option<(u32,u32)>{
  match actor{
   Actor::Pr(txn)=>Some((txn.number,txn.revision?)),
   Actor::Resolution(txn)=>Some((txn.number,txn.revision?)),
-  Actor::Git(_)|Actor::BrowserBranch(_)=>None,
+  Actor::Git(_)|Actor::BrowserBranch(_)|Actor::Fork{..}=>None,
  }
 }
 impl Journal<'_>{
@@ -270,7 +280,7 @@ impl Journal<'_>{
     if r.branch!=row.source||receipt.from!=rev.source||txn.base!=rev.target||
        !matches!(row.status.as_str(),"open"|"closed"|"merged"){return Err(bad());}
    },
-   Actor::Git(_)|Actor::BrowserBranch(_)=>return Err(bad()),
+   Actor::Git(_)|Actor::BrowserBranch(_)|Actor::Fork{..}=>return Err(bad()),
   }
   Ok(())
  }
@@ -574,6 +584,10 @@ impl Journal<'_>{
   if !safe_user(actor)||branch=="main"||cur.snap.tip(branch).is_some(){return Err(bad());}
   self.prepare_actor(cur,branch,new,Actor::BrowserBranch(actor.to_vec()))
  }
+ pub(crate) fn prepare_fork(&self,cur:&Current,new:Oid,actor:&[u8],source:[u8;32])->io::Result<Stage<'_>>{
+  if !safe_user(actor)||!self.f.named_dynamic()||!cur.snap.refs.is_empty(){return Err(bad());}
+  self.prepare_actor(cur,"main",new,Actor::Fork{user:actor.to_vec(),source})
+ }
  pub(crate) fn prepare_pr(&self,cur:&Current,branch:&str,new:Oid,txn:&PrTxn)->io::Result<Stage<'_>>{
   txn.encode()?;
   if cur.snap.tip(branch).is_none(){return Err(bad());}
@@ -697,6 +711,23 @@ mod resolution_tests{
   Intent{n:2,root:Id(1,2),db:Id(3,4),parent:Id(1,5),branch:"topic".into(),
    old:Some(reference(2,6)),new:reference(3,7),
    actor:Actor::Resolution(ResolutionTxn{action:SourceAction::Resolve,number:42,base:[1;20],revision:None}),packs:[9;32]}
+ }
+ #[test]
+ fn fork_provenance_is_bound_to_the_main_publication(){
+  let mut fork=resolution();
+  fork.actor=Actor::Fork{user:b"owner".to_vec(),source:[9;32]};
+  fork.branch="main".into();fork.old=None;
+  let raw=fork.bytes();
+  let published=fork.terminal(b'p');
+  assert_eq!(crate::browser_fork::source_witness(&raw,&published),Some([9;32]));
+  assert_eq!(Intent::read(&raw).unwrap().bytes(),raw);
+  assert!(dynamic_row(&fork,true));
+  assert!(!dynamic_row(&fork,false));
+  assert!(crate::browser_fork::source_witness(&raw,&fork.terminal(b'a')).is_none());
+  let mut corrupt=raw;corrupt[88]=1;
+  assert!(Intent::read(&corrupt).is_err());
+  fork.branch="topic".into();
+  assert!(Intent::read(&fork.bytes()).is_err());
  }
  #[test]
  fn receipt_binds_the_original_pair_and_result_without_changing_record_size(){
