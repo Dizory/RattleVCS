@@ -2,7 +2,7 @@
 # GitHub's native ARM64 runner builds just the allowlisted Rust executables.
 FROM debian:trixie-slim AS toolchain
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        cargo rustc gcc libc6-dev libssl-dev libsqlite3-dev zlib1g-dev \
+        cargo rustc gcc libc6-dev libssl-dev libsqlite3-dev zlib1g-dev libqrencode-dev \
     && rm -rf /var/lib/apt/lists/*
 # Run the Git oracle against the same distribution and Rust compiler we ship.
 # The workflow bind-mounts the checkout read-only for this stage only.
@@ -17,14 +17,14 @@ CMD ["bash","scripts/verify-native.sh"]
 FROM toolchain AS build
 WORKDIR /src
 COPY rust/ ./
-RUN cargo build --release --workspace --bins --frozen -j2 && \
+RUN cargo build --release --workspace --bins --features rv-browser/enrollment-qr --frozen -j2 && \
     mkdir /out && while IFS= read -r name; do \
         test -n "$name" && install -m 0755 "/src/target/release/$name" "/out/$name" || exit 1; \
     done < /src/production-binaries.txt
 
 FROM debian:trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        libssl3t64 libsqlite3-0 zlib1g ca-certificates \
+        libssl3t64 libsqlite3-0 zlib1g ca-certificates libqrencode4 \
     && rm -rf /var/lib/apt/lists/* \
     && install -d -m 0755 /etc/rattlevcs /srv/rattlevcs
 COPY --from=build /out/ /usr/local/bin/

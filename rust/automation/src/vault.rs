@@ -11,6 +11,7 @@ use std::{
     ptr,
 };
 type P = *mut c_void;
+pub mod totp;
 const KEY_FILE: &str = ".rv-workspace-key-v1";
 const GET_TAG: i32 = 0x10;
 const SET_TAG: i32 = 0x11;
@@ -217,14 +218,17 @@ pub fn seal(dir: &Path, can_create: bool, scope: &str, data: &str) -> Option<Str
 }
 /// A secret is never returned, even to administrators. The caller must
 /// supply the original repository, purpose and credential revision.
-pub fn sign(dir: &Path, scope: &str, sealed: &str, payload: &[u8]) -> Option<String> {
+fn unseal(dir: &Path, scope: &str, sealed: &str) -> Option<Clear> {
     if sealed.len() > 570 {
         return None;
     }
     let k = key(dir, false)?;
     let bytes = unhex(sealed.strip_prefix("1.")?)?;
     let mut tag = bytes.get(12..28)?.try_into().ok()?;
-    let clear = crypt(&k, scope, &bytes[..12], &bytes[28..], &mut tag, false)?;
+    crypt(&k, scope, &bytes[..12], &bytes[28..], &mut tag, false)
+}
+pub fn sign(dir: &Path, scope: &str, sealed: &str, payload: &[u8]) -> Option<String> {
+    let clear = unseal(dir, scope, sealed)?;
     let mut out = [0u8; 32];
     let mut len = 0u32;
     if unsafe {

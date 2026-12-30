@@ -356,7 +356,7 @@ struct Browser<'a> {
 }
 // The route, never an incoming path prefix or request header, selects the
 // delivery budget after its own authorization and rendering checks.
-enum Delivery { Standard, Json, Asset(frontend::Asset), Download(workspace::Download), Code, Editor, Search, Resolution, PullReview, SignIn, Account }
+enum Delivery { Standard, Json, Asset(frontend::Asset), Download(workspace::Download), Code, Editor, Search, Resolution, PullReview, SignIn, Account, Factor }
 fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie:i64,state:&mut Browser,cookie_head:&mut Option<human_auth::Header>,receipt:&mut Option<pat::Receipt>,delivery:&mut Delivery)->Reply{
  if !head.is_ascii(){return bad_head()}
  let s=match str::from_utf8(head){Ok(v)=>v,Err(_)=>return bad_head()};
@@ -451,7 +451,8 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
    return account::page(f,path,&cookies)
   }
   if origin.is_none()||site!=Some("same-origin"){return untrusted()}
-  if path==workspace::ssh_account::PATH&&origin!=Some(f.origin.as_str()){return untrusted()}
+  if matches!(path,workspace::ssh_account::PATH|workspace::two_factor::PATH)&&origin!=Some(f.origin.as_str()){return untrusted()}
+  if path==workspace::two_factor::PATH{*delivery=Delivery::Factor;}
   if ct!=Some("application/x-www-form-urlencoded"){return bad_head()}
   let Some(size)=len.and_then(copy_lease::decimal).and_then(|n|usize::try_from(n).ok())else{return bad_head()};
   if size>8192{return answer(413,"Form too large")}
@@ -729,7 +730,7 @@ fn send(stream:&mut TcpStream,mut code:u16,mut body:&str,auth_head:Option<human_
   Delivery::Asset(a)=>return frontend::send_asset(stream,a),
   Delivery::Download(file) if code==200&&auth_head.is_none()&&pat_page.is_none()=>return file.send(stream),
   Delivery::Editor if matches!(code,200|400|403|409)&&body.starts_with("<!doctype html>")&&auth_head.is_none()&&pat_page.is_none()=>128*1024,
-  Delivery::Account if matches!(code,200|400|403|409|429)&&body.starts_with("<!doctype html>")&&auth_head.is_none()&&pat_page.is_none()=>128*1024,
+  Delivery::Account|Delivery::Factor if matches!(code,200|400|403|409|429)&&body.starts_with("<!doctype html>")&&auth_head.is_none()&&pat_page.is_none()=>128*1024,
   Delivery::Resolution if matches!(code,200|400|409)&&body.starts_with("<!doctype html>")&&auth_head.is_none()&&pat_page.is_none()=>repo_pull_resolve::MAX_PAGE,
   Delivery::PullReview if matches!(code,200|409)&&body.starts_with("<!doctype html>")&&auth_head.is_none()&&pat_page.is_none()=>repo_pull_review::MAX_PAGE,
   Delivery::Code|Delivery::Search if code==200&&body.starts_with("<!doctype html>")&&auth_head.is_none()&&pat_page.is_none()=>repo_pages::MAX_CODE_PAGE,
@@ -767,6 +768,11 @@ fn send(stream:&mut TcpStream,mut code:u16,mut body:&str,auth_head:Option<human_
  if secret.is_some(){
   h=h.replace("Referrer-Policy: same-origin","Referrer-Policy: no-referrer")
     .replace("default-src 'none';",&format!("default-src 'none'; script-src '{}';",pat::NO_REPLAY_CSP));
+ }
+ if matches!(delivery,Delivery::Factor)&&code==200&&body.contains("id=\"one-time-content\""){
+  // Keep same-origin for the enrollment form. no-referrer turns the next
+  // browser POST's Origin into null. No receipt data appears in a URL.
+  h=h.replace("default-src 'none';",&format!("default-src 'none'; script-src '{}';",rv_ui::account::two_factor::CLEAR_CSP));
  }
  if cookie.is_none(){h.push_str("\r\n");}
  let mut parts:Vec<&[u8]>=vec![h.as_bytes()];

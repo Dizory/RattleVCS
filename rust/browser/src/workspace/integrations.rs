@@ -8,7 +8,7 @@ fn seal(c: &Context, scope: &str, value: &str) -> Result<String> {
     if !vault::valid(value) {
         return Err(Error::Invalid);
     }
-    let first=c.n("SELECT (SELECT count(*) FROM ws.report_keys WHERE sealed<>'')+(SELECT count(*) FROM ws.webhooks)",&[])?==0;
+    let first=two_factor::may_create_key(c.db).ok_or(Error::Io)?;
     vault::seal(&store::directory(c.db)?, first, scope, value).ok_or(Error::Io)
 }
 pub(super) fn sign(c: &Context, id: i64, body: &[u8]) -> Result<()> {

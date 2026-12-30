@@ -157,23 +157,38 @@ pub(super) fn live_session(f:&volume::Fence,digest:&[u8;32])->Option<Option<(Str
  let db=Db::open(f,false)?;db.check_schema(f,false)?;
  let result=current(&db,digest,now()?)?;finish(f,db)?;Some(result)
 }
-enum LoginError { Bad, Busy, Storage }
+pub(super) enum LoginError { Bad, Busy, Storage }
+enum LoginStep { Issued(Header), SecondFactor(Ticket) }
 
 // A password check can race a new operator reset or role revision. All
 // three transitions recheck the complete snapshot inside the write lock.
 fn checked_write(f:&volume::Fence,name:&str,before:&Credentials)->Result<Db,LoginError>{
- use LoginError::{Bad,Storage};
+ use LoginError::Storage;
  let db=Db::open(f,true).ok_or(Storage)?;db.check_schema(f,true).ok_or(Storage)?;
- let live=credentials(&db,name).ok_or(Storage)?;
+ fresh(&db,name,before)?;
+ Ok(db)
+}
+fn fresh(db:&Db,name:&str,before:&Credentials)->Result<(),LoginError>{
+ use LoginError::{Bad,Storage};
+ let live=credentials(db,name).ok_or(Storage)?;
  let still=live.is_some_and(|live|live.role==before.role&&live.rev==before.rev&&
   equal(&live.salt.0,&before.salt.0)&&equal(&live.key.0,&before.key.0));
  if !still{return Err(Bad)}
- Ok(db)
+ Ok(())
+}
+pub(super) fn confirm_password(db:&Db,brake:&mut Brake,name:&str,pass:&[u8])->Result<(),LoginError>{
+ use LoginError::{Bad,Busy,Storage};
+ if !brake.permitted(name){return Err(Busy)}
+ let record=credentials(db,name).ok_or(Storage)?.ok_or(Bad)?;
+ if !password(pass)||!equal(&kdf(pass,&record.salt.0).ok_or(Storage)?.0,&record.key.0){
+  brake.failed(name);return Err(Bad)
+ }
+ Ok(())
 }
 fn throttled(l:browser_discussion::Words)->Reply{
  answer(429,l.t("Слишком много попыток. Повторите позже.","Too many attempts. Retry later."))
 }
-fn login(f:&volume::Fence,brake:&mut Brake,name:&str,pass:&[u8],prior:Option<[u8;32]>)->Result<Header,LoginError>{
+fn login(f:&volume::Fence,brake:&mut Brake,name:&str,pass:&[u8],prior:Option<[u8;32]>)->Result<LoginStep,LoginError>{
  use LoginError::{Bad,Busy,Storage};
  if name.chars().count()>32{return Err(Bad)}
  if !brake.permitted(name){return Err(Busy)}
@@ -188,24 +203,56 @@ fn login(f:&volume::Fence,brake:&mut Brake,name:&str,pass:&[u8],prior:Option<[u8
    None=>Err(Bad),
   };
   if matches!(result,Err(Bad)){brake.failed(name)}
-  return result
+  return result.map(LoginStep::Issued)
  }
  let before=before.ok_or(Storage)?;
+ let (db,attached)=workspace::open_acl(f,true).ok_or(Storage)?;
+ fresh(&db,name,&before).map_err(|e|{if matches!(e,Bad){brake.failed(name)} e})?;
+ let time=now().ok_or(Storage)?;
+ if attached{
+  if let Some(challenge)=workspace::two_factor::start(&db,name,before.rev,time)?{
+   workspace::finish_acl(f,db,true,true).ok_or(Storage)?;
+   return Ok(LoginStep::SecondFactor(challenge))
+  }
+ }
+ issue_session(f,db,attached,name,before.rev,prior,time).map(LoginStep::Issued)
+}
+fn issue_session(f:&volume::Fence,db:Db,attached:bool,name:&str,revision:i64,prior:Option<[u8;32]>,time:i64)->Result<Header,LoginError>{
+ use LoginError::Storage;
  let tok=new_ticket().ok_or(Storage)?;let csrf=new_ticket().ok_or(Storage)?;
  let digest=sha(tok.text().as_bytes()).ok_or(Storage)?;
- let db=checked_write(f,name,&before).map_err(|e|{if matches!(e,Bad){brake.failed(name)} e})?;
- let time=now().ok_or(Storage)?;
  db.exec(b"DELETE FROM main.sessions WHERE expires_at<=?1\0",&[N(time)]).ok_or(Storage)?;
- db.exec(INSERT,&[B(&digest),T(name),N(before.rev),T(csrf.text()),N(time.checked_add(MAX_SECONDS).ok_or(Storage)?)]).ok_or(Storage)?;
+ db.exec(INSERT,&[B(&digest),T(name),N(revision),T(csrf.text()),N(time.checked_add(MAX_SECONDS).ok_or(Storage)?)]).ok_or(Storage)?;
  if unsafe{sqlite3_changes(db.0)}!=1{return Err(Storage)}
  db.exec(TRIM,&[T(name),N(MAX_SESSIONS)]).ok_or(Storage)?;
  if let Some(old)=prior{
   if old==digest{return Err(Storage)}
   db.exec(REVOKE,&[B(&old)]).ok_or(Storage)?;
  }
- check_pages(&db).ok_or(Storage)?;
- finish(f,db).ok_or(Storage)?;
+ workspace::finish_acl(f,db,attached,true).ok_or(Storage)?;
  Ok(Header::Install(tok))
+}
+fn complete_mfa(f:&volume::Fence,raw:&[u8],prior:Option<[u8;32]>,head:&mut Option<Header>,l:browser_discussion::Words)->Option<Reply>{
+ use workspace::two_factor::Outcome;
+ let Some(mut fields)=frontend::fields(raw) else{return Some(bad_head())};
+ let (Some(proof),Some(code))=(fields.remove("challenge"),fields.remove("otp")) else{return Some(bad_head())};
+ let code=Secret(code.into_bytes());
+ if !fields.is_empty()||!token(&proof)||code.0.len()>48{return Some(bad_head())}
+ let (db,attached)=workspace::open_acl(f,true)?;
+ let time=now()?;
+ let outcome=if attached{workspace::two_factor::complete(&db,&sha(proof.as_bytes())?,&code.0,time)?}else{Outcome::Expired};
+ if let Outcome::Accepted(name,revision)=outcome{
+  *head=Some(issue_session(f,db,true,&name,revision,prior,time).ok()?);
+  return Some(answer(303,"/"))
+ }
+ workspace::finish_acl(f,db,attached,true)?;
+ let loc=if l.ru{rv_ui::Locale::Ru}else{rv_ui::Locale::En};
+ Some(match outcome{
+  Outcome::Rejected=>(401,rv_ui::account::two_factor::challenge(loc,&proof,true)),
+  Outcome::Blocked=>throttled(l),
+  Outcome::Expired=>(401,rv_ui::login(loc,Some(rv_ui::Notice{text:l.t("Подтверждение истекло. Войдите заново.","The challenge expired. Sign in again."),russian_fallback:false}))),
+  Outcome::Accepted(..)=>return None,
+ })
 }
 fn logout(f:&volume::Fence,digest:&[u8;32],csrf:&str)->Option<bool>{
  let Some(want):Option<&[u8;43]>=csrf.as_bytes().try_into().ok() else{return Some(false)};
@@ -279,12 +326,16 @@ pub fn route(stream:&mut TcpStream,initial:Vec<u8>,f:&volume::Fence,brake:&mut B
  let Some(raw)=input_body(stream,initial,n).map(Secret) else{return bad_head()};
  if reset{return recovery::route(f,brake,head,cookies,Some(raw),l)}
  let signing_in=path=="/login";
+ if signing_in && raw.0.split(|b|*b==b'&').any(|p|p.starts_with(b"challenge=")||p.starts_with(b"otp=")){
+  return complete_mfa(f,&raw.0,prior,head,l).unwrap_or_else(unavailable)
+ }
  let Some((name,pass))=decode(&raw.0,signing_in) else{return bad_head()};
  drop(raw);
  if signing_in{
   return match login(f,brake,&name,&pass.0,prior){
-   Ok(h@Header::Install(_))=>{*head=Some(h);answer(303,"/")},
-   Ok(h@Header::BeginReset(_))=>{*head=Some(h);answer(303,"/login?reset")},
+   Ok(LoginStep::Issued(h@Header::Install(_)))=>{*head=Some(h);answer(303,"/")},
+   Ok(LoginStep::Issued(h@Header::BeginReset(_)))=>{*head=Some(h);answer(303,"/login?reset")},
+   Ok(LoginStep::SecondFactor(challenge))=>(200,rv_ui::account::two_factor::challenge(if l.ru{rv_ui::Locale::Ru}else{rv_ui::Locale::En},challenge.text(),false)),
    Ok(_)=>unavailable(),
    Err(LoginError::Bad)=>(401,sign_in_page(l,true)),
    Err(LoginError::Busy)=>throttled(l),

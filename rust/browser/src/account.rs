@@ -110,6 +110,9 @@ pub(super) fn page(f: &volume::Fence, path: &str, cookies: &[&str]) -> Reply {
     if path == workspace::ssh_account::PATH {
         return workspace::ssh_account::page(f, &digest, l);
     }
+    if path == workspace::two_factor::PATH {
+        return workspace::two_factor::page(f, &digest, l);
+    }
     if matches!(path, "/account" | PROFILE_SAVED) {
         let notice = (path == PROFILE_SAVED).then(|| l.t("Профиль сохранён.", "Profile saved."));
         return profile_settings(f, &digest, l, notice, 200);
@@ -282,6 +285,9 @@ pub(super) fn post(
     };
     if path == workspace::ssh_account::PATH {
         return workspace::ssh_account::post(f, &digest, l, &raw.0);
+    }
+    if path == workspace::two_factor::PATH {
+        return workspace::two_factor::post(f, &digest, l, &raw.0, brake);
     }
     if path == "/account/profile" {
         let Some((csrf, profile)) = profile_form(&raw.0) else {

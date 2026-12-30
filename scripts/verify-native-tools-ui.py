@@ -111,14 +111,52 @@ def mock_proxy():
 def check_width(page, errors):
     bad = page.evaluate("""() => [...document.querySelectorAll(
         'html,body,main,.gh-code-tools,.gh-code-primary,.ws,.ws-menu,.ws-head,.ws-stage,.ws-filter,.wb-tab-strip,.ws-progress,.ws-item,' +
-        '.ws-card,.ws-insights,.ws-add,.ws-links,.ws-toolbar,.ws-tree,.ws-apps,.ws-lab,.ws-panel,.ws-flow,.ws-site'
+        '.ws-card,.ws-insights,.ws-add,.ws-links,.ws-toolbar,.ws-tree,.ws-apps,.ws-lab,.ws-panel,.ws-flow,.ws-site,' +
+        '.account-card,.account-fields,.factor,.signin-form,.factor-actions,.backup-codes'
         )].filter(el=>el.clientWidth>0 && el.scrollWidth>el.clientWidth+1)
         .map(el=>[el.className || el.nodeName, el.scrollWidth-el.clientWidth])""")
     if bad:
         errors.append((urlsplit(page.url).path, page.viewport_size["width"], bad))
 
 
-def run(owner, out):
+def check_authenticator(page, ctx, password, errors):
+    """Keep receipts in this disposable browser. Never screenshot the secret or print it."""
+    otp = runpy.run_path(str(Path(__file__).with_name("verify-native-two-factor.py")))["otp"]
+    url = origin + "/account/two-factor"
+    page.goto(url)
+    page.locator('.factor input[name="password"]').fill(password)
+    page.locator('.factor button[value="begin"]').click()
+    expect(page.locator("svg.enrollment-qr")).to_be_visible()
+    page.locator(".manual-key summary").click()
+    seed = page.locator(".enrollment-key").inner_text()
+    for width in (1440, 390, 320):
+        page.set_viewport_size(dict(width=width, height=754))
+        check_width(page, errors)
+    page.locator('.factor input[name="otp"]').fill(otp(seed, 0))
+    page.locator('.factor button[value="confirm"]').click()
+    codes = page.locator(".backup-codes code")
+    expect(codes).to_have_count(8)
+    spare = codes.first.inner_text()
+    check_width(page, errors)
+    ctx.clear_cookies()
+    page.goto(origin + "/login")
+    page.locator('#signin-username').fill("owner")
+    page.locator('#signin-form input[name="password"]').fill(password)
+    page.locator('#signin-form button[type=submit]').click()
+    expect(page.locator("#signin-code")).to_be_visible()
+    check_width(page, errors)
+    page.locator("#signin-code").fill(otp(seed, 1))
+    page.locator('#signin-form button[type=submit]').click()
+    expect(page).to_have_url(origin + "/")
+    page.goto(url)
+    check_width(page, errors)
+    page.locator('.factor input[name="password"]').fill(password)
+    page.locator('.factor input[name="otp"]').fill(spare)
+    page.locator('.factor button[value="disable"]').click()
+    expect(page.locator('.factor button[value="begin"]')).to_be_visible()
+
+
+def run(owner, out, password):
     with sync_playwright() as pw:
         browser = pw.chromium.launch(args=["--host-resolver-rules=MAP " + host + " 127.0.0.1"])
         errors = []
@@ -131,7 +169,8 @@ def run(owner, out):
                   "webhooks", "webhooks?edit=0", "notifications?tab=all", "insights", "organizations",
                   "releases", "releases?edit=1", "packages", "pages", "pages?manage=1",
                   "dependencies", "dependencies?manage=1", "actions?delivery=1",
-                  "issues", "issues/2", "/account", "/u/owner", "/"]
+                  "issues", "issues/2", "/account", "/u/owner", "/", "/account/security",
+                  "/account/two-factor", "/repos/new", "/repos/new?import"]
         for locale, theme in (("ru", "dark"), ("en", "light")):
             ctx = browser.new_context(color_scheme=theme, service_workers="block", ignore_https_errors=True)
             session = next(x for x in owner.cookie.split("; ") if x.startswith("__Host-rvsession="))
@@ -197,10 +236,12 @@ def run(owner, out):
             expect(page.locator("#file-editor")).to_be_visible()
             expect(page.locator('#file-editor textarea[name="text"]')).to_have_value(draft)
             check_width(page, errors)
+            if locale == "en":
+                check_authenticator(page, ctx, password, errors)
             ctx.close()
         browser.close()
         check(not errors, str(list(dict.fromkeys(str(err) for err in errors))[:24]))
-        print(f"Chromium checked {len(routes)} real routes, two languages, two themes, five widths and both editor journeys.")
+        print(f"Chromium checked {len(routes)} real routes, two languages, two themes, five widths, both editor journeys and authenticator sign-in.")
 
 
 if __name__ == "__main__":
@@ -212,4 +253,4 @@ if __name__ == "__main__":
     owner.page("/login", dict(username="owner", password=password), 303)
     prepare(owner)
     with mock_proxy() as server:
-        run(owner, Path(sys.argv[2]))
+        run(owner, Path(sys.argv[2]), password)

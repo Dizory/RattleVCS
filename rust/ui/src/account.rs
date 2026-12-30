@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Account views render already authorized settings and session labels.
 use crate::*;
+pub mod two_factor;
 
 pub struct ActiveSession<'a> {
     pub id: i64,
@@ -236,6 +237,10 @@ pub fn security(c: Chrome<'_>, sessions: &[ActiveSession<'_>], ssh: bool) -> Str
     let who = escape(c.session.actor.name);
     let mut body = format!("<section class=\"account-hub\"><header class=\"page-heading\"><h1>{title}</h1><p>@{who}</p></header>");
     body.push_str(&navigation(l, "security", ssh));
+    let _ = write!(body, r#"<section class="panel account-card"><h2>{}</h2><p>{}</p><a class="btn" href="/account/two-factor">{}</a></section>"#,
+        t("Two-factor authentication", "Двухфакторная аутентификация"),
+        t("Use a code from an authenticator app when signing in.", "Подтверждайте вход кодом из приложения-аутентификатора."),
+        t("Manage protection", "Управление защитой"));
     let _ = write!(body, "<section class=\"panel account-card\"><h2>{}</h2><p>{}</p><form class=\"account-fields\" method=\"post\" action=\"/account/security/password\">{token}",
         t("Change password", "Сменить пароль"),
         t("Use at least 12 characters. Changing your password signs out your other sessions.",

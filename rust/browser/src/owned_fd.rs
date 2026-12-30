@@ -152,8 +152,8 @@ pub fn workspace_section(op:&str)->bool{
 }
 pub fn account_route(path:&str,method:&str)->bool{
  match method{
-  "GET"=>matches!(path,"/account"|"/account?changed=profile"|"/account/security"|"/account/security?changed=password"|"/account/security?changed=session"|"/account/ssh-keys")||profile_name(path).is_some(),
-  "POST"=>matches!(path,"/account/profile"|"/account/security/password"|"/account/security/sessions"|"/account/ssh-keys"),
+  "GET"=>matches!(path,"/account"|"/account?changed=profile"|"/account/security"|"/account/security?changed=password"|"/account/security?changed=session"|"/account/ssh-keys"|"/account/two-factor")||profile_name(path).is_some(),
+  "POST"=>matches!(path,"/account/profile"|"/account/security/password"|"/account/security/sessions"|"/account/ssh-keys"|"/account/two-factor"),
   _=>false,
  }
 }

@@ -3547,6 +3547,16 @@ textarea:hover { border-color: var(--muted); }
 .account-fields label { display: grid; gap: .3rem; }
 .account-fields input { min-width: 0; width: 100%; }
 .account-fields button { justify-self: start; }
+.account-hub .factor p { max-width: 62ch; margin-block: .4rem 1rem; text-wrap: pretty; }
+.factor .enrollment-key { display: block; font-size: 1rem; user-select: all; overflow-wrap: anywhere; padding: .8rem 1rem; max-width: max-content; margin-bottom: 1.15rem; }
+.factor .backup-codes { list-style: none; display: grid; gap: .55rem 1.25rem; grid-template-columns: repeat(auto-fit,minmax(min(100%,17rem),1fr)); max-width: 39rem; margin-bottom: 1.25rem; padding: 1rem; border: 1px solid var(--border); border-radius: .4rem; }
+.factor .backup-codes code { font-size: .9rem; overflow-wrap: anywhere; user-select: all; }
+.factor .account-fields { margin-top: 1rem; }
+.factor .enrollment-qr { display: block; width: min(100%, 14.5rem); height: auto; margin: .75rem 0 1.15rem; border-radius: .4rem; }
+.factor .manual-key summary { cursor: pointer; color: var(--link); margin-block: .65rem; }
+.factor .manual-key { margin-bottom: 1.1rem; }
+.factor .factor-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.forge-signin .signin-field .otp-login { font-family: var(--mono); letter-spacing: .04em; font-size: 1rem; }
 .account-sessions { list-style: none; margin: 0 0 1rem; padding: 0; }
 .account-sessions li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .65rem 1rem; border-bottom: 1px solid var(--border); padding-block: .8rem; }
 .account-sessions li p { margin: .25rem 0 0; }

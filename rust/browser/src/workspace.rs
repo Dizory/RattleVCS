@@ -31,6 +31,7 @@ pub(super) mod human_profile;
 pub(super) mod repository_catalog;
 pub(super) mod repository_archive;
 pub(super) mod ssh_account;
+pub(super) mod two_factor;
 #[cfg(test)]
 mod tests;
 

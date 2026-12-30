@@ -3,6 +3,7 @@
 """Exercise human profiles on the disposable paired native service."""
 
 import argparse
+import base64
 import hashlib
 import html
 import http.client
@@ -55,7 +56,15 @@ class Browser:
             body = reply.read(2 << 20).decode("utf-8")
             require(reply.status == status, f"{path.split('?')[0]} returned {reply.status}, wanted {status}")
             require(reply.getheader("Cache-Control") == "no-store", "private account response")
-            if path.startswith(("/account", "/u/")):
+            if path == "/account/two-factor" and 'id="one-time-content"' in body:
+                scripts = re.findall(r"<script>(.*?)</script>", body, re.S)
+                require(len(scripts) == 1 and "pagehide" in scripts[0], "single one-time receipt guard")
+                digest = base64.b64encode(hashlib.sha256(scripts[0].encode("ascii")).digest()).decode("ascii")
+                policy = reply.getheader("Content-Security-Policy", "")
+                require(f"script-src 'sha256-{digest}';" in policy and "unsafe-inline" not in policy,
+                        "one pinned receipt guard")
+                require(reply.getheader("Referrer-Policy") == "same-origin", "private receipt permits same-site form")
+            elif path.startswith(("/account", "/u/")):
                 require("script-src" not in reply.getheader("Content-Security-Policy", ""), "account page does not grant scripts")
             if form is not None:
                 for key in ("current", "replacement", "confirmation"):

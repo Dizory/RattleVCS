@@ -264,6 +264,9 @@ for epoch in 1 2; do
     phase="repository-catalogue-$epoch"
     nsenter -t "$pid" -n python3 -IB "$scripts/verify-native-catalogue.py" \
         "$ip" "${check_pr[@]}" < "$root/fixture-login"
+    phase="authenticator-$epoch"
+    nsenter -t "$pid" -n python3 -IB "$scripts/verify-native-two-factor.py" \
+        "$ip" "$root/two-factor-fixture" --qr "${check_pr[@]}" < "$root/fixture-login"
     if [[ $epoch == 2 ]]; then
         phase=one-time-password
         nsenter -t "$pid" -n python3 -IB "$(dirname "$(realpath "$0")")/verify-native-login.py" \
