@@ -6,12 +6,14 @@ import argparse
 import base64
 import html
 import http.client
+import os
 from pathlib import Path
 import random
 import re
 import runpy
 import subprocess
 import sys
+import time
 
 
 fixture = runpy.run_path(str(Path(__file__).with_name("verify-native-pull-open.py")))
@@ -217,6 +219,50 @@ def after_restart(ip, root, token, client):
     print("Verified restart, exact ref and strict fsck", flush=True)
 
 
+def graph_boundary(ip, root, token):
+    publishing = root / "publishing"
+    git = clone(ip, publishing, token)
+    rng = random.Random(54)
+    began = time.monotonic()
+    size = 8 * 1024 * 1024
+    for batch in range(5):
+        for i in range(batch * 3, batch * 3 + 3):
+            (publishing / f"blob-{i:02}.bin").write_bytes(rng.randbytes(size))
+        git("add", ".")
+        git("commit", "-qm", f"Boundary fixture batch {batch + 1}")
+        git("push", "-q", "origin", "HEAD:main")
+    tip = git("rev-parse", "HEAD")
+    print(f"Stock Git published 120 MiB of unique blob bodies in {time.monotonic() - began:.2f}s.", flush=True)
+    began = time.monotonic()
+    mirror = clone(ip, root / "mirror", token)
+    check(mirror("rev-parse", "HEAD") == tip, "clone sees the exact near-limit graph")
+    for i in range(15):
+        name = f"blob-{i:02}.bin"
+        check((root / "mirror" / name).read_bytes() == (publishing / name).read_bytes(), "near-limit blob bytes")
+    mirror("fsck", "--strict", "--full")
+    print(f"Stock clone and strict fsck completed in {time.monotonic() - began:.2f}s.", flush=True)
+
+    (publishing / "blob-15.bin").write_bytes(rng.randbytes(size))
+    git("add", "blob-15.bin")
+    git("commit", "-qm", "Canonically above 128 MiB")
+    git("push", "-q", "origin", "HEAD:main", expected_failure=True)
+    check(git("ls-remote", "--heads", "origin", "refs/heads/main").split()[0] == tip,
+          "canonical byte limit leaves the verified ref in place")
+    git("reset", "--hard", tip)
+    for group in range(5):
+        folder = publishing / f"object-batch-{group}"
+        folder.mkdir()
+        for number in range(6600):
+            (folder / f"part-{number:04}.txt").write_text(f"Object boundary {group} {number}\n")
+    git("add", ".")
+    git("commit", "-qm", "Above 32768 objects")
+    check(len(git("rev-list", "--objects", "HEAD").splitlines()) > 32768, "object fixture crosses its own bound")
+    git("push", "-q", "origin", "HEAD:main", expected_failure=True)
+    check(git("ls-remote", "--heads", "origin", "refs/heads/main").split()[0] == tip,
+          "object count limit leaves the verified ref in place")
+    print("The independent graph byte and object-count refusals kept the same published tip.", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("ip")
@@ -224,7 +270,14 @@ def main():
     parser.add_argument("--bundle", type=Path)
     parser.add_argument("--restart", action="store_true")
     parser.add_argument("--extended", action="store_true")
+    parser.add_argument("--graph-boundary", action="store_true")
     args = parser.parse_args()
+    if args.graph_boundary:
+        check(args.ip == "127.0.0.1" and not (args.bundle or args.extended or args.restart),
+              "graph boundary exercise requires a fresh loopback fixture")
+        for kind, original in (("mnt", "PARENT_MNT"), ("net", "PARENT_NET")):
+            prior = os.environ.get(original)
+            check(prior and prior != os.readlink(f"/proc/self/ns/{kind}"), "private mount and network namespaces required")
     client = Client(args.ip)
     client.page("/login", {"username": "owner", "password": sys.stdin.readline().rstrip("\n")}, 303)
     token = pat(client)
@@ -232,7 +285,10 @@ def main():
         after_restart(args.ip, args.work, token, client)
     else:
         args.work.mkdir(mode=0o700)
-        generate(args.ip, args.work, token, args.bundle, client, args.extended)
+        if args.graph_boundary:
+            graph_boundary(args.ip, args.work, token)
+        else:
+            generate(args.ip, args.work, token, args.bundle, client, args.extended)
 
 
 if __name__ == "__main__":

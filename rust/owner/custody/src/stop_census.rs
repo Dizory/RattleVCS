@@ -2,11 +2,16 @@
 //! Bounded, streaming, read-only census. The caller must fence ALL writers.
 use crate::{core,files::{self,bad,Stamp}};
 use std::{ffi::c_void,fs::File,io::{self,Read},os::unix::fs::MetadataExt,time::Instant};
-use rv_kernel::ordinary_limits::{INDEXED_PACK, STORED_OBJECTS, STORED_BYTES};
-// Source and active replicas, plus journals, SQLite files and metadata.
-const MAX_NODES:usize=2*STORED_OBJECTS+4096;
+use rv_kernel::ordinary_limits::{BRANCH_TRANSACTIONS, INDEXED_PACK, STORED_OBJECTS, STORED_BYTES};
+// Detached or Application handback streams the immutable source and active
+// stores. Account separately for the intent, terminal and possible retained
+// loose ref for every transaction in the registered roster.
+const TRANSACTIONS:usize=BRANCH_TRANSACTIONS as usize*crate::admission::MAX_NAMED_REPOSITORIES;
+const LOOSE_REF_BYTES:usize=40+1; // hexadecimal SHA-1 object ID and newline
+const RECEIPT_BYTES:usize=2*crate::browser_fork::RECEIPT_BYTES+1+LOOSE_REF_BYTES;
+const MAX_NODES:usize=2*STORED_OBJECTS+4096+3*TRANSACTIONS;
 const MAX_FILE:u64=INDEXED_PACK as u64;
-const MAX_BYTES:u64=2*STORED_BYTES+32*1024*1024;
+const MAX_BYTES:u64=2*STORED_BYTES+32*1024*1024+(TRANSACTIONS*RECEIPT_BYTES) as u64;
 extern "C" {
  fn EVP_MD_CTX_new()->*mut c_void;
  fn EVP_MD_CTX_free(ctx:*mut c_void);

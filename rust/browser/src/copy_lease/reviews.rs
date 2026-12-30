@@ -5,7 +5,7 @@
 use super::*;
 
 const RECORD: usize = 421;
-const FILE_LIMIT: usize = 2 * rv_git::BRANCH_TRANSACTIONS as usize;
+pub(super) const FILE_LIMIT: usize = 2 * rv_git::BRANCH_TRANSACTIONS as usize;
 
 fn bound(raw: &[u8], index: u32, repo: (u64, u64), db: (u64, u64)) -> bool {
     raw.len() == RECORD
@@ -35,7 +35,7 @@ impl Handoff {
             }
             let published = format!("{i:04}.p");
             let aborted = format!("{i:04}.a");
-            let (name, phase) = match (list.contains(&published), list.contains(&aborted)) {
+            let (name, phase) = match (list.binary_search(&published).is_ok(), list.binary_search(&aborted).is_ok()) {
                 (true, false) => (published, b'p'),
                 (false, true) => (aborted, b'a'),
                 _ => return None,

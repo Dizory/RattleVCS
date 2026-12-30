@@ -4,6 +4,8 @@
 //! the protected journal's published moves in order, before the PR's own
 //! final merge. Neither timestamps nor user-authored text are witnesses.
 
+use std::collections::BTreeSet;
+
 pub type Id = [u8; 20];
 const MAX_REVISIONS: usize = 32;
 
@@ -47,7 +49,7 @@ pub fn history(
             .map_or(Some(initial), |c| c.before)
     };
     let mut tips = [start(source, from), start(target, base)];
-    let mut seen = [vec![tips[0]], vec![tips[1]]];
+    let mut seen = [BTreeSet::from([tips[0]]), BTreeSet::from([tips[1]])];
     let opening = [Some(from), Some(base)];
     let mut opened = tips == opening;
     let mut result = Vec::new();
@@ -60,12 +62,11 @@ pub fn history(
         if tips[side] != change.before
             || change.before == Some([0; 20])
             || change.after == [0; 20]
-            || seen[side].contains(&Some(change.after))
+            || !seen[side].insert(Some(change.after))
         {
             return None;
         }
         tips[side] = Some(change.after);
-        seen[side].push(Some(change.after));
         if opened {
             if result.len() >= MAX_REVISIONS {
                 return None;

@@ -63,19 +63,34 @@ fn stat(dir:RawFd,name:&CStr,flags:i32)->io::Result<Attr>{
     Ok(Attr{id:Id(s.dev_major,s.dev_minor,s.ino,if s.mask&MOUNT!=0{s.mount}else{0}),
             uid:s.uid,mode:s.mode,nlink:s.nlink,size:s.size,mtime:s.timestamps[3],ctime:s.timestamps[2]})
 }
+fn proc_mount_id(f:&File)->io::Result<u64>{
+    let mut raw=String::new();
+    File::open(format!("/proc/self/fdinfo/{}",f.as_raw_fd()))?.take(4096).read_to_string(&mut raw)?;
+    let mut found=raw.lines().filter_map(|line|line.strip_prefix("mnt_id:"));
+    let id=found.next().and_then(|x|x.trim().parse().ok()).filter(|id|*id!=0).ok_or_else(denied)?;
+    if found.next().is_some(){return Err(denied());}
+    Ok(id)
+}
+#[allow(dead_code)]
+pub(crate) fn mount_id(f:&File)->io::Result<u64>{
+    // Older kernels, seccomp profiles and some QEMU ABIs may not supply
+    // the field. Read the mount ID from fdinfo for this exact descriptor.
+    match stat(f.as_raw_fd(),c"",AT_EMPTY_PATH|AT_SYMLINK_NOFOLLOW){
+        Ok(a) if a.id.3!=0=>Ok(a.id.3),
+        _=>proc_mount_id(f),
+    }
+}
+#[cfg(test)]
+#[test]
+fn mount_id_matches_the_descriptor_witness(){
+    for path in [".","/proc/self/mountinfo","/dev/null"]{
+        let file=File::open(path).unwrap();
+        assert_eq!(mount_id(&file).unwrap(),proc_mount_id(&file).unwrap());
+    }
+}
 fn held(f:&File)->io::Result<Attr>{
     let mut at=stat(f.as_raw_fd(),c"",AT_EMPTY_PATH|AT_SYMLINK_NOFOLLOW)?;
-    // Some user-mode QEMU ABIs return STATX_MNT_ID but leave the value
-    // zero. This is not accepted as a witness. Read the real kernel ID
-    // from fdinfo for this exact descriptor; never use a raw DB data FD.
-    if at.id.3==0{
-        let mut raw=String::new();
-        File::open(format!("/proc/self/fdinfo/{}",f.as_raw_fd()))?.take(4096).read_to_string(&mut raw)?;
-        let mut found=raw.lines().filter_map(|line|line.strip_prefix("mnt_id:"));
-        let id=found.next().and_then(|x|x.trim().parse().ok()).filter(|id|*id!=0).ok_or_else(denied)?;
-        if found.next().is_some(){return Err(denied());}
-        at.id.3=id;
-    }
+    if at.id.3==0{at.id.3=proc_mount_id(f)?;}
     Ok(at)
 }
 fn relative(dir:&File,name:&CStr)->io::Result<Attr>{

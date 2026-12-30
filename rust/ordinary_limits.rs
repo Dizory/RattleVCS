@@ -22,7 +22,9 @@ pub const INCOMING_PACK: usize = 32 * MIB + 20;
 pub const EXPORT_PACK: usize = GRAPH_BYTES + MIB;
 pub const RELEASE_TAGS: usize = 256;
 pub const ADVERTISEMENT_BYTES: usize = 64 * 1024;
-pub const BRANCH_TRANSACTIONS: u32 = 512;
+pub const BRANCH_TRANSACTIONS: u32 = 4096;
+// Published receipts and retained branch refs share decimal ordinals of width four.
+const _: () = assert!(BRANCH_TRANSACTIONS <= 9999);
 pub const BRANCH_ARCHIVE_NAMESPACE: &str = "rattlevcs";
 pub const BRANCH_ARCHIVE_DIRECTORY: &str = "archive";
 

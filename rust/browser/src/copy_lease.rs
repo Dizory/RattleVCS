@@ -2,8 +2,11 @@
 //! Exclusive OFFLINE maintenance owner; no active native holder is reused.
 #[path="../../owner/host_layout.rs"]
 mod host_layout;
+#[allow(dead_code)]
+#[path="../../owner/auth_witness.rs"] mod auth_witness;
 mod reviews;
 use super::*;
+use std::ffi::c_char;
 use std::fs::{File,Metadata,OpenOptions};
 use std::io::{Read,Write};
 use std::os::fd::{AsRawFd,FromRawFd};
@@ -26,7 +29,7 @@ const AT_REMOVEDIR:i32=0x200;
 const KIND_DIR:u32=0o040000;
 const KIND_FILE:u32=0o100000;
 unsafe extern "C"{
- fn openat(fd:i32,name:*const u8,flags:i32,mode:u32)->i32;
+ fn openat(fd:i32,name:*const c_char,flags:i32,...)->i32;
  fn mkdirat(fd:i32,name:*const u8,mode:u32)->i32;
  fn unlinkat(fd:i32,name:*const u8,flags:i32)->i32;
  fn renameat2(old:i32,old_nm:*const u8,new:i32,new_nm:*const u8,flags:u32)->i32;
@@ -58,8 +61,7 @@ pub fn meta(m:&Metadata,kind:u32,mode:u32)->Option<()> {
   (kind==KIND_DIR||m.nlink()==1)).then_some(())
 }
 pub fn mount(f:&File)->Option<u64>{
- let mut s=String::new();File::open(format!("/proc/self/fdinfo/{}",f.as_raw_fd())).ok()?.take(4096).read_to_string(&mut s).ok()?;
- decimal(s.lines().find_map(|x|x.strip_prefix("mnt_id:"))?.trim())
+ auth_witness::mount_id(f).ok()
 }
 pub fn dir_check(f:&File,want:u64)->Option<()>{
  meta(&f.metadata().ok()?,KIND_DIR,0o700)?;
@@ -82,7 +84,7 @@ pub fn absent(d:&File,name:&str)->Option<()>{
 }
 pub fn open(d:&File,name:&str,flags:i32)->Option<File>{
  let key=leaf(name)?;
- let fd=unsafe{openat(d.as_raw_fd(),key.as_ptr(),O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK|flags,0o600)};
+ let fd=unsafe{openat(d.as_raw_fd(),key.as_ptr().cast(),O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK|flags,0o600u32)};
  if fd<0{return None}
  let f=unsafe{File::from_raw_fd(fd)};
  if mount(&f)?!=mount(d)?{return None}
@@ -356,7 +358,7 @@ impl Handoff{
  pub(super) fn fork_parent<'a>(&self,target:&str,visible:&'a [String])->Option<&'a str>{
   if !self.live_repositories()||!self.browser_peer(target){return None}
   let ledger=dir(&dir(&self.journal_root()?,target)?,"receipts")?;
-  for file in names(&ledger,1024)?{
+  for file in names(&ledger,reviews::FILE_LIMIT)?{
    let Some(ordinal)=file.strip_suffix(".p") else{continue};
    let published=read_mode(&ledger,&file,super::browser_fork::RECEIPT_BYTES+1,0o400)?;
    if !published.starts_with(b"pRPF1"){continue}
@@ -371,7 +373,7 @@ impl Handoff{
  pub(super) fn incoming_fork<'a>(&self,repository:&str,branch:&str,visible:&'a [String])->Option<&'a str>{
   if !self.live_repositories()||repository!=self.anchor||!branch.starts_with("fork-incoming/"){return None}
   let ledger=dir(&self.hot.as_ref()?.side,"receipts")?;
-  for file in names(&ledger,1024)?{
+  for file in names(&ledger,reviews::FILE_LIMIT)?{
    let Some(ordinal)=file.strip_suffix(".p") else{continue};
    let published=read_mode(&ledger,&file,super::browser_fork::RECEIPT_BYTES+1,0o400)?;
    if !published.starts_with(b"pRPF3"){continue}

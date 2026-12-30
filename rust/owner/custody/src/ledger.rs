@@ -926,6 +926,35 @@ impl Journal<'_>{
 #[cfg(test)]
 mod resolution_tests{
  use super::*;
+
+ #[test]
+ fn full_receipt_journal_rechecks_its_oldest_terminal(){
+  use std::{fs,os::unix::fs::{DirBuilderExt,PermissionsExt},time::Duration};
+  struct Scratch(std::path::PathBuf);
+  impl Drop for Scratch{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+  let path=std::env::temp_dir().join(format!("rv-full-receipts-{}",std::process::id()));
+  fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+  let scratch=Scratch(path);
+  let ledger=files::bare_dir(&scratch.0).unwrap();
+  let mid=files::mount(&ledger).unwrap();
+  let mut row=resolution();
+  row.actor=Actor::Git(b"author".to_vec());
+  for index in 1..=LIMIT{
+   row.n=index;
+   for (phase,bytes) in [(b'i',row.bytes()),(b'a',row.terminal(b'a'))]{
+    let path=scratch.0.join(filename(index,phase));
+    fs::write(&path,bytes).unwrap();
+    fs::set_permissions(path,fs::Permissions::from_mode(0o400)).unwrap();
+   }
+  }
+  let began=Instant::now();
+  let verify=||complete_receipts(&ledger,mid,row.root,row.db,row.packs,false,false,Instant::now()+Duration::from_secs(30));
+  verify().unwrap();
+  eprintln!("Verified {LIMIT} complete receipt pairs in {:?}",began.elapsed());
+  fs::remove_file(scratch.0.join(filename(1,b'a'))).unwrap();
+  assert!(verify().is_err());
+ }
+
  fn resolution()->Intent{
   let reference=|value,inode|Ref{value:[value;20],inode:Id(1,inode),mtime:(8,0),loose:true};
   Intent{n:2,root:Id(1,2),db:Id(3,4),parent:Id(1,5),branch:"topic".into(),

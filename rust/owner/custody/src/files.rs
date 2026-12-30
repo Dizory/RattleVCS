@@ -31,10 +31,7 @@ extern "C"{
 }
 pub fn bad()->io::Error{io::Error::new(io::ErrorKind::InvalidData,"protected fixture refused")}
 pub fn mount(f:&File)->io::Result<u64>{
- let mut info=String::new();
- File::open(format!("/proc/self/fdinfo/{}",f.as_raw_fd()))?.take(4096).read_to_string(&mut info)?;
- for line in info.lines(){if let Some(v)=line.strip_prefix("mnt_id:"){return v.trim().parse().map_err(|_|bad());}}
- Err(bad())
+ crate::auth_witness::mount_id(f)
 }
 pub fn owned(file:&File,dir:bool,want_mount:u64)->io::Result<Metadata>{
  let m=file.metadata()?;
