@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: MIT
+//! Common chrome for repository tools. All dynamic text is escaped by the
+//! view that owns the corresponding form or table.
+use super::*;
+
+pub fn bilingual<'a>(l: Locale, ru: &'a str, en: &'a str) -> &'a str {
+    if l == Locale::Ru {
+        ru
+    } else {
+        en
+    }
+}
+
+pub(super) fn inbox_link(l: Locale, slug: Slug<'_>) -> String {
+    let title = bilingual(l, "Уведомления", "Notifications");
+    format!(
+        r#"<a class="btn ws-inbox" href="{}/notifications" title="{title}" aria-label="{title}">{}</a>"#,
+        slug.url(),
+        icon("bell")
+    )
+}
+
+pub fn page(
+    c: Chrome<'_>,
+    mut r: RepoChrome<'_>,
+    section: &str,
+    title: &str,
+    content: &str,
+) -> String {
+    r.active = match section {
+        "insights" | "notifications" => RepoTab::Insights,
+        _ => RepoTab::Projects,
+    };
+    let base = r.slug.url();
+    let mut links = String::new();
+    for (op, ru, en) in [
+        ("projects", "Доска", "Board"),
+        ("actions", "Проверки", "Actions"),
+        ("releases", "Релизы", "Releases"),
+        ("packages", "Пакеты", "Packages"),
+        ("notifications", "Уведомления", "Notifications"),
+        ("insights", "Активность", "Activity"),
+        ("rules", "Правила веток", "Branch rules"),
+        ("organizations", "Организации", "Organizations"),
+    ] {
+        let marker = current(section == op);
+        let label = bilingual(c.locale, ru, en);
+        let _ = write!(links, r#"<a href="{base}/{op}"{marker}>{label}</a>"#);
+    }
+    let nav = bilingual(c.locale, "Инструменты репозитория", "Repository tools");
+    let style = if section == "organizations" { " ws-organization" } else { "" };
+    let body = format!(
+        r#"<section class="ws{style}"><nav class="ws-links" aria-label="{nav}">{links}</nav>{content}</section>"#
+    );
+    let at = format!("{base}/{section}");
+    document(
+        c.locale,
+        &format!("{} · {}", title, r.slug.0),
+        &shell_at(c, Active::Repos, Some(r), &body, Some(&at)),
+    )
+}

@@ -60,12 +60,12 @@ pub(crate) fn principal(db:&Db,slug:&str,session:&[u8;32])->Option<Option<Accoun
  };
  s.finish()?;Some(out)
 }
-pub fn authorize_write(db:&Db,slug:&str,session:&[u8;32],csrf:&str,create:bool)->Option<Option<String>>{
+pub(crate) fn authenticate_write(db:&Db,slug:&str,session:&[u8;32],csrf:&str)->Option<Option<Account>>{
  if !token(csrf){return Some(None)}
- let p=principal(db,slug,session)?;
- Some(p.and_then(|p|{
-  ((p.access>=1)&&(!create||p.access>=2)&&unsafe{CRYPTO_memcmp(p.csrf.as_ptr(),csrf.as_ptr(),43)}==0).then_some(p.name)
- }))
+ Some(principal(db,slug,session)?.filter(|p|unsafe{CRYPTO_memcmp(p.csrf.as_ptr(),csrf.as_ptr(),43)}==0))
+}
+pub fn authorize_write(db:&Db,slug:&str,session:&[u8;32],csrf:&str,create:bool)->Option<Option<String>>{
+ Some(authenticate_write(db,slug,session,csrf)?.filter(|p|!create||p.access>=2).map(|p|p.name))
 }
 
 fn nibble(c:u8)->Option<u8>{match c{b'0'..=b'9'=>Some(c-b'0'),b'a'..=b'f'=>Some(c-b'a'+10),b'A'..=b'F'=>Some(c-b'A'+10),_=>None}}

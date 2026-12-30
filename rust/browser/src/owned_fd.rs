@@ -96,7 +96,12 @@ pub fn review_path(path:&str)->Option<(&str,u32,Option<u32>)>{
 pub fn conflict_number(op:&str)->Option<(u32,Option<u32>)>{
  pull_snapshot(op.strip_suffix("/conflicts")?)
 }
-fn slug(s:&str)->bool{!s.is_empty()&&s.len()<=63&&!s.starts_with('-')&&!s.ends_with('-')&&s.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||b==b'-')}
+pub fn slug(s:&str)->bool{!s.is_empty()&&s.len()<=63&&!s.starts_with('-')&&!s.ends_with('-')&&s.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||b==b'-')}
+pub fn repository_creation(path:&str,post:bool)->bool{post&&matches!(path,"/repos"|"/repos/new")}
+pub fn fork_source(path:&str)->Option<&str>{
+ let name=path.strip_prefix("/r/")?.strip_suffix("/fork")?;
+ slug(name).then_some(name)
+}
 /// Both owner settings views use a bounded, one-based page number. Only
 /// the read routes may carry this query. The write endpoints remain exact.
 pub fn settings_page(path: &str) -> Option<usize> {
@@ -128,6 +133,13 @@ pub fn settings_page(path: &str) -> Option<usize> {
     Some(page)
 }
 
+pub fn workspace_section(op:&str)->bool{
+ matches!(op,"projects"|"notifications"|"insights"|"releases"|"packages"|"archive.zip"|"actions"|"rules"|"organizations")
+}
+#[path="collaboration_routes.rs"]
+mod collaboration_routes;
+pub use collaboration_routes::Action as Collaboration;
+
 pub fn lane<'a>(path:&'a str,method:&str)->Option<(Lane,Option<&'a str>)>{
  if path.len()>4096||!path.is_ascii()||path.bytes().any(|b|!(33..127).contains(&b))||path.contains('#'){return None}
  if matches!(path,"/diff-view"|"/reviewed-file"){return (method=="POST").then_some((Lane::Gate,None))}
@@ -136,7 +148,11 @@ pub fn lane<'a>(path:&'a str,method:&str)->Option<(Lane,Option<&'a str>)>{
   return Some((Lane::Gate,path.strip_prefix("/r/").and_then(|r|r.split_once('/')).map(|(slug,_)|slug)))
  }
  if method=="POST"&&matches!(path,"/users"|"/roles"){return Some((Lane::Gate,None))}
- if matches!(path,"/repos"|"/repos/new"|"/tokens"|"/native/accounts"){return Some((Lane::Stopped,None))}
+ if matches!(path,"/repos"|"/repos/new"){return Some((Lane::Gate,None))}
+ if path=="/branches"{return (method=="POST").then_some((Lane::Nested,None))}
+ if path=="/tokens"&&method=="GET"{return Some((Lane::Gate,None))}
+ if path=="/native/accounts"{return Some((Lane::Stopped,None))}
+ if let Some(name)=fork_source(path){return matches!(method,"GET"|"POST").then_some((Lane::Nested,Some(name)))}
  if let Some(rest)=path.strip_prefix("/native/agents/"){
   let (name,op)=rest.split_once('/').unwrap_or((rest,""));if !slug(name)||rest.ends_with('/')||!matches!(op,""|"create"|"revoke"|"rotate"){return None}
   // Only actual mutation handlers take their own exclusive gate.
@@ -144,6 +160,8 @@ pub fn lane<'a>(path:&'a str,method:&str)->Option<(Lane,Option<&'a str>)>{
  }
  let (p,q)=path.split_once('?').map_or((path,false),|(p,_)|(p,true));let rest=p.strip_prefix("/r/")?;
  let (name,op)=rest.split_once('/').unwrap_or((rest,""));if !slug(name)||p.ends_with('/'){return None}
+ if workspace_section(op){return (method=="GET"||method=="POST"&&!q).then_some((Lane::Nested,Some(name)))}
+ if Collaboration::from_path(op).is_some(){return (method=="POST"&&!q).then_some((Lane::Nested,Some(name)))}
  if op=="search" && (method=="GET" || (method=="POST" && !q)){return Some((Lane::Nested,Some(name)))}
  if op=="history" && method=="GET" && q{return Some((Lane::Nested,Some(name)))}
  if matches!(op,"pulls/create"|"pulls/merge"|"pulls/merge-commit"|"pulls/update-branch"|"pulls/resolve"|"pulls/comment"|"pulls/close"){return (method=="POST"&&!q).then_some((Lane::Nested,Some(name)))}
@@ -170,8 +188,26 @@ pub fn peer_read(path:&str,method:&str,name:&str)->bool{
  if member!=name{return false}
  let bare=path.split('?').next().unwrap_or("");
  let Some(after)=bare.strip_prefix("/r/").and_then(|p|p.strip_prefix(name))else{return false};
+ if after.strip_prefix('/').is_some_and(workspace_section){return true}
  if after.strip_prefix('/').is_some_and(|op|pull_review(op)||conflict_number(op).is_some()||review_card(op).is_some()){return false}
  after.is_empty()||matches!(after.strip_prefix('/').and_then(|p|p.split('/').next()),Some("issues"|"discussions"|"pulls"))
+}
+/// A live Git member has its own Git, collaboration, PAT and ACL. Anchor-only agent and PR
+/// publication grants never cross over to this membership.
+pub fn member_page(path:&str,method:&str,name:&str)->bool{
+ if peer_read(path,method,name){return true}
+ let Some((_,Some(member)))=lane(path,method)else{return false};
+ if member!=name{return false}
+ let bare=path.split('?').next().unwrap_or("");
+ let Some((_,op))=bare.strip_prefix("/r/").and_then(|route|route.split_once('/'))else{return false};
+ match op{
+  "settings"|"tokens"|"history"|"compare"=>method=="GET",
+  "settings/set"|"tokens/issue"|"tokens/revoke"=>method=="POST",
+  section if workspace_section(section)=>matches!(method,"GET"|"POST"),
+  "search"|"fork"=>matches!(method,"GET"|"POST"),
+  _ if Collaboration::from_path(op).is_some()=>method=="POST",
+  _=>method=="GET"&&op.starts_with("commit/"),
+ }
 }
 #[cfg(test)]mod tests{
  use super::*;use std::{net::TcpListener,io::{Read,Write}};
@@ -183,6 +219,36 @@ pub fn peer_read(path:&str,method:&str,name:&str)->bool{
   }
   for p in ["/r/beta/settings","/r/beta/tokens","/native/agents/beta","/r/alpha","/r/betax","/r/beta/mcp","/r/beta/large","/git/beta.git/info/refs"]{
    assert!(!peer_read(p,"GET","beta"),"{p}");
+  }
+ }
+ #[test]
+ fn collaboration_forms_are_nested_post_only_and_never_peer_reads() {
+  for op in [
+   "issues/create","issues/comment","issues/close","issues/reopen","issues/edit","issues/edit-comment",
+   "discussions/category","discussions/create","discussions/reply","discussions/answer","discussions/lock",
+   "discussions/unlock","discussions/hide-topic","discussions/hide-reply","discussions/edit","discussions/edit-reply"
+  ] {
+   let path=format!("/r/alpha/{op}");
+   assert_eq!(lane(&path,"POST"),Some((Lane::Nested,Some("alpha"))));
+   assert!(lane(&path,"GET").is_none());
+   assert!(lane(&format!("{path}?id=4"),"POST").is_none());
+   assert!(!peer_read(&path,"POST","alpha"));
+   assert!(member_page(&path,"POST","alpha"));
+   assert!(!member_page(&path,"POST","beta"));
+   assert!(!member_page(&format!("{path}?id=4"),"POST","alpha"));
+  }
+ }
+ #[test]
+ fn live_member_can_use_its_settings_but_cannot_borrow_anchor_grants(){
+  for (path,method) in [("/r/beta/settings?page=2","GET"),("/r/beta/tokens/issue","POST"),
+      ("/r/beta/search","POST"),("/r/beta/history?branch=main","GET")]{
+   assert!(member_page(path,method,"beta"));
+   assert!(!member_page(path,method,"alpha"));
+  }
+  for path in ["/r/beta/pulls/create","/r/beta/pulls/merge","/native/agents/beta/create",
+      "/r/beta/tokens/issue?x=1","/r/beta/settings/","/r/beta/mcp"]{
+   assert!(!member_page(path,"POST","beta"));
+   assert!(!member_page(path,"GET","beta"));
   }
  }
  #[test]
@@ -205,7 +271,7 @@ pub fn peer_read(path:&str,method:&str,name:&str)->bool{
         assert!(lane(path,"POST").is_none(),"{path}");
     }
     assert_eq!(lane("/native/accounts","GET"),Some((Lane::Stopped,None)));
-    assert_eq!(lane("/repos","GET"),Some((Lane::Stopped,None)));
+    assert_eq!(lane("/repos","GET"),Some((Lane::Gate,None)));
  }
- #[test]fn exact_mux_and_gates(){assert_eq!(lane("/r/alpha?branch=feature%2Fwork","GET"),Some((Lane::Nested,Some("alpha"))));assert_eq!(lane("/native/agents/alpha/create","POST"),Some((Lane::Nested,Some("alpha"))));assert_eq!(lane("/r/alpha/tokens/revoke","POST"),Some((Lane::Gate,Some("alpha"))));assert_eq!(lane("/repos/new","GET"),Some((Lane::Stopped,None)));for p in ["/r/alpha/mcp","/repos/alpha/mcp","/git/alpha.git/info/refs","/r/alpha/settings/set?x=1","/native/agents/alpha/create?x=1","//evil.example","/native/raw/alpha"]{assert!(lane(p,"POST").is_none(),"{p}")}}
+ #[test]fn exact_mux_and_gates(){assert_eq!(lane("/r/alpha?branch=feature%2Fwork","GET"),Some((Lane::Nested,Some("alpha"))));assert_eq!(lane("/native/agents/alpha/create","POST"),Some((Lane::Nested,Some("alpha"))));assert_eq!(lane("/r/alpha/tokens/revoke","POST"),Some((Lane::Gate,Some("alpha"))));assert_eq!(lane("/repos/new","GET"),Some((Lane::Gate,None)));for p in ["/r/alpha/mcp","/repos/alpha/mcp","/git/alpha.git/info/refs","/r/alpha/settings/set?x=1","/native/agents/alpha/create?x=1","//evil.example","/native/raw/alpha"]{assert!(lane(p,"POST").is_none(),"{p}")}}
 }

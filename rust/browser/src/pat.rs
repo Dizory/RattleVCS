@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Owner-only, enrolled-repository PAT operations. Cryptography belongs to OS OpenSSL.
+//! Enrolled-repository PAT operations using the current repository grant.
 use super::*;
 use human_auth::Ticket;
 use Val::{Blob as B,Num as N,Text as T};
@@ -47,12 +47,13 @@ fn label(s:&str)->bool{
 struct Row{id:String,scope:String,label:String,created:i64,expires:i64}
 #[derive(PartialEq,Eq)]
 struct View{account:browser_issue::Account,rows:Vec<Row>}
-fn owner(db:&Db,slug:&str,d:&[u8;32])->Option<Option<browser_issue::Account>>{
- Some(browser_issue::principal(db,slug,d)?.filter(|x| x.access==3))
+fn token_actor(f:&volume::Fence,db:&Db,slug:&str,d:&[u8;32])->Option<Option<browser_issue::Account>>{
+ let live=f.maintenance().is_some_and(|h|h.active_member(slug));
+ Some(browser_issue::principal(db,slug,d)?.filter(|x|live||x.access==3))
 }
 fn view(f:&volume::Fence,slug:&str,d:&[u8;32])->Option<Option<View>>{
  let db=Db::open(f,false)?;db.check_schema(f,false)?;
- let Some(account)=owner(&db,slug,d)? else{human_auth::finish(f,db)?;return Some(None)};
+ let Some(account)=token_actor(f,&db,slug,d)? else{human_auth::finish(f,db)?;return Some(None)};
  let query=db.bound(REPO_ROWS,&[T(&account.name),T(slug)],true)?;
  let mut rows=Vec::new();
  loop{
@@ -70,9 +71,9 @@ fn view(f:&volume::Fence,slug:&str,d:&[u8;32])->Option<Option<View>>{
  query.finish()?;
  human_auth::finish(f,db)?;Some(Some(View{account,rows}))
 }
-fn current_owner(f:&volume::Fence,slug:&str,d:&[u8;32],csrf:&str)->Option<bool>{
+fn current_actor(f:&volume::Fence,slug:&str,d:&[u8;32],csrf:&str,write:bool)->Option<bool>{
  let db=Db::open(f,false)?;db.check_schema(f,false)?;
- let pass=owner(&db,slug,d)?.is_some_and(|p|eq(p.csrf.as_bytes(),csrf.as_bytes()));
+ let pass=token_actor(f,&db,slug,d)?.is_some_and(|p|(!write||p.access>=2)&&eq(p.csrf.as_bytes(),csrf.as_bytes()));
  human_auth::finish(f,db)?;Some(pass)
 }
 enum Form{Issue{csrf:String,request:String,scope:String,days:i64,label:String},Revoke{csrf:String,id:String}}
@@ -103,13 +104,15 @@ fn apply(f:&volume::Fence,slug:&str,d:&[u8;32],input:Form,pending:&mut Permits)-
  let result=(||{
   let db=Db::open(f,true)?;db.check_schema(f,true)?;
   let csrf=match &input{Form::Issue{csrf,..}|Form::Revoke{csrf,..}=>csrf};
-  let Some(actor)=owner(&db,slug,d)?.filter(|a|eq(a.csrf.as_bytes(),csrf.as_bytes())) else{return Some(Action::Denied)};
+  let Some(actor)=token_actor(f,&db,slug,d)?.filter(|a|eq(a.csrf.as_bytes(),csrf.as_bytes())) else{return Some(Action::Denied)};
   match input{
    Form::Revoke{id,..}=>{
     db.exec(REVOKE,&[T(&actor.name),T(slug),T(&id)])?;
     human_auth::finish(f,db)?;Some(Action::Revoked)
    },
    Form::Issue{csrf,request,scope,days,label}=>{
+    let write=scope=="write";
+    if write&&actor.access<2{return Some(Action::Denied)}
     if !pending.consume(slug,d,&request){return Some(Action::Conflict)}
     let now=human_auth::now()?;
     // Profile stays scoped to this repository. Expired rows elsewhere need
@@ -121,16 +124,16 @@ fn apply(f:&volume::Fence,slug:&str,d:&[u8;32],input:Form,pending:&mut Permits)-
     db.exec(INSERT,&[T(&id),T(&actor.name),T(slug),B(&witness),T(&scope),T(&label),N(now),N(now.checked_add(days.checked_mul(86400)?)?)])?;
     human_auth::check_pages(&db)?;
     human_auth::finish(f,db)?;
-    // Do not produce one-time plaintext if the live owner session no longer
+    // Do not produce one-time plaintext if the live session no longer
     // matches after commit. Listing/revocation are the only recovery path.
-    if current_owner(f,slug,d,&csrf)?{Some(Action::Issued(secret))}else{Some(Action::Denied)}
+    if current_actor(f,slug,d,&csrf,write)?{Some(Action::Issued(secret))}else{Some(Action::Denied)}
    },
   }
  })();
  result.unwrap_or(Action::Unavailable)
 }
 fn start(l:browser_discussion::Words)->String{
- format!("<!doctype html><html lang=\"{}\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>RattleVCS Git PAT</title><main>",if l.ru{"ru"}else{"en"})
+ maintenance_pages::start(l,l.t("Токены Git","Git tokens"))
 }
 fn page(l:browser_discussion::Words,b:&str,v:&View,nonce:&str)->String{
  let mut s=start(l);
@@ -141,8 +144,9 @@ fn page(l:browser_discussion::Words,b:&str,v:&View,nonce:&str)->String{
  s.push_str(l.t("<label>Название ","<label>Label "));
  s.push_str("<input name=\"label\" maxlength=\"80\" required></label>");
  s.push_str(l.t("<label>Права ","<label>Scope "));
- s.push_str(l.t("<select name=\"scope\"><option value=\"read\">Чтение</option><option value=\"write\">Запись</option></select></label>",
-                "<select name=\"scope\"><option value=\"read\">Read</option><option value=\"write\">Write</option></select></label>"));
+ s.push_str(l.t("<select name=\"scope\"><option value=\"read\">Чтение</option>","<select name=\"scope\"><option value=\"read\">Read</option>"));
+ if v.account.access>=2{s.push_str(l.t("<option value=\"write\">Запись</option>","<option value=\"write\">Write</option>"));}
+ s.push_str("</select></label>");
  s.push_str(l.t("<label>Срок (дней) ","<label>Lifetime (days) "));
  s.push_str("<input type=\"number\" name=\"days\" min=\"1\" max=\"90\" value=\"7\" required></label>");
  s.push_str(l.t("<button>Выдать токен Git</button></form><h2>Мои токены этого репозитория</h2>",
@@ -156,15 +160,40 @@ fn page(l:browser_discussion::Words,b:&str,v:&View,nonce:&str)->String{
   s.push_str("<input type=\"hidden\" name=\"id\" value=\"");s.push_str(&r.id);s.push_str("\">");
   s.push_str(l.t("<button>Отозвать</button></form></article>","<button>Revoke</button></form></article>"));
  }
- s.push_str("</main></html>");s
+ maintenance_pages::end(&mut s);s
 }
 fn just_issued(l:browser_discussion::Words,base:&str,secret:Ticket)->Receipt{
  let mut intro=start(l);
  intro.push_str(l.t("<h1>Токен Git выдан</h1><p>Скопируйте: это единственный показ.</p><p><code id=\"pat-secret\">",
                      "<h1>Git token issued</h1><p>Copy it now. It is shown only once.</p><p><code id=\"pat-secret\">"));
- let outro=format!("</code></p><p><a href=\"{}\">{}</a></p><script>{}</script></main></html>",
+ let mut outro=format!("</code></p><p><a href=\"{}\">{}</a></p><script>{}</script>",
   base,l.t("К списку токенов","Back to the token list"),CLEAR_JS);
+ maintenance_pages::end(&mut outro);
  Receipt{intro,prefix:"rvp_",secret,outro}
+}
+
+pub(super) fn index(f:&volume::Fence,cookies:&[&str])->Reply{
+ let l=browser_discussion::locale(cookies);
+ let d=match human_auth::cookie(cookies){Some(Some(v))=>v,Some(None)=>return answer(303,"/login"),None=>return bad_head()};
+ let listed=(||{
+  let h=f.maintenance()?;
+  let db=Db::open(f,false)?;db.check_schema(f,false)?;
+  let rows=repo_create::registered(&db)?;repo_create::census(h,&rows,None,false)?;
+  let mut visible=Vec::new();
+  for slug in rows{
+   if h.active_member(&slug)&&token_actor(f,&db,&slug,&d)?.is_some(){visible.push(slug);}
+  }
+  human_auth::finish(f,db)?;
+  Some(visible)
+ })();
+ let Some(rows)=listed else{return unavailable()};
+ match human_auth::live_session(f,&d){Some(Some(_))=>{},Some(None)=>return answer(303,"/login"),None=>return unavailable()}
+ let mut html=start(l);
+ html.push_str(l.t("<h1>Токены Git</h1><p>Выберите репозиторий.</p>","<h1>Git tokens</h1><p>Choose a repository.</p>"));
+ html.push_str("<ul class=\"panel Box\">");
+ for slug in rows{html.push_str(&format!("<li class=\"Box-row\"><a href=\"/r/{slug}/tokens\">{slug}</a></li>"));}
+ html.push_str("</ul>");maintenance_pages::end(&mut html);
+ (200,html)
 }
 #[allow(clippy::too_many_arguments)]
 pub fn route(stream:&mut TcpStream,initial:Vec<u8>,f:&volume::Fence,slug:&str,pending:&mut Permits,receipt:&mut Option<Receipt>,method:&str,path:&str,origin:Option<&str>,site:Option<&str>,mode:Option<&str>,dest:Option<&str>,ct:Option<&str>,len:Option<&str>,cookies:&[&str])->Reply{

@@ -211,7 +211,7 @@ fn stop_boundary(epoch:&mut Option<&mut crate::epoch::Epoch>)->io::Result<bool>{
   crate::epoch::StopPoll::Pending=>std::thread::sleep(Duration::from_millis(5))
  }}
 }
-pub fn run(mut mcp:Mcp,git:crate::http::Smart,mut roster:crate::multi::Roster,lfs:Option<rv_owner_lfs::Lane>,mut browser:Option<crate::browser::BrowserLife>,mut hooks:Vec<crate::live_hook::LiveHook>,port:u16,count:usize,mut epoch:Option<&mut crate::epoch::Epoch>)->io::Result<()>{
+pub fn run(mut mcp:Mcp,git:crate::http::Smart,mut roster:crate::multi::Roster,lfs:Option<rv_owner_lfs::Lane>,mut browser:Option<crate::browser::BrowserLife>,mut hooks:Vec<crate::live_hook::LiveHook>,port:u16,count:usize,mut epoch:Option<&mut crate::epoch::Epoch>)->io::Result<Option<String>>{
  let listener=match epoch.as_deref_mut(){Some(e)=>e.listener()?,None=>TcpListener::bind((std::net::Ipv4Addr::LOCALHOST,port))?};listener.set_nonblocking(true)?;
  let actual=listener.local_addr()?.to_string();
  if let Some(e)=epoch.as_deref_mut(){e.ready()?}else{println!("LISTEN {actual}");io::stdout().flush()?;}
@@ -245,7 +245,15 @@ pub fn run(mut mcp:Mcp,git:crate::http::Smart,mut roster:crate::multi::Roster,lf
       else if roster.enabled{crate::http::Reply::unauthorized().send(stream)}
       else{send(&mut stream,response(404,br#"{"error":"not found"}"#))}
      }
-     Some(path) if browser.is_some()&&crate::browser::route(&path,post)=>{browser.as_mut().ok_or_else(bad)?.serve(stream,&path,post)?;}
+     Some(path) if browser.is_some()&&crate::browser::route(&path,post)=>{
+      let browser=browser.as_mut().ok_or_else(bad)?;
+      if browser.creates_repositories()&&crate::browser::repository_creation(&path,post){
+       // The request loop is serial. Complete the old roster's ordinary
+       // handback checks before admitting a potential roster transition.
+       roster.final_checks(&git,Instant::now()+Duration::from_secs(8),true)?;
+      }
+      if let Some(created)=browser.serve(stream,&path,post,&git,&roster)?{return Ok(Some(created))}
+     }
      _=>send(&mut stream,response(404,br#"{"error":"not found"}"#)),
     }
    }
@@ -278,7 +286,7 @@ pub fn run(mut mcp:Mcp,git:crate::http::Smart,mut roster:crate::multi::Roster,lf
   let strict_receipts=epoch.as_deref().is_some_and(crate::epoch::Epoch::verified_stop_enabled);
   roster.final_checks(&git,Instant::now()+Duration::from_secs(8),strict_receipts)?;
  }
- Ok(())
+ Ok(None)
 }
 
 

@@ -10,7 +10,7 @@ extern "C"{
 pub enum V<'a>{T(&'a str),N(i64)}
 use V::{T,N};
 impl Db{
- fn pr_stmt<'a>(&'a self,sql:&[u8],values:&[V<'_>],reading:bool)->Option<Statement<'a>>{
+ pub(super) fn pr_stmt<'a>(&'a self,sql:&[u8],values:&[V<'_>],reading:bool)->Option<Statement<'a>>{
   let mut s=Statement{_db:self,p:ptr::null_mut()};
   ok(unsafe{super::sqlite3_prepare_v2(self.0,sql.as_ptr(),sql.len().try_into().ok()?,&mut s.p,ptr::null_mut())})?;
   if s.p.is_null()||reading&&unsafe{super::sqlite3_stmt_readonly(s.p)}!=1{return None;}
@@ -27,7 +27,7 @@ impl Db{
  }
 }
 impl Statement<'_>{
- fn text_pr(&self,i:i32,max:usize)->Option<String>{String::from_utf8(self.field(i,TEXT,max)?).ok()}
+ pub(super) fn text_pr(&self,i:i32,max:usize)->Option<String>{String::from_utf8(self.field(i,TEXT,max)?).ok()}
 }
 pub fn n(db:&Db,sql:&[u8],args:&[V<'_>])->Option<i64>{
  let q=db.pr_stmt(sql,args,true)?;

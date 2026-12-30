@@ -5,6 +5,7 @@ mod merge_issue_grant;
 mod repo_facts;
 mod git_session;
 mod repo_pages;
+mod workspace;
 mod repo_search;
 mod repo_commit;
 mod repo_compare;
@@ -19,15 +20,23 @@ mod pr_revisions;
 mod repo_pull_activity;
 #[path="../../browser_pr.rs"]
 mod browser_pr;
+#[path="../../browser_branch.rs"]
+mod browser_branch;
+#[path="../../browser_fork.rs"]
+mod browser_fork;
+mod repo_branch;
+mod repo_fork;
 mod frontend;
 mod viewed;
 mod printable;
 mod volume;
 mod browser_issue;
+mod browser_issue_write;
 mod copy_lease;
 mod browser_discussion;
 mod browser_discussion_write;
 mod human_discussion_events;
+mod repo_collaboration;
 mod human_auth;
 mod pat;
 mod pat_label;
@@ -250,14 +259,17 @@ fn field(t:&str,multi:bool)->Option<String>{
  if multi{Some(t.replace("\r\n","\n").replace('\r',"\n"))}else{let v=t.trim_matches(separator);if v.is_empty(){None}else{Some(v.to_string())}}
 }
 // All event names and payload shapes come from the operation that was applied.
-enum HumanEvent{IssueOpened(i64),IssueReply(i64,i64),PullClosed(i64),PullReply(i64,i64)}
+enum HumanEvent{IssueOpened(i64),IssueReply(i64,i64),IssueClosed(i64),IssueReopened(i64),PullClosed(i64),PullReply(i64,i64),Discussion(human_discussion_events::RootEvent)}
 fn publish(db:&Db,slug:&str,actor:&str,now:i64,event:HumanEvent)->Option<bool>{
  use Val::{Text as T,Num as N};
  let (kind,entity,pay)=match event{
   HumanEvent::IssueOpened(n)=>("issue.opened",format!("issue:{n}"),format!(r#"{{"issue":{n}}}"#)),
   HumanEvent::IssueReply(n,r)=>("issue.reply.created",format!("issue:{n}"),format!(r#"{{"issue":{n},"reply":{r}}}"#)),
+  HumanEvent::IssueClosed(n)=>("issue.closed",format!("issue:{n}"),format!(r#"{{"issue":{n}}}"#)),
+  HumanEvent::IssueReopened(n)=>("issue.reopened",format!("issue:{n}"),format!(r#"{{"issue":{n}}}"#)),
   HumanEvent::PullClosed(n)=>("pr.closed",format!("pr:{n}"),format!(r#"{{"pr":{n}}}"#)),
   HumanEvent::PullReply(n,r)=>("pr.reply.created",format!("pr:{n}"),format!(r#"{{"pr":{n},"reply":{r}}}"#)),
+  HumanEvent::Discussion(event)=>event.metadata(),
  };
  let (entity,pay)=(entity.as_str(),pay.as_str());
  if db.number(b"SELECT count(*) FROM main.forge_events WHERE slug=?1\0",&[T(slug)])?>=8192||db.number(b"SELECT count(*) FROM main.forge_events\0",&[])?>=32768{return Some(false)}
@@ -282,39 +294,6 @@ fn publish(db:&Db,slug:&str,actor:&str,now:i64,event:HumanEvent)->Option<bool>{
   if db.number(b"SELECT changes()\0",&[])?!=eligible{return None}
  }
  Some(true)
-}
-fn apply(fence:&volume::Fence,session:&[u8;32],csrf:&str,op:u8,title:&str,body:&str,mut n:i64)->Option<String>{
- use Val::{Text as T,Num as N};
- let slug=fence.slug.as_str();
- let db=Db::open(fence,true)?;db.check_schema(fence,true)?;
- if op>1{return None}
- let actor=match browser_issue::authorize_write(&db,slug,session,csrf,op==0)?{Some(v)=>v,None=>return Some("403".into())};
- let now=SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs() as i64;let mut reply=0i64;let mut clean=String::new();
- if op==0{
-  let t=match field(title,false){Some(v)=>v,None=>return Some("400".into())};let b=match field(body,true){Some(v)=>v,None=>return Some("400".into())};
-  if db.number(b"SELECT count(*) FROM main.issues WHERE slug=?1\0",&[T(slug)])?>=512||db.number(b"SELECT count(*) FROM main.issues\0",&[])?>=4096{return Some("400".into())}
-  n=db.number(b"SELECT coalesce(max(number),0) FROM main.issues WHERE slug=?1\0",&[T(slug)])?.checked_add(1)?;if n<=0||n>2147483647{return Some("400".into())}
-  db.exec(b"INSERT INTO main.issues(slug,number,title,body,author,status,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,'open',?6,?6)\0",&[T(slug),N(n),T(&t),T(&b),T(&actor),N(now)])?;
- }else{
-  if n<=0||n>2147483647{return Some("400".into())}
-  if db.number(b"SELECT count(*) FROM main.issues WHERE slug=?1 AND number=?2\0",&[T(slug),N(n)])?!=1{return Some("403".into())}
-  let open=db.number(b"SELECT count(*) FROM main.issues WHERE slug=?1 AND number=?2 AND status='open'\0",&[T(slug),N(n)])?==1;
-  if !open{return Some("400".into())}
-   if body.len()>2048 || body.chars().all(|c|separator(c)||matches!(c,'\t'|'\r'|'\n')){return Some("400".into())}
-   clean=match field(body,true){Some(v)=>v,None=>return Some("400".into())};
-   if db.number(b"SELECT count(*) FROM main.issue_comments WHERE slug=?1 AND issue_number=?2\0",&[T(slug),N(n)])?>=128 || db.number(b"SELECT count(*) FROM main.issue_comments\0",&[])?>=16384{return Some("400".into())}
-   reply=db.number(b"SELECT coalesce(max(number),0) FROM main.issue_comments WHERE slug=?1 AND issue_number=?2\0",&[T(slug),N(n)])?.checked_add(1)?;if reply<=0||reply>2147483647{return None}
-   db.exec(b"INSERT INTO main.issue_comments(slug,issue_number,number,author,body,created_at) VALUES(?1,?2,?3,?4,?5,?6)\0",&[T(slug),N(n),N(reply),T(&actor),T(&clean),N(now)])?;
-   db.exec(b"UPDATE main.issues SET updated_at=max(updated_at,?3) WHERE slug=?1 AND number=?2\0",&[T(slug),N(n),N(now)])?;
- }
- let event=if op==1{HumanEvent::IssueReply(n,reply)}else{HumanEvent::IssueOpened(n)};
- if !publish(&db,slug,&actor,now,event)?{return Some("409".into())}
- let pages=db.scalar(b"PRAGMA main.page_count\0",None)??;
- let page=db.scalar(b"PRAGMA main.page_size\0",None)??;
- if pages<=0||page<512||page>65536||pages.checked_mul(page)?>64*1024*1024{return None}
- db.identity(fence)?;
- db.control(b"COMMIT\0")?;db.close()?;fence.live()?;
- Some(format!("200 {}",n))
 }
 use std::net::{TcpListener,TcpStream};use std::time::{Instant,Duration};
 type Reply=(u16,String);
@@ -367,7 +346,7 @@ struct Browser<'a> {
 }
 // The route, never an incoming path prefix or request header, selects the
 // delivery budget after its own authorization and rendering checks.
-enum Delivery { Standard, Asset(frontend::Asset), Code, Search, Resolution, PullReview, SignIn }
+enum Delivery { Standard, Asset(frontend::Asset), Download(workspace::Download), Code, Search, Resolution, PullReview, SignIn }
 fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie:i64,state:&mut Browser,cookie_head:&mut Option<human_auth::Header>,receipt:&mut Option<pat::Receipt>,delivery:&mut Delivery)->Reply{
  if !head.is_ascii(){return bad_head()}
  let s=match str::from_utf8(head){Ok(v)=>v,Err(_)=>return bad_head()};
@@ -407,14 +386,15 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
  // The owner-pinned borrowed lane may serve only explicitly matched routes.
  // Each admitted mutation uses the real publication gate exactly once;
  // code/collaboration readers and agent mutations already acquire it in
- // their canonical handler. Catalogue creation stays offline: it changes
- // the owner's fixed roster and cannot be activated by an ordinary POST.
+ // their canonical handler. Only an opted-in owner can activate a new member.
  let mut peer_read=false;
  let _hot_guard=if let Some(h)=f.maintenance().filter(|h|h.is_hot()){
   if state.owner.is_none()&&!path.starts_with("/native/agents/"){return not_found();}
   let Some((lane,member))=owned_fd::lane(path,method)else{return not_found()};
+  if matches!(path,"/repos"|"/repos/new"|"/tokens")&&!h.live_repositories(){return answer(503,"This operation is not enabled in the active owner profile")}
   if let Some(slug)=member{
    if slug==f.slug{if h.agent_grants(slug).is_none(){return not_found()}}
+   else if h.active_member(slug)&&owned_fd::member_page(path,method,slug){}
    else if owned_fd::peer_read(path,method,slug)&&h.browser_peer(slug){peer_read=true}
    else{return not_found()}
   }
@@ -448,12 +428,63 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
  if path.starts_with("/native/agents/"){
   return agent_id::route(stream,initial,f,&mut state.agent,receipt,method,path,origin,site,mode,dest,ct,len,&cookies)
  }
+ if path=="/branches"{
+  let Some(socket)=state.owner else{return not_found()};
+  if method!="POST"||!f.maintenance().is_some_and(|h|h.live_repositories()){return not_found()}
+  if origin.is_none()||site!=Some("same-origin")||mode!=Some("navigate")||dest!=Some("document"){return untrusted()}
+  if ct!=Some("application/x-www-form-urlencoded"){return bad_head()}
+  let Some(size)=len.and_then(copy_lease::decimal).and_then(|n|usize::try_from(n).ok())else{return bad_head()};
+  if size>2048{return answer(413,"Form too large")}
+  let Some(raw)=input_body(stream,initial,size)else{return bad_head()};
+  return repo_branch::post(socket,f,&raw,&cookies)
+ }
+ if path=="/tokens"&&f.maintenance().is_some_and(|h|h.live_repositories()){
+  if method!="GET"{return method_denied()}
+  if mode!=Some("navigate")||dest!=Some("document")||!matches!(site,Some("none")|Some("same-origin")){return untrusted()}
+  if !initial.is_empty()||ct.is_some()||len.is_some_and(|n|n!="0"){return bad_head()}
+  return pat::index(f,&cookies)
+ }
  if let Some(repo)=path.strip_prefix("/r/"){
   // Only the exact read routes can carry queries. Each handler validates
   // its own raw target. Never send queries to mutation routes.
   let route=repo.split_once('?').map_or(repo,|(p,_)|p);
   let (slug,op)=route.split_once('/').unwrap_or((route,""));
   if !copy_lease::slug(slug){return not_found();}
+  if owned_fd::workspace_section(op) {
+   if state.owner.is_none(){return not_found()}
+   if mode!=Some("navigate")||dest!=Some("document")||!matches!(site,Some("none")|Some("same-origin")){return untrusted()}
+   let form=match method{
+    "GET"=>{if !initial.is_empty()||ct.is_some()||len.is_some_and(|s|s!="0"){return bad_head()}None}
+    "POST" if route==repo=>{
+     if origin!=Some(f.origin.as_str())||site!=Some("same-origin"){return untrusted()}
+     if ct!=Some("application/x-www-form-urlencoded"){return bad_head()}
+     let Some(size)=len.and_then(copy_lease::decimal).and_then(|n|usize::try_from(n).ok())else{return bad_head()};
+     if size>32768{return answer(413,"Form too large")}
+     let Some(raw)=input_body_bounded(stream,initial,size,32768)else{return bad_head()};
+     Some(raw)
+    }
+    _=>return method_denied()
+   };
+   *delivery=Delivery::Code;
+   return workspace::route(f,slug,op,repo.split_once('?').map(|(_,q)|q),form.as_deref(),&cookies,delivery)
+  }
+  if op=="fork"{
+   let Some(socket)=state.owner else{return not_found()};
+   if repo!=route||!f.maintenance().is_some_and(|h|h.active_member(slug)){return not_found()}
+   if mode!=Some("navigate")||dest!=Some("document"){return untrusted()}
+   if method=="GET"{
+    if !matches!(site,Some("none")|Some("same-origin")){return untrusted()}
+    if !initial.is_empty()||ct.is_some()||len.is_some_and(|n|n!="0"){return bad_head()}
+    return repo_fork::page(f,slug,&cookies)
+   }
+   if method!="POST"{return method_denied()}
+   if origin.is_none()||site!=Some("same-origin"){return untrusted()}
+   if ct!=Some("application/x-www-form-urlencoded"){return bad_head()}
+   let Some(size)=len.and_then(copy_lease::decimal).and_then(|n|usize::try_from(n).ok())else{return bad_head()};
+   if size>2048{return answer(413,"Form too large")}
+   let Some(raw)=input_body(stream,initial,size)else{return bad_head()};
+   return repo_fork::post(socket,f,slug,&raw,&cookies)
+  }
   if op=="search" && !peer_read {
    let result=repo_search::route(stream,initial,f,slug,&mut state.search,method,path,origin,site,mode,dest,ct,len,&cookies);
    if matches!(result.0,200|429){*delivery=Delivery::Search}
@@ -470,6 +501,15 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
    };
    if result.0==200{*delivery=Delivery::Code}
    return result
+  }
+  if let Some(action)=owned_fd::Collaboration::from_path(op){
+   if method!="POST"||state.owner.is_none()||peer_read||repo!=route||!repo_collaboration::available(f,slug){return not_found()}
+   if origin!=Some(f.origin.as_str())||site!=Some("same-origin")||mode!=Some("navigate")||dest!=Some("document"){return untrusted()}
+   if ct!=Some("application/x-www-form-urlencoded"){return bad_head()}
+   let Some(size)=len.and_then(copy_lease::decimal).and_then(|n|usize::try_from(n).ok())else{return bad_head()};
+   if size>16384{return answer(413,"Form too large")}
+   let Some(raw)=input_body(stream,initial,size)else{return bad_head()};
+   return repo_collaboration::post(f,slug,action,&raw,&cookies)
   }
   if matches!(op,"pulls/create"|"pulls/merge"|"pulls/merge-commit"|"pulls/update-branch"|"pulls/resolve"|"pulls/comment"|"pulls/close"){
    let Some(socket)=state.owner else{return not_found()};
@@ -519,7 +559,9 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
    let activity=primary&&f.maintenance().is_some_and(|h|h.pr_open());
    let merge=primary&&f.maintenance().is_some_and(|h|h.pr_merge());
    let pr_actions=rv_ui::pr::Actions{comment:activity,close:activity,merge,..Default::default()};
-   let result=repo_pages::page(f,path,&cookies,repo_pages::Features{discussions:true,peer_read,pr_actions,..Default::default()});
+   let collaboration=state.owner.is_some()&&!peer_read&&repo_collaboration::available(f,slug);
+   let result=repo_pages::page(f,path,&cookies,repo_pages::Features{discussions:true,peer_read,pr_actions,collaboration,issue_projects:collaboration,..Default::default()});
+   if result.0==200&&matches!(op.split('/').next(),Some("issues"|"discussions")){*delivery=Delivery::Code}
    if primary&&owned_fd::pull_snapshot(op).is_some()&&matches!(result.0,200|409){
     *delivery=Delivery::PullReview;
    }
@@ -531,7 +573,9 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
   let access=match maintenance_pages::access(f,slug,&cookies){
    Some(Some(access))=>access,Some(None)=>return not_found(),None=>return unavailable()
   };
-  if !op.is_empty()&&access!=3{return browser_denied_lang(browser_discussion::locale(&cookies));}
+  if !op.is_empty()&&access!=3&&(!op.starts_with("tokens")||!f.maintenance().is_some_and(|h|h.active_member(slug))){
+   return browser_denied_lang(browser_discussion::locale(&cookies));
+  }
   if op.starts_with("settings"){
    return repo_acl::route(stream,initial,f,slug,&mut state.acl,method,path,origin,site,mode,dest,ct,len,&cookies)
   }
@@ -542,7 +586,8 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
   if method!="GET"{return method_denied();}
   if mode!=Some("navigate")||dest!=Some("document")||!matches!(site,Some("none")|Some("same-origin")){return untrusted();}
   if !initial.is_empty()||ct.is_some()||len.is_some_and(|v|v!="0"){return bad_head();}
-  let result=repo_pages::code_page(f,path,&cookies,repo_pages::CodeFeatures{discussions:true,search:!peer_read,peer_read,..Default::default()});
+  let live_member=state.owner.is_some()&&f.maintenance().is_some_and(|h|h.active_member(slug));
+  let result=repo_pages::code_page(f,path,&cookies,repo_pages::CodeFeatures{branch_create:live_member,fork_create:live_member,archive:state.owner.is_some(),discussions:true,search:!peer_read,peer_read,..Default::default()});
   // No fallback for unreadable Git or any stale requested branch/path.
   // The earlier maintenance UX is only allowed when the exact registered
   // empty tree is proven under exclusive cold lease, not merely a 503.
@@ -574,6 +619,7 @@ fn send(stream:&mut TcpStream,mut code:u16,mut body:&str,auth_head:Option<human_
  let signin=matches!(delivery,Delivery::SignIn)&&auth_head.is_none()&&pat_page.is_none();
  let limit=match delivery{
   Delivery::Asset(a)=>return frontend::send_asset(stream,a),
+  Delivery::Download(file) if code==200&&auth_head.is_none()&&pat_page.is_none()=>return file.send(stream),
   Delivery::Resolution if matches!(code,200|400|409)&&body.starts_with("<!doctype html>")&&auth_head.is_none()&&pat_page.is_none()=>repo_pull_resolve::MAX_PAGE,
   Delivery::PullReview if matches!(code,200|409)&&body.starts_with("<!doctype html>")&&auth_head.is_none()&&pat_page.is_none()=>repo_pull_review::MAX_PAGE,
   Delivery::Code|Delivery::Search if code==200&&body.starts_with("<!doctype html>")&&auth_head.is_none()&&pat_page.is_none()=>repo_pages::MAX_CODE_PAGE,
@@ -669,12 +715,13 @@ fn complete(stream:&mut TcpStream){
  }
  unsafe{human_auth::wipe(&mut buf);}
 }
-fn dispatch(stream:&mut TcpStream,f:&volume::Fence,cookie:i64,state:&mut Browser){
+fn dispatch(stream:&mut TcpStream,f:&volume::Fence,cookie:i64,state:&mut Browser)->Option<repo_create::Completion>{
  let mut auth_head=None;let mut receipt=None;let mut delivery=Delivery::Standard;
  let (code,body)=match packet(stream){
   Some((head,tail))=>http(stream,&head,tail,f,cookie,state,&mut auth_head,&mut receipt,&mut delivery),None=>bad_head(),
  };
  send(stream,code,&body,auth_head,receipt,delivery);complete(stream);
+ state.pending.take_completion()
 }
 #[cfg(test)]
 mod delivery_tests;
@@ -688,7 +735,7 @@ fn serve_owned_requests(
  channel: &std::os::unix::net::UnixDatagram,
  started: Instant,
  mut owner_alive: impl FnMut() -> bool,
- mut handle: impl FnMut(&mut TcpStream),
+ mut handle: impl FnMut(&mut TcpStream)->Option<repo_create::Completion>,
 ) -> bool {
  let mut done = 0;
  while started.elapsed() < OWNED_FD_WATCHDOG && owner_alive() {
@@ -700,9 +747,13 @@ fn serve_owned_requests(
      return false;
     }
     done += 1;
-    handle(&mut stream);
+    let response=match handle(&mut stream){
+     None=>"D".to_owned(),
+     Some(repo_create::Completion::Created(slug))=>format!("C{slug}"),
+     Some(repo_create::Completion::Uncertain)=>"E".to_owned(),
+    };
     drop(stream);
-    if !owner_alive() || channel.send(b"D").ok() != Some(1) { return false; }
+    if !owner_alive() || channel.send(response.as_bytes()).ok()!=Some(response.len()){return false;}
    }
    Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
    Err(_) => return false,
@@ -738,7 +789,7 @@ fn serve(slug:&str,authority:&str,port:u16,hot:Option<&[String]>)->bool{
   match listener.accept(){
    Ok((mut stream,_))=>{
     done+=1;
-    dispatch(&mut stream,&f,cookie,&mut state);
+    let _=dispatch(&mut stream,&f,cookie,&mut state);
    },
    Err(e) if e.kind()==io::ErrorKind::WouldBlock=>std::thread::sleep(Duration::from_millis(5)),
    Err(_)=>return false,
@@ -751,17 +802,17 @@ fn main()->ExitCode{
  unsafe{volume::umask(0o077);}
  // The external profile is paired-anchor only. Fresh trust and the
  // durable catalogue are separate fixed production directories.
- if a.len()==25&&matches!(a[1].as_str(),"--borrow-owner-service-catalogue-fd-external-pr-merge-v1"|"--borrow-owner-service-catalogue-fd-external-pr-merge-v2"){
+ if (25..=33).contains(&a.len())&&matches!(a[1].as_str(),"--borrow-owner-service-catalogue-fd-external-pr-merge-v1"|"--borrow-owner-service-catalogue-fd-external-pr-merge-v2"){
   let Some(external)=external_trust::External::parse(&a[5..11])else{return ExitCode::from(3)};
   let open=match a[13].as_str(){"0"=>false,"1"=>true,_=>return ExitCode::from(3)};
   let config=copy_lease::MergeConfig{trust:std::path::Path::new(&a[11]),pack:&a[12],open,merge_commit:a[1].ends_with("-v2"),fingerprint:&a[14]};
   return if serve_owned_fd(&a[2],&a[3],&a[4],&a[15..],Some(config),Some(external)){ExitCode::SUCCESS}else{ExitCode::from(3)};
  }
- if a.len()==21&&a[1]=="--borrow-owner-service-catalogue-fd-external-v1"{
+ if (21..=29).contains(&a.len())&&a[1]=="--borrow-owner-service-catalogue-fd-external-v1"{
   let Some(external)=external_trust::External::parse(&a[5..11])else{return ExitCode::from(3)};
   return if serve_owned_fd(&a[2],&a[3],&a[4],&a[11..],None,Some(external)){ExitCode::SUCCESS}else{ExitCode::from(3)};
  }
- if (19..=26).contains(&a.len())&&matches!(a[1].as_str(),"--borrow-owner-service-catalogue-fd-pr-merge-v1"|"--borrow-owner-service-catalogue-fd-pr-merge-v2"){
+ if (19..=27).contains(&a.len())&&matches!(a[1].as_str(),"--borrow-owner-service-catalogue-fd-pr-merge-v1"|"--borrow-owner-service-catalogue-fd-pr-merge-v2"){
   let open=match a[7].as_str(){"0"=>false,"1"=>true,_=>return ExitCode::from(3)};
   let config=copy_lease::MergeConfig{trust:std::path::Path::new(&a[5]),pack:&a[6],open,merge_commit:a[1].ends_with("-v2"),fingerprint:&a[8]};
   return if serve_owned_fd(&a[2],&a[3],&a[4],&a[9..],Some(config),None){ExitCode::SUCCESS}else{ExitCode::from(3)};
@@ -777,8 +828,11 @@ fn main()->ExitCode{
    if a[5]!="--qa-stop-at"||a[6].parse::<u8>().ok().is_none_or(|n|!repo_create::qa_stage(n)){return ExitCode::from(3)}
   }
   if let Ok(port)=a[4].parse::<u16>(){if serve(&a[2],&a[3],port,None){return ExitCode::SUCCESS}}
- }else if a.len()==4&&a[1]=="--recover-repo-maintenance"{
-  if let Some(f)=volume::Fence::start(&a[2],&a[3],None){
+ }else if a.len()==4&&matches!(a[1].as_str(),"--recover-repo-maintenance"|"--recover-application-repositories"){
+  let external=if a[1]=="--recover-application-repositories"{
+   let Some(e)=external_trust::External::observe_recovery()else{return ExitCode::from(3)};Some(e)
+  }else{None};
+  if let Some(f)=volume::Fence::start_mode(&a[2],&a[3],None,None,external){
    if repo_create::recover(&f).is_some(){println!("RATTLE_LOCAL_REPO_RECOVERED");return ExitCode::SUCCESS}
   }
  }

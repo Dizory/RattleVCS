@@ -3,6 +3,7 @@
 //! and request authentication remain the responsibility of the caller.
 #![cfg(all(target_os="linux",any(target_arch="x86_64",target_arch="aarch64")))]
 mod branch_policy;
+pub mod checks;
 use rv_kernel::ordinary_limits;
 pub use branch_policy::good_short as valid_branch;
 use rv_kernel::graph_links;
@@ -36,6 +37,7 @@ pub use direct::{
 };
 pub use storage::commit::{CommitReport,ChangedFile,FilePatch};
 pub use storage::file_history::{FileChange, FileContent, FileHistory, FileSnapshot, LineOrigin};
+pub use storage::snapshot::{prepare_snapshot, PreparedSnapshot, SourceFile, SourceSnapshot};
 pub use storage::search::{SearchHit,SearchLocation,SearchReport};
 
 const MAX:usize=16*1024*1024;

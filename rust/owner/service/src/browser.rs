@@ -13,12 +13,13 @@ use std::{fs::File,io::{self},net::TcpStream,os::{fd::AsRawFd,unix::fs::Metadata
 unsafe extern "C"{fn fcntl(fd:i32,cmd:i32,...)->i32;}
 fn bad()->io::Error{io::Error::new(io::ErrorKind::InvalidData,"owner browser unavailable; inspect before retrying writes")}
 pub fn route(path:&str,post:bool)->bool{fd::lane(path,if post{"POST"}else{"GET"}).is_some()}
+pub fn repository_creation(path:&str,post:bool)->bool{fd::repository_creation(path,post)}
 pub struct MergePolicy<'a>{pub trust:&'a Path,pub pack_pin:[u8;32],pub open:bool,pub merge_commit:bool,pub expected:&'a File,pub cache:Arc<RefCache>}
 struct RegisteredPr{proof:grant::Evidence,merge_commit:bool,pin:[u8;32],cache:Arc<RefCache>}
 enum Operation{Open,Merge,MergeCommit,Source(browser_pr::SourceAction)}
-pub struct BrowserLife{child:Child,life:UnixStream,channel:UnixDatagram,_old:File,_copy:File,claim:Arc<Admission>,pr:Option<RegisteredPr>}
+pub struct BrowserLife{child:Child,life:UnixStream,channel:UnixDatagram,_old:File,_copy:File,claim:Arc<Admission>,pr:Option<RegisteredPr>,live_repositories:bool}
 impl BrowserLife{
- pub fn start_with_merge(claim:&Arc<Admission>,members:&[Arc<Admission>],trust:&Path,program:Program,host:&str,mcp_mask:u16,api_mask:u16,merge:Option<MergePolicy<'_>>,until:Instant)->io::Result<Self>{
+ pub fn start_with_merge(claim:&Arc<Admission>,members:&[Arc<Admission>],trust:&Path,program:Program,host:&str,mcp_mask:u16,api_mask:u16,merge:Option<MergePolicy<'_>>,live_repositories:bool,until:Instant)->io::Result<Self>{
   // The service's ordinary roster is already frozen. Derive peer witnesses
   // from real admissions, never from HTTP paths or user-supplied grants.
   if members.len()>7{return Err(bad())}
@@ -35,7 +36,7 @@ impl BrowserLife{
   }
   if !trust.is_absolute()||trust.canonicalize()?!=trust||!grant::masks(mcp_mask,api_mask,merge.is_some()){return Err(bad())}
   let separated=trust==Path::new(external_trust::TRUST);
-  if separated&&!members.is_empty(){return Err(bad())}
+  if separated&&!live_repositories&&!members.is_empty(){return Err(bad())}
   let(old,copy,side,values,merge_proof,external)={let g=claim.enter()?;let(old,copy,side,values)=claim.catalogue_browser_bundle(&g)?;
    let external=if separated{
     let (control,values)=claim.catalogue_browser_control_witness(&g)?;
@@ -69,11 +70,13 @@ impl BrowserLife{
    if !proof.live(){return Err(bad())}
    cmd.arg(pr).arg(pack).arg(if *open{"1"}else{"0"}).arg(fingerprint);
   }
-  cmd.args(keep[1..].iter().map(|n|n.to_string())).arg(side).args(values.map(|n|n.to_string())).arg(format!("{}:{mcp_mask}:{api_mask}",claim.slug())).args(peers)
+  cmd.args(keep[1..].iter().map(|n|n.to_string())).arg(side).args(values.map(|n|n.to_string()));
+  if live_repositories{cmd.arg("catalogue:live");}
+  cmd.arg(format!("{}:{mcp_mask}:{api_mask}",claim.slug())).args(peers)
    .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
   unsafe{cmd.pre_exec(move||{for f in keep{if fcntl(f,2,0i32)<0{return Err(io::Error::last_os_error())}}Ok(())});}
   let pr=merge_proof.zip(merge).map(|((_,_,_,_,proof),m)|RegisteredPr{proof,merge_commit,pin:m.pack_pin,cache:m.cache});
-  let child=cmd.spawn()?;drop((peer,child_channel));let mut this=Self{child,life,channel,_old:old,_copy:copy,claim:claim.clone(),pr};
+  let child=cmd.spawn()?;drop((peer,child_channel));let mut this=Self{child,life,channel,_old:old,_copy:copy,claim:claim.clone(),pr,live_repositories};
   let remaining=until.checked_duration_since(Instant::now()).ok_or_else(bad)?.min(Duration::from_secs(8));
   this.channel.set_read_timeout(Some(remaining))?;this.channel.set_write_timeout(Some(Duration::from_secs(2)))?;
   let mut ack=[0;5];let n=this.channel.recv(&mut ack)?;
@@ -81,6 +84,7 @@ impl BrowserLife{
   Ok(this)
  }
  pub fn alive(&mut self)->bool{matches!(self.child.try_wait(),Ok(None))&&self.claim.verify().is_ok()}
+ pub fn creates_repositories(&self)->bool{self.live_repositories}
  fn transaction(&self,op:Operation,bytes:&[u8])->browser_pr::Outcome{
   use browser_pr::Outcome;
   let Some(RegisteredPr{proof,merge_commit,pin,cache})=&self.pr else{return Outcome::Denied};
@@ -101,7 +105,7 @@ impl BrowserLife{
   if result==Outcome::Uncertain{cache.under_gate(Effect::PublicationUncertain,&gate);}
   result
  }
- pub fn serve(&mut self,stream:TcpStream,path:&str,post:bool)->io::Result<()>{
+ pub fn serve(&mut self,stream:TcpStream,path:&str,post:bool,git:&crate::http::Smart,roster:&crate::multi::Roster)->io::Result<Option<String>>{
   if !self.alive(){return Err(bad())}
   // No fallback HTTP reply after handing over the fd: the browser might
   // already have committed a POST or sent a partial one-time credential.
@@ -109,6 +113,35 @@ impl BrowserLife{
   fd::send_stream(&self.channel,&stream)?;drop(stream);
   let mut ack=[0;browser_pr::RESOLVE_LIMIT+1];
   let n=self.channel.recv(&mut ack)?;
+  if self.live_repositories&&repository_creation(path,post){
+   if let Some(slug)=ack[..n].strip_prefix(b"C").and_then(|b|std::str::from_utf8(b).ok()).filter(|s|fd::slug(s)&&*s!=self.claim.slug()){
+    // The pinned browser has durably published the member. The old claim's
+    // exact roster no longer matches. Stop before any further admission.
+    return Ok(Some(slug.to_owned()))
+   }
+   if &ack[..n]!=b"D"{return Err(bad())}
+  }
+  if post && path=="/branches" && self.live_repositories && &ack[..n]!=b"D"{
+   use rv_owner_custody::browser_branch::{Create,Outcome};
+   if !self.alive()||n>rv_owner_custody::browser_branch::LIMIT{return Err(bad())}
+   let out=Create::decode(&ack[..n]).and_then(|request|{
+    let member=roster.select_named(git,request.slug)?;
+    Some(member.create_browser_branch(&request))
+   }).unwrap_or(Outcome::Denied);
+   return self.finish_graph_request(out,&mut ack)
+  }
+  if post && self.live_repositories && &ack[..n]!=b"D"{
+   if let Some(name)=fd::fork_source(path){
+    use rv_owner_custody::{browser_branch::Outcome,browser_fork::Copy};
+    if !self.alive()||n>rv_owner_custody::browser_fork::LIMIT{return Err(bad())}
+    let out=Copy::decode(&ack[..n]).filter(|request|request.source==name).and_then(|request|{
+     let source=roster.select_named(git,name)?;
+     let target=roster.select_named(git,request.target)?;
+     Some(target.create_browser_fork(source,&request))
+    }).unwrap_or(Outcome::Denied);
+    return self.finish_graph_request(out,&mut ack)
+   }
+  }
   if &ack[..n]!=b"D"{
    // Only the exact primary-repo POST may ask for one PR transaction.
    // A parser/CSRF rejection returns the ordinary completion ACK directly.
@@ -129,7 +162,16 @@ impl BrowserLife{
    // Stop admitting new work after uncertain durability. Never retry.
    if out==browser_pr::Outcome::Uncertain{return Err(bad())}
   }
-  if !self.alive(){return Err(bad())}Ok(())
+  if !self.alive(){return Err(bad())}Ok(None)
+ }
+ fn finish_graph_request(&mut self,out:rv_owner_custody::browser_branch::Outcome,ack:&mut [u8])->io::Result<Option<String>>{
+  ack.fill(0);
+  let reply=out.encode();
+  if self.channel.send(&reply)?!=reply.len()||self.channel.recv(ack)?!=1||ack[0]!=b'D'
+    ||out==rv_owner_custody::browser_branch::Outcome::Uncertain||!self.alive(){
+   return Err(bad())
+  }
+  Ok(None)
  }
 }
 impl Drop for BrowserLife{fn drop(&mut self){let _=self.life.shutdown(std::net::Shutdown::Both);let stop=Instant::now()+Duration::from_secs(3);while matches!(self.child.try_wait(),Ok(None))&&Instant::now()<stop{std::thread::sleep(Duration::from_millis(5));}if matches!(self.child.try_wait(),Ok(None)){let _=self.child.kill();let _=self.child.wait();}}}

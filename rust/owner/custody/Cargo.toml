@@ -9,3 +9,4 @@ qa-hooks=[]
 [dependencies]
 rv-kernel={path="../../kernel"}
 rv-large={path="../../large"}
+rv-git={path="../../git"}

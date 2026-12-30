@@ -121,6 +121,16 @@ impl<'a> Repository<'a> {
         facts::decode_branches(&json).ok_or(ReadError::Unavailable)
     }
 
+    /// The caller holds the session and gate and has an open schema-6
+    /// transaction. Recheck that actor there, never open a second SQLite
+    /// descriptor while the first one still owns POSIX locks.
+    pub fn snapshot(
+        &self, branch: &str, commit: &str, path: Option<&str>,
+    ) -> Result<rv_git::SourceSnapshot, ReadError> {
+        rv_git::prepare_snapshot(self.root()?,&self.registration,branch,commit,path,self.until)?
+            .finish(self.root()?,&self.registration,self.until)
+    }
+
     pub fn browse(&self, args: &Params) -> Option<String> {
         self.read(ReadOp::Browse, args).ok()
     }

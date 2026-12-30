@@ -10,6 +10,8 @@ use rv_ui::{self as ui,code,issue,discussion,pr};
 pub struct Features{
  pub issue_actions:issue::Actions,
  pub discussion_actions:discussion::Actions,
+ pub collaboration:bool,
+ pub issue_projects:bool,
  pub pr_actions:pr::Actions,
  pub merge_conflict:bool,
  pub update_conflict:bool,
@@ -41,25 +43,41 @@ pub(super) fn render_with_review(a:&facts::Actor,slug:&str,loc:ui::Locale,data:&
  let slug=ui::Slug::from_catalog(slug)?;
  let c=ui::Chrome{locale:loc,diff_layout:Default::default(),session:ui::Session{actor:ui::Account{name:&a.name,role:a.role},csrf},visible_repos:&visible,query:"",notice:None};
  let r=ui::RepoChrome{slug,active:ui::RepoTab::Code,features:ui::RepoFeatures{search:features.search,compare:!features.peer_read&&!features.large,discussions:features.discussions,large:features.large,large_pr:features.large_pr,large_tags:false,admin:!features.peer_read&&a.access==3&&a.role==ui::Role::Owner},detail:false,branch:None};
+ let issue_actions=if features.collaboration{
+  issue::Actions{create:true,close:true,reopen:true,comment:true,canonical:true,projects:features.issue_projects}
+ }else{features.issue_actions};
+ let discussion_actions=if features.collaboration{
+  discussion::Actions{category:true,create:true,reply:true,nested_reply:true,answer:true,lock:true,hide_topic:true,hide_reply:true,audit:true,canonical:true}
+ }else{features.discussion_actions};
+ let can_edit=|author:&str|features.collaboration&&(a.access==3||author==a.name);
+ use repo_collaboration::edit_version;
+ use ui::collab_view::EditVersions;
  match data{
  IssueList(rows,before,_,search)=>{
  let v:Vec<_>=rows.iter().map(issue).collect();
- issue::list(c,issue::List{repo:r,permission:permitted,issues:&v,search:list_search(search),before:*before,actions:features.issue_actions}).ok()
+ issue::list(c,issue::List{repo:r,permission:permitted,issues:&v,search:list_search(search),before:*before,actions:issue_actions}).ok()
  },
  IssueDetail(row,comments,after)=>{
  let v:Vec<_>=comments.iter().map(|x|issue::Comment{number:x.id,author:&x.author,body:&x.body,created:x.created,mentioned:None}).collect();
- issue::detail(c,issue::Detail{repo:r,permission:permitted,issue:issue(row),body:&row.body,closed:row.closed.as_ref().map(|(n,t)|(n.as_str(),*t)),comments:&v,after:*after,mentions:&[],actions:features.issue_actions}).ok()
+ let root=if can_edit(&row.author){Some(edit_version(&row.title,&row.body)?)}else{None};
+ let replies=comments.iter().filter(|x|can_edit(&x.author)).map(|x|Some((x.id,edit_version("",&x.body)?))).collect::<Option<Vec<_>>>()?;
+ let edits=EditVersions{root:root.as_deref(),replies:&replies};
+ issue::detail(c,issue::Detail{repo:r,permission:permitted,issue:issue(row),body:&row.body,closed:row.closed.as_ref().map(|(n,t)|(n.as_str(),*t)),comments:&v,after:*after,mentions:&[],actions:issue_actions,edits}).ok()
  },
  DiscussionList(cats,topics,before,selected,search) if features.discussions=>{
  let cats:Vec<_>=cats.iter().map(|x|discussion::Category{number:x.id,name:&x.name,kind:x.kind}).collect();
  let topics:Vec<_>=topics.iter().map(topic).collect();
- discussion::list(c,discussion::List{repo:r,permission:permitted,categories:&cats,topics:&topics,selected:*selected,search:list_search(search),before:*before,actions:features.discussion_actions}).ok()
+ discussion::list(c,discussion::List{repo:r,permission:permitted,categories:&cats,topics:&topics,selected:*selected,search:list_search(search),before:*before,actions:discussion_actions}).ok()
  },
  DiscussionDetail(t,replies,after) if features.discussions=>{
  let rows:Vec<_>=replies.iter().map(|x|discussion::Reply{number:x.id,parent:x.parent,depth:x.depth,author:&x.author,body:&x.body,created:x.created,hidden:x.hidden,mentioned:None}).collect();
- discussion::detail(c,discussion::Detail{repo:r,permission:permitted,topic:topic(t),body:&t.body,replies:&rows,after:*after,mentions:&[],actions:features.discussion_actions}).ok()
+ let unlocked=!t.hidden&&(!t.locked||a.access==3);
+ let root=if unlocked&&can_edit(&t.author){Some(edit_version(&t.title,&t.body)?)}else{None};
+ let replies=replies.iter().filter(|x|unlocked&&!x.hidden&&can_edit(&x.author)).map(|x|Some((x.id,edit_version("",&x.body)?))).collect::<Option<Vec<_>>>()?;
+ let edits=EditVersions{root:root.as_deref(),replies:&replies};
+ discussion::detail(c,discussion::Detail{repo:r,permission:permitted,topic:topic(t),body:&t.body,replies:&rows,after:*after,mentions:&[],actions:discussion_actions,edits}).ok()
  },
- Audit(rows,before) if features.discussions&&features.discussion_actions.audit=>{
+ Audit(rows,before) if features.discussions&&discussion_actions.audit=>{
  let v:Vec<_>=rows.iter().map(|x|discussion::Audit{topic:x.topic,reply:x.reply,action:x.action,actor:&x.actor,created:x.created,reason:&x.reason}).collect();
  discussion::audit(c,r,permitted,&v,*before).ok()
  },
@@ -109,8 +127,8 @@ pub fn page(f:&volume::Fence,path:&str,cookies:&[&str],features:Features)->Reply
 
 /// Feature flags belong to the owning router only.
 #[derive(Clone,Copy,Default)]
-pub struct CodeFeatures{pub lfs:bool,pub branch_create:bool,pub archive:bool,pub discussions:bool,pub search:bool,pub peer_read:bool}
-pub(super) fn render_code(a:&facts::Actor,slug:&str,loc:ui::Locale,f:&facts::CodeFacts,origin:&str,flags:CodeFeatures)->Option<String>{
+pub struct CodeFeatures<'a>{pub lfs:bool,pub branch_create:bool,pub archive:bool,pub discussions:bool,pub search:bool,pub peer_read:bool,pub fork_create:bool,pub fork_parent:Option<&'a str>}
+pub(super) fn render_code(a:&facts::Actor,slug:&str,loc:ui::Locale,f:&facts::CodeFacts,origin:&str,flags:CodeFeatures<'_>)->Option<String>{
  let permission=permission(a.access)?;
  let visible:Vec<_>=a.visible.iter().map(|s|ui::Slug::from_catalog(s)).collect::<Option<_>>()?;
  let csrf=ui::Csrf::from_session(&a.csrf)?;
@@ -126,11 +144,12 @@ pub(super) fn render_code(a:&facts::Actor,slug:&str,loc:ui::Locale,f:&facts::Cod
  Some((path,node))=>code::ReadmeStatus::Existing(code::Readme{path,preview:match node{facts::CodeNode::Text(s)=>code::Node::Text(s),facts::CodeNode::Binary=>code::Node::Binary,facts::CodeNode::Limited=>code::Node::Limited,_=>return None}}),
  None=>code::ReadmeStatus::Missing,
  }}else{code::ReadmeStatus::Hidden};
- code::render(c,code::Code{repo:r,permission,branch:&f.branch,branches:&branches,path:&f.path,node,commits:&committed,tip,readme,tags:None,
- actions:code::Actions{named_branches:flags.branch_create,lfs:flags.lfs,archive:flags.archive,commit_details:!flags.peer_read},canonical_origin:Some(origin)}).ok()
+ code::render_with_fork(c,code::Code{repo:r,permission,branch:&f.branch,branches:&branches,path:&f.path,node,commits:&committed,tip,readme,tags:None,
+ actions:code::Actions{named_branches:flags.branch_create,lfs:flags.lfs,archive:flags.archive,commit_details:!flags.peer_read},canonical_origin:Some(origin)},
+ flags.fork_create&&a.access==3&&tip.is_some(),flags.fork_parent.and_then(ui::Slug::from_catalog)).ok()
 }
 pub(super) const MAX_CODE_PAGE:usize=1024*1024;
-pub fn code_page(f:&volume::Fence,path:&str,cookies:&[&str],flags:CodeFeatures)->Reply{
+pub fn code_page(f:&volume::Fence,path:&str,cookies:&[&str],flags:CodeFeatures<'_>)->Reply{
  let Some((slug,target))=facts::parse_code(path)else{return bad_view()};
  let l=browser_discussion::locale(cookies);
  let loc=if l.ru{ui::Locale::Ru}else{ui::Locale::En};
@@ -141,7 +160,8 @@ pub fn code_page(f:&volume::Fence,path:&str,cookies:&[&str],flags:CodeFeatures)-
  let Ok(branches)=repo.branches()else{return unavailable()};
  if target.moved(&branches){return answer(409,l.t("Ветка изменилась. Откройте поиск заново.","The branch moved. Reopen search."))}
  let Some(view)=facts::code_facts(&repo,target,branches)else{return unavailable()};
- let Some(body)=render_code(&repo.actor,slug,loc,&view,&f.origin,flags)else{return unavailable()};
+ let fork_parent=f.maintenance().and_then(|h|h.fork_parent(slug,&repo.actor.visible));
+ let Some(body)=render_code(&repo.actor,slug,loc,&view,&f.origin,CodeFeatures{fork_parent,..flags})else{return unavailable()};
  if body.len()>MAX_CODE_PAGE{return unavailable()}
  match repo.authorized(){Some(true)=>(200,body),Some(false)=>not_found(),None=>unavailable()}
 }

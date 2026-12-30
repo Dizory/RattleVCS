@@ -90,6 +90,7 @@ fn parse(socket:&mut TcpStream,host:&str,slug:&str)->Result<Request,Bad> {
     Ok(Request{post,receive,basic:authorization,length:len,initial_body:body,v1:protocol==Some("version=1")})
 }
 pub(super) struct Reply { status:&'static str,mime:&'static str,body:Vec<u8>,extra:&'static str }
+pub(super) struct GraphCopy<'a>{pub branch:&'a str,pub before:Option<[u8;20]>,pub tip:[u8;20],pub inaugural:bool}
 impl Reply {
     fn error(status:&'static str,text:&'static [u8])->Self {
         Self{status,mime:JSON,body:text.to_vec(),extra:""}
@@ -198,6 +199,83 @@ impl Smart {
         Ok(snapshot)
     }
     fn halt(&self)->Reply {self.write_halted.store(true,Ordering::Release);Reply::uncertain()}
+    pub(super) fn create_browser_branch(&self,request:&fence::browser_branch::Create<'_>)->fence::browser_branch::Outcome{
+        use fence::browser_branch::Outcome;
+        let stop=Instant::now()+Duration::from_secs(8);
+        let Ok(gate)=self.claim.enter()else{return Outcome::Unavailable};
+        let Ok(before)=self.view(stop)else{return Outcome::Unavailable};
+        let Ok(target)=crate::gitread::oid(request.expected.as_bytes())else{return Outcome::Conflict};
+        if before.effective.get(request.source)!=Some(&target)||before.effective.contains_key(request.target){
+            return Outcome::Conflict
+        }
+        let outcome=fence::create_browser_branch(&self.claim,&gate,request,self.writer_pack_pin,stop);
+        self.confirm_browser_publication(&gate,&before,request.target,target,outcome,stop)
+    }
+    pub(super) fn create_browser_fork(&self,source:&Self,request:&fence::browser_fork::Copy<'_>)->fence::browser_branch::Outcome{
+        use fence::browser_branch::Outcome;
+        let stop=Instant::now()+Duration::from_secs(8);
+        let Ok(gate)=self.claim.enter()else{return Outcome::Unavailable};
+        match fence::permit_browser_fork(&source.claim,&self.claim,&gate,request){
+            Some(true)=>{},Some(false)=>return Outcome::Denied,None=>return Outcome::Unavailable,
+        }
+        let (Ok(before),Ok(source_snapshot))=(self.view(stop),source.view(stop))else{return Outcome::Unavailable};
+        let Ok(target)=crate::gitread::oid(request.expected.as_bytes())else{return Outcome::Conflict};
+        if !before.effective.is_empty()||source_snapshot.effective.get(request.branch)!=Some(&target){
+            return Outcome::Conflict
+        }
+        if self.claim.receipts_complete_publish(&gate,self.writer_pack_pin,stop).is_err(){
+            self.write_halted.store(true,Ordering::Release);
+            return Outcome::Uncertain
+        }
+        let plan=GraphCopy{branch:"main",before:None,tip:target,inaugural:true};
+        if self.copy_published_objects(source,&gate,&before,plan,stop).is_err(){return Outcome::Unavailable}
+        if source.view(stop).ok().is_none_or(|fresh|!fresh.same_ref_namespace(&source_snapshot)){
+            return Outcome::Conflict
+        }
+        let outcome=fence::create_browser_fork(&source.claim,&self.claim,&gate,request,self.writer_pack_pin,stop);
+        self.confirm_browser_publication(&gate,&before,"main",target,outcome,stop)
+    }
+    // The caller holds the shared publication gate and has already checked
+    // access and the exact source pin. Reuse the stock pack quarantine. This
+    // prepares immutable objects only, leaving ref publication to custody.
+    pub(super) fn copy_published_objects(&self,source:&Self,gate:&fence::PublishGate<'_>,snapshot:&Snapshot,copy:GraphCopy<'_>,stop:Instant)->io::Result<()>{
+        let refused=||io::Error::other("registered Git graph copy refused");
+        if !self.claim.same_roster(&source.claim){return Err(refused())}
+        self.claim.receipts_complete_publish(gate,self.writer_pack_pin,stop)?;
+        let original=source.storage(stop).map_err(|_|refused())?;
+        let capsule=Catalogue::load(&original,stop)?;
+        let pack=source.repo.pack(&[copy.tip],&source.rv,&capsule,stop).map_err(|_|refused())?;
+        let count=u32::from_be_bytes(pack.get(8..12).and_then(|b|b.try_into().ok()).ok_or_else(refused)?) as usize;
+        let target=self.storage(stop).map_err(|_|refused())?;
+        let catalogue=Catalogue::load(&target,stop)?;
+        let plan=crate::wire::Receive{branch:copy.branch.to_owned(),old:copy.before,new:copy.tip,pack:&pack,count};
+        let objects=self.incoming.prepare(&self.repo,snapshot,&self.rv,&catalogue,&plan,stop,copy.inaugural)?;
+        source.storage(stop).map_err(|_|refused())?;
+        objects.install(&self.repo,&self.rv,catalogue.count(),target.stored_bytes,stop)
+    }
+    fn confirm_browser_publication(&self,gate:&fence::PublishGate<'_>,before:&Snapshot,branch:&str,target:[u8;20],
+        outcome:fence::browser_branch::Outcome,stop:Instant)->fence::browser_branch::Outcome{
+        use fence::browser_branch::Outcome;
+        if outcome==Outcome::Created{
+            let mut projected=before.effective.clone();
+            projected.insert(branch.to_owned(),target);
+            let confirmed=self.repo.capture(&self.rv,stop).is_ok_and(|after|after.effective==projected)
+                &&self.storage(stop).is_ok()
+                &&self.claim.receipts_complete_publish(gate,self.writer_pack_pin,stop).is_ok()
+                &&self.expected.lock().ok().is_some_and(|mut current|{
+                    if *current!=before.effective{return false}
+                    *current=projected;
+                    true
+                });
+            if !confirmed{
+                self.write_halted.store(true,Ordering::Release);
+                return Outcome::Uncertain
+            }
+        }else if outcome==Outcome::Uncertain{
+            self.write_halted.store(true,Ordering::Release);
+        }
+        outcome
+    }
     pub(super) fn final_check(&self,stop:Instant,strict_receipts:bool)->io::Result<()> {
         let bad=||io::Error::other("registered epoch final validation refused");
         if self.write_halted.load(Ordering::Acquire){return Err(bad())}

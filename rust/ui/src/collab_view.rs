@@ -32,3 +32,60 @@ pub(super) fn anchored(l:Locale,links:&[(&str,&str)])->String{
 pub(super) fn fields(c:Chrome<'_>,slug:Slug<'_>,rows:&[(&'static str,&str)])->String{
  csrf(c.session.csrf)+&hidden("slug",slug.0)+&rows.iter().map(|(k,v)|hidden(k,v)).collect::<String>()
 }
+
+pub(super) fn post_path(slug: Slug<'_>, tab: RepoTab, op: &str, canonical: bool) -> String {
+ let section = tab.fields().2;
+ if canonical { format!("{}{section}/{op}", slug.url()) } else { format!("{section}/{op}") }
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct EditVersions<'a> {
+ pub root: Option<&'a str>,
+ pub replies: &'a [(Number, String)],
+}
+
+impl EditVersions<'_> {
+ pub(super) fn reply(&self, n: Number) -> Option<&str> {
+  self.replies.iter().find(|(id, _)| *id == n).map(|(_, version)| version.as_str())
+ }
+}
+
+pub(super) struct Edit<'a> {
+ pub route: &'a str,
+ pub id: Number,
+ pub reply: Option<Number>,
+ pub version: Option<&'a str>,
+ pub title: Option<&'a str>,
+ pub body: &'a str,
+ pub issue: bool,
+}
+
+pub(super) fn edit(c: Chrome<'_>, slug: Slug<'_>, e: Edit<'_>) -> String {
+ let Some(version) = e.version else { return String::new() };
+ let l = c.locale;
+ let mut controls = fields(c, slug, &[("id", &e.id.to_string()), ("version", version)]);
+ if let Some(reply) = e.reply {
+  controls.push_str(&hidden("reply", &reply.to_string()));
+ }
+ let title = e.title.map_or_else(String::new, |title| format!(
+  r#"<label>{}<input name="title" value="{}" required maxlength="120"></label>"#,
+  l.tr("issue.create.title"), escape(title)
+ ));
+ let (key, name, required) = match (e.issue, e.reply) {
+  (true, None) => ("issue.create.description", "description", ""),
+  (true, Some(_)) => ("issue.comments.label", "body", " required"),
+  (false, None) => ("discussion.topic.body", "body", " required"),
+  (false, Some(_)) => ("discussion.reply.body", "body", " required"),
+ };
+ let heading = match (e.issue, e.reply) {
+  (true, None) => "issue.edit.heading",
+  (true, Some(_)) => "issue.edit.comment",
+  (false, None) => "discussion.edit.topic",
+  (false, Some(_)) => "discussion.edit.reply",
+ };
+ format!(
+  r#"<details class="discussion-action"><summary class="button button-neutral">{}</summary><form class="pr-comment-form" method="post" action="{}">{controls}{title}<label>{}<textarea name="{name}" rows="4" maxlength="1000"{required}>
+{}</textarea></label><button class="button button-primary" type="submit">{}</button></form></details>"#,
+  l.tr(heading), e.route, l.tr(key), escape(e.body), l.tr("collab.edit.save")
+ )
+}
