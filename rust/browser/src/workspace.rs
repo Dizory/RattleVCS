@@ -11,6 +11,7 @@ mod actions;
 #[path="../../review_gate.rs"]
 mod review_gate;
 mod archive;
+mod pages;
 mod organizations;
 mod projects;
 mod release;
@@ -209,6 +210,7 @@ impl Context<'_> {
         match self.op {
             "projects" => projects::view(self, q),
             "actions" | "rules" => actions::view(self, q),
+            "pages" => pages::view(self,q),
             "notifications" => activity::inbox(self, q),
             "insights" => activity::insights(self, q),
             "releases" | "packages" => release::view(self, q),
@@ -221,6 +223,7 @@ impl Context<'_> {
         let location = match self.op {
             "notifications" => activity::apply(self, &act, &mut f)?,
             "actions" | "rules" if self.can_write() => actions::apply(self, &act, &mut f)?,
+            "pages" if self.can_write() => pages::apply(self,&act,&mut f)?,
             "projects" if self.can_write() => projects::apply(self, &act, &mut f)?,
             "releases" | "packages" if self.can_write() => release::apply(self, &act, &mut f)?,
             "organizations" => organizations::apply(self, &act, &mut f)?,
@@ -355,7 +358,7 @@ fn handle(
         .collect::<Option<Vec<_>>>()?;
     let (chrome, r) =
         git_session::chrome(actor, &visible, slug, "main", loc, ui::RepoTab::Projects)?;
-    let branches = if matches!(op, "releases" | "packages" | "actions" | "rules") {
+    let branches = if matches!(op, "releases" | "packages" | "actions" | "rules" | "pages") {
         repo.branches().ok()?
     } else {
         Vec::new()
@@ -391,7 +394,7 @@ fn handle(
         }
         ctx.apply(fields).map(|p| (303, p))
     } else if op == "archive.zip"
-        || matches!(op, "releases" | "packages" | "actions") && fields.0.contains_key("download")
+        || matches!(op, "releases" | "packages" | "actions" | "pages") && fields.0.contains_key("download")
     {
         release::export(&ctx, fields).map(|file| {
             download = Some(file);

@@ -176,6 +176,7 @@ pub(super) fn apply(c: &Context, act: &str, f: &mut Fields) -> Result<String> {
 pub(super) fn export(c: &Context, mut q: Fields) -> Result<Export> {
     let s = c.slug;
     let out = match c.op {
+        "pages" => pages::download(c,q.id("download")?)?,
         "archive.zip" => {
             let branch = q.take("branch")?;
             let oid = q.take("oid")?;

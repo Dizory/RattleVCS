@@ -243,6 +243,9 @@ for epoch in 1 2; do
     phase="organizations-$epoch"
     nsenter -t "$pid" -n python3 -IB "$scripts/verify-native-organizations.py" \
         "$ip" "$root/org-state" "${check_pr[@]}" < "$root/fixture-login"
+    phase="pages-$epoch"
+    nsenter -t "$pid" -n python3 -IB "$scripts/verify-native-pages.py" \
+        "$ip" "${check_pr[@]}" < "$root/fixture-login"
     phase="actions-$epoch"
     nsenter -t "$pid" -n python3 -IB "$scripts/verify-native-actions.py" \
         "$ip" "${check_pr[@]}" < "$root/fixture-login"

@@ -83,6 +83,7 @@ pub(super) fn error(err: ReadError) -> Error {
     }
 }
 pub(super) enum Export {
+    Site {id:i64, files:SourceSnapshot},
     Report {
         id: i64,
         bytes: Vec<u8>,
@@ -107,6 +108,10 @@ pub(crate) struct Download {
 impl Export {
     pub(super) fn build(self, repo: &git_session::Repository, slug: &str) -> Result<Download> {
         let out = match self {
+            Export::Site{id,files}=>{
+                let prefix=format!("{slug}-site-{id}");
+                Download{bytes:zip(files,&prefix)?,name:format!("{prefix}.zip"),kind:"application/zip"}
+            }
             Export::Report { id, bytes } => Download {
                 bytes,
                 name: format!("run-{id}.txt"),

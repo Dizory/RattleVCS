@@ -3361,6 +3361,20 @@ textarea:hover { border-color: var(--muted); }
 }
 
 /* Checks and repository policy */
+.gh-app .ws .ws-site {
+  display:flex; flex-wrap:wrap; gap:1.75rem;
+  padding-top:1.35rem; border-top:1px solid var(--wb-rule);
+}
+.gh-app .ws .ws-docs { display:grid; gap:.3rem; align-content:start; flex:1 1 13rem; }
+.gh-app .ws .ws-docs a { padding:.42rem .7rem; border-radius:.4rem; font-size:.9rem; }
+.gh-app .ws .ws-docs a[aria-current] { color:var(--wb-text); background:var(--wb-hover); font-weight:500; }
+.gh-app .ws .ws-site .readme-markdown { flex:5 1 36rem; min-width:0; max-width:80ch; padding:.45rem; }
+.gh-app .ws .ws-site .readme-markdown h3 { font-weight:500; font-size:1.55rem; }
+.gh-app .ws .ws-site .readme-markdown p { font-size:1rem; line-height:1.55; }
+@media(max-width:49rem) {
+  .gh-app .ws .ws-site { gap:.8rem; }
+  .gh-app .ws .ws-docs { max-height:11rem; overflow-y:auto; }
+}
 .gh-app .pr-policy {
   display:flex; flex-wrap:wrap; gap:.3rem 1rem; padding:.75rem .85rem;
   margin-block:.85rem; border:1px solid var(--wb-rule); border-radius:.45rem;

@@ -97,6 +97,16 @@ CREATE TABLE ws.rules (
  check_id INTEGER NOT NULL, author TEXT NOT NULL, updated INTEGER NOT NULL,
  PRIMARY KEY(slug,branch)
 ) STRICT;
+CREATE TABLE ws.page_builds (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT NOT NULL, title TEXT NOT NULL,
+ branch TEXT NOT NULL, oid TEXT NOT NULL, path TEXT NOT NULL, manifest TEXT NOT NULL,
+ documents INTEGER NOT NULL, author TEXT NOT NULL, created INTEGER NOT NULL,
+ UNIQUE(slug,oid,path,title)
+) STRICT;
+CREATE TABLE ws.sites (
+ slug TEXT PRIMARY KEY NOT NULL, build INTEGER REFERENCES page_builds(id), version INTEGER NOT NULL,
+ publisher TEXT NOT NULL, published INTEGER NOT NULL
+) STRICT;
 PRAGMA ws.application_id=1381381971;
 PRAGMA ws.user_version=1;
 

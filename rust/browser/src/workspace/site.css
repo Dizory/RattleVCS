@@ -1,0 +1,18 @@
+/* SPDX-License-Identifier: MIT */
+:root { color-scheme:light dark; --paper:#fff; --text:#1f2328; --line:#d1d9e0; --accent:#0969da; --muted:#59636e; --fill:#f6f8fa }
+@media(prefers-color-scheme:dark) { :root { --paper:#0d1117; --text:#e6edf3; --line:#30363d; --accent:#58a6ff; --muted:#9198a1; --fill:#151b23 } }
+body { margin:auto; padding:0 clamp(1rem,5vw,5rem); max-width:76rem; background:var(--paper); color:var(--text); font:1rem/1.6 system-ui,sans-serif; overflow-wrap:anywhere }
+header { padding:1.35rem 0; border-bottom:1px solid var(--line); font-size:1.25rem }
+main { margin:2rem 0 }
+a { color:var(--accent); text-decoration:none }
+a:hover { text-decoration:underline }
+small { color:var(--muted) }
+.ws-site { display:flex; flex-wrap:wrap; gap:2rem }
+.ws-docs { display:grid; gap:.3rem; align-content:start; flex:1 1 13rem }
+.ws-docs a { padding:.42rem .7rem; border-radius:.4rem }
+.ws-docs a[aria-current] { color:var(--text); background:var(--fill); font-weight:500 }
+article { flex:5 1 36rem; min-width:0; max-width:78ch }
+h1,h2,h3 { font-weight:550; line-height:1.25 }
+pre,code { background:var(--fill); border-radius:.4rem; padding:.12rem .32rem }
+pre { padding:1rem; overflow:auto }
+blockquote { border-left:.22rem solid var(--line); color:var(--muted); padding-left:1rem; margin-inline:0 }

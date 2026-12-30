@@ -3,6 +3,11 @@
 //! view that owns the corresponding form or table.
 use super::*;
 
+/// Reuse the repository Markdown allowlist. Raw HTML is always escaped.
+pub fn document_body(markdown:&str)->Option<String>{
+    readme::render(markdown)
+}
+
 /// Keep activity links pinned to a verified tip of the named branch.
 pub fn commit_link(slug:&str,branch:&str,tip:&str,oid:&str)->Option<String>{
     Some(commit::url(Slug::from_catalog(slug)?,branch,code::Oid::from_git(tip)?,code::Oid::from_git(oid)?))
@@ -43,6 +48,7 @@ pub fn page(
         ("actions", "Проверки", "Actions"),
         ("releases", "Релизы", "Releases"),
         ("packages", "Пакеты", "Packages"),
+        ("pages", "Сайт", "Pages"),
         ("notifications", "Уведомления", "Notifications"),
         ("insights", "Активность", "Activity"),
         ("rules", "Правила веток", "Branch rules"),
