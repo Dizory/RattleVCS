@@ -251,7 +251,7 @@ pub fn render_with_controls(c:Chrome<'_>,s:Code<'_>,fork:ForkLinks<'_>,editor:Ed
         compare::link(l,slug,Some(s.branch))
     }else{String::new()};
     let fork_link=if fork.create&&c.session.actor.role==Role::Owner{
-        format!("<a class=\"btn button-neutral\" href=\"{0}/fork\">{1}</a><a class=\"btn button-neutral\" href=\"{0}/template\">{2}</a>",
+        format!("<a href=\"{0}/fork\">{1}</a><a href=\"{0}/template\">{2}</a>",
             slug.url(),l.tr("code.fork"),l.tr("code.template"))
     }else{String::new()};
     let fork_origin=fork.parent.filter(|p|c.visible_repos.contains(p)).map_or_else(String::new,|p|{
@@ -264,14 +264,18 @@ pub fn render_with_controls(c:Chrome<'_>,s:Code<'_>,fork:ForkLinks<'_>,editor:Ed
     let file_action=|mode,key,path|{
         let mut href=format!("{}/edit?mode={mode}&branch={}",slug.url(),form_pct(s.branch));
         if path{href.push_str(&format!("&path={}",form_pct(s.path)));}
-        format!("<a class=\"btn button-neutral\" href=\"{}\">{}</a>",escape(&href),l.tr(key))
+        format!("<a href=\"{}\">{}</a>",escape(&href),l.tr(key))
     };
     let edit=match editor{
         EditorLinks::Create=>file_action("add","code.editor_create",false),
         EditorLinks::File=>file_action("edit","code.editor_edit",true)+&file_action("delete","code.editor_delete",true),
         EditorLinks::None=>String::new(),
     };
-    let toolbar=fill(REPO_5,&[&l.tr("code.tools"),&branch_picker(l,s),&tag_link,&(compare+&search+&fork_link+&edit),&menu]);
+    let changes=if edit.is_empty()&&fork_link.is_empty(){String::new()}else{
+        let label=workspace::bilingual(l,"Действия","More actions");
+        format!(r#"<details class="gh-code-extra" name="repo-code"><summary class="btn button-neutral" aria-label="{label}">{}<span>{label}</span>{}</summary><div class="gh-code-extra-panel">{edit}{fork_link}</div></details>"#,icon("plus"),icon("down"))
+    };
+    let toolbar=fill(REPO_5,&[&l.tr("code.tools"),&branch_picker(l,s),&tag_link,&(compare+&search+&changes),&menu]);
     let mut heading=header(l,slug,"code",slug.0,"","",&fork_origin,&toolbar);
     if archived{let _=write!(heading,"<p class=\"ws-warning\" role=\"status\">{}</p>",l.tr("code.archived"));}
     let body=if s.branches.is_empty()&&s.commits.is_empty()&&s.path.is_empty(){
@@ -321,6 +325,12 @@ pub fn render_with_controls(c:Chrome<'_>,s:Code<'_>,fork:ForkLinks<'_>,editor:Ed
                 resources.push_str(&fill(REPO_15,&[&fill(REPO_13,&[&escape(&repo_url(slug,s.branch,e.path)),&icon("file"),&escape(e.name)])]));
             }
         }}
+        if s.path.is_empty()&&s.actions.archive&&!s.repo.features.large&&s.repo.features.discussions{
+            for (op,key,ru,en) in [("releases","tag","Релизы","Releases"),("packages","archive","Пакеты","Packages"),
+                ("actions","approved","Проверки","Actions"),("pages","readme","Сайт","Pages")]{
+                let _=write!(resources,r#"<li><a href="{}/{op}">{}{}</a></li>"#,slug.url(),icon(key),workspace::bilingual(l,ru,en));
+            }
+        }
         let about=if resources.is_empty(){String::new()}else{fill(REPO_14,&[&l.tr("wb.resources")])+&resources+"</ul></aside>"};
         let pin=s.tip.filter(|_|s.actions.commit_details).map(|id|(slug,s.branch,id));
         let branch_history=fill(REPO_16,&[&l.tr("wb.branch_history"),&l.tr("code.recent_first_parent"),&timeline(l,s.commits,pin)]);

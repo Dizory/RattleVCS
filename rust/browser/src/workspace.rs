@@ -446,7 +446,7 @@ fn handle(
         })
     } else {
         git.and_then(|report| ctx.view(fields, report.as_ref()))
-            .map(|(title, content)| (200, ui::workspace::page(chrome, r, op, &title, &content, ctx.can_write())))
+            .map(|(title, content)| (200, ui::workspace::page(chrome, r, op, &title, &content, actor.access>=2, archived)))
     };
     let reply = match result {
         Ok(v) => v,
@@ -458,7 +458,7 @@ fn handle(
                 e(msg),
                 ctx.base()
             );
-            return Some((code, ui::workspace::page(chrome, r, op, msg, &body,ctx.can_write())));
+            return Some((code, ui::workspace::page(chrome, r, op, msg, &body,actor.access>=2,archived)));
         }
     };
     if reply.0 == 303

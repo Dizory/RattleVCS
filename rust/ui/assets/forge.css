@@ -1061,6 +1061,11 @@ textarea:hover { border-color: var(--muted); }
   position: absolute; z-index: 7; inset-inline-end: 0; width: min(25rem,calc(100vw - 1.8rem)); padding: .78rem;
   background: var(--wb-surface); border: 1px solid var(--wb-rule); border-radius: .5rem; box-shadow: 0 .55rem 1.3rem #0003;
 }
+.gh-app .gh-code-extra > summary { white-space:nowrap; list-style:none; }
+.gh-app .gh-code-extra > summary::-webkit-details-marker { display:none; }
+.gh-app .gh-code-extra-panel { display:grid; gap:.1rem; width:min(15rem,calc(100vw - 2rem)); margin-top:.3rem; padding:.35rem; }
+.gh-app .gh-code-extra-panel a { display:flex; align-items:center; min-height:2.25rem; padding:.35rem .65rem; color:var(--wb-text); border-radius:.35rem; font-size:.875rem; text-decoration:none; }
+.gh-app .gh-code-extra-panel a:hover { background:var(--wb-hover); }
 .gh-app .gh-clone-heading { display: flex; align-items: center; gap: .38rem; }
 .gh-app .gh-https { display: inline-flex; color: var(--wb-text); font-weight: var(--base-text-weight-medium, 500); border-bottom: 2px solid var(--gh-tab); padding: .34rem .1rem; margin: .2rem 0 .53rem; }
 .gh-app .wb-clone-field { display: block; }
@@ -1193,7 +1198,11 @@ textarea:hover { border-color: var(--muted); }
   .gh-app .gh-repo-identity h1 { font-size: 1.14rem; }
   .gh-app .gh-code-tools { flex-wrap: wrap; align-items: center; }
   .gh-app .gh-code-tools :is(.branch-trigger,.gh-flat-btn,.git-access>summary,.gh-code-extra>summary) { min-height: 2.75rem; min-width: 2.75rem; }
-  .gh-app .gh-code-primary { gap: .36rem; }
+  .gh-app .gh-code-primary { position:relative; gap: .36rem; }
+  .gh-app .gh-code-primary .gh-code-extra { position:static; }
+  .gh-app .gh-code-extra > summary { padding-inline:.44rem; }
+  .gh-app .gh-code-extra > summary span { display:none; }
+  .gh-app .gh-code-extra-panel a { min-height:2.75rem; }
   .gh-app .gh-code-primary .code-search-link { min-height: 2.75rem; min-width: 2.75rem; padding-inline: .52rem; }
   .gh-app .gh-code-primary .code-search-link span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .gh-app .gh-code-menu .git-details { inset-inline-end: max(-2.6rem,-7vw); }
@@ -3236,7 +3245,44 @@ textarea:hover { border-color: var(--muted); }
 .gh-app .ws form, .gh-app .ws :is(.ws-head,.ws-tools,.ws-tags,.ws-links,.ws-range,.ws-item,.ws-progress) {
   display:flex; flex-wrap:wrap; align-items:center; gap:.5rem;
 }
-.gh-app .ws .ws-links { gap:.15rem; margin-bottom:1.2rem; }
+.gh-app .ws .ws-links {
+  position:relative; gap:.15rem; margin-bottom:1.15rem; padding-bottom:.7rem;
+  border-bottom:1px solid var(--wb-rule);
+}
+.gh-app .ws .ws-switch { margin-inline-start:auto; }
+.gh-app .ws .ws-switch summary {
+  display:flex; align-items:center; gap:.5rem; min-height:2rem; padding:.3rem .6rem;
+  list-style:none; color:var(--wb-text); border-radius:.4rem; cursor:pointer; font-size:.86rem;
+}
+.gh-app .ws .ws-switch summary::-webkit-details-marker { display:none; }
+.gh-app .ws .ws-switch summary:hover, .gh-app .ws .ws-switch[open] summary { background:var(--wb-hover); }
+.gh-app .ws .ws-switch[open] summary svg { transform:rotate(180deg); }
+.gh-app .ws .ws-menu {
+  position:absolute; z-index:12; top:calc(100% - .38rem); right:0; width:min(100%,45rem);
+  display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:1rem;
+  background:var(--wb-surface); border:1px solid var(--wb-rule); border-radius:.65rem;
+  box-shadow:0 12px 32px rgb(1 4 9 / 22%); padding:1rem;
+}
+.gh-app .ws .ws-switch:not([open]) .ws-menu { display:none; }
+.gh-app .ws .ws-menu > div { display:grid; grid-template-columns:minmax(0,1fr); gap:.12rem; align-content:start; }
+.gh-app .ws .ws-menu small { padding:.1rem .65rem .5rem; font-weight:500; }
+.gh-app .ws .ws-menu a { display:flex; gap:.58rem; align-items:center; }
+.gh-app .ws .ws-menu svg { color:var(--wb-muted); flex-shrink:0; }
+@media(max-width:59rem){
+  .gh-app .ws .ws-links > a:not([aria-current]) { display:none; }
+  .gh-app .ws .ws-links { gap:.25rem; padding-bottom:.52rem; margin-bottom:.85rem; }
+  .gh-app .ws .ws-links a,.gh-app .ws .ws-switch summary { min-height:2.5rem; display:flex; align-items:center; }
+}
+@media(max-width:41rem){
+  .gh-app .ws .ws-menu { grid-template-columns:repeat(2,minmax(0,1fr)); gap:.55rem .25rem; padding:.6rem; }
+  .gh-app .ws .ws-menu > div:first-child { grid-row:1/3; }
+  .gh-app .ws .ws-menu a { padding:.3rem .35rem; gap:.4rem; line-height:1.35; }
+  .gh-app .ws .ws-menu small { padding:.35rem; }
+}
+@media(max-width:23rem){
+  .gh-app .ws .ws-menu svg { display:none; }
+  .gh-app .ws .ws-links > a[aria-current],.gh-app .ws .ws-switch summary { padding-inline:.35rem; }
+}
 .gh-app .ws-organization .ws-panel { margin-block: .85rem; padding: 1rem; border: 1px solid var(--wb-rule); border-radius: .55rem; }
 .gh-app .ws-organization .ws-panel > form { margin-top: .8rem; }
 .gh-app .ws-organization .ws-panel summary { cursor: pointer; }
@@ -3293,6 +3339,7 @@ textarea:hover { border-color: var(--muted); }
 .gh-app .ws .ws-move form { flex-wrap:wrap; gap:.35rem; }
 .gh-app .ws .ws-move select { flex:1 1 6rem; width:0; }
 .gh-app .ws .ws-move :is(select,.btn) { font-size:.775rem; padding:.24rem .4rem; min-height:1.8rem; }
+.gh-app .ws .ws-move .btn { min-width:2rem; }
 .gh-app .ws .ws-manage,.gh-app .ws .ws-insights { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,21rem),1fr)); gap:1rem; align-items:start; margin-top:1rem; }
 .gh-app .ws :is(.ws-manage>section,.ws-insights>section,.ws-edit,.ws-chart) { padding:1rem; border:1px solid var(--wb-rule); border-radius:.55rem; }
 .gh-app .ws .ws-manage input:not([type=hidden]) { flex:1 1 8rem; }
@@ -3340,6 +3387,7 @@ textarea:hover { border-color: var(--muted); }
   .gh-app .ws .ws-filter :is(select,input[type=search]) { flex:1 1 9rem; max-width:100%; }
   .gh-app .ws .ws-filter input[type=search] { flex-basis:100%; }
   .gh-app .ws :is(.btn,input:not([type=hidden]),select,.ws-move select,.ws-move .btn) { min-height:2.75rem; }
+  .gh-app .ws .ws-move .btn { min-width:2.75rem; }
   .gh-app .ws :is(input,select,textarea) { font-size:1rem; }
 }
 @media(max-width:34rem) {
@@ -3354,6 +3402,7 @@ textarea:hover { border-color: var(--muted); }
 .gh-app .ws .ws-panel { margin-block:1rem; padding:1.1rem; border:1px solid var(--wb-rule); border-radius:.6rem; }
 .gh-app .ws .ws-panel h2 { font-size:1.16rem; }
 .gh-app .ws .ws-panel summary,.gh-app .ws .ws-tools summary { cursor:pointer; color:var(--gh-link); }
+.gh-app .ws :is(.ws-panel,.ws-tools) summary.btn-primary { color:var(--wb-primary-on); }
 .gh-app .ws .ws-panel :is(p,form) { margin-block:.85rem; }
 .gh-app .ws .ws-panel form { align-items:end; }
 .gh-app .ws .ws-panel form label { flex:1 1 11rem; }

@@ -67,7 +67,11 @@ def run(ip, password, reopen):
     check('value="participating" selected' in client.page(alerts), "saved subscription")
     for days in (7, 28, 90):
         chart = client.page(insights + f"?days={days}")
-        check(chart.count("<meter ") == days and "Collaboration events" in chart, "period coverage")
+        figures = re.findall(r'<figure class="ws-chart">.*?</figure>', chart, re.S)
+        check(len(figures) == 2 and all(fig.count("<meter ") == days for fig in figures),
+              "Git and collaboration charts each cover the selected period")
+        check(sum("Collaboration events" in fig for fig in figures) == 1 and
+              sum('id="git-period-total"' in fig for fig in figures) == 1, "both chart sources present")
     client.page(insights + "?days=13", status=400)
     print("Workspace board, ACL boundary, assignment, labels, milestone, watch, saved event and activity passed"
           + (" after restart." if reopen else "."))

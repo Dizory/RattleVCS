@@ -231,7 +231,7 @@ pub(crate) const REPO_2: &[&str] = &[
     "</a>",
 ];
 pub(crate) const REPO_3: &[&str] = &[
-    "<details class=\"repo-disclosure git-access gh-code-menu\">\n      <summary class=\"btn btn-primary\">",
+    "<details class=\"repo-disclosure git-access gh-code-menu\" name=\"repo-code\">\n      <summary class=\"btn btn-primary\">",
     "<span>",
     "</span>",
     "</summary>\n      <div class=\"git-details\"><div class=\"gh-clone-heading\">",
