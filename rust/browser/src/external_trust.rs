@@ -74,6 +74,9 @@ impl External{
  pub fn observe(control:Witness)->Option<Self>{
   let trust=Witness::from_file(&fixed_dir(TRUST)?)?;let e=Self{control,trust};e.live()?;Some(e)
  }
+ /// Recovery acquires both exclusive Forge leases before opening SQLite.
+ /// The operator still must supply the fixed, separately sealed mounts.
+ pub fn observe_recovery()->Option<Self>{Self::observe(Witness::from_file(&fixed_dir(CONTROL)?)?)}
  pub fn live(self)->Option<()>{
   let c=fixed_dir(CONTROL)?;let t=fixed_dir(TRUST)?;
   if Witness::from_file(&c)?!=self.control||Witness::from_file(&t)?!=self.trust{return None}

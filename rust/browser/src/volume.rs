@@ -152,7 +152,7 @@ impl Fence{
   let cwd=open(Path::new("."),DIRECTORY).ok()?;let cmid=fdmid(&cwd)?;dir_ok(&cwd,cmid)?;
   let trust=std::fs::canonicalize(".").ok()?;if !path_ok(trust.to_str()?){return None}
   if let Some(e)=external{
-   if hot.is_none()||trust!=Path::new(super::external_trust::TRUST){return None}e.matches_trust(&cwd)?;
+   if trust!=Path::new(super::external_trust::TRUST){return None}e.matches_trust(&cwd)?;
   }else if trust==Path::new(super::external_trust::TRUST){return None}
   let manifest=at(&cwd,".rv-collab-rw-enrollment",0).ok()?;let manifest_raw=stable_bytes(&manifest,8192)?;
   let bound=docker_enrollment::resolve(&manifest_raw,&trust)?;

@@ -80,8 +80,6 @@ fn observe(lock: &File, endpoints: (Ipv4Addr, Ipv4Addr)) -> io::Result<Snapshot>
     {
         return Err(bad());
     }
-    dir_empty(&dirs[3], "native-enrolled-v2")?;
-    dir_empty(&dirs[3], "native-journals-v2")?;
     if fs::read_dir(format!("/proc/self/fd/{}", dirs[12].as_raw_fd()))?
         .next()
         .is_some()
@@ -149,7 +147,7 @@ fn observe(lock: &File, endpoints: (Ipv4Addr, Ipv4Addr)) -> io::Result<Snapshot>
 fn clean_state(slug: &str) -> io::Result<Vec<u8>> {
     let until = Instant::now() + Duration::from_secs(30);
     let digest = rv_owner_custody::with_inspected_application_state(slug, until, |claim, forge| {
-        rv_owner_lfs::with_stopped_lfs_proof(
+        rv_owner_lfs::with_stopped_application_lfs_proof(
             claim,
             Path::new(full::EXTRA[2]),
             Path::new(full::EXTRA[3]),
@@ -230,6 +228,7 @@ pub fn run(merge_commit: bool) -> io::Result<()> {
     // Separate image opt-in for human PRs, in addition to the complete
     // Docker profile's pinned, live PR and browser permissions.
     let mut argv = second.argv;
+    argv.extend(["--live-repositories".into(), "1".into()]);
     if merge_commit {
         argv.extend(["--browser-merge-commit".into(), "1".into()]);
     }

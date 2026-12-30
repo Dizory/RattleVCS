@@ -123,6 +123,8 @@ fn render(
     page: usize,
     conflict: bool,
 ) -> Option<String> {
+    let tokens = format!("<p><a class=\"button button-neutral\" href=\"/r/{slug}/tokens\">{}</a></p>",
+        l.t("Токены Git этого репозитория", "Git tokens for this repository"));
     let slug = rv_ui::Slug::from_catalog(slug)?;
     let visible = [slug];
     let mut c = accounts::chrome(l, &v.who, &visible)?;
@@ -168,6 +170,7 @@ fn render(
     // The local release checker is part of this server, not the renderer.
     let end = html.rfind("</main>")?;
     html.insert_str(end, &release_status::card(l.ru));
+    html.insert_str(end, &tokens);
     Some(html)
 }
 fn show(

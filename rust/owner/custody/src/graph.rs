@@ -40,7 +40,7 @@ impl Proof{
 fn width(name:&str,count:usize)->bool{
  name.len()==count&&name.bytes().all(|c|c.is_ascii_digit()||(b'a'..=b'f').contains(&c))
 }
-fn inventory(objects:&File,mid:u64,packed:&PackedObjects,deadline:Instant)->io::Result<(usize,u64)>{
+pub(crate) fn inventory(objects:&File,mid:u64,packed:&PackedObjects,deadline:Instant)->io::Result<(usize,u64)>{
  packed.verify_live(objects,deadline)?;
  let mut count=packed.count();let mut bytes=packed.stored_bytes();
  if count>STORED_COUNT||bytes>STORED_BYTES{return Err(bad());}

@@ -372,3 +372,10 @@ pub fn with_stopped_lfs_proof<T>(claim:&Admission,original:&Path,active:&Path,en
  consume:impl FnOnce([u8;32])->io::Result<T>)->io::Result<T>{
  store::with_stopped_lfs_proof(claim,original,active,enrollment,until,consume)
 }
+
+/// Application variant borrowing the verified ordinary Forge roster while
+/// retaining the same writer leases and stopped-state witness format.
+pub fn with_stopped_application_lfs_proof<T>(claim:&Admission,original:&Path,active:&Path,enrollment:&Path,until:Instant,
+ consume:impl FnOnce([u8;32])->io::Result<T>)->io::Result<T>{
+ store::with_stopped_application_lfs_proof(claim,original,active,enrollment,until,consume)
+}

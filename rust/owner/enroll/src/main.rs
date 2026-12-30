@@ -73,6 +73,16 @@ fn run()->io::Result<()>{
   rv_owner_custody::enroll_ordinary_pair(Path::new(a),Path::new(b),Path::new(state),Path::new(ctl),slug,std::time::Instant::now()+std::time::Duration::from_secs(30))?;let holders=rv_owner_custody::Admission::cold_registry(Path::new(a),Path::new(b),Path::new(state),Path::new(ctl),slug,std::time::Instant::now()+std::time::Duration::from_secs(30))?;ok(holders.len()==1&&holders[0].slug()==slug)?;holders[0].verify()?;drop(holders);println!("Registered matching offline source and independent working copy; neither Forge was modified.");return Ok(())}}
  // Read-only detached full-anchor inspection. No fallback or output
  // inside either lock-bearing callback. Never issue grants or receipts.
+ if let [op,slug]=a.as_slice(){if op=="inspect-stop-state-application"{
+  let until=std::time::Instant::now()+std::time::Duration::from_secs(30);
+  let digest=rv_owner_custody::with_inspected_application_state(slug,until,|claim,forge|{
+   rv_owner_lfs::with_stopped_application_lfs_proof(claim,Path::new("/srv/rattlevcs/lfs-original"),
+    Path::new("/srv/rattlevcs/lfs-copy"),Path::new("/srv/rattlevcs/lfs-enrollment"),until,|lfs|{
+     rv_owner_custody::combine_stopped_full_anchor_digests(forge,lfs)
+   })
+  })?;
+  let hex=digest.iter().map(|b|format!("{b:02x}")).collect::<String>();
+  writeln!(std::io::stdout().lock(),"{hex}")?;return Ok(())}}
  if let [op,a,b,state,ctl,original_lfs,copy_lfs,enrollment,slug]=a.as_slice(){if op=="inspect-stop-state-full"{
   let until=std::time::Instant::now()+std::time::Duration::from_secs(30);
   let digest=rv_owner_custody::with_inspected_full_anchor_state(Path::new(a),Path::new(b),Path::new(state),Path::new(ctl),slug,until,|claim,forge|{

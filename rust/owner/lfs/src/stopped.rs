@@ -2,7 +2,7 @@
 //! Bounded stopped-state LFS proof. No runtime boot, READY creation, repair,
 //! credentials, or data output. Existing cold Forge admission is borrowed.
 use super::*;
-use std::io;
+use std::{collections::BTreeSet,io};
 const MAX_FILES:usize=64; // physical files across ORIGINAL + ACTIVE
 const MAX_BYTES:u64=64*MIB;
 const MAX_TIME:Duration=Duration::from_secs(30);
@@ -38,16 +38,17 @@ fn exact_mounts(paths:&[&Path],fds:&[&File])->Result<String>{
  if found.len()!=5{return Err(Fail(503))}
  Ok(info)
 }
-fn only_anchor(claim:&Admission,forge:&File,mid:u64)->Result<()>{
+fn forge_members(forge:&File,mid:u64,slugs:&BTreeSet<&str>)->Result<()>{
  let repos=files::directory(forge,"repos",mid)?;
- let names=files::list(&repos,1)?;
- if names!=[format!("{}.git",claim.slug())]{return Err(Fail(503))}
+ let names=files::list(&repos,slugs.len())?;
+ let expected=slugs.iter().map(|name|format!("{name}.git")).collect::<Vec<_>>();
+ if names!=expected{return Err(Fail(503))}
  Ok(())
 }
-fn anchor_lfs(v:&Layout,slug:&str)->Result<Vec<String>>{
+fn lfs_members(v:&Layout,slugs:&BTreeSet<&str>)->Result<Vec<String>>{
  exact(&v.stage,vec![])?;
- let names=files::list(&v.repos,1)?;
- if names.iter().any(|n|n!=slug){return Err(Fail(503))}
+ let names=files::list(&v.repos,slugs.len())?;
+ if names.iter().any(|n|!slugs.contains(n.as_str())){return Err(Fail(503))}
  Ok(names)
 }
 // Domain-separated, unambiguous length-framed witness. Do not include
@@ -90,12 +91,12 @@ fn object_entry(w:&mut Vec<u8>,path:&str,repo:&File,key:&str,mid:u64,deadline:In
  if Stamp::of(&m)!=s||m.mode()&0o7777!=0o400||leaf(repo,key,0o400,1,mid)?.1!=s{return Err(Fail(503))}
  entry(w,path,&m,Some(key))?;Ok(s.1)
 }
-fn volume(w:&mut Vec<u8>,tag:&str,v:&Volume,locked:&Layout,slug:&str,end:Instant,spent:&mut Quota)->Result<Quota>{
+fn volume(w:&mut Vec<u8>,tag:&str,v:&Volume,locked:&Layout,slugs:&BTreeSet<&str>,end:Instant,spent:&mut Quota)->Result<Quota>{
  let live=v.layout()?;
  for (a,b) in [(&live.lock,&locked.lock),(&live.repos,&locked.repos),(&live.stage,&locked.stage)]{
   if id(a)?!=id(b)?{return Err(Fail(503))}
  }
- let names=anchor_lfs(&live,slug)?;
+ let names=lfs_members(&live,slugs)?;
  let m=v.mid;
  for(name,fd)in [("root",&v.root),("store",&v.store),("repos",&live.repos),("stage",&live.stage)]{
   directory_entry(w,&format!("{tag}/{name}"),fd,m)?;
@@ -118,10 +119,10 @@ fn volume(w:&mut Vec<u8>,tag:&str,v:&Volume,locked:&Layout,slug:&str,end:Instant
   if Stamp::of(&dir.metadata()?)!=dir_stamp||files::list(&dir,MAX_FILES)?!=keys||
      id(&files::directory(&live.repos,&name,m)?)?!=id(&dir)?{return Err(Fail(503))}
  }
- anchor_lfs(&v.layout()?,slug)?;
+ lfs_members(&v.layout()?,slugs)?;
  Ok(q)
 }
-fn snapshot(p:&CheckedPair,claim:&Admission,enrolled:&Path,end:Instant)->Result<[u8;32]>{
+fn snapshot(p:&CheckedPair,claim:&Admission,known:&BTreeSet<&str>,enrolled:&Path,end:Instant)->Result<[u8;32]>{
  check_time(end)?;claim.verify()?;markers(claim,&p.old,&p.new)?;p.gate.id()?;
  let current=files::bare_dir(enrolled)?;
  if files::mount(&current)?!=p.emid||id(&current)?!=id(&p.e)?{return Err(Fail(503))}
@@ -133,17 +134,20 @@ fn snapshot(p:&CheckedPair,claim:&Admission,enrolled:&Path,end:Instant)->Result<
  if file_entry(&mut w,"enrollment/binding",&p.e,"binding",p.emid,0o600,512)?!=p.bound||
  file_entry(&mut w,"enrollment/ready",&p.e,READY,p.emid,0o400,160)?!=ready_data(&p.bound)?{return Err(Fail(503))}
  let mut spent=Quota::default();
- let x=volume(&mut w,"original",&p.old,&p.orig,claim.slug(),end,&mut spent)?;
- let y=volume(&mut w,"active",&p.new,&p.live,claim.slug(),end,&mut spent)?;
+ let x=volume(&mut w,"original",&p.old,&p.orig,&BTreeSet::from([claim.slug()]),end,&mut spent)?;
+ let y=volume(&mut w,"active",&p.new,&p.live,known,end,&mut spent)?;
  bounded(&x,&y)?;
  if (a.files,a.bytes,b.files,b.bytes)!=(x.files,x.bytes,y.files,y.bytes){return Err(Fail(503))}
  check_time(end)?;
  Ok(auth::sha256(&w).ok_or(Fail(503))?.0)
 }
-fn run<T>(claim:&Admission,original:&Path,active:&Path,enrollment:&Path,until:Instant,
+fn run<T>(claim:&Admission,original:&Path,active:&Path,enrollment:&Path,until:Instant,application:bool,
  consume:impl FnOnce([u8;32])->io::Result<T>)->io::Result<T>{
  let end=until.min(Instant::now()+MAX_TIME);
  let refusal=|_:Fail|io::Error::other("stopped LFS proof refused");
+ let only_anchor=BTreeSet::from([claim.slug()]);
+ let slugs=if application{claim.registered_slugs()?}else{vec![claim.slug().to_owned()]};
+ let known=slugs.iter().map(String::as_str).collect::<BTreeSet<_>>();
  let prep=(||->Result<_>{
   if claim.dynamic_new()||claim.named_dynamic()||
      [claim.source_forge_path(),claim.copy_forge_path(),original,active,enrollment]!=
@@ -151,19 +155,18 @@ fn run<T>(claim:&Admission,original:&Path,active:&Path,enrollment:&Path,until:In
   check_time(end)?;claim.verify()?;
   let old=files::bare_dir(claim.source_forge_path())?;
   let new=files::bare_dir(claim.copy_forge_path())?;
-  only_anchor(claim,&old,files::mount(&old)?)?;
-  only_anchor(claim,&new,files::mount(&new)?)?;
+  forge_members(&old,files::mount(&old)?,&only_anchor)?;
+  forge_members(&new,files::mount(&new)?,&known)?;
   let p=checked_pair(claim,original,active,enrollment)?;
   let paths=[claim.source_forge_path(),claim.copy_forge_path(),original,active,enrollment];
   let witness=exact_mounts(&paths,&[&old,&new,&p.old.root,&p.new.root,&p.e])?;
-  anchor_lfs(&p.orig,claim.slug())?;anchor_lfs(&p.live,claim.slug())?;
+  lfs_members(&p.orig,&only_anchor)?;lfs_members(&p.live,&known)?;
   exact(&p.e,vec!["binding",READY])?;
   if read_small(&p.e,"binding",p.emid,512)?!=p.bound{return Err(Fail(503))}
   ready(&p.e,p.emid,&p.bound)?;
   let a=inventory(&p.orig,None,end)?;let b=inventory(&p.live,None,end)?;bounded(&a,&b)?;
-  let known=std::collections::BTreeSet::from([claim.slug()]);
   same_archive(&p.orig,&p.live,&known,false,end)?;
-  let digest=snapshot(&p,claim,enrollment,end)?;
+  let digest=snapshot(&p,claim,&known,enrollment,end)?;
   Ok((p,old,new,witness,digest))
  })().map_err(refusal)?;
  let (p,old,new,witness,first)=prep;
@@ -173,9 +176,9 @@ fn run<T>(claim:&Admission,original:&Path,active:&Path,enrollment:&Path,until:In
  (||->Result<()>{
   let paths=[claim.source_forge_path(),claim.copy_forge_path(),original,active,enrollment];
   if exact_mounts(&paths,&[&old,&new,&p.old.root,&p.new.root,&p.e])?!=witness||
-      snapshot(&p,claim,enrollment,end)?!=first{return Err(Fail(503))}
-  only_anchor(claim,&old,files::mount(&old)?)?;
-  only_anchor(claim,&new,files::mount(&new)?)?;
+      snapshot(&p,claim,&known,enrollment,end)?!=first{return Err(Fail(503))}
+  forge_members(&old,files::mount(&old)?,&only_anchor)?;
+  forge_members(&new,files::mount(&new)?,&known)?;
   claim.verify()?;check_time(end)
  })().map_err(refusal)?;
  Ok(value)
@@ -185,7 +188,11 @@ fn run<T>(claim:&Admission,original:&Path,active:&Path,enrollment:&Path,until:In
 /// No repairs and no writes. No response should be published by the callback.
 pub fn with_stopped_lfs_proof<T>(claim:&Admission,original:&Path,active:&Path,enrollment:&Path,until:Instant,
  consume:impl FnOnce([u8;32])->io::Result<T>)->io::Result<T>{
- run(claim,original,active,enrollment,until,consume)
+ run(claim,original,active,enrollment,until,false,consume)
+}
+pub fn with_stopped_application_lfs_proof<T>(claim:&Admission,original:&Path,active:&Path,enrollment:&Path,until:Instant,
+ consume:impl FnOnce([u8;32])->io::Result<T>)->io::Result<T>{
+ run(claim,original,active,enrollment,until,true,consume)
 }
 #[cfg(test)]mod tests{
  use super::*;

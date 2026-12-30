@@ -407,14 +407,15 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
  // The owner-pinned borrowed lane may serve only explicitly matched routes.
  // Each admitted mutation uses the real publication gate exactly once;
  // code/collaboration readers and agent mutations already acquire it in
- // their canonical handler. Catalogue creation stays offline: it changes
- // the owner's fixed roster and cannot be activated by an ordinary POST.
+ // their canonical handler. Only an opted-in owner can activate a new member.
  let mut peer_read=false;
  let _hot_guard=if let Some(h)=f.maintenance().filter(|h|h.is_hot()){
   if state.owner.is_none()&&!path.starts_with("/native/agents/"){return not_found();}
   let Some((lane,member))=owned_fd::lane(path,method)else{return not_found()};
+  if matches!(path,"/repos"|"/repos/new"|"/tokens")&&!h.live_repositories(){return answer(503,"This operation is not enabled in the active owner profile")}
   if let Some(slug)=member{
    if slug==f.slug{if h.agent_grants(slug).is_none(){return not_found()}}
+   else if h.active_member(slug)&&owned_fd::member_page(path,method,slug){}
    else if owned_fd::peer_read(path,method,slug)&&h.browser_peer(slug){peer_read=true}
    else{return not_found()}
   }
@@ -447,6 +448,12 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
  }
  if path.starts_with("/native/agents/"){
   return agent_id::route(stream,initial,f,&mut state.agent,receipt,method,path,origin,site,mode,dest,ct,len,&cookies)
+ }
+ if path=="/tokens"&&f.maintenance().is_some_and(|h|h.live_repositories()){
+  if method!="GET"{return method_denied()}
+  if mode!=Some("navigate")||dest!=Some("document")||!matches!(site,Some("none")|Some("same-origin")){return untrusted()}
+  if !initial.is_empty()||ct.is_some()||len.is_some_and(|n|n!="0"){return bad_head()}
+  return pat::index(f,&cookies)
  }
  if let Some(repo)=path.strip_prefix("/r/"){
   // Only the exact read routes can carry queries. Each handler validates
@@ -531,7 +538,9 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
   let access=match maintenance_pages::access(f,slug,&cookies){
    Some(Some(access))=>access,Some(None)=>return not_found(),None=>return unavailable()
   };
-  if !op.is_empty()&&access!=3{return browser_denied_lang(browser_discussion::locale(&cookies));}
+  if !op.is_empty()&&access!=3&&(!op.starts_with("tokens")||!f.maintenance().is_some_and(|h|h.active_member(slug))){
+   return browser_denied_lang(browser_discussion::locale(&cookies));
+  }
   if op.starts_with("settings"){
    return repo_acl::route(stream,initial,f,slug,&mut state.acl,method,path,origin,site,mode,dest,ct,len,&cookies)
   }
@@ -669,12 +678,13 @@ fn complete(stream:&mut TcpStream){
  }
  unsafe{human_auth::wipe(&mut buf);}
 }
-fn dispatch(stream:&mut TcpStream,f:&volume::Fence,cookie:i64,state:&mut Browser){
+fn dispatch(stream:&mut TcpStream,f:&volume::Fence,cookie:i64,state:&mut Browser)->Option<repo_create::Completion>{
  let mut auth_head=None;let mut receipt=None;let mut delivery=Delivery::Standard;
  let (code,body)=match packet(stream){
   Some((head,tail))=>http(stream,&head,tail,f,cookie,state,&mut auth_head,&mut receipt,&mut delivery),None=>bad_head(),
  };
  send(stream,code,&body,auth_head,receipt,delivery);complete(stream);
+ state.pending.take_completion()
 }
 #[cfg(test)]
 mod delivery_tests;
@@ -688,7 +698,7 @@ fn serve_owned_requests(
  channel: &std::os::unix::net::UnixDatagram,
  started: Instant,
  mut owner_alive: impl FnMut() -> bool,
- mut handle: impl FnMut(&mut TcpStream),
+ mut handle: impl FnMut(&mut TcpStream)->Option<repo_create::Completion>,
 ) -> bool {
  let mut done = 0;
  while started.elapsed() < OWNED_FD_WATCHDOG && owner_alive() {
@@ -700,9 +710,13 @@ fn serve_owned_requests(
      return false;
     }
     done += 1;
-    handle(&mut stream);
+    let response=match handle(&mut stream){
+     None=>"D".to_owned(),
+     Some(repo_create::Completion::Created(slug))=>format!("C{slug}"),
+     Some(repo_create::Completion::Uncertain)=>"E".to_owned(),
+    };
     drop(stream);
-    if !owner_alive() || channel.send(b"D").ok() != Some(1) { return false; }
+    if !owner_alive() || channel.send(response.as_bytes()).ok()!=Some(response.len()){return false;}
    }
    Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
    Err(_) => return false,
@@ -738,7 +752,7 @@ fn serve(slug:&str,authority:&str,port:u16,hot:Option<&[String]>)->bool{
   match listener.accept(){
    Ok((mut stream,_))=>{
     done+=1;
-    dispatch(&mut stream,&f,cookie,&mut state);
+    let _=dispatch(&mut stream,&f,cookie,&mut state);
    },
    Err(e) if e.kind()==io::ErrorKind::WouldBlock=>std::thread::sleep(Duration::from_millis(5)),
    Err(_)=>return false,
@@ -751,17 +765,17 @@ fn main()->ExitCode{
  unsafe{volume::umask(0o077);}
  // The external profile is paired-anchor only. Fresh trust and the
  // durable catalogue are separate fixed production directories.
- if a.len()==25&&matches!(a[1].as_str(),"--borrow-owner-service-catalogue-fd-external-pr-merge-v1"|"--borrow-owner-service-catalogue-fd-external-pr-merge-v2"){
+ if (25..=33).contains(&a.len())&&matches!(a[1].as_str(),"--borrow-owner-service-catalogue-fd-external-pr-merge-v1"|"--borrow-owner-service-catalogue-fd-external-pr-merge-v2"){
   let Some(external)=external_trust::External::parse(&a[5..11])else{return ExitCode::from(3)};
   let open=match a[13].as_str(){"0"=>false,"1"=>true,_=>return ExitCode::from(3)};
   let config=copy_lease::MergeConfig{trust:std::path::Path::new(&a[11]),pack:&a[12],open,merge_commit:a[1].ends_with("-v2"),fingerprint:&a[14]};
   return if serve_owned_fd(&a[2],&a[3],&a[4],&a[15..],Some(config),Some(external)){ExitCode::SUCCESS}else{ExitCode::from(3)};
  }
- if a.len()==21&&a[1]=="--borrow-owner-service-catalogue-fd-external-v1"{
+ if (21..=29).contains(&a.len())&&a[1]=="--borrow-owner-service-catalogue-fd-external-v1"{
   let Some(external)=external_trust::External::parse(&a[5..11])else{return ExitCode::from(3)};
   return if serve_owned_fd(&a[2],&a[3],&a[4],&a[11..],None,Some(external)){ExitCode::SUCCESS}else{ExitCode::from(3)};
  }
- if (19..=26).contains(&a.len())&&matches!(a[1].as_str(),"--borrow-owner-service-catalogue-fd-pr-merge-v1"|"--borrow-owner-service-catalogue-fd-pr-merge-v2"){
+ if (19..=27).contains(&a.len())&&matches!(a[1].as_str(),"--borrow-owner-service-catalogue-fd-pr-merge-v1"|"--borrow-owner-service-catalogue-fd-pr-merge-v2"){
   let open=match a[7].as_str(){"0"=>false,"1"=>true,_=>return ExitCode::from(3)};
   let config=copy_lease::MergeConfig{trust:std::path::Path::new(&a[5]),pack:&a[6],open,merge_commit:a[1].ends_with("-v2"),fingerprint:&a[8]};
   return if serve_owned_fd(&a[2],&a[3],&a[4],&a[9..],Some(config),None){ExitCode::SUCCESS}else{ExitCode::from(3)};
@@ -777,8 +791,11 @@ fn main()->ExitCode{
    if a[5]!="--qa-stop-at"||a[6].parse::<u8>().ok().is_none_or(|n|!repo_create::qa_stage(n)){return ExitCode::from(3)}
   }
   if let Ok(port)=a[4].parse::<u16>(){if serve(&a[2],&a[3],port,None){return ExitCode::SUCCESS}}
- }else if a.len()==4&&a[1]=="--recover-repo-maintenance"{
-  if let Some(f)=volume::Fence::start(&a[2],&a[3],None){
+ }else if a.len()==4&&matches!(a[1].as_str(),"--recover-repo-maintenance"|"--recover-application-repositories"){
+  let external=if a[1]=="--recover-application-repositories"{
+   let Some(e)=external_trust::External::observe_recovery()else{return ExitCode::from(3)};Some(e)
+  }else{None};
+  if let Some(f)=volume::Fence::start_mode(&a[2],&a[3],None,None,external){
    if repo_create::recover(&f).is_some(){println!("RATTLE_LOCAL_REPO_RECOVERED");return ExitCode::SUCCESS}
   }
  }
