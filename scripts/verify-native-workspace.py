@@ -53,13 +53,17 @@ def run(ip, password, reopen):
         check("Issue moved" in all_events, "new activity recorded")
         client.page(alerts, dict(action="read-all", events=value(all_events, "events"),
                                  work=value(all_events, "work"), csrf=csrf), 303)
-        client.page(alerts, dict(action="save", origin="work", seq="1", csrf=csrf), 303)
+        project = next((row for row in re.findall(r'<article class="ws-item[^"]*">.*?</article>', all_events, re.S)
+                        if "Project created" in row and name in row), "")
+        check(project and value(project, "origin") == "work", "repository-scoped project event")
+        client.page(alerts, dict(action="save", origin="work", seq=value(project, "seq"), csrf=csrf), 303)
     result = client.page(board + "?project=1&assignee=owner&label=1&milestone=1&q=palette")
     check(all(k in result for k in (name, "Design", "Fabricating", "Beta", "@owner", "P2",
           "Keep the palette &lt;readable&gt;")) and title not in result, "filtered board and escaping")
     check("No matching issues" in client.page(board + "?project=1&q=notapalette"),
           "empty board filter")
     check("Project created" in client.page(alerts + "?tab=saved"), "saved notification")
+    check("Project created" in client.page(alerts + "?tab=saved&scope=all"), "global saved notification")
     check('value="participating" selected' in client.page(alerts), "saved subscription")
     for days in (7, 28, 90):
         chart = client.page(insights + f"?days={days}")

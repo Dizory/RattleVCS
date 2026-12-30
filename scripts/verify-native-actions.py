@@ -82,6 +82,7 @@ def run(client, reopen):
         other = Client(client.ip)
         other.page("/login", dict(username=reviewer, password=password), 303)
         fields = api["ReviewMarkup"](other.page(pr + "/files")).fields
+        check("csrf" in fields, "eligible contributor can review after fork, editor and branch activity")
         other.page(actions, dict(definition, csrf=fields["csrf"]), 403)
         other.page(rules, dict(protect, csrf=fields["csrf"], version=1), 403)
         other.page(repo + "/pulls/comment", dict(fields, verdict="approve", body=""), 303)

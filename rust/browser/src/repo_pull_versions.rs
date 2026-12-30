@@ -54,7 +54,7 @@ pub(super) fn last_review(
     actor: &str,
     notes: &[rv_ui::pr::Comment<'_>],
 ) -> Option<u32> {
-    use rv_ui::pr::{ReviewKind, review_note};
+    use rv_ui::pr::{review_note, ReviewKind};
     if history.is_empty() || row.count > 128 || row.count as usize != notes.len() {
         return None;
     }
@@ -119,10 +119,17 @@ fn movement(raw: &[u8]) -> Option<(Change<'_>, Kind)> {
     if raw.len() != 421 || raw[109] != 2 {
         return None;
     }
-    let before = match raw[56] {
-        0 if raw[57..109].iter().all(|&b| b == 0) => None,
-        1 | 2 => Some(raw[57..77].try_into().ok()?),
-        _ => return None,
+    // Fork receipts use the old-ref slot for origin evidence. Neither
+    // importing a fork nor opening its inbound branch replaces a ref.
+    let before = match &raw[..4] {
+        b"RPF1" if raw[88..109].iter().all(|&b| b == 0) => None,
+        b"RPF3" if raw[108] == 0 => None,
+        b"RPF1" | b"RPF3" => return None,
+        _ => match raw[56] {
+            0 if raw[57..109].iter().all(|&b| b == 0) => None,
+            1 | 2 => Some(raw[57..77].try_into().ok()?),
+            _ => return None,
+        },
     };
     let after: Id = raw[110..130].try_into().ok()?;
     let len = u16::from_be_bytes(raw[195..197].try_into().ok()?) as usize;
@@ -143,7 +150,27 @@ fn movement(raw: &[u8]) -> Option<(Change<'_>, Kind)> {
         before,
         after,
     };
-    if &raw[..4] == b"RPB1" {
+    let ordinary = match &raw[..4] {
+        b"RPB1" => true,
+        b"RPB2" => before.is_none() && branch != "main",
+        b"RPF1" => branch == "main",
+        b"RPF2" => before.is_some() && branch == "main",
+        b"RPF3" => {
+            let source = raw[browser_fork::SOURCE_FIELD].try_into().ok()?;
+            let base: Id = raw[88..108].try_into().ok()?;
+            base != [0; 20]
+                && base != after
+                && branch
+                    == browser_fork::receiving_branch(
+                        &source,
+                        &rv_git::merge_hex(after),
+                        &rv_git::merge_hex(base),
+                    )
+        }
+        b"RPE1" => before.is_some() || branch == "main",
+        _ => false,
+    };
+    if ordinary {
         return Some((change, Kind::Push));
     }
     let old = before?;
@@ -329,6 +356,33 @@ mod tests {
         }
         raw[162] = (end - 163) as u8 + if n != 0 { 4 } else { 0 };
         raw
+    }
+
+    #[test]
+    fn fork_origins_web_branches_and_editor_changes_keep_reviews_available() {
+        let row = pull();
+        let origin = [12; 32];
+        let branch = browser_fork::receiving_branch(&origin, &rv_git::merge_hex([6; 20]), &row.dst);
+        let mut incoming = record(b"RPB1", &branch, 0, 6, 0);
+        incoming[..4].copy_from_slice(b"RPF3");
+        incoming[56..88].copy_from_slice(&origin);
+        incoming[88..108].fill(2);
+        let mut fork = record(b"RPB1", "main", 0, 2, 0);
+        fork[..4].copy_from_slice(b"RPF1");
+        fork[56..88].copy_from_slice(&origin);
+        let mut created = record(b"RPB1", "work", 0, 1, 0);
+        created[..4].copy_from_slice(b"RPB2");
+        created[56] = 0;
+        let mut edit = record(b"RPB1", "work", 1, 3, 0);
+        edit[..4].copy_from_slice(b"RPE1");
+        let mut sync = record(b"RPB1", "main", 2, 4, 0);
+        sync[..4].copy_from_slice(b"RPF2");
+        let versions = versions(&row, &[fork, created, incoming.clone(), edit, sync]).unwrap();
+        assert_eq!(versions.len(), 2);
+        assert_eq!(versions[1].source, rv_git::merge_hex([3; 20]));
+        assert_eq!(versions[1].target, rv_git::merge_hex([4; 20]));
+        incoming[88] ^= 1;
+        assert!(movement(&incoming).is_none());
     }
 
     #[test]

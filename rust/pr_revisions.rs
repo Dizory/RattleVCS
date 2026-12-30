@@ -35,7 +35,7 @@ pub fn history(
         || source == target
         || from == base
         || [from, base].contains(&[0; 20])
-        || changes.len() > 32
+        || changes.len() > 512
     {
         return None;
     }
@@ -66,6 +66,9 @@ pub fn history(
         tips[side] = Some(change.after);
         seen[side].push(Some(change.after));
         if opened {
+            if result.len() >= 32 {
+                return None;
+            }
             result.push(Revision {
                 number: result.len() as u32 + 1,
                 source: tips[0]?,
@@ -146,6 +149,10 @@ mod tests {
         ] {
             assert!(revisions(&changes).is_none());
         }
-        assert!(revisions(&[movement("other", 0, 3); 33]).is_none());
+        assert_eq!(revisions(&[movement("other", 0, 3); 512]), Some(vec![]));
+        assert!(revisions(&[movement("other", 0, 3); 513]).is_none());
+        let updates: Vec<_> = (2..35).map(|i| movement("work", i, i + 1)).collect();
+        assert_eq!(revisions(&updates[..32]).unwrap().len(), 32);
+        assert!(revisions(&updates).is_none());
     }
 }

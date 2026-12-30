@@ -22,7 +22,7 @@ impl Handoff {
         }
         let (_, repo, db, _, _) = f.copy_binding()?;
         let dir = dir(&self.hot.as_ref()?.side, "receipts")?;
-        let list = names(&dir, 64)?;
+        let list = names(&dir, 1024)?;
         if list.len() % 2 != 0 {
             return None;
         }
@@ -47,7 +47,7 @@ impl Handoff {
                 moves.push(raw);
             }
         }
-        (list == names(&dir, 64)?).then_some(moves)
+        (list == names(&dir, 1024)?).then_some(moves)
     }
 }
 
