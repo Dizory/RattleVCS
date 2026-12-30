@@ -474,6 +474,8 @@ pub(crate) static CATALOG: &[(&str, &str, &str)] = &[
     ("code.folder_empty", "This folder is empty.", "Эта папка пуста."),
     ("code.fork", "Fork", "Создать форк"),
     ("code.fork_origin", "Forked from", "Форк репозитория"),
+    ("code.fork_review", "Open upstream PR", "Запрос на слияние в источник"),
+    ("code.fork_sync", "Sync fork", "Синхронизировать форк"),
     ("code.git_access", "Git access", "Доступ по Git"),
     ("code.git_address", "Repository HTTPS address", "HTTPS-адрес репозитория"),
     ("code.git_address_prefix", "Prefix this path with this server’s HTTPS address.", "Добавьте перед путём HTTPS-адрес этого сервера."),

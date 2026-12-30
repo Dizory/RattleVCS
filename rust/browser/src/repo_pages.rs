@@ -127,7 +127,7 @@ pub fn page(f:&volume::Fence,path:&str,cookies:&[&str],features:Features)->Reply
 
 /// Feature flags belong to the owning router only.
 #[derive(Clone,Copy,Default)]
-pub struct CodeFeatures<'a>{pub lfs:bool,pub branch_create:bool,pub archive:bool,pub discussions:bool,pub search:bool,pub peer_read:bool,pub fork_create:bool,pub fork_parent:Option<&'a str>}
+pub struct CodeFeatures<'a>{pub lfs:bool,pub branch_create:bool,pub archive:bool,pub discussions:bool,pub search:bool,pub peer_read:bool,pub fork_create:bool,pub fork_parent:Option<&'a str>,pub fork_review:bool}
 pub(super) fn render_code(a:&facts::Actor,slug:&str,loc:ui::Locale,f:&facts::CodeFacts,origin:&str,flags:CodeFeatures<'_>)->Option<String>{
  let permission=permission(a.access)?;
  let visible:Vec<_>=a.visible.iter().map(|s|ui::Slug::from_catalog(s)).collect::<Option<_>>()?;
@@ -146,7 +146,8 @@ pub(super) fn render_code(a:&facts::Actor,slug:&str,loc:ui::Locale,f:&facts::Cod
  }}else{code::ReadmeStatus::Hidden};
  code::render_with_fork(c,code::Code{repo:r,permission,branch:&f.branch,branches:&branches,path:&f.path,node,commits:&committed,tip,readme,tags:None,
  actions:code::Actions{named_branches:flags.branch_create,lfs:flags.lfs,archive:flags.archive,commit_details:!flags.peer_read},canonical_origin:Some(origin)},
- flags.fork_create&&a.access==3&&tip.is_some(),flags.fork_parent.and_then(ui::Slug::from_catalog)).ok()
+ code::ForkLinks{create:flags.fork_create&&a.access==3&&tip.is_some(),parent:flags.fork_parent.and_then(ui::Slug::from_catalog),
+  sync:a.access>=2,review:flags.fork_review}).ok()
 }
 pub(super) const MAX_CODE_PAGE:usize=1024*1024;
 pub fn code_page(f:&volume::Fence,path:&str,cookies:&[&str],flags:CodeFeatures<'_>)->Reply{
@@ -161,7 +162,9 @@ pub fn code_page(f:&volume::Fence,path:&str,cookies:&[&str],flags:CodeFeatures<'
  if target.moved(&branches){return answer(409,l.t("Ветка изменилась. Откройте поиск заново.","The branch moved. Reopen search."))}
  let Some(view)=facts::code_facts(&repo,target,branches)else{return unavailable()};
  let fork_parent=f.maintenance().and_then(|h|h.fork_parent(slug,&repo.actor.visible));
- let Some(body)=render_code(&repo.actor,slug,loc,&view,&f.origin,CodeFeatures{fork_parent,..flags})else{return unavailable()};
+ let fork_review=repo.actor.access>=2&&fork_parent.is_some_and(|parent|
+  f.maintenance().is_some_and(|h|h.anchor==parent&&h.pr_open())&&maintenance_pages::access(f,parent,cookies).flatten().is_some_and(|access|access>=2));
+ let Some(body)=render_code(&repo.actor,slug,loc,&view,&f.origin,CodeFeatures{fork_parent,fork_review,..flags})else{return unavailable()};
  if body.len()>MAX_CODE_PAGE{return unavailable()}
  match repo.authorized(){Some(true)=>(200,body),Some(false)=>not_found(),None=>unavailable()}
 }

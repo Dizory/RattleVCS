@@ -141,6 +141,18 @@ impl BrowserLife{
     }).unwrap_or(Outcome::Denied);
     return self.finish_graph_request(out,&mut ack)
    }
+   if let Some((name,review))=fd::fork_transfer(path){
+    use rv_owner_custody::{browser_branch::Outcome,browser_fork::{Action,Transfer}};
+    if !self.alive()||n>rv_owner_custody::browser_fork::TRANSFER_LIMIT{return Err(bad())}
+    let action=if review{Action::Review}else{Action::Sync};
+    let out=Transfer::decode(&ack[..n]).filter(|r|r.fork==name&&r.action==action).and_then(|request|{
+     if review&&!(request.parent==self.claim.slug()&&self.pr.as_ref().is_some_and(|p|p.proof.permits_open())){return None}
+     let parent=roster.select_named(git,request.parent)?;
+     let fork=roster.select_named(git,name)?;
+     Some(crate::http::Smart::browser_fork_transfer(parent,fork,&request))
+    }).unwrap_or(Outcome::Denied);
+    return self.finish_graph_request(out,&mut ack)
+   }
   }
   if &ack[..n]!=b"D"{
    // Only the exact primary-repo POST may ask for one PR transaction.

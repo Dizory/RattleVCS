@@ -257,6 +257,7 @@ impl Admission{
  pub fn auth_path(&self)->io::Result<&Path>{self.new_db.path()}
  pub(crate) fn db_id(&self)->io::Result<Id>{Ok(Id::of(&self.new_db.metadata()?))}
  pub fn registration(&self)->&[u8]{&self.reg}
+ pub fn registration_witness(&self)->Option<[u8;32]>{Some(sha256(&self.reg)?.0)}
  pub(crate) fn side(&self)->(&File,u64){(&self.side,self.side_mid)}
  pub fn verify(&self)->io::Result<()>{
   self.original.verify()?;self.copy.verify()?;self.old_db.path()?;self.new_db.path()?;
