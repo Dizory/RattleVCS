@@ -587,4 +587,4 @@ pub fn copy_fresh_store(claim:&Admission,origin:&Path,target:&Path)->Result<()>{
 }
 
 #[path="stopped.rs"]mod stopped;
-pub use stopped::with_stopped_lfs_proof;
+pub use stopped::{with_stopped_application_lfs_proof,with_stopped_lfs_proof};

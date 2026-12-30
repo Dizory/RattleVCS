@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Candidate stopped-state witness for ONE bounded ordinary anchor only.
+//! Candidate stopped-state witness for the admitted ordinary repositories.
 //! No receipt or rebind is written. Calling this does not prove a trusted
 //! stop signal, dead PID or operator fence; those are separate requirements.
 use crate::{Admission,Anchor,Db,ROW,DONE,TEXT,core::{self,Core},files::{self,bad},graph,ledger::Journal,packed::PackedObjects,policy::Policy,refs::Fixture,stop_census::{Budget,Digest}};
@@ -44,14 +44,16 @@ fn database(root:&Path,until:Instant)->io::Result<()>{
  with_database(root,until,|_|Ok(()))
 }
 
-fn control_scope(control:&Path)->io::Result<()>{
+fn control_scope(control:&Path,application:bool)->io::Result<()>{
  let c=files::bare_dir(control)?;let mid=files::mount(&c)?;
  if files::list(&c,4)?!=[".rv-native-catalogue-plan",".rv-native-registered-binding","native-enrolled-v2","native-journals-v2"]{return Err(bad());}
- for name in ["native-enrolled-v2","native-journals-v2"]{if !files::list(&files::directory(&c,name,mid)?,1)?.is_empty(){return Err(bad());}}
+ if !application{
+  for name in ["native-enrolled-v2","native-journals-v2"]{if !files::list(&files::directory(&c,name,mid)?,1)?.is_empty(){return Err(bad());}}
+ }
  Ok(())
 }
 fn scope(control:&Path)->io::Result<()>{
- control_scope(control)?;
+ control_scope(control,false)?;
  // Refuse runtime mounts belonging to LFS, PR writers, external Wake
  // recipients, or an unrecognized profile. This is intentionally narrow.
  let mut mounts=String::new();File::open("/proc/self/mountinfo")?.take(1024*1024+1).read_to_string(&mut mounts)?;
@@ -66,7 +68,6 @@ fn scope(control:&Path)->io::Result<()>{
 fn pack_baseline(root:&Path,slug:&str,until:Instant)->io::Result<[u8;32]>{
  let top=files::bare_dir(root)?;let mid=files::mount(&top)?;
  let repos=files::directory(&top,"repos",mid)?;
- if files::list(&repos,1)?!=[format!("{slug}.git")]{return Err(bad());}
  let repo=files::directory(&repos,&format!("{slug}.git"),mid)?;
  let names=files::list(&repo,6)?;
  if [".rv-forge-registration","HEAD","config","objects","refs"].iter().any(|name|!names.iter().any(|n|n==name))||
@@ -109,8 +110,8 @@ fn classified<T>(profile:Profile,stage:StopStage,result:io::Result<T>)->io::Resu
 enum Profile{Minimal,FullAnchor,Application}
 impl Profile{
  fn scope(self,control:&Path)->io::Result<()>{
-  match self{Self::Minimal=>scope(control),Self::FullAnchor=>{control_scope(control)?;crate::stop_full_scope::verify()},
-   Self::Application=>{control_scope(control)?;crate::stop_full_scope::verify_application()}}
+  match self{Self::Minimal=>scope(control),Self::FullAnchor=>{control_scope(control,false)?;crate::stop_full_scope::verify()},
+   Self::Application=>{control_scope(control,true)?;crate::stop_full_scope::verify_application()}}
  }
 }
 /// Inspect a detached, ordinary single anchor under existing admission, both
@@ -139,6 +140,28 @@ pub fn with_inspected_application_state<T>(slug:&str,deadline:Instant,consume:im
 pub fn combine_stopped_full_anchor_digests(forge:[u8;32],lfs:[u8;32])->io::Result<[u8;32]>{
  let d=Digest::new(b"RATTLE-STOPPED-FULL-ANCHOR-V1\0")?;d.add(&forge)?;d.add(&lfs)?;d.done()
 }
+fn inspect_members(owners:&[Admission],anchor:&Admission,guest:&Core,policy:&Policy,until:Instant)->io::Result<()>{
+ for member in owners.iter().filter(|member|member.slug()!=anchor.slug()){
+  core::time(until)?;
+  if !anchor.same_roster(member)||!member.named_dynamic(){return Err(bad())}
+  let gate=member.enter_read()?;
+  let fixture=Fixture::open(member)?;
+  let packs=PackedObjects::open_initial(fixture.objects(),until)?;
+  let ledger=Journal{f:&fixture,guest,policy,packs:&packs,until};
+  let snapshot=ledger.inspect_copy_born_complete()?;
+  member.receipts_complete_read(&gate,packs.pin(),until)?;
+  if let Some(tip)=snapshot.tip("main"){
+   let graph=graph::check(fixture.objects(),fixture.mid,snapshot.refs.values().map(|r|r.value),[0;20],tip.value,guest,&packs,until)?;
+   graph.recheck(fixture.objects(),fixture.mid,[0;20],tip.value,&packs,until)?;
+  }else{
+   graph::inventory(fixture.objects(),fixture.mid,&packs,until)?;
+  }
+  packs.verify_live(fixture.objects(),until)?;
+  fixture.verify()?;
+  gate.verify()?;
+ }
+ Ok(())
+}
 fn with_scoped_inspection<T>(source:&Path,target:&Path,state:&Path,control:&Path,slug:&str,deadline:Instant,profile:Profile,consume:impl FnOnce(&Admission,[u8;32])->io::Result<T>)->io::Result<T>{
  use StopStage::*;
  let until=deadline.min(Instant::now()+Duration::from_secs(30));
@@ -147,7 +170,8 @@ fn with_scoped_inspection<T>(source:&Path,target:&Path,state:&Path,control:&Path
  if paths!=["/srv/rattlevcs/legacy","/srv/rattlevcs/active","/srv/rattlevcs/journal","/srv/rattlevcs/control"].map(Path::new){return refuse(MountScope);}
  classified(profile,MountScope,profile.scope(control))?;
  let owners=classified(profile,Admission,crate::Admission::cold_registry_named_existing(source,target,state,control,slug,until))?;
- if owners.len()!=1{return refuse(Admission);}let claim=&owners[0];
+ if !matches!(profile,Profile::Application)&&owners.len()!=1{return refuse(Admission);}
+ let claim=classified(profile,Admission,owners.iter().find(|member|member.slug()==slug).ok_or_else(bad))?;
  if claim.slug()!=slug||claim.dynamic_new()||claim.initial_main()||claim.followup_main(){return refuse(Admission);}
  let gate=classified(profile,Admission,claim.enter_read())?;classified(profile,MountScope,profile.scope(control))?;
  let fixture=classified(profile,Admission,Fixture::open(claim))?;
@@ -165,6 +189,7 @@ fn with_scoped_inspection<T>(source:&Path,target:&Path,state:&Path,control:&Path
   }
  };
  let (snap,history)=inspect()?;
+ classified(profile,ReceiptPrRow,inspect_members(&owners,claim,&guest,&policy,until))?;
  classified(profile,ReceiptPrRow,claim.receipts_complete_read(&gate,packs.pin(),until))?;
  if classified(profile,BaselineGraph,pack_baseline(source,slug,until))?!=classified(profile,BaselineGraph,pack_baseline(target,slug,until))?{return refuse(BaselineGraph);}
  let tip=classified(profile,BaselineGraph,snap.tip("main").ok_or_else(bad))?.value;
@@ -187,6 +212,7 @@ fn with_scoped_inspection<T>(source:&Path,target:&Path,state:&Path,control:&Path
   classified(profile,MountScope,profile.scope(control))?;classified(profile,Admission,claim.verify())?;classified(profile,Admission,gate.verify())?;classified(profile,Admission,fixture.verify())?;
   if classified(profile,Census,census(paths,packs.pin(),until))?!=digest{return refuse(Census);}
   let (again,again_history)=inspect()?;if again!=snap||again_history!=history{return refuse(ReceiptPrRow);}
+  classified(profile,ReceiptPrRow,inspect_members(&owners,claim,&guest,&policy,until))?;
   classified(profile,Deadline,core::time(until))?;
  }
  Ok(result)

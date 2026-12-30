@@ -255,6 +255,20 @@ impl Admission{
 }
 
 impl Admission {
+ pub fn registered_slugs(&self)->io::Result<Vec<String>> {
+  self.verify()?;
+  let roster=self.dynamic.as_ref().ok_or_else(bad)?;
+  Ok(roster.slots.keys().cloned().collect())
+ }
+
+ pub fn verify_created_member(&self,gate:&ReadGate<'_>)->io::Result<()> {
+  if !self.named_dynamic()||!std::ptr::eq(self,gate.owner){return Err(bad())}
+  gate.verify()?;
+  assert_unborn_source(&self.copy.selected_repo(&self.slug)?,self.copy.mid)?;
+  exact(&files::directory(&self.side,RECEIPTS,self.side_mid)?,vec![])?;
+  gate.verify()
+ }
+
  pub(super) fn roster_classic_write_dir(&self)->io::Result<(File,u64)>{
   if !self.named_dynamic()||!self.dynamic_new(){return Err(bad())}
   self.verify()?;

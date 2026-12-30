@@ -407,8 +407,13 @@ impl Journal<'_>{
  pub(crate) fn inspect_full_ordinary_complete(&self,baseline:&Snapshot,db:&crate::Db,slug:&str)->io::Result<(Snapshot,crate::stop_pr_history::History)>{
   self.inspect_complete(baseline,Some((db,slug)))
  }
+ pub(crate) fn inspect_copy_born_complete(&self)->io::Result<Snapshot>{
+  if !self.f.named_dynamic(){return Err(bad())}
+  self.inspect_complete(&Snapshot::default(),None).map(|(snap,_)|snap)
+ }
  fn inspect_complete(&self,baseline:&Snapshot,pr:Option<(&crate::Db,&str)>)->io::Result<(Snapshot,crate::stop_pr_history::History)>{
-  if self.f.dynamic_new()||self.f.initial_main()||self.f.followup_main()||!baseline.locks.is_empty(){return Err(bad())}
+  if self.f.dynamic_new()&&(!self.f.named_dynamic()||pr.is_some()||!baseline.refs.is_empty())||
+   self.f.initial_main()||self.f.followup_main()||!baseline.locks.is_empty(){return Err(bad())}
   let snap=self.snapshot()?;if !snap.locks.is_empty(){return Err(bad())}
   let listed=files::list(&self.f.ledger,2*LIMIT as usize)?;
   if listed.len()%2!=0{return Err(bad())}

@@ -223,6 +223,9 @@ for epoch in 1 2; do
     if [[ $epoch == 2 ]]; then check_pr+=(--reopen); fi
     nsenter -t "$pid" -n python3 -IB "$(dirname "$(realpath "$0")")/verify-native-pull-open.py" \
         "$ip" "${check_pr[@]}" < "$root/fixture-login"
+    phase="repository-lifecycle-$epoch"
+    nsenter -t "$pid" -n python3 -IB "$(dirname "$(realpath "$0")")/verify-native-repository-lifecycle.py" \
+        "$ip" "${check_pr[@]}" < "$root/fixture-login"
     if [[ $epoch == 2 ]]; then
         phase=one-time-password
         nsenter -t "$pid" -n python3 -IB "$(dirname "$(realpath "$0")")/verify-native-login.py" \

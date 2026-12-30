@@ -3,14 +3,14 @@
 use super::*;
 use copy_lease as fs;
 
-fn start(l:browser_discussion::Words,title:&str)->String{
- format!("<!doctype html><html lang=\"{}\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{} · RattleVCS Forge</title><link rel=\"stylesheet\" href=\"/assets/forge-code.css\"></head><body><a class=\"skip\" href=\"#content\">{}</a><div class=\"forge-workbench gh-app\"><header class=\"forge-appbar gh-appbar\"><div class=\"gh-appbar-inner\"><a class=\"brand\" href=\"/\">RattleVCS <strong>Forge</strong></a><a class=\"btn\" href=\"/login\">{}</a></div></header><main id=\"content\" class=\"content forge-main gh-repo-content\" tabindex=\"-1\">",if l.ru{"ru"}else{"en"},title,l.t("Перейти к содержимому","Skip to content"),l.t("Аккаунт","Account"))
+pub(super) fn start(l:browser_discussion::Words,title:&str)->String{
+ format!("<!doctype html><html lang=\"{}\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{} · RattleVCS Forge</title><link rel=\"stylesheet\" href=\"/assets/forge.css\"></head><body><a class=\"skip\" href=\"#content\">{}</a><div class=\"forge-workbench gh-app\"><header class=\"forge-appbar gh-appbar\"><div class=\"gh-appbar-inner\"><a class=\"brand\" href=\"/\">RattleVCS <strong>Forge</strong></a></div></header><main id=\"content\" class=\"content forge-main gh-repo-content\" tabindex=\"-1\">",if l.ru{"ru"}else{"en"},title,l.t("Перейти к содержимому","Skip to content"))
 }
 fn cold(l:browser_discussion::Words)->&'static str{
  l.t("Git станет доступен после штатного перезапуска в режиме обслуживания Git.",
      "Git becomes available after a controlled restart into the Git service.")
 }
-fn end(o:&mut String){o.push_str("</main></div></body></html>");}
+pub(super) fn end(o:&mut String){o.push_str("</main></div></body></html>");}
 pub(super) fn projects(l:browser_discussion::Words,rows:&[String],own:bool)->String{
  let t=l.t("Репозитории","Repositories");
  let mut o=start(l,t);o.push_str(&format!("<header class=\"page-heading\"><h1>{}</h1></header>",t));
@@ -22,9 +22,11 @@ pub(super) fn projects(l:browser_discussion::Words,rows:&[String],own:bool)->Str
  if rows.is_empty(){o.push_str(l.t("<p>У вас пока нет доступных репозиториев.</p>","<p>No repositories are available to you.</p>"));}
  end(&mut o);o
 }
-pub(super) fn create(l:browser_discussion::Words,t:&str,csrf:&str,nonce:&str)->String{
+pub(super) fn create(l:browser_discussion::Words,t:&str,csrf:&str,nonce:&str,live:bool)->String{
  let mut o=start(l,t);
- o.push_str(&format!("<header class=\"page-heading\"><h1>{}</h1></header><p>{}</p><form id=\"repo-create\" method=\"post\" action=\"/repos/new\">",t,cold(l)));
+ o.push_str(&format!("<header class=\"page-heading\"><h1>{}</h1></header><p>{}</p><form id=\"repo-create\" method=\"post\" action=\"/repos/new\">",t,if live{
+  l.t("Используйте строчные латинские буквы, цифры и дефисы.","Use lowercase letters, digits and hyphens.")
+ }else{cold(l)}));
  browser_issue::hidden(&mut o,csrf);
  o.push_str(&format!("<input type=\"hidden\" name=\"nonce\" value=\"{}\"><label for=\"repo-slug\">{}</label><input id=\"repo-slug\" type=\"text\" name=\"slug\" minlength=\"1\" maxlength=\"63\" autocomplete=\"off\" autocapitalize=\"none\" spellcheck=\"false\" required><button type=\"submit\" class=\"btn btn-primary\">{}</button></form>",nonce,l.t("Имя репозитория","Repository name"),l.t("Создать закрытый репозиторий","Create private repository")));
  end(&mut o);o

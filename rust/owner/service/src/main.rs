@@ -15,7 +15,7 @@ fn hex(value:&str)->io::Result<[u8;32]>{
  }Ok(out)
 }
 fn config()->io::Result<BTreeMap<String,String>>{
- const NAMES:&[&str]=&["--source-forge","--forge-copy","--enrollment","--registry","--slug","--reader-trust","--reader-program","--reader-sha","--worker-authority","--mcp-authority","--port","--requests","--supervised-epoch","--verified-stop","--multi-repo","--classic-large-read","--classic-large-write","--member-trust","--writer-trust","--writer-program","--writer-sha","--writer-mask","--api-mask","--pr-trust","--pr-open","--pr-merge","--browser-merge-commit","--lfs-original","--lfs-copy","--lfs-enrollment","--lfs-public-host","--lfs-public-port","--lfs-uploads","--browser-trust","--browser-program","--browser-sha","--browser-authority","--local-hook-trust","--local-hook-program","--local-hook-sha","--local-hook-register","--local-hook-roster","--local-hook-member"];
+ const NAMES:&[&str]=&["--source-forge","--forge-copy","--enrollment","--registry","--slug","--reader-trust","--reader-program","--reader-sha","--worker-authority","--mcp-authority","--port","--requests","--supervised-epoch","--verified-stop","--multi-repo","--live-repositories","--classic-large-read","--classic-large-write","--member-trust","--writer-trust","--writer-program","--writer-sha","--writer-mask","--api-mask","--pr-trust","--pr-open","--pr-merge","--browser-merge-commit","--lfs-original","--lfs-copy","--lfs-enrollment","--lfs-public-host","--lfs-public-port","--lfs-uploads","--browser-trust","--browser-program","--browser-sha","--browser-authority","--local-hook-trust","--local-hook-program","--local-hook-sha","--local-hook-register","--local-hook-roster","--local-hook-member"];
  let mut raw=std::env::args().skip(1);let mut out=BTreeMap::new();
  while let Some(k)=raw.next(){let v=raw.next().ok_or_else(bad)?;if !NAMES.contains(&k.as_str())||out.insert(k,v).is_some(){return Err(bad())}}
  Ok(out)
@@ -45,13 +45,25 @@ fn run()->io::Result<()>{
  let until=Instant::now()+Duration::from_secs(35);
  // The single owner obtains both exact cooperating leases once. All
  // subsequent lanes borrow the same Admission, never reopen a second owner.
- let multi_mode=match options.get("--multi-repo").map(String::as_str){None|Some("0")=>false,Some("1")=>true,Some(_)=>return Err(bad())};
+ let live_repositories=match options.get("--live-repositories").map(String::as_str){
+  None|Some("0")=>false,
+  Some("1") if verified_stop&&options.contains_key("--browser-trust")&&!["--member-trust","--local-hook-trust","--local-hook-roster","--classic-large-read","--classic-large-write"].iter().any(|key|options.contains_key(*key))=>true,
+  _=>return Err(bad()),
+ };
+ let multi_mode=live_repositories||match options.get("--multi-repo").map(String::as_str){None|Some("0")=>false,Some("1")=>true,Some(_)=>return Err(bad())};
  let classic_mode=match options.get("--classic-large-read").map(String::as_str){None|Some("0")=>false,Some("1") if multi_mode=>true,Some(_)=>return Err(bad())};
- let select=if multi_mode{fence::Admission::cold_registry_named}else{fence::Admission::cold_registry};
+ let select=if live_repositories{fence::Admission::cold_registry_named_existing}else if multi_mode{fence::Admission::cold_registry_named}else{fence::Admission::cold_registry};
  let mut claims=select(&path("--source-forge")?,&path("--forge-copy")?,&path("--enrollment")?,&path("--registry")?,&slug,until)?;
  if claims.is_empty()||claims.len()>8||(!multi_mode&&claims.len()!=1){return Err(bad())}
  let index=claims.iter().position(|c|c.slug()==slug&&!c.dynamic_new()).ok_or_else(bad)?;
  let claim=Arc::new(claims.remove(index));
+ let mut memberships=BTreeMap::new();
+ if live_repositories{
+  for member in std::iter::once(claim.as_ref()).chain(&claims){
+   let gate=member.enter_read()?;
+   memberships.insert(member.slug().to_owned(),member.roster_read_selector(&gate)?.digest);
+  }
+ }
  let hook_single=options.contains_key("--local-hook-trust");
  let hook_roster=options.contains_key("--local-hook-roster");
  if hook_single&&hook_roster||hook_roster&&!multi_mode{return Err(bad())}
@@ -140,7 +152,9 @@ fn run()->io::Result<()>{
   program:path("--writer-program")?,sha:hex(get("--writer-sha")?)?,mask:get("--writer-mask")?.parse().map_err(|_|bad())?,api_mask:i64::from(api_mask),
  })}else{None};
  let member_pr=if options.contains_key("--pr-trust"){Some(rv_owner_pr::Config{open:boolean("--pr-open")?,ff_merge:boolean("--pr-merge")?})}else{None};
- roster.attach_mcp(member_trust,&key,&path("--reader-program")?,hex(get("--reader-sha")?)?,get("--worker-authority")?,get("--mcp-authority")?,member_writer.as_ref(),member_pr,until)?;
+ if !live_repositories{
+  roster.attach_mcp(member_trust,&key,&path("--reader-program")?,hex(get("--reader-sha")?)?,get("--worker-authority")?,get("--mcp-authority")?,member_writer.as_ref(),member_pr,until)?;
+ }
  let lfs=if options.contains_key("--lfs-original"){
   Some(rv_owner_lfs::Lane::open_roster(claim.clone(),roster.claims(),rv_owner_lfs::Config{
    original_lfs:&path("--lfs-original")?,copy_lfs:&path("--lfs-copy")?,enrollment:&path("--lfs-enrollment")?,
@@ -161,9 +175,9 @@ fn run()->io::Result<()>{
   Some(if let Some(expected)=merge_witness.as_ref(){
    let pr_trust=path("--pr-trust")?;
    let policy=browser::MergePolicy{trust:&pr_trust,pack_pin:pin,open:boolean("--pr-open")?,merge_commit,expected,cache:cache.clone()};
-   browser::BrowserLife::start_with_merge(&claim,&roster.claims(),&browser_trust,program,browser_host,(mcp_mask&503)|512,api_mask&503,Some(policy),until)?
+   browser::BrowserLife::start_with_merge(&claim,&roster.claims(),&browser_trust,program,browser_host,(mcp_mask&503)|512,api_mask&503,Some(policy),live_repositories,until)?
   }else{
-   browser::BrowserLife::start_with_merge(&claim,&roster.claims(),&browser_trust,program,browser_host,mcp_mask&503,api_mask&503,None,until)?
+   browser::BrowserLife::start_with_merge(&claim,&roster.claims(),&browser_trust,program,browser_host,mcp_mask&503,api_mask&503,None,live_repositories,until)?
   })
  }else{
   if ["--browser-program","--browser-sha","--browser-authority"].iter().any(|k|options.contains_key(*k)){return Err(bad())}
@@ -181,8 +195,19 @@ fn run()->io::Result<()>{
   }
  }
  let mcp=service::Mcp::new(claim.clone(),reader,lanes,get("--mcp-authority")?.into(),key)?;
- let git=http::Smart{slug,repo,expected:cache.expected.clone(),rv,wire,incoming,claim,packed_guest,packed_baseline:anchored.baseline,writer_pack_pin:pin,write_halted:cache.halted.clone(),multi_mode};
- service::run(mcp,git,roster,lfs,browser,hooks,port,count,epoch.as_mut())?;
+ let git=http::Smart{slug:slug.clone(),repo,expected:cache.expected.clone(),rv,wire,incoming,claim,packed_guest,packed_baseline:anchored.baseline,writer_pack_pin:pin,write_halted:cache.halted.clone(),multi_mode};
+ if let Some(created)=service::run(mcp,git,roster,lfs,browser,hooks,port,count,epoch.as_mut())?{
+  if !live_repositories||memberships.contains_key(&created){return Err(bad())}
+  let until=Instant::now()+Duration::from_secs(8);
+  let fresh=select(&path("--source-forge")?,&path("--forge-copy")?,&path("--enrollment")?,&path("--registry")?,&slug,until)?;
+  if fresh.len()!=memberships.len()+1{return Err(bad())}
+  for member in &fresh{
+   let gate=member.enter_read()?;
+   if member.slug()==created{member.verify_created_member(&gate)?;}
+   else if memberships.remove(member.slug())!=Some(member.roster_read_selector(&gate)?.digest){return Err(bad())}
+  }
+  if !memberships.is_empty()||!fresh.iter().any(|member|member.slug()==created){return Err(bad())}
+ }
  // All lane lifetimes (including children, leases, and the publication gate)
  // have dropped before the clean rollover receipt. No receipt on any error.
  if let Some(epoch)=epoch{epoch.done()?}Ok(())
