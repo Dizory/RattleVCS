@@ -3,7 +3,7 @@
 pub enum Field { Text(String), Int(i64), Null, Object(Params), Array(Vec<Field>), Bool(bool), Decimal(String) }
 pub type Params=Vec<(String,Field)>;
 
-struct Parser<'a>{raw:&'a[u8],pos:usize,nodes:usize}
+struct Parser<'a>{raw:&'a[u8],pos:usize,nodes:usize,node_limit:usize}
 
 impl Parser<'_>{
  fn peek(&self)->Option<u8>{self.raw.get(self.pos).copied()}
@@ -82,7 +82,7 @@ impl Parser<'_>{
  }
  fn tick(&mut self,depth:usize)->Option<()>{
   self.nodes+=1;
-  (depth<=16&&self.nodes<=2048).then_some(())
+  (depth<=16&&self.nodes<=self.node_limit).then_some(())
  }
  fn object(&mut self,depth:usize)->Option<Params>{
   self.tick(depth)?;
@@ -123,9 +123,15 @@ impl Parser<'_>{
  }
 }
 pub fn params(bytes:&[u8])->Option<Params>{
- if bytes.len()>32768{return None}
+ object(bytes,32768,2048)
+}
+pub fn response(bytes:&[u8])->Option<Params>{
+ object(bytes,super::MAX_REPLY,32768)
+}
+fn object(bytes:&[u8],limit:usize,node_limit:usize)->Option<Params>{
+ if bytes.len()>limit{return None}
  std::str::from_utf8(bytes).ok()?;
- let mut p=Parser{raw:bytes,pos:0,nodes:0};
+ let mut p=Parser{raw:bytes,pos:0,nodes:0,node_limit};
  p.space();let obj=p.object(0)?;p.space();
  (p.pos==bytes.len()).then_some(obj)
 }

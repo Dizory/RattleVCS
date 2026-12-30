@@ -8,7 +8,9 @@ const LFS_LIMIT:u64=64*1024*1024;
 const GIT_LIMIT:u64=40*1024*1024+64*1024;
 const RETURN_LIMIT:u64=256*1024*1024;
 const HEAD:usize=24*1024;
-#[derive(Clone,Copy,Debug,Eq,PartialEq)]enum Lane{Git,Lfs,Mcp,Browser}
+#[path="../../public_events.rs"]
+mod public_events;
+#[derive(Clone,Copy,Debug,Eq,PartialEq)]enum Lane{Git,Lfs,Mcp,Browser,Events}
 struct Config { bind:SocketAddrV4,peer:Ipv4Addr,upstream:SocketAddrV4,host:String,mcp:PathBuf,browser:PathBuf,spool:PathBuf }
 fn fail()->io::Error{io::Error::new(io::ErrorKind::InvalidData,"edge refused")}
 fn left(t:Instant)->io::Result<Duration>{t.checked_duration_since(Instant::now()).filter(|x|!x.is_zero()).ok_or_else(fail)}
@@ -41,12 +43,13 @@ fn key(path:&Path)->io::Result<Vec<u8>>{
 fn slug(s:&str)->bool{!s.is_empty()&&s.len()<=63&&!s.starts_with('-')&&!s.ends_with('-')&&s.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||b==b'-')}
 fn lane(p:&str)->Option<Lane>{
  if p.len()>4096||!p.starts_with('/')||p.starts_with("//")||p.contains('#')||p.contains('\\')||!p.bytes().all(|b|(33..127).contains(&b)){return None}
+ if public_events::request(p).is_some(){return Some(Lane::Events)}
  let path=p.split('?').next()?;
  if let Some((repo,tail))=path.strip_prefix("/git/").and_then(|s|s.split_once(".git/")){
   if !slug(repo){return None}return if tail.starts_with("info/lfs/objects/"){Some(Lane::Lfs)}else if matches!(tail,"info/refs"|"git-upload-pack"|"git-receive-pack"){Some(Lane::Git)}else{None}
  }
  if let Some((repo,tail))=path.strip_prefix("/repos/").and_then(|s|s.split_once('/')).or_else(||path.strip_prefix("/r/").and_then(|s|s.split_once('/'))){
-  if !slug(repo){return None}if tail=="mcp"||(path.starts_with("/repos/")&&tail.starts_with("api/v1/")){return Some(Lane::Mcp)}
+  if !slug(repo){return None}if tail=="mcp"||(path.starts_with("/repos/")&&(tail=="api/v1"||tail.starts_with("api/v1/"))){return Some(Lane::Mcp)}
  }
  if path.starts_with("/__")||path.starts_with("/repos/")&&path!="/repos/new"{return None}
  Some(Lane::Browser)
@@ -87,9 +90,9 @@ fn read_request<R:BufRead>(r:&mut R,host:&str)->io::Result<Request>{
  // A browser normalizes LF to CRLF and percent-encodes each byte. In the
  // worst case 8 KiB of manual edits need 48 KiB plus form metadata.
  let resolving=method=="POST"&&path.strip_prefix("/r/").and_then(|s|s.strip_suffix("/pulls/resolve")).is_some_and(slug);
- let limit=match lane{Lane::Git=>GIT_LIMIT,Lane::Lfs=>LFS_LIMIT,Lane::Browser if resolving=>65536,Lane::Mcp|Lane::Browser=>32768};
+ let limit=match lane{Lane::Git=>GIT_LIMIT,Lane::Lfs=>LFS_LIMIT,Lane::Browser if resolving=>65536,Lane::Mcp|Lane::Browser=>32768,Lane::Events=>0};
  if length.is_some_and(|n|n>limit)||chunked&&length.is_some()||((chunked||length.unwrap_or(0)>0)&&matches!(method,"GET"|"HEAD"|"DELETE"))||expect&&length.unwrap_or(0)==0&&!chunked{return Err(fail())}
- if matches!(lane,Lane::Mcp|Lane::Browser)&&chunked{return Err(fail())}
+ if matches!(lane,Lane::Mcp|Lane::Browser|Lane::Events)&&chunked||lane==Lane::Events&&method!="GET"{return Err(fail())}
  Ok(Request{method:method.into(),path:path.into(),lane,fields,length,chunked,expect})
 }
 fn spool(dir:&Path)->io::Result<File>{
@@ -121,10 +124,11 @@ fn forwarded(q:&Request,c:&Config,n:u64)->io::Result<Vec<u8>>{
   let allowed=match q.lane{Lane::Git=>matches!(k.as_str(),"authorization"|"content-type"|"git-protocol"|"accept"|"user-agent"),
    Lane::Lfs=>matches!(k.as_str(),"authorization"|"content-type"|"accept"|"user-agent"|"content-range"|"range"),
    Lane::Mcp=>matches!(k.as_str(),"authorization"|"content-type"|"accept"|"mcp-protocol-version"|"origin"),
+   Lane::Events=>matches!(k.as_str(),"authorization"|"accept"|"origin"),
    Lane::Browser=>matches!(k.as_str(),"content-type"|"accept"|"cookie"|"origin"|"sec-fetch-site"|"sec-fetch-mode"|"sec-fetch-dest")};
   if allowed{for v in v{field(k,v)}}
  }
- match q.lane{Lane::Mcp|Lane::Browser=>{let mut b=key(if q.lane==Lane::Mcp{&c.mcp}else{&c.browser})?;
+ match q.lane{Lane::Mcp|Lane::Browser|Lane::Events=>{let mut b=key(if q.lane==Lane::Mcp{&c.mcp}else{&c.browser})?;
  let val=std::str::from_utf8(&b).map_err(|_|fail())?;field("X-Rattle-Edge-Key",val);b.fill(0)},_=>{}}
  out.extend_from_slice(b"\r\n");Ok(out)
 }

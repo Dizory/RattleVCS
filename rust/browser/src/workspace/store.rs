@@ -7,6 +7,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 const SCHEMA: &str = include_str!("schema.sql");
 const ORGANIZATIONS: &str = "-- Organization catalogue";
+const EVENT_FEED: &str = "-- Agent event feed";
 pub(super) const LIMIT: i64 = 8 * 1024 * 1024;
 const ID: i64 = 1381381971;
 unsafe extern "C" {
@@ -113,6 +114,13 @@ pub(super) fn open(f: &volume::Fence, write: bool) -> Option<Db> {
         db.check_schema(f, true)?;
     } else if tables != 7 {
         return None;
+    }
+    if db.number(b"SELECT count(*) FROM ws.sqlite_schema WHERE type='table' AND name='agent_event_feeds'", &[])? == 0 {
+        let (_, sql) = SCHEMA.split_once(EVENT_FEED)?;
+        let (feed, _) = sql.split_once(ORGANIZATIONS)?;
+        db.control(feed.trim().trim_end_matches(';').as_bytes())?;
+        db.control(b"COMMIT")?;
+        db.check_schema(f, true)?;
     }
     if !write {
         db.control(b"PRAGMA query_only=ON")?

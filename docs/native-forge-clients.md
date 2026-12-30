@@ -1,0 +1,38 @@
+# Native Forge API and CLI
+
+The paired owner profile with the API writer enabled also serves scoped REST reads. An instance owner issues separate API and MCP keys from the repository service credentials page. The native worker checks the repository, audience, required scope, expiry and current issuer authority on each call.
+
+| Action | Credential |
+|---|---|
+| Read repository metadata, branches, files, history or search | Forge API with repo.read |
+| List and read discussions | Forge API with discussion.read |
+| List and read issues or pull requests | Forge API with issue.read or pr.read |
+| Create, comment on, close or reopen issues | Forge API with issue.write |
+| Comment on or close pull requests | Forge API with pr.write |
+| Open a pull request with both reviewed branch tips | Forge MCP with pr.write and the operator's PR opening grant |
+| Poll new repository events | Forge API with wake.consume and explicit event polling approval at issuance |
+
+Use the installed native client with a scoped bearer on standard input. Supply the public HTTPS origin with its DNS name and the repository slug with each command.
+
+~~~sh
+rv forge https://forge.example.org shop repo < repo-read.key
+rv forge https://forge.example.org shop branches < repo-read.key
+rv forge https://forge.example.org shop open-issue "Inspect bore finish" < issue-write.key
+rv forge https://forge.example.org shop issue 7 < issue-read.key
+rv forge https://forge.example.org shop review-comment 12 "Verified dimensions." < pr-write-api.key
+rv forge https://forge.example.org shop events 18 < event-feed.key
+~~~
+
+`rv forge --help` lists the remaining arguments, including pinned branch search and PR creation. The client uses OpenSSL with hostname verification and the system CA store. For an explicitly trusted private CA, use `--ca FILE`. It returns JSON on standard output and exits with an error on an unsuccessful request. Requests are sent to one origin without following redirects.
+
+The REST base is `/repos/SLUG/api/v1`. Its GET returns repository identity. Send a JSON object with POST to `repo_branches`, `repo_browse`, `repo_search`, `discussion_list`, `discussion_get`, `issue_list`, `issue_get`, `pr_list` or `pr_get`. The reader uses the same arguments and limits as the corresponding MCP tools. The existing MCP URL is `/repos/SLUG/mcp`.
+
+## Event polling
+
+While issuing a Forge API credential with wake.consume, the owner can approve event polling for that key. The feed starts from events recorded after approval and binds the grant to the credential's generation. Rotate or revoke the credential to end access. Issue a new approved key to resume polling under a new generation.
+
+Send GET to `/repos/SLUG/api/v1/events`, with optional `?after=CURSOR`. Pass the last `next_after` in the next request. Responses contain up to 50 entries with an event ID, event kind, entity and Unix creation time. Use an appropriately scoped reader to retrieve the entity. Event polling does not create Wake jobs or require a live subscription during verified stop.
+
+## Verification
+
+`scripts/verify-native-integrations.py IP PATH_TO_RV STATE_PATH` runs in the isolated paired fixture using the built CLI. Pass the disposable owner password on standard input. Repeat with `--reopen` after a clean restart. The script tests the HTTPS client, credentials and their audiences, scoped REST reading and writing, MCP discovery and PR opening, a review comment, cursor resumption and revocation.

@@ -20,6 +20,7 @@ name = "rv-cli"
 version = "0.1.0"
 dependencies = [
  "rv-kernel",
+ "rv-mcp-gateway",
 ]
 
 [[package]]

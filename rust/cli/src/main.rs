@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 mod fs;
+mod forge;
 mod repo;
 // Use only the compiled version. The CLI never reads the sidecar's status file.
 #[allow(dead_code)]
@@ -126,6 +127,7 @@ fn run()->io::Result<ExitCode>{
             println!("Usage: rv [-C DIR] [--bare] COMMAND
 
 Commands:
+  forge --help                  Use the authenticated remote Forge
   init [-b BRANCH] [DIR]          Initialize a local repository
   init-bare [-b BRANCH] DIR       Create a new bare repository
   seed-bare SRC BRANCH DEST       Seed a new private bare repo
@@ -205,6 +207,7 @@ Use -- before exact paths.");
             return Ok(ExitCode::SUCCESS)
         }
     }
+    if cmd=="forge"{return forge::run(args)}
     if cmd=="init"||cmd=="init-bare"{return init_at(&base,cmd,args,bare).map(|()| ExitCode::SUCCESS)}
     if cmd=="seed-bare" && (args.len()==3 || (args.len()==4 && args[3]=="--source-bare")){
         let branch=as_str(&args[1])?;
