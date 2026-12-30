@@ -254,6 +254,14 @@ fn dynamic_row(r:&Intent,named:bool)->bool{
  matches!(&r.actor,Actor::Git(_)|Actor::BrowserBranch(_)|Actor::ForkReview{..})||r.old.is_some()
 }
 fn filename(n:u32,phase:u8)->String{format!("{n:04}.{}",phase as char)}
+pub(crate) fn contains_retired(dir:&File,mid:u64,branch:&str,until:Instant)->io::Result<bool>{
+ for name in files::list(dir,2*LIMIT as usize)?.into_iter().filter(|name|name.ends_with(".p")){
+  core::time(until)?;
+  let (raw,_)=files::get(dir,&name,RECORD+1,mid)?;
+  if raw.starts_with(b"pRPD1")&&Intent::read(&raw[1..])?.branch==branch{return Ok(true);}
+ }
+ Ok(false)
+}
 fn entry(name:&str)->io::Result<u32>{
  let b=name.as_bytes();
  if b.len()!=6||b[4]!=b'.'||!b[..4].iter().all(u8::is_ascii_digit)||!matches!(b[5],b'i'|b'p'|b'a'){return Err(bad());}
@@ -705,7 +713,7 @@ impl Journal<'_>{
  }
  pub(crate) fn prepare_delete(&self,cur:&Current,branch:&str,old:Ref,user:&[u8])->io::Result<DeleteStage<'_>>{
   if cur.consumed>=LIMIT||!safe_user(user)||!refs::can_delete_branch(branch)||!self.policy.good(branch,self.until)?||
-     !old.loose||cur.snap.tip(branch)!=Some(old)||cur.snap.packed_branches.contains(branch)||
+     cur.snap.loose_without_packed(branch)!=Some(old)||
      !cur.snap.locks.is_empty()||self.snapshot()?!=cur.snap{return Err(bad());}
   let (dir,leaf)=self.f.parent(branch,false)?;
   let parent=files::inode(&dir,true,self.f.mid)?;
@@ -923,6 +931,26 @@ mod resolution_tests{
   Intent{n:2,root:Id(1,2),db:Id(3,4),parent:Id(1,5),branch:"topic".into(),
    old:Some(reference(2,6)),new:reference(3,7),
    actor:Actor::Resolution(ResolutionTxn{action:SourceAction::Resolve,number:42,base:[1;20],revision:None}),packs:[9;32]}
+ }
+ #[test]
+ fn deletion_receipt_binds_the_original_ref_inode_and_archive_directory(){
+  let mut intent=resolution();
+  intent.new=intent.old.unwrap();
+  intent.actor=Actor::Delete{user:b"owner".to_vec(),archive:Id(1,8)};
+  let wire=intent.bytes();
+  assert_eq!(&wire[..4],b"RPD1");
+  assert_eq!(wire.len(),RECORD);
+  let decoded=Intent::read(&wire).unwrap();
+  assert_eq!(decoded.bytes(),wire);
+  assert_eq!(decoded.landed_ref(),None);
+  assert_eq!(decoded.old,intent.old);
+  assert_eq!(decoded.deleted(),Some(Id(1,8)));
+  for index in [56,116,125]{
+   let mut invalid=wire.clone();invalid[index]^=1;
+   assert!(Intent::read(&invalid).is_err());
+  }
+  intent.branch="main".into();
+  assert!(Intent::read(&intent.bytes()).is_err());
  }
  #[test]
  fn fork_provenance_is_bound_to_the_main_publication(){

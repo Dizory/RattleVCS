@@ -40,6 +40,9 @@ pub struct Snapshot{
 }
 impl Snapshot {
  pub fn tip(&self,branch:&str)->Option<Ref>{self.refs.get(branch).copied()}
+ pub(crate) fn loose_without_packed(&self,branch:&str)->Option<Ref>{
+  self.tip(branch).filter(|r|r.loose&&!self.packed_branches.contains(branch))
+ }
  pub fn ready(&self)->BTreeMap<String,Oid>{
   self.refs.iter().map(|(name,at)|(name.clone(),at.value)).collect()
  }
@@ -62,6 +65,23 @@ impl Snapshot {
   let new_entries=1+new_dirs+usize::from(!self.tip(branch).is_some_and(|r|r.loose));
   if self.entries.saturating_add(new_entries)>MAX_NAMESPACE{return Err(bad());}
   Ok(())
+ }
+}
+
+#[cfg(test)]
+mod archive_tests{
+ use super::*;
+
+ #[test]
+ fn deletion_requires_a_loose_ref_without_packed_fallback(){
+  let mut snap=Snapshot::default();
+  let loose=Ref{value:[1;20],inode:Id(1,2),mtime:(8,0),loose:true};
+  snap.refs.insert("topic".into(),loose);
+  assert_eq!(snap.loose_without_packed("topic"),Some(loose));
+  snap.packed_branches.insert("topic".into());
+  assert_eq!(snap.loose_without_packed("topic"),None);
+  snap.refs.insert("packed".into(),Ref{loose:false,..loose});
+  assert_eq!(snap.loose_without_packed("packed"),None);
  }
 }
 pub struct Fixture<'p>{

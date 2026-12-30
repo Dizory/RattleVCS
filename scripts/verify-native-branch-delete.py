@@ -15,6 +15,7 @@ here = Path(__file__).parent
 pull = runpy.run_path(str(here / "verify-native-pull-open.py"))
 squash = runpy.run_path(str(here / "verify-native-squash.py"))
 transport = runpy.run_path(str(here / "verify-native-git-scale.py"))
+release_api = runpy.run_path(str(here / "verify-native-release.py"))
 Client, check, pat, value, REPO = (pull[k] for k in ("Client", "check", "pat", "value", "REPO"))
 open_pull, confirmation, heads = (squash[k] for k in ("open_pull", "confirmation", "remote_refs"))
 clone, wire_post = (transport[k] for k in ("clone", "wire_post"))
@@ -23,7 +24,9 @@ clone, wire_post = (transport[k] for k in ("clone", "wire_post"))
 def create_branch(git, repo, name, filename=None, start="origin/main"):
     git("switch", "-qc", name, start)
     if filename:
-        (repo / filename).write_text(f"Content of {name}\n")
+        path = repo / filename
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"Content of {name}\n")
         git("add", filename)
     git("commit", "--allow-empty", "-qm", f"Fixture for {name}")
     git("push", "-q", "origin", f"HEAD:refs/heads/{name}")
@@ -49,6 +52,66 @@ def verify_archive(repo, branch, tip, old):
     matches = [ref for ref in (repo / "refs/rattlevcs/archive").iterdir()
                if ref.read_text() == tip + "\n" and inode(ref) == old]
     check(len(matches) == 1, "single private retention ref holds the original physical inode")
+
+
+def guarded_artifacts(client, git, repo):
+    package = "delete/package"
+    package_tip = create_branch(git, repo, package, "release-asset.txt")
+    packages = REPO + "/packages"
+    csrf = value(client.page(packages), "csrf")
+    client.page(packages, dict(csrf=csrf, action="publish-package", name="fixture-asset", version="1.0",
+                                pin=f"{package_tip}:{package}", path="release-asset.txt"), 303)
+
+    release = "delete/released"
+    release_tip = create_branch(git, repo, release, "retained-release.txt")
+    releases = REPO + "/releases"
+    csrf = value(client.page(releases + "?edit=0"), "csrf")
+    draft = client.page(releases, dict(csrf=csrf, action="draft", tag="deletion-proof", title="Deletion proof",
+                                     notes="Published from a pinned branch", pin=f"{release_tip}:{release}"), 303)
+    number = draft.rsplit("=", 1)[1]
+    client.page(releases, dict(csrf=csrf, action="attach", id=number, package=1, version=1), 303)
+    client.page(releases, dict(csrf=csrf, action="publish", id=number, version=2, channel="stable"), 303)
+
+    site = "delete/site"
+    site_tip = create_branch(git, repo, site, "guide/index.md")
+    pages = REPO + "/pages"
+    csrf = value(client.page(pages + "?manage=1"), "csrf")
+    preview = client.page(pages, dict(csrf=csrf, action="build", title="Deletion guide", path="guide",
+                                     pin=f"{site_tip}:{site}"), 303)
+    client.page(pages, dict(csrf=csrf, action="deploy", version=0, build=preview.rsplit("=", 1)[1]), 303)
+
+    workspace = "delete/workspace"
+    workspace_tip = create_branch(git, repo, workspace, "workspace-note.txt")
+    environments = REPO + "/environments"
+    csrf = value(client.page(environments), "csrf")
+    detail = client.page(environments, dict(csrf=csrf, action="create", name="Unfinished deletion fixture",
+                                           pin=f"{workspace_tip}:{workspace}"), 303)
+    client.page(environments, dict(csrf=csrf, action="add", id=detail.rsplit("=", 1)[1], version=1,
+                                   path="pending.txt", contents="Unpublished work"), 303)
+
+    result = {package: package_tip, release: release_tip, site: site_tip, workspace: workspace_tip}
+    for branch in result:
+        git("push", "-q", "origin", "--delete", branch, expected_failure=True)
+        client.page(REPO + "/branches/delete", removal_form(client, branch), 409)
+    return result
+
+
+def archive_repository(client, git, repo):
+    branch = "delete/repository-archived"
+    tip = create_branch(git, repo, branch, "archive-protection.txt")
+    lifecycle = runpy.run_path(str(here / "verify-native-repository-lifecycle.py"))
+    path = REPO + "/settings/archive"
+    fields = lifecycle["form_fields"](client.page(REPO + "/settings"), path, "csrf", "version", "action")
+    saved_delete = removal_form(client, branch)
+    client.page(path, fields, 303)
+    client.page(REPO + "/branches/delete", saved_delete, 403)
+    git("push", "-q", "origin", "--delete", branch, expected_failure=True)
+    check(heads(git).get(branch) == tip, "archival keeps the protected ref")
+    check("/branches/delete" not in client.page(REPO + "?branch=" + branch.replace("/", "%2F")), "archived repository hides deletion")
+    fields = lifecycle["form_fields"](client.page(REPO + "/settings"), path, "csrf", "version", "action")
+    check(fields["action"] == "restore", "archive lifecycle offers explicit restore")
+    client.page(path, fields, 303)
+    return {branch: tip}
 
 
 def fixture(client, token, git, repo, physical):
@@ -102,27 +165,21 @@ def fixture(client, token, git, repo, physical):
     internal = "fork-incoming/import-check"
     internal_tip = create_branch(git, repo, internal)
     git("push", "-q", "origin", "--delete", internal, expected_failure=True)
-
-    release = "delete/released"
-    release_tip = create_branch(git, repo, release, "retained-release.txt")
-    releases = REPO + "/releases"
-    csrf = value(client.page(releases + "?edit=0"), "csrf")
-    draft = client.page(releases, dict(csrf=csrf, action="draft", tag="deletion-proof", title="Deletion proof",
-                                     notes="Published from a pinned branch", pin=f"{release_tip}:{release}"), 303)
-    client.page(releases, dict(csrf=csrf, action="publish", id=draft.rsplit("=", 1)[1], version=1, channel="stable"), 303)
-    git("push", "-q", "origin", "--delete", release, expected_failure=True)
-    client.page(endpoint, removal_form(client, release), 409)
-    check(git("ls-remote", "--tags", "origin", "deletion-proof").split()[0] == release_tip, "published tag is preserved")
-
-    fixed = {"main": main, protect: guarded, internal: internal_tip, release: release_tip}
+    fixed = {"main": main, protect: guarded, internal: internal_tip, **guarded_artifacts(client, git, repo)}
     if "packed-base" in heads(git):
         fixed["packed-base"] = heads(git)["packed-base"]
         fixed["packed-shadow"] = create_branch(git, repo, "packed-shadow", start="origin/packed-shadow")
         for branch in ("packed-base", "packed-shadow"):
             git("push", "-q", "origin", "--delete", branch, expected_failure=True)
             client.page(endpoint, removal_form(client, branch), 409)
-    return dict(web=web, closed=closed, fixed=fixed, deleted={web_branch: [web_tip, web_inode],
-                target: [target_tip, target_inode], source: [source_tip, source_inode]})
+    deleted = {web_branch: [web_tip, web_inode], target: [target_tip, target_inode], source: [source_tip, source_inode]}
+    legacy = "delete/legacy"
+    if legacy in heads(git):
+        tip = heads(git)[legacy]
+        old = inode(physical / "refs/heads" / legacy) if physical else None
+        git("push", "-q", "origin", "--delete", legacy)
+        deleted[legacy] = [tip, old]
+    return dict(web=web, closed=closed, fixed=fixed, deleted=deleted)
 
 
 def verify(client, token, git, report, physical):
@@ -137,6 +194,11 @@ def verify(client, token, git, report, physical):
     check("web-unique.txt" in client.page(report["web"] + "/files"), "squashed review reads its deleted source")
     check("closed-source.txt" in client.page(report["closed"] + "/files"), "closed review reads two deleted branches")
     check("Fixture for delete/closed-source" in client.page(report["closed"] + "/commits"), "closed commits remain readable")
+    check(git("ls-remote", "--tags", "origin", "deletion-proof").split()[0] == report["fixed"]["delete/released"], "published tag is preserved")
+    asset = release_api["download"](client, REPO + "/packages?download=1", "application/octet-stream")
+    check(asset == b"Content of delete/package\n", "attached package still downloads exact bytes")
+    check("Content of delete/site" in client.page(REPO + "/pages"), "published site remains readable")
+    check("Unpublished work" in client.page(REPO + "/environments?id=1&file=pending.txt"), "unfinished workspace stays readable")
     git("fsck", "--strict", "--full")
 
 
@@ -145,6 +207,8 @@ def main():
     parser.add_argument("ip", type=ipaddress.IPv4Address)
     parser.add_argument("root", type=Path)
     parser.add_argument("--restart", action="store_true")
+    parser.add_argument("--legacy-setup", action="store_true")
+    parser.add_argument("--repository-archive", action="store_true")
     parser.add_argument("--witness-dir", type=Path)
     args = parser.parse_args()
     check(args.ip.is_private and not args.ip.is_unspecified and not args.ip.is_link_local, "private fixture IP required")
@@ -153,17 +217,29 @@ def main():
     client = Client(str(args.ip))
     client.page("/login", {"username": "owner", "password": password}, 303)
     token = pat(client)
+    if args.legacy_setup:
+        repo = args.root / "legacy-client"
+        args.root.mkdir(mode=0o700)
+        git = clone(client.ip, repo, token)
+        create_branch(git, repo, "delete/legacy", "legacy.txt")
+        print("Previous native owner published an ordinary branch and receipt.")
+        return
     report_file = args.root / "results.json"
     if args.restart:
         git = clone(client.ip, args.root / "reopened", token)
         report = json.loads(report_file.read_text())
     else:
-        args.root.mkdir(mode=0o700)
+        args.root.mkdir(mode=0o700, exist_ok=True)
         repo = args.root / "author"
         git = clone(client.ip, repo, token)
         report = fixture(client, token, git, repo, args.witness_dir)
+        if args.repository_archive:
+            report["fixed"].update(archive_repository(client, git, repo))
         report_file.write_text(json.dumps(report))
     verify(client, token, git, report, args.witness_dir)
+    if args.restart:
+        for tip, _ in report["deleted"].values():
+            git("cat-file", "-e", tip, expected_failure=True)
     print("Stock Git and browser deletion preserve archived reviews, guard refs and hide retention objects"
           + (" after restart." if args.restart else ", with strict fsck and inode witnesses."))
 

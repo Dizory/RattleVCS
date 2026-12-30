@@ -244,6 +244,7 @@ impl Smart {
     }
     pub(super) fn delete_browser_branch(&self,request:&fence::browser_branch::Delete<'_>)->fence::browser_branch::DeleteOutcome{
         use fence::browser_branch::DeleteOutcome::*;
+        if self.write_halted.load(Ordering::Acquire){return Uncertain;}
         let stop=Instant::now()+Duration::from_secs(8);
         let Ok(gate)=self.claim.enter()else{return Unavailable};
         let Ok(before)=self.view(stop)else{return Unavailable};
@@ -428,6 +429,13 @@ impl Smart {
                 Uncertain=>self.halt(),
                 Unavailable=>Reply::deletion_refused(&plan.branch,"branch deletion unavailable"),
             };
+        }
+        if plan.old.is_none()&&deletion{
+            match fence::branch_delete::retired(&self.claim,&publishing,&plan.branch,self.writer_pack_pin,stop){
+                Ok(false)=>{},
+                Ok(true)=>return Reply::deletion_refused(&plan.branch,"branch name is reserved by a deletion receipt"),
+                Err(_)=>return self.halt(),
+            }
         }
         let capsule=match self.storage(stop){Ok(c)=>c,Err(e)=>return e};
         let Some(prepared)=prepared else{return self.halt()};

@@ -476,4 +476,17 @@ pub fn run(op: &str, bytes:&[u8], tags: &[PublishedRelease]) -> Result<Vec<u8>,u
   let locked=Snapshot{refs:s.refs,dirs:vec![],locks:vec![b"topic"]};
   assert!(command(&valid,&locked,false).is_err());
  }
+
+ #[test]fn deletion_uses_one_exact_existing_ref_and_no_pack(){
+  let old=[b'1';40];
+  let snap=Snapshot{refs:vec![RefRow{name:b"feature",value:&old},RefRow{name:b"main",value:&old}],dirs:vec![],locks:vec![]};
+  let mut bytes=Vec::new();
+  pkt(&mut bytes,&[&old[..],b" ",ZERO,b" refs/heads/feature\0report-status"].concat());
+  bytes.extend_from_slice(b"0000");
+  assert_eq!(receive(&mut bytes.as_slice(),&snap,false),Err(POLICY));
+  assert_eq!(&receive(&mut bytes.as_slice(),&snap,true).unwrap()[..5],b"RNW1D");
+  bytes.extend_from_slice(b"PACK\0\0\0\x02\0\0\0\0");
+  bytes.extend_from_slice(&[0;20]);
+  assert_eq!(receive(&mut bytes.as_slice(),&snap,true),Err(BAD));
+ }
 }

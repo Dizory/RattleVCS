@@ -1,13 +1,27 @@
 // SPDX-License-Identifier: MIT
 //! Move a verified loose branch inode into private Git retention custody.
-use super::{automation, authorize, browser_branch::{Delete, DeleteOutcome as Outcome}, core,
+use super::{automation, authorize, browser_branch::{Delete, DeleteOutcome as Outcome}, core, files,
     finish, graph, ledger, open_guard, policy, pr_sql, refs, safe_pat, safe_user, sha256,
     Admission, Anchor, Oid, PackedObjects, PublishGate};
 use pr_sql::{n, V::T};
-use std::time::{Duration, Instant};
+use rv_kernel::ordinary_limits::BRANCH_ARCHIVE_NAMESPACE;
+use std::{io,time::{Duration, Instant}};
 
 pub fn supported(claim: &Admission) -> bool {
     !claim.initial_main() && !claim.followup_main() && (!claim.dynamic_new() || claim.named_dynamic())
+}
+
+/// A retired name must be refused before a received pack is installed.
+pub fn retired(claim: &Admission, gate: &PublishGate<'_>, branch: &str,
+    pack_pin: [u8; 32], until: Instant) -> io::Result<bool> {
+    gate.verify(claim)?;
+    let root = files::bare_dir(claim.repo_path())?;
+    let refs = files::directory(&root, "refs", files::mount(&root)?)?;
+    if files::optional(&refs, BRANCH_ARCHIVE_NAMESPACE)?.is_none() { return Ok(false); }
+    claim.receipts_complete_publish(gate, pack_pin, until)?;
+    let (side, mid) = claim.side();
+    let ledger = files::directory(side, super::admission::RECEIPTS, mid)?;
+    ledger::contains_retired(&ledger, mid, branch, until)
 }
 
 pub fn git(claim: &Admission, gate: &PublishGate<'_>, user: &[u8], pat: &[u8], branch: &str,
@@ -36,6 +50,7 @@ fn run(claim: &Admission, gate: &PublishGate<'_>, branch: &str, expected: Oid, a
         let db = open_guard(&auth, true)?;
         db.signed_id()?;
         if !authenticated(&db, until)? { return Some(Outcome::Denied); }
+        if super::repository_archived(claim)? { return Some(Outcome::Denied); }
         if !refs::can_delete_branch(branch) { return Some(Outcome::Protected); }
         if pr_sql::pending(&db, claim.slug())?.is_some() { return Some(Outcome::Uncertain); }
         let fixture = refs::Fixture::open(claim).ok()?;
@@ -49,7 +64,7 @@ fn run(claim: &Admission, gate: &PublishGate<'_>, branch: &str, expected: Oid, a
         let Ok(Ok(current)) = journal.recover(false) else { return Some(Outcome::Uncertain); };
         if current.replay_delete(branch, expected, actor) { return Some(Outcome::Deleted); }
         let Some(old) = current.snap.tip(branch).filter(|r| r.value == expected) else { return Some(Outcome::Stale); };
-        if !old.loose || current.snap.packed_branches.contains(branch) { return Some(Outcome::Packed); }
+        if current.snap.loose_without_packed(branch).is_none() { return Some(Outcome::Packed); }
         if current.consumed >= ledger::LIMIT { return Some(Outcome::Unavailable); }
         if n(&db, b"SELECT count(*) FROM pull_requests WHERE slug=?1 AND status='open' AND (source=?2 OR target=?2)", &[T(claim.slug()), T(branch)])? != 0 {
             return Some(Outcome::Dependencies);
@@ -58,7 +73,7 @@ fn run(claim: &Admission, gate: &PublishGate<'_>, branch: &str, expected: Oid, a
         // excludes another owner operation while their witnesses are current.
         let workspace = automation::catalog(claim, true)?;
         if let Some(workspace) = workspace.as_ref() {
-            if super::repository_archive::stored(workspace, claim.slug())? { return Some(Outcome::Protected); }
+            if super::repository_archive::stored(workspace, claim.slug())? { return Some(Outcome::Denied); }
             if n(workspace, b"SELECT count(*) FROM rules WHERE slug=?1 AND branch=?2", &[T(claim.slug()), T(branch)])? != 0 {
                 return Some(Outcome::Protected);
             }

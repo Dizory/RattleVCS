@@ -261,6 +261,10 @@ def verify(bridge, workspace, password):
     check(git("rev-parse", "HEAD", where=workspace / "received") == tip, "SSH clone observes exact published ref")
     check((workspace / "received" / "ssh-payload.bin").read_bytes() == payload, "SSH preserves a large packed blob")
 
+    git("push", "-q", "origin", "HEAD:refs/heads/ssh-drop", where=seed)
+    git("push", "-q", "origin", "--delete", "ssh-drop", where=seed)
+    check(not git("ls-remote", "--heads", source, "ssh-drop"), "SSH deleted the branch without a pack")
+
     path = fixture["REPO"] + "/tokens"
     page = client.page(path)
     revoke = re.search(r'<form [^>]+action="/r/sandbox/tokens/revoke"[^>]*>.*?</form>', page, re.S)
@@ -269,7 +273,7 @@ def verify(bridge, workspace, password):
     git("ls-remote", source, failed=True)
     git("commit", "-qm", "Rejected after revocation", "--allow-empty", where=seed)
     git("push", "-q", "origin", "HEAD:main", failed=True, where=seed)
-    print("Stock SSH authentication, clone, push, strict fsck and grant revocation passed")
+    print("Stock SSH authentication, clone, push, branch deletion, strict fsck and grant revocation passed")
 
 
 if __name__ == "__main__":
