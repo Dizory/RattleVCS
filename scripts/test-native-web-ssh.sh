@@ -139,7 +139,22 @@ stop_owner() {
     [[ ! -e /run/rattlevcs-git-ssh/broker.sock ]]
 }
 cleanup() {
-    if [[ -n ${daemon:-} ]]; then kill -TERM "$daemon" 2>/dev/null || true; wait "$daemon" 2>/dev/null || true; fi
+    # unshare --fork may keep TERM blocked while waiting for the listener.
+    # Address only this fixture's direct listener child, then let its wrapper
+    # exit. --kill-child covers an interrupted start before sshd is ready.
+    if [[ -n ${daemon:-} ]] && kill -0 "$daemon" 2>/dev/null; then
+        local listener=
+        read -r listener <"/proc/$daemon/task/$daemon/children" 2>/dev/null || true
+        if [[ $listener =~ ^[0-9]+$ ]]; then
+            kill -TERM "$listener" 2>/dev/null || true
+        fi
+        for _ in {1..30}; do
+            kill -0 "$daemon" 2>/dev/null || break
+            sleep .05
+        done
+        kill -KILL "$daemon" 2>/dev/null || true
+        wait "$daemon" 2>/dev/null || true
+    fi
     if [[ -n ${owner:-} ]]; then kill -TERM "$owner" 2>/dev/null || true; wait "$owner" 2>/dev/null || true; fi
 }
 trap cleanup EXIT
