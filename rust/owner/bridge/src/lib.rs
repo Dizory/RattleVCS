@@ -34,14 +34,14 @@ impl OwnerLanes{
  pub fn rest_read(&self,token:&str,op:rest_read::Request,body:&[u8],until:Instant)->Option<Reply>{
   self.accepts_rest_reads().then(||rest_read::invoke(&self.reader,op,token,body,until))
  }
- pub fn rest_open_pull(&self,token:&str,body:&[u8],until:Instant)->Option<Reply>{
+ pub fn rest_pull(&self,action:rv_owner_pr::RestAction,token:&str,body:&[u8],until:Instant)->Option<Reply>{
   const PR_WRITE:i64=256;
   if self.api_mask&PR_WRITE==0{return None}
   let grant=self.pr.as_ref()?;
   grant.current(&self.claim).ok()?;
   let lane=rv_owner_pr::Lane::new(&self.claim,grant.pin,grant.config);
   let lane=match &self.effects{Some(s)=>lane.with_effects(&**s),None=>lane};
-  let out=lane.rest_open(token,body,until);
+  let out=lane.rest(action,token,body,until);
   Some(Reply{status:out.status,body:out.body})
  }
 }

@@ -4,7 +4,7 @@
 mod json;
 use json::{Field,Params};
 use rv_owner_custody as owner;
-use owner::{Admission,Oid,PrAudience,PrCall,PrPrincipal,PrReply,PublishGate};
+use owner::{Admission,AgentReview,Oid,PrAudience,PrCall,PrPrincipal,PrReply,PublishGate,ReviewKind};
 use std::time::{Duration,Instant};
 
 const CAP:usize=8192;
@@ -23,6 +23,7 @@ pub struct Config {
  pub open:bool,
  pub ff_merge:bool,
 }
+pub enum RestAction { Open, Review }
 #[derive(Clone,Debug,Eq,PartialEq)]
 pub struct Reply{pub status:u16,pub body:Vec<u8>}
 impl Reply{
@@ -109,6 +110,24 @@ fn fast_forward(p:&Params)->Option<PrCall>{
  if from==base{return None}
  Some(PrCall::Merge{number:*n as u32,from,base})
 }
+fn review(p:&Params)->Option<PrCall>{
+ const FIELDS:[&str;7]=["number","seen","expected_source","expected_target","expected_revision","verdict","body"];
+ if !(6..=FIELDS.len()).contains(&p.len())||p.iter().any(|(key,_)|!FIELDS.contains(&key.as_str())){
+  return None;
+ }
+ let Field::Int(number)=field(p,"number")?else{return None};
+ let Field::Int(seen)=field(p,"seen")?else{return None};
+ let from=oid(text(p,"expected_source")?)?;
+ let base=oid(text(p,"expected_target")?)?;
+ let revision=match field(p,"expected_revision"){
+  None=>None,
+  Some(Field::Int(n))=>Some(u32::try_from(*n).ok()?),
+  _=>return None,
+ };
+ let verdict=ReviewKind::parse(text(p,"verdict")?)?;
+ let review=AgentReview::new(u32::try_from(*number).ok()?,revision,from,base,usize::try_from(*seen).ok()?,verdict,text(p,"body")?)?;
+ Some(PrCall::Review(review))
+}
 fn bearer(token:&str)->bool{
  bearer_for(token,"rva_mcp_")
 }
@@ -172,16 +191,18 @@ impl<'a> Lane<'a>{
   }
  }
 
- /// This REST action can only open a pinned pull request. Publication and
- /// credential revalidation use the same path as the existing MCP action.
- pub fn rest_open(&self,token:&str,body:&[u8],until:Instant)->Reply{
+ /// REST requests can open or review an exact pinned pull request.
+ /// Publication and credential revalidation use the gated PR path.
+ pub fn rest(&self,action:RestAction,token:&str,body:&[u8],until:Instant)->Reply{
   if !bearer_for(token,"rva_api_"){return auth()}
   if !self.config.open{return unavailable()}
   let audience=PrAudience::Api;
   let who=match self.principal(token,audience,until){Ok(p)=>p,Err(PrReply::Unauthorized)=>return auth(),Err(_)=>return unavailable()};
   if who.mask!=WRITE{return Reply::json(403,r#"{"error":"not permitted"}"#)}
   if body.len()>CAP{return Reply::json(413,r#"{"error":"too large"}"#)}
-  let Some(input)=json::params(body).and_then(|p|open(&p))else{return Reply::json(400,r#"{"error":"invalid pull request"}"#)};
+  let Some(input)=json::params(body).and_then(|p|match action{
+   RestAction::Open=>open(&p),RestAction::Review=>review(&p),
+  })else{return Reply::json(400,r#"{"error":"invalid pull request operation"}"#)};
   match self.publish(&who,token,audience,input,until){
    PrReply::Done{body,..} if json::params(body.as_bytes()).is_some()=>Reply{status:200,body:body.into_bytes()},
    PrReply::Unauthorized=>auth(),

@@ -15,9 +15,12 @@ Required scopes for API credentials:
   issue.write: open-issue TITLE [BODY], comment-issue NUMBER BODY, close-issue NUMBER, reopen-issue NUMBER
   pr.read: pulls, pull NUMBER
   pr.write: open-pull SOURCE SOURCE_OID TARGET TARGET_OID TITLE [BODY],
+            review-pull NUMBER SOURCE_OID TARGET_OID SEEN VERDICT [BODY],
             review-comment NUMBER BODY, close-pull NUMBER
   wake.consume (with event read enabled): events [AFTER]
 open-pull also accepts an MCP credential with pr.write.
+For review-pull, use the pull request's current comment_count for SEEN.
+VERDICT may be comment, approve, changes, or withdraw.
 
 Use the system CA store or select a specific trusted CA file with --ca.";
 
@@ -93,6 +96,22 @@ impl Operation {
                 let pull = number(n)?;
                 ("pr_comment", format!(r#"{{"number":{pull},"body":{}}}"#, quoted(body)),
                  Some(Receipt::PullComment { pull }))
+            }
+            ["review-pull", n, from, base, seen, verdict, rest @ ..] if rest.len() <= 1 => {
+                let pull = number(n)?;
+                let count = seen.parse::<u32>().ok().filter(|n| *n <= 128 && n.to_string() == *seen)?;
+                if !matches!(*verdict, "comment" | "approve" | "changes" | "withdraw") {
+                    return None;
+                }
+                let body = rest.first().copied().unwrap_or("");
+                let args = format!(
+                    r#"{{"number":{pull},"expected_source":{},"expected_target":{},"seen":{count},"verdict":{},"body":{}}}"#,
+                    quoted(from), quoted(base), quoted(verdict), quoted(body),
+                );
+                let receipt = Receipt::PullReview {
+                    pull, from: (*from).into(), base: (*base).into(), verdict: (*verdict).into(),
+                };
+                ("pr_review", args, Some(receipt))
             }
             ["close-pull", n] => {
                 let pull = number(n)?;

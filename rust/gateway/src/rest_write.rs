@@ -16,6 +16,12 @@ pub enum Receipt {
     PullClose {
         pull: i32,
     },
+    PullReview {
+        pull: i32,
+        from: String,
+        base: String,
+        verdict: String,
+    },
     PullOpen {
         source: String,
         source_oid: String,
@@ -32,9 +38,10 @@ impl Receipt {
         let Some(Field::Int(number)) = value(&row, "number") else {
             return false;
         };
-        if !(1..=i64::from(i32::MAX)).contains(number)
-            || text(&row, "author").is_none_or(str::is_empty)
-        {
+        let Some(author) = text(&row, "author") else {
+            return false;
+        };
+        if !(1..=i64::from(i32::MAX)).contains(number) {
             return false;
         }
         let slug = text(&row, "slug");
@@ -46,10 +53,27 @@ impl Receipt {
             } => {
                 slug == Some(repo)
                     && issue.is_none_or(|issue| i64::from(issue) == *number)
+                    && (issue.is_some() || !author.is_empty())
                     && status == Some(if *open { "open" } else { "closed" })
             }
             Self::PullClose { pull } => {
                 slug == Some(repo) && *number == i64::from(*pull) && status == Some("closed")
+            }
+            Self::PullReview {
+                pull,
+                from,
+                base,
+                verdict,
+            } => {
+                slug == Some(repo)
+                    && !author.is_empty()
+                    && matches!(value(&row, "pr_number"), Some(Field::Int(id)) if *id == i64::from(*pull))
+                    && matches!(value(&row, "revision"), Some(Field::Int(n)) if (0..=32).contains(n))
+                    && text(&row, "source_oid") == Some(from)
+                    && text(&row, "target_oid") == Some(base)
+                    && text(&row, "verdict") == Some(verdict)
+                    && text(&row, "body").is_some()
+                    && matches!(value(&row, "created_at"), Some(Field::Int(stamp)) if *stamp > 0)
             }
             Self::PullOpen {
                 source,
@@ -59,6 +83,7 @@ impl Receipt {
             } => {
                 slug == Some(repo)
                     && status == Some("open")
+                    && !author.is_empty()
                     && text(&row, "source") == Some(source)
                     && text(&row, "source_oid") == Some(source_oid)
                     && text(&row, "target") == Some(target)
@@ -80,6 +105,7 @@ impl Receipt {
                     _ => false,
                 };
                 agrees
+                    && !author.is_empty()
                     && text(&row, "body").is_some_and(|s| !s.trim().is_empty())
                     && matches!(value(&row, "created_at"), Some(Field::Int(stamp)) if *stamp > 0)
             }
@@ -99,6 +125,10 @@ mod tests {
         };
         let data = br#"{"slug":"shop","number":4,"status":"closed","author":"owner"}"#;
         assert!(close.validates("shop", data));
+        assert!(close.validates(
+            "shop",
+            br#"{"slug":"shop","number":4,"status":"closed","author":""}"#
+        ));
         assert!(!close.validates("other", data));
         assert!(!Receipt::Issue {
             number: Some(5),

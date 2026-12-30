@@ -8,7 +8,7 @@ The paired owner profile with the API writer enabled also serves scoped REST rea
 | List and read discussions | Forge API with discussion.read |
 | List and read issues or pull requests | Forge API with issue.read or pr.read |
 | Create, comment on, close or reopen issues | Forge API with issue.write |
-| Comment on or close pull requests | Forge API with pr.write |
+| Comment on, review or close pull requests | Forge API with pr.write |
 | Open a pull request with both reviewed branch tips | Forge API or Forge MCP with pr.write and the operator's PR opening grant |
 | Poll new repository events | Forge API with wake.consume and explicit event polling approval at issuance |
 
@@ -36,6 +36,8 @@ POST `issue_create` with `title` and `body`, `issue_comment` with `number` and `
 
 POST `pr_open` with `source`, `expected_source`, `target`, `expected_target`, `title`, and `body`. Both expected tips are full lowercase Git SHA-1 object identifiers. The server verifies both refs under the owner's publication gate. Moving a selected ref or opening a duplicate pull request returns HTTP 409. `rv forge open-pull SOURCE SOURCE_OID TARGET TARGET_OID TITLE [BODY]` sends an API credential to this endpoint and an MCP credential to the existing MCP action.
 
+POST `pr_review` with `number`, `expected_source`, `expected_target`, `seen`, `verdict`, and `body`. Use the latest `comment_count` from `pr_get` for `seen`. The current pair must match both live refs and the pull request's review revision. A known revision may also be sent as `expected_revision`, with 0 for the opening pair. Use `rv forge review-pull NUMBER SOURCE_OID TARGET_OID SEEN VERDICT [BODY]`. The verdict is `comment`, `approve`, `changes`, or `withdraw`. The receipt gives the reply number, pull request number, revision, pins, and recorded verdict. Agent decisions appear in the review conversation. Branch protection still requires its configured human approvals.
+
 A malformed request returns HTTP 400, an invalid or revoked credential returns 401, and a valid writer outside the operation's permitted scope or an archived repository returns 403. A state conflict returns 409. The CLI checks successful write receipts before printing them. After an interrupted response, read the object with an appropriately scoped credential to check whether the write reached the server.
 
 ## Event polling
@@ -48,4 +50,4 @@ Send GET to `/repos/SLUG/api/v1/events`, with optional `?after=CURSOR`. Pass the
 
 `scripts/verify-native-integrations.py IP PATH_TO_RV STATE_PATH` runs in the isolated paired fixture using the built CLI. Pass the disposable owner password on standard input. Repeat with `--reopen` after a clean restart. The script tests the HTTPS client, credentials and their audiences, scoped REST reading and writing, MCP discovery and PR opening, a review comment, cursor resumption and revocation.
 
-`scripts/verify-native-forge-pulls.py PATH_TO_RV` verifies REST and CLI pull request writes, pinned refs, archived repository rejection, and revocation on the fixture's loopback ingress. Pass the disposable owner password on standard input.
+`scripts/verify-native-forge-pulls.py PATH_TO_RV` verifies REST and CLI pull request writes, pinned review decisions, the human review requirement, archived repository rejection, and revocation on the fixture's loopback ingress. Pass the disposable owner password on standard input. Supply `--state FILE` on the first run and add `--reopen` after a clean restart to verify the recorded review and branch rule.

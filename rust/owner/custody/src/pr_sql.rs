@@ -40,7 +40,7 @@ pub fn act(db:&Db,sql:&[u8],args:&[V<'_>])->Option<()>{
  if q.step()!=DONE{return None;}
  q.finish()
 }
-fn text(db:&Db,sql:&[u8],args:&[V<'_>],max:usize)->Option<String>{
+pub(super) fn text(db:&Db,sql:&[u8],args:&[V<'_>],max:usize)->Option<String>{
  let q=db.pr_stmt(sql,args,true)?;if q.step()!=ROW{return None;}
  let v=q.text_pr(0,max)?;if q.step()!=DONE{return None;}
  q.finish()?;Some(v)
@@ -149,8 +149,8 @@ pub fn attempt()->Option<String>{
  (out.len()==22).then_some(out)
 }
 #[derive(Copy,Clone)]
-pub enum Kind{Opened,Merged}
-impl Kind{fn name(self)->&'static str{match self{Self::Opened=>"pr.opened",Self::Merged=>"pr.merged"}}}
+pub enum Kind{Opened,Merged,Reply(u32)}
+impl Kind{fn name(self)->&'static str{match self{Self::Opened=>"pr.opened",Self::Merged=>"pr.merged",Self::Reply(_)=>"pr.reply.created"}}}
 // return Some(None) only for quota/refusal, not for SQL failures.
 pub enum Author<'a>{Agent(&'a str),Human(&'a str)}
 impl Author<'_>{
@@ -168,7 +168,13 @@ pub fn plan_event<'a>(db:&Db,slug:&'a str,author:Author<'a>,kind:Kind,pr:u32,ts:
  // Agent ids have 22 characters. Human events exclude no subscriber and
  // store SQL NULL for origin_agent, exactly like browser issue events.
  let actor=author.name();let id=match author{Author::Agent(id)=>id,Author::Human(_)=>""};
- let entity=format!("pr:{pr}");let payload=format!(r#"{{"pr":{pr}}}"#);let kind=kind.name();
+ let entity=format!("pr:{pr}");
+ let payload=match kind{
+  Kind::Reply(reply) if (1..=2147483647).contains(&reply)=>format!(r#"{{"pr":{pr},"reply":{reply}}}"#),
+  Kind::Reply(_)=>return None,
+  _=>format!(r#"{{"pr":{pr}}}"#),
+ };
+ let kind=kind.name();
  if n(db,b"SELECT count(*) FROM main.forge_events WHERE slug=?1\0",&[T(slug)])?>=8192||
     n(db,b"SELECT count(*) FROM main.forge_events\0",&[])?>=32768{return Some(None)}
  let base="FROM main.forge_wake_subscriptions s JOIN main.forge_wake_filters f ON f.subscription_id=s.id AND f.kind=?3";

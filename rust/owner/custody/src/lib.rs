@@ -32,6 +32,11 @@ pub use cold_collab::{CollabQuery, CollabReply};
 pub use cold_mcp_acl::{ColdError,ColdRead,ColdMcpTrust,OWNER_WRITE,API_WRITE};
 pub use admission::{RosterMember,RosterSelector};
 mod pr_sql;
+mod pr_agent_review;
+#[path="../../../pr_review_note.rs"]
+mod pr_review_note;
+pub use pr_agent_review::AgentReview;
+pub use pr_review_note::ReviewKind;
 #[path="../../../pr_revisions.rs"]
 mod pr_revisions;
 #[path="../../../browser_pr.rs"]

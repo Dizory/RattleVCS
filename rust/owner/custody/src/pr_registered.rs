@@ -11,6 +11,7 @@ const MERGE:i64=512;
 pub enum PrCall{
  Open{source:String,target:String,from:Oid,base:Oid,title:String,body:String},
  Merge{number:u32,from:Oid,base:Oid},
+ Review(super::AgentReview),
 }
 #[derive(Debug)]
 pub enum PrReply{
@@ -445,6 +446,29 @@ fn registered(claim:&Admission,gate:&PublishGate<'_>,caller:Caller<'_>,input:PrC
   };
   if super::repository_archived(claim)?{return Some(PrReply::Denied);}
   match input{
+   PrCall::Review(input)=>{
+    let Some(agent)=&who else{return Some(PrReply::Denied)};
+    if !matches!(&caller,Caller::Agent{audience:PrAudience::Api,..})
+       || sql::subscribed(&db,slug,&agent.id)?{return Some(PrReply::Denied);}
+    let Some(row)=sql::row(&db,slug,input.number)? else{return Some(PrReply::Denied)};
+    let revision=current.review_pair(&row)?;
+    if row.status!="open"||[revision.source,revision.target]!=[input.from,input.base]
+       ||input.expected_revision.is_some_and(|expected|expected!=revision.number)
+       ||current.snap.tip(&row.source).map(|p|p.value)!=Some(input.from)
+       ||current.snap.tip(&row.target).map(|p|p.value)!=Some(input.base)
+       ||sql::n(&db,b"SELECT count(*) FROM main.pull_request_merges WHERE slug=?1 AND pr_number=?2\0",
+                 &[T(slug),N(input.number.into())])?!=0{
+     return Some(PrReply::Stale);
+    }
+    let result=super::pr_agent_review::apply(&db,slug,sql::Author::Agent(&agent.id),revision.number,&input)?;
+    if !matches!(result,PrReply::Done{..}){return Some(result);}
+    if j.snapshot().ok()?!=current.snap{return Some(PrReply::Stale);}
+    if !caller.authorized(&db,slug,&who,WRITE)?{return Some(PrReply::Unauthorized);}
+    if Instant::now()>=until{return Some(PrReply::Busy);}
+    gate.verify(claim).ok()?;db.signed_id()?;
+    if finish(&anchor,db).is_none(){return Some(PrReply::Uncertain);}
+    Some(result)
+   },
    PrCall::Open{source,target,from,base,title,body}=>{
     let author=caller.author(&who)?;
     let actor=author.name();

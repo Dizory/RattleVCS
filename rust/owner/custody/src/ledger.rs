@@ -271,6 +271,11 @@ impl Current{
  pub(crate) fn revision(&self,row:&crate::pr_sql::Row)->Option<crate::pr_revisions::Revision>{
   revision(row,&self.published)
  }
+ pub(crate) fn review_pair(&self,row:&crate::pr_sql::Row)->Option<crate::pr_revisions::Revision>{
+  Some(review_history(row,&self.published)?.last().copied().unwrap_or(crate::pr_revisions::Revision{
+   number:0,source:row.from,target:row.base,
+  }))
+ }
  pub(crate) fn versioned_resolution(&self,number:u32,revision:u32)->Option<(SourceAction,Oid,Oid,Oid)>{
   self.published.iter().find_map(|r| match r.actor{
    Actor::Resolution(txn) if txn.number==number&&txn.revision==Some(revision)=>
@@ -309,9 +314,12 @@ impl ResolutionReceipt{
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub(crate) enum PrPhase{Staged,Landed,Aborted}
 fn revision(row:&crate::pr_sql::Row,prior:&[Intent])->Option<crate::pr_revisions::Revision>{
+ review_history(row,prior)?.last().copied()
+}
+fn review_history(row:&crate::pr_sql::Row,prior:&[Intent])->Option<Vec<crate::pr_revisions::Revision>>{
  use crate::pr_revisions::{history,Change};
  let changes:Vec<_>=prior.iter().filter(|r|r.deleted().is_none()).map(|r|Change{branch:&r.branch,before:r.old.map(|v|v.value),after:r.new.value}).collect();
- history(&row.source,&row.target,row.from,row.base,&changes)?.last().copied()
+ history(&row.source,&row.target,row.from,row.base,&changes)
 }
 fn versioned_actor(actor:&Actor)->Option<(u32,u32)>{
  match actor{

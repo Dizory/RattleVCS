@@ -91,7 +91,7 @@ fn accept(h:&str)->(bool,bool){
 }
 // Exact REST writes with separate authorizations for the roster writer and
 // the registered PR publisher.
-enum RestWrite{Roster(u8),OpenPull}
+enum RestWrite{Roster(u8),Pull(rv_owner_pr::RestAction)}
 fn rest_operation(path:&str,slug:&str)->Option<RestWrite>{
  let tail=path.strip_prefix("/repos/")?.strip_prefix(slug)?.strip_prefix("/api/v1/")?;
  Some(RestWrite::Roster(match tail{
@@ -99,7 +99,8 @@ fn rest_operation(path:&str,slug:&str)->Option<RestWrite>{
   "issue_close"=>5,"issue_reopen"=>6,"pr_comment"=>7,"pr_close"=>8,"discussion_answer"|"discussions/answer"=>9,
   "wake_claim"=>10,"wake_status"=>11,"wake_finish"=>12,
   "wake/claim"=>13,"wake/status"=>14,"wake/finish"=>15,
-  "pr_open"=>return Some(RestWrite::OpenPull),
+  "pr_open"=>return Some(RestWrite::Pull(rv_owner_pr::RestAction::Open)),
+  "pr_review"=>return Some(RestWrite::Pull(rv_owner_pr::RestAction::Review)),
   _=>return None,
  }))
 }
@@ -185,7 +186,7 @@ impl Mcp{
   let backend=self.gateway.backend();
   let out=match (rest,read){
    (Some(RestWrite::Roster(op)),_)=>backend.rest(token,op,&body,stop).unwrap_or_else(unavailable),
-   (Some(RestWrite::OpenPull),_)=>backend.rest_open_pull(token,&body,stop).unwrap_or_else(unavailable),
+   (Some(RestWrite::Pull(action)),_)=>backend.rest_pull(action,token,&body,stop).unwrap_or_else(unavailable),
    (None,Some(op))=>backend.rest_read(token,op,&body,stop).unwrap_or_else(unavailable),
    (None,None)=>self.gateway.dispatch(&path,token,&body,stop),
   };
