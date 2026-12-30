@@ -6,6 +6,7 @@ use std::fs;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 const SCHEMA: &str = include_str!("schema.sql");
+const ORGANIZATIONS: &str = "-- Organization catalogue";
 pub(super) const LIMIT: i64 = 8 * 1024 * 1024;
 const ID: i64 = 1381381971;
 unsafe extern "C" {
@@ -26,7 +27,17 @@ fn init(db: &Db, binding: &str) -> Option<()> {
 fn attach(db: &Db, path: &str) -> Option<()> {
     db.exec(b"ATTACH DATABASE ?1 AS ws", &[T(path)])?;
     db.control(b"PRAGMA ws.synchronous=FULL")?;
-    (db.scalar(b"PRAGMA ws.synchronous", None)? == Some(2)).then_some(())
+    if db.scalar(b"PRAGMA ws.synchronous", None)? != Some(2) {
+        return None;
+    }
+    let mode = db.prepare(b"PRAGMA ws.journal_mode", false)?;
+    if unsafe { sqlite3_step(mode.0) } != SQLITE_ROW
+        || browser_issue::text(mode.0, 0, 6)?.as_str() != if path == ":memory:" { "memory" } else { "delete" }
+        || unsafe { sqlite3_step(mode.0) } != SQLITE_DONE
+    {
+        return None;
+    }
+    mode.finish()
 }
 
 pub(super) fn open(f: &volume::Fence, write: bool) -> Option<Db> {
@@ -90,10 +101,33 @@ pub(super) fn open(f: &volume::Fence, write: bool) -> Option<Db> {
     {
         return None;
     }
+    // Older development workspaces already use v1. Install the organization
+    // tables under the same gate before serving either workspace or ACL forms.
+    let tables = db.number(b"SELECT count(*) FROM ws.sqlite_schema WHERE type='table' AND name GLOB 'org_*'", &[])?;
+    if tables == 0 {
+        let (_, sql) = SCHEMA.split_once(ORGANIZATIONS)?;
+        for statement in sql.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+            db.control(statement.as_bytes())?;
+        }
+        db.control(b"COMMIT")?;
+        db.check_schema(f, true)?;
+    } else if tables != 7 {
+        return None;
+    }
     if !write {
         db.control(b"PRAGMA query_only=ON")?
     }
     Some(db)
+}
+
+pub(super) fn exists(f: &volume::Fence) -> Option<bool> {
+    let auth = Path::new(str::from_utf8(f.db_name.strip_suffix(&[0])?).ok()?).parent()?;
+    // A symlink or other malformed entry must reach the usual file validation.
+    match fs::symlink_metadata(auth.join("workspace.sqlite3")) {
+        Ok(_) => Some(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Some(false),
+        Err(_) => None,
+    }
 }
 
 pub(super) fn finish(db: Db, f: &volume::Fence) -> Option<()> {

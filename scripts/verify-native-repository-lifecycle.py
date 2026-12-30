@@ -176,7 +176,7 @@ def initial(owner, scratch):
 
 
 def verify_checkout(scratch, token, *, user="owner"):
-    refs = git(scratch, token, "ls-remote", "--heads", remote(), user=user)
+    refs = git(scratch, token, "ls-remote", "--heads", remote(), "refs/heads/main", user=user)
     require(refs.endswith("\trefs/heads/main"), "advertised main ref")
     git(scratch, token, "fetch", "-q", remote(), "main", user=user)
     require(git(scratch, token, "show", "FETCH_HEAD:README.md") == "# Lifecycle fixture", "fetched content")

@@ -99,3 +99,47 @@ CREATE TABLE ws.rules (
 ) STRICT;
 PRAGMA ws.application_id=1381381971;
 PRAGMA ws.user_version=1;
+
+-- Organization catalogue
+CREATE TABLE ws.org_organizations (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+ creator TEXT NOT NULL, created INTEGER NOT NULL
+) STRICT;
+CREATE TABLE ws.org_members (
+ org INTEGER NOT NULL REFERENCES org_organizations(id) ON DELETE CASCADE,
+ username TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('owner','admin','member')),
+ PRIMARY KEY(org,username)
+) STRICT;
+CREATE TABLE ws.org_repositories (
+ org INTEGER NOT NULL REFERENCES org_organizations(id) ON DELETE CASCADE,
+ slug TEXT NOT NULL UNIQUE,
+ PRIMARY KEY(org,slug)
+) STRICT;
+CREATE TABLE ws.org_teams (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ org INTEGER NOT NULL REFERENCES org_organizations(id) ON DELETE CASCADE,
+ name TEXT NOT NULL COLLATE NOCASE,
+ UNIQUE(org,id), UNIQUE(org,name)
+) STRICT;
+CREATE TABLE ws.org_team_members (
+ org INTEGER NOT NULL, team INTEGER NOT NULL, username TEXT NOT NULL,
+ PRIMARY KEY(org,team,username),
+ FOREIGN KEY(org,team) REFERENCES org_teams(org,id) ON DELETE CASCADE,
+ FOREIGN KEY(org,username) REFERENCES org_members(org,username) ON DELETE CASCADE
+) STRICT;
+CREATE TABLE ws.org_team_grants (
+ org INTEGER NOT NULL, team INTEGER NOT NULL, slug TEXT NOT NULL,
+ level INTEGER NOT NULL CHECK(level IN (1,2)),
+ PRIMARY KEY(org,team,slug),
+ FOREIGN KEY(org,team) REFERENCES org_teams(org,id) ON DELETE CASCADE,
+ FOREIGN KEY(org,slug) REFERENCES org_repositories(org,slug) ON DELETE CASCADE
+) STRICT;
+CREATE TABLE ws.org_access (
+ org INTEGER NOT NULL REFERENCES org_organizations(id),
+ slug TEXT NOT NULL, username TEXT NOT NULL,
+ direct INTEGER NOT NULL CHECK(direct BETWEEN 0 AND 2),
+ inherited INTEGER NOT NULL CHECK(inherited IN (1,2)),
+ PRIMARY KEY(slug,username)
+) STRICT;
+CREATE INDEX ws.org_access_by_organization ON org_access(org);
