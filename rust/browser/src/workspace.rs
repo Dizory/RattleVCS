@@ -338,6 +338,27 @@ pub(super) fn open_events(f: &volume::Fence, write: bool) -> Option<Db> {
     store::open(f, write)
 }
 
+/// Issue pages call this while retaining the same publication gate as their
+/// collaboration snapshot. Project forms post to the existing Projects route.
+pub(super) fn issue_project_panel(
+    f: &volume::Fence, slug: &str, digest: &[u8; 32], actor: &repo_facts::Actor,
+    words: browser_discussion::Words, issue: &repo_facts::Issue, editable: bool,
+) -> Option<String> {
+    let (db, attached) = open_acl(f, false)?;
+    if repo_facts::actor(&db, f, slug, digest)?.as_ref() != Some(actor) {
+        return None;
+    }
+    let context = Context {
+        db: &db, slug, actor, writable_repos: &[], op: "projects", words,
+        now: human_auth::now()?, repo: None, branches: &[], archived: !editable,
+    };
+    let panel = projects::issue_panel(
+        &context, i64::from(issue.id.get()), attached, issue.state == ui::issue::State::Closed,
+    ).ok()?;
+    finish_acl(f, db, attached, false)?;
+    Some(panel)
+}
+
 fn handle(
     f: &volume::Fence,
     slug: &str,

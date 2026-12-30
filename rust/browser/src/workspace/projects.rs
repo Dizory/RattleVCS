@@ -2,6 +2,8 @@
 //! A card always refers to a real issue in this repository. The built-in
 //! board contains every issue, named boards contain explicit selections.
 use super::*;
+mod issue_metadata;
+pub(super) use issue_metadata::panel as issue_panel;
 const COLORS: [&str; 7] = ["blue", "green", "red", "violet", "orange", "gray", "cyan"];
 const STAGES: [(&str, &str); 4] = [
     ("В планах", "Backlog"),
@@ -97,6 +99,11 @@ pub(super) fn apply(c: &Context, act: &str, f: &mut Fields) -> Result<String> {
     let p = f.filter("project")?;
     project(c, p)?;
     let back = format!("{base}?project={p}");
+    let from = f.opt("from");
+    let issue_return = from == "issue";
+    if !from.is_empty() && !(issue_return && matches!(act, "move" | "remove" | "ticket" | "tag" | "untag")) {
+        return Err(Error::Invalid);
+    }
     match act {
         "create-project" | "create-label" | "create-milestone" => {
             let title = f.name("name", if act == "create-label" { 32 } else { 64 })?;
@@ -187,6 +194,9 @@ pub(super) fn apply(c: &Context, act: &str, f: &mut Fields) -> Result<String> {
     }
     let i = f.id("issue")?;
     issue(c, i)?;
+    let redirect = |board: String| {
+        if issue_return { format!("/r/{s}/issues/{i}#issue-projects") } else { board }
+    };
     let version = f.number("version")?;
     let subject = format!("issue:{i}");
     match act {
@@ -208,7 +218,7 @@ pub(super) fn apply(c: &Context, act: &str, f: &mut Fields) -> Result<String> {
                     ON CONFLICT(slug,project,issue) DO UPDATE SET stage=excluded.stage,version=excluded.version,changed_by=excluded.changed_by,changed=excluded.changed
                     WHERE version=?5",&[T(s),N(p),N(i),N(stage),N(version),T(user),N(c.now)])?;
             c.audit("issue.moved", &subject, &format!("{p}/{stage}"))?;
-            Ok(format!("{back}#card-{i}"))
+            Ok(redirect(format!("{back}#card-{i}")))
         }
         "remove" if p > 0 => {
             c.change(
@@ -216,7 +226,7 @@ pub(super) fn apply(c: &Context, act: &str, f: &mut Fields) -> Result<String> {
                 &[T(s), N(p), N(i), N(version)],
             )?;
             c.audit("project.removed", &subject, &p.to_string())?;
-            Ok(back)
+            Ok(redirect(back))
         }
         "ticket" | "tag" | "untag" => {
             let old = c.n(
@@ -277,7 +287,7 @@ pub(super) fn apply(c: &Context, act: &str, f: &mut Fields) -> Result<String> {
                     &label.to_string(),
                 )?;
             }
-            Ok(format!("{back}&issue={i}"))
+            Ok(redirect(format!("{back}&issue={i}")))
         }
         _ => Err(Error::Invalid),
     }
@@ -291,9 +301,17 @@ struct Data {
     labels: Vec<[String; 3]>,
 }
 impl Data {
-    fn load(c: &Context, p: i64) -> Result<Self> {
+    fn load(c: &Context, p: i64, attached: bool) -> Result<Self> {
         let args = [T(c.slug), N(p)];
         let slug = &args[..1];
+        let members=c.get("SELECT username FROM main.users u WHERE role='owner' OR EXISTS
+            (SELECT 1 FROM main.repo_grants g WHERE g.username=u.username AND g.slug=?1) ORDER BY username",slug,512)?;
+        if !attached {
+            return Ok(Self {
+                boards: Vec::new(), columns: Self::defaults(), members,
+                milestones: Vec::new(), labels: Vec::new(),
+            });
+        }
         let boards = c.get(
             "SELECT id,name FROM ws.projects WHERE slug=?1 ORDER BY name",
             slug,
@@ -305,10 +323,8 @@ impl Data {
             6,
         )?;
         if columns.is_empty() {
-            columns = (1..=4).map(|i| [i.to_string(), format!("@{i}")]).collect()
+            columns = Self::defaults();
         }
-        let members=c.get("SELECT username FROM main.users u WHERE role='owner' OR EXISTS
-            (SELECT 1 FROM main.repo_grants g WHERE g.username=u.username AND g.slug=?1) ORDER BY username",slug,512)?;
         let milestones=c.get("SELECT m.id,m.name,m.due,m.closed,count(i.number),coalesce(sum(i.status='closed'),0)
           FROM ws.milestones m LEFT JOIN ws.tickets t ON m.slug=t.slug AND m.id=t.milestone
           LEFT JOIN main.issues i ON t.slug=i.slug AND t.issue=i.number WHERE m.slug=?1 GROUP BY m.id ORDER BY m.closed,m.due='',m.due,m.name",slug,48)?;
@@ -324,6 +340,9 @@ impl Data {
             milestones,
             labels,
         })
+    }
+    fn defaults() -> Vec<[String; 2]> {
+        (1..=4).map(|i| [i.to_string(), format!("@{i}")]).collect()
     }
     fn column<'a>(c: &Context, title: &'a str) -> &'a str {
         if let Some((ru, en)) = title
@@ -446,12 +465,29 @@ fn manage(c: &Context, d: &Data, p: i64, html: &mut String) {
     }
     html.push_str("</section></div>");
 }
-fn editor(c: &Context, d: &Data, p: i64, i: i64) -> Result<String> {
+#[derive(Clone, Copy)]
+enum Editor {
+    Board,
+    Issue { attached: bool },
+}
+impl Editor {
+    fn issue(self) -> bool {
+        matches!(self, Self::Issue { .. })
+    }
+}
+
+fn editor(c: &Context, d: &Data, p: i64, i: i64, surface: Editor) -> Result<String> {
     let t = |a: &'static str, b: &'static str| c.t(a, b);
     let key = [T(c.slug), N(i)];
-    let [title,status,v,assignee,milestone,priority]=c.get("SELECT i.title,i.status,coalesce(t.version,0),coalesce(t.assignee,''),coalesce(t.milestone,0),coalesce(t.priority,0)
-        FROM main.issues i LEFT JOIN ws.tickets t ON t.slug=i.slug AND t.issue=i.number WHERE i.slug=?1 AND i.number=?2",&key,1)?.pop().ok_or(Error::Missing)?;
-    let mut html = format!(
+    let attached = !matches!(surface, Editor::Issue { attached: false });
+    let query = if attached {
+        "SELECT i.title,i.status,coalesce(t.version,0),coalesce(t.assignee,''),coalesce(t.milestone,0),coalesce(t.priority,0)
+         FROM main.issues i LEFT JOIN ws.tickets t ON t.slug=i.slug AND t.issue=i.number WHERE i.slug=?1 AND i.number=?2"
+    } else {
+        "SELECT title,status,0,'',0,0 FROM main.issues WHERE slug=?1 AND number=?2"
+    };
+    let [title, status, v, assignee, milestone, priority] = c.get(query, &key, 1)?.pop().ok_or(Error::Missing)?;
+    let mut html = if surface.issue() { String::from(r#"<div class="ws-edit">"#) } else { format!(
         r#"<div class="ws-edit"><div><a href="/r/{}/issues/{i}">#{i} · {}</a> <span class="ws-state">{}</span></div>"#,
         c.slug,
         e(&title),
@@ -460,9 +496,9 @@ fn editor(c: &Context, d: &Data, p: i64, i: i64) -> Result<String> {
         } else {
             t("Закрыта", "Closed")
         }
-    );
+    ) };
     let save = button(t("Сохранить", "Save"), true);
-    let edit = |act| controls(c, p, &i.to_string(), &v, act);
+    let edit = |act| issue_metadata::form(c, p, i, &v, act, surface);
     let mut users = option("", t("Без исполнителя", "Unassigned"), assignee.is_empty());
     for [user] in &d.members {
         users.push_str(&option(user, user, *user == assignee))
@@ -481,6 +517,9 @@ fn editor(c: &Context, d: &Data, p: i64, i: i64) -> Result<String> {
             priority == n.to_string(),
         ))
     }
+    if surface.issue() {
+        html.push_str(&issue_metadata::summary(c, d, &assignee, &milestone, &priority));
+    }
     if c.can_write() {
         let _ = write!(
             html,
@@ -490,7 +529,7 @@ fn editor(c: &Context, d: &Data, p: i64, i: i64) -> Result<String> {
             t("Этап", "Milestone"),
             t("Приоритет", "Priority")
         );
-    } else {
+    } else if !surface.issue() {
         let _ = write!(
             html,
             r#"<p>{} · {} · P{priority}</p>"#,
@@ -501,11 +540,11 @@ fn editor(c: &Context, d: &Data, p: i64, i: i64) -> Result<String> {
                 .map_or("", |[_, n, ..]| n))
         );
     }
-    let tagged = c.get::<1>(
+    let tagged = if attached { c.get::<1>(
         "SELECT label FROM ws.tags WHERE slug=?1 AND issue=?2",
         &key,
         8,
-    )?;
+    )? } else { Vec::new() };
     let mut available = String::new();
     let _ = write!(
         html,
@@ -568,7 +607,7 @@ pub(super) fn view(c: &Context, mut q: Fields) -> Result<(String, String)> {
     }
     q.done()?;
     check_user(c, &by)?;
-    let d = Data::load(c, p)?;
+    let d = Data::load(c, p, true)?;
     let t = |a: &'static str, b: &'static str| c.t(a, b);
     let title = if p == 0 {
         t("Доска задач", "Issue board")
@@ -604,7 +643,7 @@ pub(super) fn view(c: &Context, mut q: Fields) -> Result<(String, String)> {
             t("К доске", "Back to board")
         );
         if i != 0 {
-            html.push_str(&editor(c, &d, p, i)?)
+            html.push_str(&editor(c, &d, p, i, Editor::Board)?)
         } else if c.can_write() {
             manage(c, &d, p, &mut html)
         } else {

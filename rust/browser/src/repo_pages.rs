@@ -44,6 +44,9 @@ pub(super) fn render(a:&facts::Actor,slug:&str,loc:ui::Locale,data:&facts::Data,
  render_with_review(a,slug,loc,data,features,pr::Compare::default())
 }
 pub(super) fn render_with_review(a:&facts::Actor,slug:&str,loc:ui::Locale,data:&facts::Data,features:Features,comparison:pr::Compare<'_>)->Option<String>{
+ render_scoped(a,slug,loc,data,features,comparison,"")
+}
+fn render_scoped(a:&facts::Actor,slug:&str,loc:ui::Locale,data:&facts::Data,features:Features,comparison:pr::Compare<'_>,projects:&str)->Option<String>{
  use facts::Data::*;
  let permitted=permission(a.access)?;
  let visible:Vec<_>=a.visible.iter().map(|s|ui::Slug::from_catalog(s)).collect::<Option<_>>()?;
@@ -70,7 +73,7 @@ pub(super) fn render_with_review(a:&facts::Actor,slug:&str,loc:ui::Locale,data:&
  let root=if can_edit(&row.author){Some(edit_version(&row.title,&row.body)?)}else{None};
  let replies=comments.iter().filter(|x|can_edit(&x.author)).map(|x|Some((x.id,edit_version("",&x.body)?))).collect::<Option<Vec<_>>>()?;
  let edits=EditVersions{root:root.as_deref(),replies:&replies};
- issue::detail(c,issue::Detail{repo:r,permission:permitted,issue:issue(row),body:&row.body,closed:row.closed.as_ref().map(|(n,t)|(n.as_str(),*t)),comments:&v,after:*after,mentions:&[],actions:issue_actions,edits}).ok()
+ issue::detail_with_projects(c,issue::Detail{repo:r,permission:permitted,issue:issue(row),body:&row.body,closed:row.closed.as_ref().map(|(n,t)|(n.as_str(),*t)),comments:&v,after:*after,mentions:&[],actions:issue_actions,edits},projects).ok()
  },
  DiscussionList(cats,topics,before,selected,search) if features.discussions=>{
  let cats:Vec<_>=cats.iter().map(|x|discussion::Category{number:x.id,name:&x.name,kind:x.kind}).collect();
@@ -130,7 +133,14 @@ pub fn page(f:&volume::Fence,path:&str,cookies:&[&str],mut features:Features)->R
  let (actor,data)=match facts::read(f,slug,selection,&d){Some(Some(v))=>v,Some(None)=>return not_found(),None=>return unavailable()};
  let Some(archive)=workspace::repository_archive::read(f,slug)else{return unavailable()};
  if archive.archived{features.archived();}
- let Some(page)=render(&actor,slug,loc,&data,features)else{return not_found()};
+ let page=match &data{
+  facts::Data::IssueDetail(row,..) if h.is_hot()&&!features.large=>{
+   let Some(panel)=workspace::issue_project_panel(f,slug,&d,&actor,l,row,features.issue_projects)else{return unavailable()};
+   render_scoped(&actor,slug,loc,&data,features,pr::Compare::default(),&panel)
+  },
+  _=>render(&actor,slug,loc,&data,features),
+ };
+ let Some(page)=page else{return not_found()};
  if page.len()>512*1024{return unavailable()}
  match facts::authorized(f,slug,&d,&actor){Some(true)=>(200,page),Some(false)=>not_found(),None=>unavailable()}
 }

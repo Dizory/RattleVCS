@@ -3227,6 +3227,11 @@ textarea:hover { border-color: var(--muted); }
 .gh-app .forge-search-link { flex: 0 0 2rem; min-height: 2rem; padding: 0; display: inline-grid; place-items: center; }
 .gh-app .forge-search-page { max-width: 57rem; }
 .gh-app #forge-search-results .pr-text { overflow-wrap: anywhere; }
+.gh-app .issue-projects { display: grid; gap: .75rem; margin-block: 1.2rem; }
+.gh-app .issue-project-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: .75rem; margin-block: 0 .75rem; }
+.gh-app .issue-project-summary dt { color: var(--wb-muted); font-size: .85rem; }
+.gh-app .issue-project-summary dd { margin: .25rem 0 0; overflow-wrap: anywhere; }
+.gh-app .issue-project-summary progress { inline-size: min(8rem, 100%); }
 .gh-app #code-insights { display: grid; gap: .75rem; margin-bottom: 1.5rem; }
 .gh-app #code-insights :is(.git-commit strong, .ws-rank span) { overflow-wrap: anywhere; }
 .gh-app #code-insights .git-commit > :last-child { flex: 0 0 auto; margin-inline-start: .5rem; }
