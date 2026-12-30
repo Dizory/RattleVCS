@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use Val::{Num as N, Text as T};
 mod activity;
+mod actions;
 mod archive;
 mod projects;
 mod release;
@@ -203,6 +204,7 @@ impl Context<'_> {
     fn view(&self, q: Fields) -> Result<(String, String)> {
         match self.op {
             "projects" => projects::view(self, q),
+            "actions" | "rules" => actions::view(self, q),
             "notifications" => activity::inbox(self, q),
             "insights" => activity::insights(self, q),
             "releases" | "packages" => release::view(self, q),
@@ -213,6 +215,7 @@ impl Context<'_> {
         let act = f.take("action")?;
         let location = match self.op {
             "notifications" => activity::apply(self, &act, &mut f)?,
+            "actions" | "rules" if self.can_write() => actions::apply(self, &act, &mut f)?,
             "projects" if self.can_write() => projects::apply(self, &act, &mut f)?,
             "releases" | "packages" if self.can_write() => release::apply(self, &act, &mut f)?,
             _ => return Err(Error::Denied),
@@ -309,7 +312,7 @@ fn handle(
         .collect::<Option<Vec<_>>>()?;
     let (chrome, r) =
         git_session::chrome(actor, &visible, slug, "main", loc, ui::RepoTab::Projects)?;
-    let branches = if matches!(op, "releases" | "packages") {
+    let branches = if matches!(op, "releases" | "packages" | "actions" | "rules") {
         repo.branches().ok()?
     } else {
         Vec::new()
@@ -342,7 +345,7 @@ fn handle(
         }
         ctx.apply(fields).map(|p| (303, p))
     } else if op == "archive.zip"
-        || matches!(op, "releases" | "packages") && fields.0.contains_key("download")
+        || matches!(op, "releases" | "packages" | "actions") && fields.0.contains_key("download")
     {
         release::export(&ctx, fields).map(|file| {
             download = Some(file);

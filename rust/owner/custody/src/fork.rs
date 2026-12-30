@@ -42,6 +42,7 @@ pub fn create_browser_fork(
     if !scope(source, target, request) { return Outcome::Denied; }
     (|| {
         gate.verify(target).ok()?;
+        if !super::automation::direct(target,"main")? {return Some(Outcome::Denied)}
         let expected = core::oid(request.expected.as_bytes())?;
         let auth = Anchor::open(target.auth_path().ok()?.to_owned())?;
         let old = open_guard(&auth, false)?;
@@ -98,6 +99,7 @@ pub fn create_browser_fork(
             || stage.rename().is_err() || stage.durable().is_err() || finish(&auth, db).is_none() {
             return Some(Outcome::Uncertain);
         }
+        super::automation::pushed(target,"main",expected,request.session.username);
         Some(Outcome::Created)
     })().unwrap_or(Outcome::Unavailable)
 }

@@ -83,6 +83,10 @@ pub(super) fn error(err: ReadError) -> Error {
     }
 }
 pub(super) enum Export {
+    Report {
+        id: i64,
+        bytes: Vec<u8>,
+    },
     Zip {
         branch: String,
         oid: String,
@@ -103,6 +107,11 @@ pub(crate) struct Download {
 impl Export {
     pub(super) fn build(self, repo: &git_session::Repository, slug: &str) -> Result<Download> {
         let out = match self {
+            Export::Report { id, bytes } => Download {
+                bytes,
+                name: format!("run-{id}.txt"),
+                kind: "text/plain; charset=utf-8",
+            },
             Export::Zip { branch, oid } => {
                 let snapshot = repo.snapshot(&branch, &oid, None).map_err(error)?;
                 let prefix = format!("{}-{}", slug, &snapshot.oid[..12]);

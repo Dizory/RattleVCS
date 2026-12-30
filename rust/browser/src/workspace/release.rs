@@ -15,7 +15,7 @@ fn version(x: &str) -> bool {
         && !x.ends_with(".lock")
         && x != "HEAD"
 }
-fn selection(c: &Context, f: &mut Fields) -> Result<(String, String)> {
+pub(super) fn selection(c: &Context, f: &mut Fields) -> Result<(String, String)> {
     let pin = f.take("pin")?;
     let (oid, branch) = pin.split_once(':').ok_or(Error::Invalid)?;
     if !rv_git::hex_id(oid.as_bytes()) || !rv_git::valid_branch(branch.as_bytes()) {
@@ -184,6 +184,11 @@ pub(super) fn export(c: &Context, mut q: Fields) -> Result<Export> {
             }
             Export::Zip { branch, oid }
         }
+        "actions" => {
+            let id=q.id("download")?;
+            let [oid,branch,status,log]=c.get("SELECT oid,branch,status,log FROM ws.runs WHERE slug=?1 AND id=?2",&[T(s),N(id)],1)?.pop().ok_or(Error::Missing)?;
+            Export::Report{id,bytes:format!("{s} / {branch} @ {oid}\n{status}\n\n{log}").into_bytes()}
+        }
         "releases" => {
             let id = q.id("download")?;
             let [branch,oid]=c.get("SELECT branch,oid FROM ws.releases WHERE slug=?1 AND id=?2 AND (channel!='draft' OR ?3)",
@@ -215,7 +220,7 @@ pub(super) fn export(c: &Context, mut q: Fields) -> Result<Export> {
     Ok(out)
 }
 
-fn pins(c: &Context, prefer: &str) -> String {
+pub(super) fn pins(c: &Context, prefer: &str) -> String {
     let mut out = String::new();
     let _ = write!(
         out,

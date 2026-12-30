@@ -43,6 +43,7 @@ pub fn create_browser_branch(
         let Ok(Ok(current)) = journal.recover(false) else { return Some(Outcome::Uncertain); };
         finish(&auth, old)?;
 
+        if !super::automation::direct(claim,request.target)? { return Some(Outcome::Denied); }
         if request.target == "main" || current.snap.tip(request.target).is_some()
             || current.snap.tip(request.source).is_none_or(|reference| reference.value != target)
             || current.consumed >= ledger::LIMIT
@@ -81,6 +82,7 @@ pub fn create_browser_branch(
             || stage.rename().is_err() || stage.durable().is_err() || finish(&auth, db).is_none() {
             return Some(Outcome::Uncertain);
         }
+        super::automation::pushed(claim,request.target,target,request.session.username);
         Some(Outcome::Created)
     })().unwrap_or(Outcome::Unavailable)
 }

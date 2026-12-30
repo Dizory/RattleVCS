@@ -43,6 +43,7 @@ pub mod browser_fork;
 mod fork;
 pub use fork::{permit_browser_fork,create_browser_fork};
 mod branch_create;
+mod automation;
 pub use branch_create::create_browser_branch;
 mod pr_registered;
 pub use pr_registered::{PrCall,PrReply,PrAudience,PrPrincipal,transport_pr_principal,pending_pr_guard,reconcile_pr_registered,call_pr_registered,open_browser_pr,merge_browser_pr,merge_commit_browser_pr,change_browser_pr_source};
@@ -390,6 +391,7 @@ fn publish(
     if !claim.followup_main()&&current.replay(branch,old,new,user){
         return Some(if ordinary_permit(anchor,slug,user,digest,until)?{FixtureOutcome::AlreadyDurable}else{FixtureOutcome::Denied});
     }
+    if !automation::direct(claim,branch)?{return Some(FixtureOutcome::Refused);}
     if current.snap.tip(branch).map(|r|r.value)!=old||current.consumed>=ledger::LIMIT{return Some(FixtureOutcome::Refused);}
     if claim.dynamic_new(){
         if current.snap.refs.is_empty(){
@@ -441,6 +443,7 @@ fn publish(
     if barrier("renamed").is_none()||stage.durable().is_err()||finish(anchor,db).is_none(){
         return Some(FixtureOutcome::Uncertain);
     }
+    automation::pushed(claim,branch,new,std::str::from_utf8(user).unwrap_or("git"));
     Some(FixtureOutcome::Durable)
 }
 

@@ -89,6 +89,7 @@ dependencies = [
 name = "rv-owner-custody"
 version = "0.1.0"
 dependencies = [
+ "rv-git",
  "rv-kernel",
  "rv-large",
 ]

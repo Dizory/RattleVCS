@@ -76,5 +76,26 @@ CREATE TABLE ws.release_files (
  slug TEXT NOT NULL, release INTEGER NOT NULL REFERENCES releases(id) ON DELETE CASCADE,
  package INTEGER NOT NULL REFERENCES packages(id), PRIMARY KEY(slug,release,package)
 ) STRICT;
+CREATE TABLE ws.workflows (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT NOT NULL, name TEXT NOT NULL COLLATE NOCASE,
+ script TEXT NOT NULL, trigger_branch TEXT NOT NULL, enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
+ author TEXT NOT NULL, updated INTEGER NOT NULL, version INTEGER NOT NULL CHECK(version>0),
+ UNIQUE(slug,name)
+) STRICT;
+CREATE TABLE ws.runs (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT NOT NULL,
+ workflow INTEGER NOT NULL REFERENCES workflows(id), version INTEGER NOT NULL, name TEXT NOT NULL,
+ branch TEXT NOT NULL, oid TEXT NOT NULL, actor TEXT NOT NULL, trigger TEXT NOT NULL,
+ started INTEGER NOT NULL, duration_ms INTEGER NOT NULL CHECK(duration_ms>=0),
+ status TEXT NOT NULL CHECK(status IN ('success','failure','error')),
+ script TEXT NOT NULL, log TEXT NOT NULL
+) STRICT;
+CREATE INDEX ws.run_target ON runs(slug,workflow,version,oid,id);
+CREATE TABLE ws.rules (
+ slug TEXT NOT NULL, branch TEXT NOT NULL, version INTEGER NOT NULL,
+ approvals INTEGER NOT NULL CHECK(approvals BETWEEN 0 AND 6),
+ check_id INTEGER NOT NULL, author TEXT NOT NULL, updated INTEGER NOT NULL,
+ PRIMARY KEY(slug,branch)
+) STRICT;
 PRAGMA ws.application_id=1381381971;
 PRAGMA ws.user_version=1;

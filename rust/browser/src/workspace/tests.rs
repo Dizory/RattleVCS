@@ -49,6 +49,36 @@ fn do_it(c: &Context, params: &str) -> Result<String> {
     c.db.control(b"RELEASE attempt").unwrap();
     result
 }
+
+#[test]
+fn owner_controls_the_checks_and_rules_require_current_versions(){
+ let db=fixture();
+ let a=account("owner",3);
+ let jane=account("jane",2);
+ let branches=vec![("main".to_owned(),"a".repeat(40))];
+ let mut flow=ctx(&db,&a,"one","actions");
+ flow.branches=&branches;
+ let writer=ctx(&db,&jane,"one","actions");
+ let mut rule=ctx(&db,&a,"one","rules");rule.branches=&branches;
+ let create="action=define&name=Preflight&script=require+LICENSE%0D%0Ano-conflicts&trigger=*&enabled=1&id=0&version=0";
+ assert_eq!(do_it(&writer,create),Err(Error::Denied));
+ assert_eq!(do_it(&flow,&create.replace("require+LICENSE","run+shell")),Err(Error::Invalid));
+ do_it(&flow,create).unwrap();
+ assert!(page(&flow,"").contains("Preflight"));
+ assert!(page(&flow,"edit=1").contains("require LICENSE"));
+ assert!(!page(&ctx(&db,&a,"two","actions"),"").contains("Preflight"));
+ let protect="action=protect&branch=main&version=0&workflow=1&approvals=1";
+ assert_eq!(do_it(&rule,&protect.replace("workflow=1","workflow=2")),Err(Error::Invalid));
+ do_it(&rule,protect).unwrap();
+ assert!(page(&rule,"").contains("Preflight"));
+ assert_eq!(do_it(&rule,protect),Err(Error::Conflict));
+ let disable=create.replace("enabled=1&id=0&version=0","enabled=0&id=1&version=1");
+ assert_eq!(do_it(&flow,&disable),Err(Error::Conflict));
+ do_it(&rule,"action=unprotect&branch=main&version=1").unwrap();
+ do_it(&flow,&disable).unwrap();
+ assert_eq!(do_it(&flow,&disable),Err(Error::Conflict));
+ assert!(page(&flow,"").contains("Paused"));
+}
 fn page(c: &Context, params: &str) -> String {
     c.view(if params.is_empty() {
         Fields::default()

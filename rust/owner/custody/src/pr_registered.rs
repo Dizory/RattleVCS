@@ -353,6 +353,7 @@ fn change_source(claim:&Admission,gate:&PublishGate<'_>,request:&SourceRequest<'
   return Some(PrReply::Existing(number));
  }
  if current.consumed>=super::ledger::LIMIT{return Some(PrReply::Limit);}
+ if !super::automation::direct(claim,&row.source)?{return Some(PrReply::Denied);}
  if !permitted(&db)?{return Some(PrReply::Denied);}
  gate.verify(claim).ok()?;
  let objects=plan.commit(actor,now()?,&subject,"")?;
@@ -392,6 +393,7 @@ fn change_source(claim:&Admission,gate:&PublishGate<'_>,request:&SourceRequest<'
   stage.durable().ok()?;
   gate.verify(claim).ok()?;guard.signed_id()?;
   finish(&anchor,guard)?;
+  super::automation::pushed(claim,&row.source,result,actor);
   Some(PrReply::Done{number,body:String::new(),ref_after:Some((row.source,result))})
  })();
  Some(outcome.unwrap_or(PrReply::Uncertain))
@@ -534,6 +536,9 @@ fn registered(claim:&Admission,gate:&PublishGate<'_>,caller:Caller<'_>,input:PrC
     let (Some(src),Some(dst))=(current.snap.tip(&row.source),current.snap.tip(&row.target))
       else{return Some(PrReply::Bad)};
     if src.value!=from||dst.value!=base{return Some(PrReply::Bad);}
+    if !super::automation::merge(claim,&db,&row.target,number,revision.unwrap_or(0),from,base)?{
+     return Some(PrReply::Denied);
+    }
     let subscribed=|db:&super::Db|match &who{
      Some(agent)=>sql::subscribed(db,slug,&agent.id),
      None=>Some(false),
@@ -632,6 +637,7 @@ fn registered(claim:&Admission,gate:&PublishGate<'_>,caller:Caller<'_>,input:PrC
      sql::complete(&guard,slug,&p,&row,true)?;
      gate.verify(claim).ok()?;guard.signed_id()?;
      finish(&anchor,guard)?;
+     super::automation::pushed(claim,&row.target,result,&actor);
      Some(PrReply::Done{number,body:format!(r#"{{"number":{number},"status":"merged","merged_oid":"{}"}}"#,core::hex(&result)),
          ref_after:Some((row.target.clone(),result))})
     })();

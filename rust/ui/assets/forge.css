@@ -3350,3 +3350,35 @@ textarea:hover { border-color: var(--muted); }
   .gh-app .gh-appbar .ws-inbox + .wb-profile { margin-left:0; }
   .gh-app .ws .ws-release form { grid-template-columns:minmax(0,1fr); }
 }
+
+/* Checks and repository policy */
+.gh-app .ws :is(.ws-editor,.ws-jobs) {
+  display:grid; grid-template-columns:minmax(0,1fr) minmax(17rem, .68fr);
+  gap:1.25rem; align-items:start;
+}
+.gh-app .ws .ws-jobs { grid-template-columns:minmax(13rem,18rem) minmax(0,1fr); }
+.gh-app .ws .ws-editor .ws-panel { margin-top:0; }
+.gh-app .ws .ws-editor form .ws-wide { flex-basis:100%; }
+.gh-app .ws .ws-flow { display:grid; gap:.77rem; }
+.gh-app .ws .ws-flow section {
+  display:grid; align-items:start; gap:.38rem;
+  padding:.8rem 0; border-top:1px solid var(--wb-rule);
+}
+.gh-app .ws .ws-flow :is(summary,form,a:not(.ws-title)) { color:var(--gh-link); cursor:pointer; font-size:.86rem; }
+.gh-app .ws .ws-flow form { display:grid; margin-top:.65rem; }
+.gh-app .ws .ws-flow a[aria-current] { color:var(--gh-link); }
+.gh-app .ws .ws-log,.gh-app .ws .ws-script {
+  display:block; font: .83rem/1.6 ui-monospace,SFMono-Regular,Consolas,monospace;
+  white-space:pre-wrap; overflow-wrap:anywhere; padding:.9rem; min-width:0;
+  background:var(--wb-bg); border:1px solid var(--wb-rule); border-radius:.45rem;
+}
+.gh-app .ws .ws-log { margin-block:.8rem; }
+.gh-app .ws .ws-status { display:flex; gap:.32rem; align-items:center; font-size:.85rem; }
+.gh-app .ws .ws-status span { font-size:1.05rem; line-height:1; }
+.gh-app .ws .ws-pass { color:var(--fgColor-success, #3fb950); }
+.gh-app .ws .ws-fail { color:var(--fgColor-danger, #f85149); }
+.gh-app .ws :is(.ws-note, .ws-panel p) { font-size:.9rem; line-height:1.55; color:var(--wb-muted); }
+@media(max-width:49rem){
+  .gh-app .ws :is(.ws-editor,.ws-jobs) { grid-template-columns:minmax(0,1fr); gap:.7rem; }
+  .gh-app .ws .ws-flow section { padding:.65rem 0; }
+}

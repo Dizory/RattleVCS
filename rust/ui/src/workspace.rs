@@ -35,10 +35,12 @@ pub fn page(
     let mut links = String::new();
     for (op, ru, en) in [
         ("projects", "Доска", "Board"),
+        ("actions", "Проверки", "Actions"),
         ("releases", "Релизы", "Releases"),
         ("packages", "Пакеты", "Packages"),
         ("notifications", "Уведомления", "Notifications"),
         ("insights", "Активность", "Activity"),
+        ("rules", "Правила веток", "Branch rules"),
     ] {
         let marker = current(section == op);
         let label = bilingual(c.locale, ru, en);
