@@ -24,7 +24,7 @@ impl ScanGate {
     pub fn new() -> Self {
         Self(Instant::now())
     }
-    fn reserve(&mut self, now: Instant) -> bool {
+    pub(super) fn reserve(&mut self, now: Instant) -> bool {
         if now.saturating_duration_since(self.0) < INTERVAL {
             return false;
         }

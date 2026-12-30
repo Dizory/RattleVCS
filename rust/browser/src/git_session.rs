@@ -7,12 +7,25 @@ use rv_ui as ui;
 use std::fs::File;
 use std::time::{Duration, Instant};
 
+pub(super) struct ReadGate<'a> {
+    fence: &'a volume::Fence,
+    _lock: Option<File>,
+}
+
+impl<'a> ReadGate<'a> {
+    pub fn acquire(fence: &'a volume::Fence) -> Result<Self, ReadError> {
+        let h = fence.maintenance().ok_or(ReadError::Unavailable)?;
+        let lock = h.hot_gate().ok_or(ReadError::Unavailable)?;
+        Ok(Self { fence, _lock: lock })
+    }
+}
+
 pub(super) struct Repository<'a> {
     fence: &'a volume::Fence,
     slug: &'a str,
     session: &'a [u8; 32],
     pub actor: facts::Actor,
-    _gate: Option<File>,
+    _gate: Option<ReadGate<'a>>,
     registration: Vec<u8>,
     until: Instant,
 }
@@ -25,6 +38,20 @@ impl<'a> Repository<'a> {
         timeout: Duration,
     ) -> Result<Self, ReadError> {
         Self::open_with(fence, slug, session, timeout, || {
+            facts::code_actor(fence, slug, session).map(|p| p.map(|actor| (actor, ())))
+        })
+        .map(|(repo, ())| repo)
+    }
+
+    /// Share a publication gate across the repositories in a single view.
+    pub fn under_gate(
+        gate: &'a ReadGate<'a>,
+        slug: &'a str,
+        session: &'a [u8; 32],
+        timeout: Duration,
+    ) -> Result<Self, ReadError> {
+        let fence = gate.fence;
+        Self::open_locked(fence, slug, session, timeout, None, || {
             facts::code_actor(fence, slug, session).map(|p| p.map(|actor| (actor, ())))
         })
         .map(|(repo, ())| repo)
@@ -49,8 +76,19 @@ impl<'a> Repository<'a> {
         timeout: Duration,
         read: impl FnOnce() -> Option<Option<(facts::Actor, T)>>,
     ) -> Result<(Self, T), ReadError> {
+        let gate = ReadGate::acquire(fence)?;
+        Self::open_locked(fence, slug, session, timeout, Some(gate), read)
+    }
+
+    fn open_locked<T>(
+        fence: &'a volume::Fence,
+        slug: &'a str,
+        session: &'a [u8; 32],
+        timeout: Duration,
+        gate: Option<ReadGate<'a>>,
+        read: impl FnOnce() -> Option<Option<(facts::Actor, T)>>,
+    ) -> Result<(Self, T), ReadError> {
         let h = fence.maintenance().ok_or(ReadError::Unavailable)?;
-        let gate = h.hot_gate().ok_or(ReadError::Unavailable)?;
         if h.is_hot() && h.agent_grants(slug).is_none() && !h.browser_peer(slug) {
             return Err(ReadError::Denied);
         }
@@ -305,10 +343,15 @@ impl<'a> Repository<'a> {
     }
 
     pub fn search(&self, args: &Params) -> Result<SearchReport, ReadError> {
-        self.prepare(ReadOp::SearchPage, args)?.finish_search(
+        self.search_until(args, self.until)
+    }
+
+    pub fn search_until(&self, args: &Params, until: Instant) -> Result<SearchReport, ReadError> {
+        let until = until.min(self.until);
+        prepare_read(self.root()?, &self.registration, ReadOp::SearchPage, args, until)?.finish_search(
             self.root()?,
             &self.registration,
-            self.until,
+            until,
             || self.authorized() == Some(true),
         )
     }

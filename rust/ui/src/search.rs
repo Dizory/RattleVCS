@@ -168,17 +168,21 @@ fn summary(l: Locale, result: Results<'_>, by_path: bool) -> String {
     html
 }
 
-fn result_path(home: &str, branch: &str, tip: Oid<'_>, hit: Hit<'_>) -> String {
-    let path = form_pct(hit.path);
+pub(super) fn result_href(home: &str, branch: &str, tip: Oid<'_>, path: &str, line: Option<usize>) -> Option<String> {
+    let path = form_pct(path);
     let mut href = format!(
         "{home}?branch={branch}&expected_tip={}&path={path}",
         tip.as_str()
     );
-    if let Some(line) = hit.line.filter(|line| (1..=MAX_LINE_LINKS).contains(line)) {
+    if let Some(line) = line.filter(|line| (1..=MAX_LINE_LINKS).contains(line)) {
         let _ = write!(href, "#L{line}");
     }
+    (href.len() <= MAX_URI_BYTES).then_some(href)
+}
+
+fn result_path(home: &str, branch: &str, tip: Oid<'_>, hit: Hit<'_>) -> String {
     let label = escape(hit.path);
-    if href.len() <= MAX_URI_BYTES {
+    if let Some(href) = result_href(home, branch, tip, hit.path, hit.line) {
         format!(
             r#"<a class="pull-title pr-text" href="{}" dir="auto">{label}</a>"#,
             escape(&href)

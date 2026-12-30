@@ -111,7 +111,7 @@ pub fn target(src:&str)->&str{
     }
     let p=src.split('?').next().unwrap_or("/");
     if p.len()>256{return "/"}
-    if matches!(p,"/"|"/login"|"/settings"|"/tokens"){return p}
+    if matches!(p,"/"|"/login"|"/search"|"/settings"|"/tokens"){return p}
     let Some(rest)=p.strip_prefix("/r/")else{return "/"};
     let (repo,sub)=rest.split_once('/').unwrap_or((rest,""));
     if !slug_ok(repo.as_bytes()){return "/"}
@@ -132,6 +132,11 @@ pub fn target(src:&str)->&str{
 }
 pub fn actor(f:&volume::Fence,d:&[u8;32])->Option<Option<(String,rv_ui::Role,String)>>{
     let db=Db::open(f,false)?;db.check_schema(f,false)?;
+    let result=session(&db,d)?;
+    human_auth::finish(f,db)?;
+    Some(result)
+}
+pub(super) fn session(db:&Db,d:&[u8;32])->Option<Option<(String,rv_ui::Role,String)>>{
     let q=b"SELECT u.username,u.role,s.csrf FROM main.sessions s JOIN main.users u ON s.username=u.username AND s.session_revision=u.session_revision WHERE s.digest=?1 AND s.expires_at>?2 LIMIT 2\0";
     let st=db.bound(q,&[Val::Blob(d),Val::Num(human_auth::now()?)],true)?;
     let r=match unsafe{sqlite3_step(st.0)}{
@@ -144,7 +149,7 @@ pub fn actor(f:&volume::Fence,d:&[u8;32])->Option<Option<(String,rv_ui::Role,Str
             Some((n,r,csrf))
         },_=>return None,
     };
-    st.finish()?;human_auth::finish(f,db)?;Some(r)
+    st.finish()?;Some(r)
 }
 #[allow(clippy::too_many_arguments)]
 pub fn change_preference(

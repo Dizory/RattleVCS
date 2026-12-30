@@ -153,6 +153,7 @@ pub use collaboration_routes::Action as Collaboration;
 pub mod public_events;
 
 pub fn lane<'a>(path:&'a str,method:&str)->Option<(Lane,Option<&'a str>)>{
+ if path=="/search"{return matches!(method,"GET"|"POST").then_some((Lane::Nested,None))}
  if path.len()>4096||!path.is_ascii()||path.bytes().any(|b|!(33..127).contains(&b))||path.contains('#'){return None}
  if let Some((slug,_))=public_events::request(path){return (method=="GET").then_some((Lane::Nested,Some(slug)))}
  if matches!(path,"/diff-view"|"/reviewed-file"){return (method=="POST").then_some((Lane::Gate,None))}

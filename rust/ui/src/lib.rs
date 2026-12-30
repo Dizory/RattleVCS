@@ -10,6 +10,7 @@ pub mod compare;
 pub mod commit;
 pub mod file_history;
 pub mod search;
+pub mod forge_search;
 mod source;
 mod readme;
 mod comment_markdown;
@@ -373,7 +374,7 @@ fn shell_at(c:Chrome<'_>,active:Active,repo:Option<RepoChrome<'_>>,body:&str,exa
     let inbox=repo.filter(|r|!r.features.large).map(|r|r.slug).or_else(||c.visible_repos.first().copied())
         .map_or_else(String::new,|s|workspace::inbox_link(l,s));
     fill(SHELL_3,&[&l.tr("wb.open_menu"),&icon("menu"),&fill(BRAND_0,&[MARK]),&crumb,&global_search(l,c.query,"global-q"),
-        &(inbox+&account_menu(c,active,&exact_return_to.map_or_else(||cookie_dest(repo,active),str::to_owned))),&tabs,&l.tr("wb.workspace"),&l.tr("wb.workspace"),&l.tr("wb.close_menu"),
+        &(forge_search::link(l)+&inbox+&account_menu(c,active,&exact_return_to.map_or_else(||cookie_dest(repo,active),str::to_owned))),&tabs,&l.tr("wb.workspace"),&l.tr("wb.workspace"),&l.tr("wb.close_menu"),
         &icon("close"),&global_search(l,c.query,"drawer-repo-query"),&repo_menu(c,repo.map(|r|r.slug)),
         if repo.is_some(){" gh-repo-content"}else{""},&notice(c.notice),body])
 }

@@ -7,6 +7,7 @@ mod git_session;
 mod repo_pages;
 mod workspace;
 mod repo_search;
+mod forge_search;
 mod repo_commit;
 mod repo_compare;
 mod repo_pull_open;
@@ -434,6 +435,11 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
  if auth_path{
   if matches!(path,"/login"|"/login?reset"){*delivery=Delivery::SignIn}
   return human_auth::route(stream,initial,f,&mut state.brake,cookie_head,method,path,origin,site,mode,dest,ct,len,&cookies);
+ }
+ if path=="/search"{
+  let result=forge_search::route(stream,initial,f,&mut state.search,method,origin,site,mode,dest,ct,len,&cookies);
+  if matches!(result.0,200|429){*delivery=Delivery::Search}
+  return result
  }
  if path=="/settings"||path.starts_with("/settings?")||matches!(path,"/users"|"/roles"){
   if state.owner.is_none() || !f.maintenance().is_some_and(|h|h.is_hot()&&h.agent_grants(&f.slug).is_some()){return not_found()}

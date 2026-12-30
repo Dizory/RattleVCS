@@ -3216,6 +3216,9 @@ textarea:hover { border-color: var(--muted); }
 /* The same desktop toolbar, type scale and focus ring as the source browser.
    Keep the board usable by keyboard, without drag gestures or inline scripts. */
 .gh-app .ws-inbox { flex-shrink: 0; width: 2rem; min-height: 2rem; padding: 0; display: inline-grid; place-items: center; }
+.gh-app .forge-search-link { flex: 0 0 2rem; min-height: 2rem; padding: 0; display: inline-grid; place-items: center; }
+.gh-app .forge-search-page { max-width: 57rem; }
+.gh-app #forge-search-results .pr-text { overflow-wrap: anywhere; }
 .gh-app .ws { color: var(--wb-text); min-width: 0; width: 100%; font: .875rem/1.5 var(--font-ui); }
 .gh-app .ws :where(article, section, div, li, form, aside, label) { min-width: 0; }
 .gh-app .ws :where(h1,h2,p,ul,figure,form) { margin: 0; }
@@ -3359,8 +3362,8 @@ textarea:hover { border-color: var(--muted); }
 .gh-app .ws .ws-release button { justify-self:start; }
 .gh-app .ws .ws-digest { font-size:.75rem; color:var(--wb-muted); }
 @media(max-width:49rem){
-  .gh-app .gh-appbar .ws-inbox { margin-left:auto; }
-  .gh-app .gh-appbar .ws-inbox + .wb-profile { margin-left:0; }
+  .gh-app .gh-appbar .forge-search-link { margin-left:auto; }
+  .gh-app .gh-appbar :is(.forge-search-link,.ws-inbox) + .wb-profile { margin-left:0; }
   .gh-app .ws .ws-release form { grid-template-columns:minmax(0,1fr); }
 }
 

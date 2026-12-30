@@ -641,6 +641,26 @@ fn pull_comment_text(body: &str) -> Option<&str> {
 }
 
 impl CommentRows<'_> {
+    pub(super) fn literal(
+        &self,
+        kind: Kind,
+        parent: Number,
+        word: &str,
+    ) -> Option<Option<(Number, String)>> {
+        self.first(kind, parent, Number::MIN, |row| {
+            let raw = text(row, 2, 2048)?;
+            let body = if kind == Kind::Pull {
+                pull_comment_text(&raw)
+            } else {
+                Some(raw.as_str())
+            };
+            let Some(body) = body.filter(|body| body.to_lowercase().contains(word)) else {
+                return Some(None);
+            };
+            Some(Some((num(row, 0)?, excerpt(body, word).0)))
+        })
+    }
+
     fn first<T>(
         &self,
         kind: Kind,
@@ -770,7 +790,7 @@ impl CommentRows<'_> {
 
 // Crop to the matching line in Unicode scalars, then return byte offsets in
 // the original (case-preserving) excerpt. One lowercased scalar can expand.
-fn excerpt(body: &str, word: &str) -> (String, std::ops::Range<usize>) {
+pub(super) fn excerpt(body: &str, word: &str) -> (String, std::ops::Range<usize>) {
     const WIDTH: usize = 160;
     let chars: Vec<char> = body.chars().collect();
     let mut begin = 0;

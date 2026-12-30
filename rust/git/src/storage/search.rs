@@ -25,33 +25,38 @@ static LAST:Mutex<Option<Instant>>=Mutex::new(None);
 pub enum Failure { Invalid, Stale, Unavailable }
 enum Stop { Limit(&'static str), Invalid, Unavailable }
 
-pub struct Selection {query:String,branch:String,tip:String,path:String,content:bool,limit:usize,html_lines:bool}
+pub struct Selection {query:String,branch:String,tip:String,path:String,content:bool,by_path:bool,limit:usize,html_lines:bool}
 fn good_segment(s:&str)->bool{
     graph_links::name_ok(s.as_bytes())&&!s.chars().any(unicode::name)
+}
+pub fn valid_query(query:&str)->bool{
+    query.len()<=256&&query.chars().count()<=128&&!query.trim().is_empty()&&
+        !query.chars().any(unicode::other)
 }
 impl Selection {
     pub fn parse(p:&Params,html_lines:bool)->Option<Self>{
         let mut q=None;let mut branch=None;let mut tip=None;
-        let mut path=String::new();let mut content=true;let mut limit=20;
+        let mut path=String::new();let mut content=true;let mut by_path=false;let mut limit=20;
         for (k,v) in p {
             match (k.as_str(),v){
                 ("query",Field::Text(s))=>q=Some(s.clone()),
                 ("branch",Field::Text(s))=>branch=Some(s.clone()),
                 ("expected_tip",Field::Text(s))=>tip=Some(s.clone()),
                 ("path",Field::Text(s))=>path=s.clone(),
-                ("mode",Field::Text(s)) if s=="path"||s=="content"=>content=s=="content",
+                ("mode",Field::Text(s)) if s=="path"||s=="content"||(html_lines&&s=="all")=>{
+                    content=s!="path";by_path=s!="content";
+                }
                 ("limit",Field::Int(v)) if (1..=40).contains(v)=>limit=*v as usize,
                 _=>return None,
             }
         }
         let query=q?;let branch=branch?;let tip=tip?;
-        if query.len()>256||query.chars().count()>128||query.trim().is_empty()||
-           query.chars().any(unicode::other)||!branch_policy::good_short(branch.as_bytes())||
+        if !valid_query(&query)||!branch_policy::good_short(branch.as_bytes())||
            !super::super::hex_id(tip.as_bytes())||tip.bytes().all(|b|b==b'0')||path.len()>MAX_PATH||
            (!path.is_empty()&&(path.split('/').count()>MAX_PARTS||path.split('/').any(|p|!good_segment(p)))){
             return None;
         }
-        Some(Self{query,branch,tip,path,content,limit,html_lines})
+        Some(Self{query,branch,tip,path,content,by_path,limit,html_lines})
     }
 }
 pub fn reserve()->Option<()>{
@@ -294,10 +299,13 @@ fn scan(r:&mut Reader,s:&Selection,b:&mut Budget)->Result<(),Stop>{
             for item in records.into_iter().take(room).rev(){
                 stack.push((item,path.clone(),next.clone(),depth+1,false))
             }
-        }else if s.content{
-            r.blob(&path,&node.oid,s,b)?;
-        }else if path.contains(&s.query){
-            b.record(&path,None)?;
+        }else{
+            if s.by_path&&path.contains(&s.query){
+                b.record(&path,None)?;
+            }
+            if s.content{
+                r.blob(&path,&node.oid,s,b)?;
+            }
         }
     }
     Ok(())

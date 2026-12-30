@@ -371,15 +371,21 @@ struct Catalogue {
  reviews: Vec<repo_facts::Pull>,
 }
 
+pub(super) fn visible(db:&Db,f:&volume::Fence,d:&[u8;32],name:&str,csrf:&str)->Option<Vec<String>>{
+ let h=f.maintenance()?;
+ let rows=registered(db)?;census(h,&rows,None,false)?;
+ let mut mine=Vec::new();
+ for slug in rows{
+  if (!h.is_hot()||slug==f.slug||h.browser_peer(&slug))&&browser_issue::principal(db,&slug,d)?.is_some_and(|a|a.name==name&&a.csrf==csrf){mine.push(slug)}
+ }
+ Some(mine)
+}
+
 fn snapshot(f:&volume::Fence,d:&[u8;32],inbox:bool)->Option<Option<Catalogue>>{
  let h=f.maintenance()?;
  let Some(who)=human_auth::live_session(f,d)? else{return Some(None)};
  let db=Db::open(f,false)?;db.check_schema(f,false)?;
- let rows=registered(&db)?;census(h,&rows,None,false)?;
- let mut mine=Vec::new();
- for slug in rows{
-  if (!h.is_hot()||slug==f.slug||h.browser_peer(&slug))&&browser_issue::principal(&db,&slug,d)?.is_some_and(|a|a.name==who.0){mine.push(slug)}
- }
+ let mine=visible(&db,f,d,&who.0,&who.1)?;
  // The active owner serves PRs only for its primary repository. No titles
  // or counts from a hidden repository are queried, even for an old request.
  let reviews=if inbox && h.is_hot() && mine.contains(&f.slug) && h.agent_grants(&f.slug).is_some(){
