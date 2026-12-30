@@ -11,7 +11,6 @@ use catalogue::{Catalogue,FILE as CATALOGUE};
 pub const GATE:&str=".rv-native-publish.lock";
 pub const INNER:&str=".rv-private-writer.lock";
 pub const RECEIPTS:&str="receipts";
-pub(crate) const MAX_NAMED_REPOSITORIES:usize=8;
 const LEASE:&str=".rv-forge.lock";
 #[path="../../../workspace_file.rs"]
 mod workspace_file;

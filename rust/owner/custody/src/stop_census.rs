@@ -6,7 +6,7 @@ use rv_kernel::ordinary_limits::{BRANCH_TRANSACTIONS, INDEXED_PACK, STORED_OBJEC
 // Detached or Application handback streams the immutable source and active
 // stores. Account separately for the intent, terminal and possible retained
 // loose ref for every transaction in the registered roster.
-const TRANSACTIONS:usize=BRANCH_TRANSACTIONS as usize*crate::admission::MAX_NAMED_REPOSITORIES;
+const TRANSACTIONS:usize=BRANCH_TRANSACTIONS as usize*crate::repository_limits::MAX_REPOSITORIES;
 const LOOSE_REF_BYTES:usize=40+1; // hexadecimal SHA-1 object ID and newline
 const RECEIPT_BYTES:usize=2*crate::browser_fork::RECEIPT_BYTES+1+LOOSE_REF_BYTES;
 const MAX_NODES:usize=2*STORED_OBJECTS+4096+3*TRANSACTIONS;
