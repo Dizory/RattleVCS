@@ -239,7 +239,7 @@ pub fn list(c:Chrome<'_>,s:PullList<'_>)->Result<String,Denial>{
     if form{toolbar.push_str(&create)}
     let label=l.text("pull.list_title");
     let h=code::header(l,slug,"pulls",label,"","",&toolbar,&large_policy(l,repo));
-    let listing=s.search.render(l,list_search::Results{
+    let listing=s.search.render(l,list_search::Results{projects:None,
         section:list_search::Section::Pulls,base:&base(slug),category:None,
         next:s.before.map(|v|v.get()),extra:&note,rows:&rows,empty:&empty(l,"pull","pull.none","pull.list_empty"),
     });

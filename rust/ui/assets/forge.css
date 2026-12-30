@@ -3232,6 +3232,13 @@ textarea:hover { border-color: var(--muted); }
 .gh-app .issue-project-summary dt { color: var(--wb-muted); font-size: .85rem; }
 .gh-app .issue-project-summary dd { margin: .25rem 0 0; overflow-wrap: anywhere; }
 .gh-app .issue-project-summary progress { inline-size: min(8rem, 100%); }
+.gh-app .record-query:has(.record-project-filters) { flex-wrap: wrap; }
+.gh-app .record-project-filters { display: flex; flex: 1 1 100%; gap: .45rem; flex-wrap: wrap; margin-block-start: .45rem; }
+.gh-app .record-project-filters select { flex: 0 1 12rem; min-width: 0; max-width: 100%; }
+.gh-app .issue-list-meta { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; margin: -.25rem 1rem .7rem 3.2rem; }
+.gh-app .issue-assignee { color: var(--wb-muted); font-size: .79rem; }
+.gh-app .issue-list-meta a { overflow-wrap: anywhere; }
+.gh-app .issue-list-meta a:hover { text-decoration: underline; }
 .gh-app #code-insights { display: grid; gap: .75rem; margin-bottom: 1.5rem; }
 .gh-app #code-insights :is(.git-commit strong, .ws-rank span) { overflow-wrap: anywhere; }
 .gh-app #code-insights .git-commit > :last-child { flex: 0 0 auto; margin-inline-start: .5rem; }
@@ -3333,11 +3340,11 @@ textarea:hover { border-color: var(--muted); }
 .gh-app .ws .ws-open:before { border-color:#349755; }
 .gh-app .ws .ws-tags { gap:.3rem; align-items:center; }
 .gh-app .ws .ws-tags:empty { display:none; }
-.gh-app .ws .ws-tag { display:inline-flex; max-width:100%; background:color-mix(in srgb,var(--tag) 14%,var(--wb-surface)); color:color-mix(in srgb,var(--tag) 40%,var(--wb-text)); border:1px solid color-mix(in srgb,var(--tag) 35%,transparent); padding:.08rem .5rem; font-size:.745rem; font-weight:500; border-radius:1rem; }
-.gh-app .ws .ws-blue { --tag:#347fe0; } .gh-app .ws .ws-red { --tag:#d44349; }
-.gh-app .ws .ws-green { --tag:#34a469; } .gh-app .ws .ws-violet { --tag:#9762de; }
-.gh-app .ws .ws-orange { --tag:#d58123; } .gh-app .ws .ws-gray { --tag:#818d99; }
-.gh-app .ws .ws-cyan { --tag:#1399af; }
+.gh-app :is(.ws,.issue-list-meta) .ws-tag { display:inline-flex; max-width:100%; background:color-mix(in srgb,var(--tag) 14%,var(--wb-surface)); color:color-mix(in srgb,var(--tag) 40%,var(--wb-text)); border:1px solid color-mix(in srgb,var(--tag) 35%,transparent); padding:.08rem .5rem; font-size:.745rem; font-weight:500; border-radius:1rem; }
+.gh-app :is(.ws,.issue-list-meta) .ws-blue { --tag:#347fe0; } .gh-app :is(.ws,.issue-list-meta) .ws-red { --tag:#d44349; }
+.gh-app :is(.ws,.issue-list-meta) .ws-green { --tag:#34a469; } .gh-app :is(.ws,.issue-list-meta) .ws-violet { --tag:#9762de; }
+.gh-app :is(.ws,.issue-list-meta) .ws-orange { --tag:#d58123; } .gh-app :is(.ws,.issue-list-meta) .ws-gray { --tag:#818d99; }
+.gh-app :is(.ws,.issue-list-meta) .ws-cyan { --tag:#1399af; }
 .gh-app .ws .ws-remove { padding: .2rem; border:none; background:none; color:var(--wb-muted); cursor:pointer; }
 .gh-app .ws .ws-move { display:flex; gap:.3rem; align-items:center; }
 .gh-app .ws .ws-move form:first-child { flex:1; }

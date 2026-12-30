@@ -39,6 +39,7 @@ pub fn parse(input: &str) -> Option<(&str, Page)> {
     let audit = base == "discussions" && tail == "audit";
     let id = if list || audit { None } else { Some(parse_number(tail)?) };
     let (mut before, mut after, mut category, mut q, mut sort) = (None, None, None, None, None);
+    let (mut label, mut assignee) = (None, None);
     for field in query.split('&').filter(|x| !x.is_empty()) {
         let (key, value) = field.split_once('=')?;
         match key {
@@ -53,10 +54,22 @@ pub fn parse(input: &str) -> Option<(&str, Page)> {
             "sort" if list && sort.is_none() => {
                 sort = Some(browser_issue::unquote(value.as_bytes(), "comments".len())?);
             }
+            "label" if list && base == "issues" && label.is_none() => {
+                label = Some(if matches!(value, "" | "0") { None } else { Some(parse_number(value)?) });
+            }
+            "assignee" if list && base == "issues" && assignee.is_none() => {
+                let name = browser_issue::unquote(value.as_bytes(), 32)?;
+                if !matches!(name.as_str(), "" | "@me" | "@none") && !browser_issue::username(&name) {
+                    return None;
+                }
+                assignee = Some(name);
+            }
             _ => return None,
         }
     }
-    let query = ListQuery::new(q.unwrap_or_default(), sort.as_deref().unwrap_or(""))?;
+    let mut query = ListQuery::new(q.unwrap_or_default(), sort.as_deref().unwrap_or(""))?;
+    query.projects.label = label.flatten();
+    query.projects.assignee = assignee.unwrap_or_default();
     let cursor = if list { before } else { after };
     let page = match base {
         "issues" => Page::Issues(id, cursor, query),
@@ -95,7 +108,7 @@ pub struct Topic{pub id:Number,pub category:String,pub kind:discussion::Kind,pub
 pub struct DiscussionReply{pub id:Number,pub parent:Option<Number>,pub depth:u8,pub body:String,pub author:String,pub created:i64,pub hidden:bool}
 pub struct Audit{pub id:Number,pub topic:Number,pub reply:Option<Number>,pub action:discussion::AuditAction,pub actor:String,pub reason:String,pub created:i64}
 pub struct Pull{pub id:Number,pub title:String,pub body:String,pub author:String,pub source:String,pub target:String,pub src:String,pub dst:String,pub merged:Option<String>,pub merged_by:Option<String>,pub state:pr::State,pub created:i64,pub publication:pr::Publication,pub count:u32,pub reviews:Option<pr::ReviewFacts>,pub candidates:Vec<String>}
-pub enum Data{IssueList(Vec<Issue>,Option<Number>,(u32,u32),ListSearch),IssueDetail(Issue,Vec<Comment>,Option<Number>),DiscussionList(Vec<Category>,Vec<Topic>,Option<Number>,Option<Number>,ListSearch),DiscussionDetail(Topic,Vec<DiscussionReply>,Option<Number>),Audit(Vec<Audit>,Option<Number>),PullList(Vec<Pull>,Option<Number>,ListSearch),PullDetail(Pull,Vec<Comment>,Option<Number>)}
+pub enum Data{IssueList(Vec<Issue>,Option<Number>,(u32,u32),ListSearch,Option<rv_ui::issue_projects::Listing>),IssueDetail(Issue,Vec<Comment>,Option<Number>),DiscussionList(Vec<Category>,Vec<Topic>,Option<Number>,Option<Number>,ListSearch),DiscussionDetail(Topic,Vec<DiscussionReply>,Option<Number>),Audit(Vec<Audit>,Option<Number>),PullList(Vec<Pull>,Option<Number>,ListSearch),PullDetail(Pull,Vec<Comment>,Option<Number>)}
 pub(super) fn actor(db:&Db,f:&volume::Fence,slug:&str,d:&[u8;32])->Option<Option<Actor>>{
  let h=f.maintenance()?;
  let catalog=repo_create::registered(db)?;repo_create::census(h,&catalog,None,false)?;
@@ -141,15 +154,32 @@ fn before(n:Option<Number>)->i64{n.map_or(2147483648,|v|i64::from(v.get()))}
 fn after(n:Option<Number>)->i64{n.map_or(0,|v|i64::from(v.get()))}
 #[cfg(test)]
 fn query(db:&Db,slug:&str,p:Page,a:&Actor)->Option<Option<Data>>{
- scoped_query(db,slug,p,a,None)
+ scoped_query(db,slug,p,a,None,None)
 }
-fn scoped_query(db:&Db,slug:&str,p:Page,a:&Actor,f:Option<&volume::Fence>)->Option<Option<Data>>{
+fn scoped_query(db:&Db,slug:&str,p:Page,a:&Actor,f:Option<&volume::Fence>,projects:Option<bool>)->Option<Option<Data>>{
  let data=match p{
  Page::Issues(None,c,query)=>{
- let rows=rows(db,format!("{ISSUE} WHERE i.slug=?1 LIMIT {}\0",MAX_ISSUES+1).as_bytes(),&[T(slug)],MAX_ISSUES,get_issue)?;
+ let mut rows=rows(db,format!("{ISSUE} WHERE i.slug=?1 LIMIT {}\0",MAX_ISSUES+1).as_bytes(),&[T(slug)],MAX_ISSUES,get_issue)?;
+ let listing=if let Some(attached)=projects {
+  let list=workspace::issue_project_listing(db,slug,attached,query.projects.clone())?;
+  if query.projects.active(){
+   rows.retain(|row|{
+    let meta=list.rows.get(&row.id);
+    let user=meta.map_or("",|v| v.assignee.as_str());
+    let assigned=match query.projects.assignee.as_str(){
+     ""=>true,"@me"=>user==a.name,"@none"=>user.is_empty(),needle=>user==needle,
+    };
+    assigned && query.projects.label.is_none_or(|tag|meta.is_some_and(|v|v.labels.contains(&tag)))
+   });
+  }
+  Some(list)
+ }else{
+  if query.projects.active(){rows.clear();}
+  None
+ };
  let (items,next,search)=list_search::select(rows,query,c,&a.name,false,list_search::CommentRows{db,slug})?;
  let counts=(*search.counts.get("open")?,*search.counts.get("closed")?);
- Data::IssueList(items,next,counts,search)
+ Data::IssueList(items,next,counts,search,listing)
  },
  Page::Issues(Some(id),c,_)=>{
  let n=N(i64::from(id.get()));let mut v=rows(db,format!("{ISSUE} WHERE i.slug=?1 AND i.number=?2 LIMIT 2\0").as_bytes(),&[T(slug),n],1,get_issue)?;
@@ -210,9 +240,12 @@ pub(super) fn pull_row(db:&Db,slug:&str,n:i64)->Option<Option<Pull>>{
  Some(v.pop())
 }
 pub(super) fn read(f:&volume::Fence,slug:&str,p:Page,d:&[u8;32])->Option<Option<(Actor,Data)>>{
- let db=Db::open(f,false)?;db.check_schema(f,false)?;
- let out=match actor(&db,f,slug,d)?{Some(a)=>scoped_query(&db,slug,p,&a,Some(f))?.map(|v|(a,v)),None=>None};
- human_auth::finish(f,db)?;Some(out)
+ let projects=matches!(&p,Page::Issues(None,..))&&f.maintenance().is_some_and(|h|h.is_hot());
+ let (db,attached)=if projects{workspace::open_acl(f,false)?}else{
+  let db=Db::open(f,false)?;db.check_schema(f,false)?;(db,false)
+ };
+ let out=match actor(&db,f,slug,d)?{Some(a)=>scoped_query(&db,slug,p,&a,Some(f),projects.then_some(attached))?.map(|v|(a,v)),None=>None};
+ workspace::finish_acl(f,db,attached,false)?;Some(out)
 }
 pub(super) fn authorized(f:&volume::Fence,slug:&str,d:&[u8;32],expected:&Actor)->Option<bool>{
  let db=Db::open(f,false)?;db.check_schema(f,false)?;
@@ -287,7 +320,7 @@ fn list_search_uses_repo_scoped_counts_and_legacy_sql_rows() {
         query(&db, slug, page, &actor).unwrap().unwrap()
     };
 
-    let Data::IssueList(items, None, counts, search) = choose("/r/a/issues?q=CAM+author%3A%40me+is%3Aopen&sort=comments") else { panic!("issues") };
+    let Data::IssueList(items, None, counts, search, _) = choose("/r/a/issues?q=CAM+author%3A%40me+is%3Aopen&sort=comments") else { panic!("issues") };
     assert_eq!(items.iter().map(|row| (row.id.get(), row.count)).collect::<Vec<_>>(), [(1, 2)]);
     assert_eq!(counts, (1, 1));
     assert_eq!(search.counts["all"], 2);
@@ -329,7 +362,7 @@ fn list_search_uses_repo_scoped_counts_and_legacy_sql_rows() {
  let db=Db(raw,Box::new(Instant::now()+Duration::from_secs(3)));
  let actor=Actor{name:"owner".into(),role:rv_ui::Role::Owner,csrf:"A".repeat(43),access:3,visible:vec!["sample".into()]};
  let facts=query(&db,"sample",Page::Issues(None,None,ListQuery::default()),&actor).unwrap().unwrap();
- let Data::IssueList(items,None,counts,_)=&facts else{panic!("list")};
+ let Data::IssueList(items,None,counts,..)=&facts else{panic!("list")};
  assert_eq!(counts,&(1,0));assert_eq!(items.len(),1);assert_eq!(items[0].title,"Rust <test>");
  let id=items[0].id;
  let details=query(&db,"sample",Page::Issues(Some(id),None,ListQuery::default()),&actor).unwrap().unwrap();

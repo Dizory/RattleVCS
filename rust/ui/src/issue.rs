@@ -22,17 +22,22 @@ fn projects(l:Locale,r:Slug<'_>,issue:Option<Number>,enabled:bool)->String{
  format!(r#"<a class="button button-neutral" href="{}/projects{query}">{}</a>"#,r.url(),l.tr(if issue.is_some(){"issue.projects.detail"}else{"issue.projects.list"}))
 }
 pub fn list(c:Chrome<'_>,s:List<'_>)->Result<String,Denial>{
+ list_with_projects(c,s,None)
+}
+pub fn list_with_projects(c:Chrome<'_>,s:List<'_>,project_list:Option<&issue_projects::Listing>)->Result<String,Denial>{
  let l=c.locale;let r=s.repo.slug;if !c.visible_repos.contains(&r){return Err(Denial::UnknownRepository)}
+ let base=route_link(r,RepoTab::Issues,None);
  let rows=s.issues.iter().map(|p|{
   let title=if p.title.is_empty(){l.text("issue.list.untitled")}else{p.title};
   let author=if p.author.is_empty(){String::new()}else{fill(TISSUE_LIST_0,&[&escape(p.author)])};
   let t=timestamp(p.created);let when=if t.is_empty(){t}else{fill(TISSUE_LIST_1,&[&t])};
   let n=p.comment_count.to_string();let cnt=if p.comment_count>0{fill(TISSUE_LIST_2,&[&l.named("issue.list.comment_count","{count}",&n),&icon("comment"),&n])}else{String::new()};
   fill(TISSUE_LIST_3,&[status(p.status).0,&route_link(r,RepoTab::Issues,Some(p.number)),&icon(if p.status==State::Closed{"done"}else{"issue"}),&escape(title),&p.number.to_string(),&author,&when,&(cnt+&list_search::tasks(l,p.body)),&chip(l,p.status,false),&icon("chevron"),
-    &s.search.hit(l,list_search::Section::Issues,&route_link(r,RepoTab::Issues,Some(p.number)),p.number.get())])
+    &(project_list.map_or_else(String::new,|m|m.badges(l,&base,s.search.q,s.search.sort,p.number))
+      +&s.search.hit(l,list_search::Section::Issues,&route_link(r,RepoTab::Issues,Some(p.number)),p.number.get()))])
  }).collect::<String>();
  let listing=s.search.render(l,list_search::Results{
-  section:list_search::Section::Issues,base:&route_link(r,RepoTab::Issues,None),category:None,
+  section:list_search::Section::Issues,base:&base,category:None,projects:project_list,
   next:s.before.map(|v|u64::from(v.get())),extra:"",rows:&rows,
   empty:&empty(l,"issue","issue.list.empty","issue.list.empty_hint"),
  });

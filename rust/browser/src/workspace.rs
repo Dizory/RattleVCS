@@ -338,6 +338,12 @@ pub(super) fn open_events(f: &volume::Fence, write: bool) -> Option<Db> {
     store::open(f, write)
 }
 
+pub(super) fn issue_project_listing(
+    db: &Db, slug: &str, attached: bool, filters: ui::issue_projects::Filters,
+) -> Option<ui::issue_projects::Listing> {
+    projects::list_scope(db, slug, attached, filters)
+}
+
 /// Issue pages call this while retaining the same publication gate as their
 /// collaboration snapshot. Project forms post to the existing Projects route.
 pub(super) fn issue_project_panel(

@@ -14,6 +14,7 @@ const QUERY_TOKENS: usize = 24;
 pub struct Query {
     q: String,
     order: Order,
+    pub(super) projects: rv_ui::issue_projects::Filters,
 }
 
 impl Query {
@@ -26,6 +27,7 @@ impl Query {
         Some(Self {
             q,
             order: Order::parse(sort)?,
+            projects: Default::default(),
         })
     }
 }

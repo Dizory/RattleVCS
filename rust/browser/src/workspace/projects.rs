@@ -3,7 +3,9 @@
 //! board contains every issue, named boards contain explicit selections.
 use super::*;
 mod issue_metadata;
+mod issue_list;
 pub(super) use issue_metadata::panel as issue_panel;
+pub(super) use issue_list::load as list_scope;
 const COLORS: [&str; 7] = ["blue", "green", "red", "violet", "orange", "gray", "cyan"];
 const STAGES: [(&str, &str); 4] = [
     ("В планах", "Backlog"),

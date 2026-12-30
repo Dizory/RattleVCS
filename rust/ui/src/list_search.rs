@@ -3,8 +3,9 @@
 //! Only cursor links preserve the current page. All links are ordinary GETs.
 use std::collections::BTreeMap;
 
-use crate::collab_view::{Number, tr2};
-use crate::{Locale, comment_markdown, empty, escape, form_pct, hidden, icon, list};
+use crate::collab_view::{tr2, Number};
+use crate::issue_projects::{Filters, Listing};
+use crate::{comment_markdown, empty, escape, form_pct, hidden, icon, list, Locale};
 
 #[derive(Clone, Copy)]
 pub struct Search<'a> {
@@ -34,6 +35,7 @@ pub(crate) struct Results<'a> {
     pub section: Section,
     pub base: &'a str,
     pub category: Option<Number>,
+    pub projects: Option<&'a Listing>,
     pub next: Option<u64>,
     pub extra: &'a str,
     pub rows: &'a str,
@@ -56,7 +58,14 @@ pub(crate) fn tasks(l: Locale, text: &str) -> String {
     )
 }
 
-fn href(base: &str, q: &str, sort: &str, category: Option<Number>, before: Option<u64>) -> String {
+fn href(
+    base: &str,
+    q: &str,
+    sort: &str,
+    category: Option<Number>,
+    before: Option<u64>,
+    filters: Option<&Filters>,
+) -> String {
     let mut args = Vec::new();
     if let Some(cat) = category {
         args.push(format!("category={cat}"));
@@ -70,10 +79,27 @@ fn href(base: &str, q: &str, sort: &str, category: Option<Number>, before: Optio
     if let Some(n) = before {
         args.push(format!("before={n}"));
     }
+    if let Some(filters) = filters {
+        if let Some(label) = filters.label {
+            args.push(format!("label={label}"));
+        }
+        if !filters.assignee.is_empty() {
+            args.push(format!("assignee={}", form_pct(&filters.assignee)));
+        }
+    }
     if args.is_empty() {
         escape(base)
     } else {
         escape(&format!("{base}?{}", args.join("&")))
+    }
+}
+pub(crate) fn project_url(base: &str, q: &str, sort: &str, filters: &Filters) -> String {
+    href(base, q, sort, None, None, Some(filters))
+}
+
+impl Results<'_> {
+    fn filters(&self) -> Option<&Filters> {
+        self.projects.map(|project| &project.filters)
     }
 }
 
@@ -241,7 +267,7 @@ impl Search<'_> {
         )
     }
     pub(crate) fn category_link(&self, base: &str, category: Option<Number>) -> String {
-        href(base, self.q, self.sort, category, None)
+        href(base, self.q, self.sort, category, None, None)
     }
 
     fn tools(&self, l: Locale, p: &Results<'_>) -> String {
@@ -252,7 +278,7 @@ impl Search<'_> {
             fields.push_str(&hidden("sort", self.sort));
         }
         let mine = self.mine_q.map_or_else(String::new, |q| {
-            let url = href(p.base, q, self.sort, p.category, None);
+            let url = href(p.base, q, self.sort, p.category, None, p.filters());
             format!(
                 r#"<a class="button button-neutral record-mine" href="{url}"{}>{}{}</a>"#,
                 current(self.mine),
@@ -260,11 +286,15 @@ impl Search<'_> {
                 l.tr("wb.filter.mine")
             )
         });
-        let reset = if !self.q.is_empty() || self.sort != "newest" || self.has_previous {
+        let reset = if !self.q.is_empty()
+            || self.sort != "newest"
+            || self.has_previous
+            || p.filters().is_some_and(Filters::active)
+        {
             let name = l.tr("wb.filter.reset");
             format!(
                 r#"<a class="record-reset" href="{}" aria-label="{name}" title="{name}">{}</a>"#,
-                href(p.base, "", "newest", p.category, None),
+                href(p.base, "", "newest", p.category, None, None),
                 icon("close")
             )
         } else {
@@ -275,12 +305,14 @@ impl Search<'_> {
             Pulls => "wb.filter.search_pulls",
             Discussions => "wb.filter.search_discussions",
         });
+        let projects = p.projects.map_or_else(String::new, |view| view.controls(l));
         format!(
             r#"<div class="record-tools">
           <form class="record-query" action="{}" method="get" role="search" aria-label="{label}">
             {fields}<div class="record-field">{}<input type="search" name="q" dir="auto"
               maxlength="512" autocomplete="off" spellcheck="false" aria-label="{label}" placeholder="{}" value="{}">{reset}</div>
             <button class="button button-neutral" type="submit">{}<span>{}</span></button>
+            {projects}
           </form>{mine}{}
         </div>"#,
             escape(p.base),
@@ -311,7 +343,7 @@ impl Search<'_> {
                 _ => continue,
             };
             active |= *selected && *key != "all";
-            let url = href(p.base, q, self.sort, None, None);
+            let url = href(p.base, q, self.sort, None, None, None);
             choices.push_str(&format!(
                 r#"<a href="{url}" data-review="{key}"{}>{}{}</a>"#,
                 current(*selected),
@@ -333,7 +365,7 @@ impl Search<'_> {
             let Some(q) = self.state_q.get(state) else {
                 continue;
             };
-            let url = href(p.base, q, self.sort, p.category, None);
+            let url = href(p.base, q, self.sort, p.category, None, p.filters());
             let count = self.counts.get(state).copied().unwrap_or(0);
             states.push_str(&format!(r#"<a href="{url}" data-state="{state}"{}>{}<span class="record-count">{count}</span></a>"#,current(self.state==state),l.tr(&format!("wb.filter.{state}"))));
         }
@@ -361,7 +393,7 @@ impl Search<'_> {
         let mut options = String::new();
         let mut caption = l.tr(orders[0].1);
         for (sort, key) in orders {
-            let url = href(p.base, self.q, sort, p.category, None);
+            let url = href(p.base, self.q, sort, p.category, None, p.filters());
             if sort == self.sort {
                 caption = l.tr(key);
             }
@@ -394,6 +426,7 @@ impl Search<'_> {
                 self.sort,
                 p.category,
                 self.prev_before.map(|v| u64::from(v.get())),
+                p.filters(),
             );
             links.push_str(&format!(
                 r#"<a rel="prev" href="{url}">{}{}</a>"#,
@@ -402,7 +435,7 @@ impl Search<'_> {
             ));
         }
         if let Some(n) = p.next {
-            let url = href(p.base, self.q, self.sort, p.category, Some(n));
+            let url = href(p.base, self.q, self.sort, p.category, Some(n), p.filters());
             links.push_str(&format!(
                 r#"<a rel="next" href="{url}">{}{}</a>"#,
                 l.tr("wb.filter.next"),

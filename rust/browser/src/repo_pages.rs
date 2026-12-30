@@ -64,9 +64,9 @@ fn render_scoped(a:&facts::Actor,slug:&str,loc:ui::Locale,data:&facts::Data,feat
  use repo_collaboration::edit_version;
  use ui::collab_view::EditVersions;
  match data{
- IssueList(rows,before,_,search)=>{
+ IssueList(rows,before,_,search,project_list)=>{
  let v:Vec<_>=rows.iter().map(issue).collect();
- issue::list(c,issue::List{repo:r,permission:permitted,issues:&v,search:list_search(search),before:*before,actions:issue_actions}).ok()
+ issue::list_with_projects(c,issue::List{repo:r,permission:permitted,issues:&v,search:list_search(search),before:*before,actions:issue_actions},project_list.as_ref()).ok()
  },
  IssueDetail(row,comments,after)=>{
  let v:Vec<_>=comments.iter().map(|x|issue::Comment{number:x.id,author:&x.author,body:&x.body,created:x.created,mentioned:None}).collect();

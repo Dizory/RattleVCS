@@ -19,7 +19,7 @@ pub(crate) fn text(s:Statement,col:i32,max:usize)->Option<String>{
  }
 }
 fn token(s:&str)->bool{s.len()==43&&s.bytes().all(alnum)}
-fn username(s:&str)->bool{
+pub(super) fn username(s:&str)->bool{
  let b=s.as_bytes();!b.is_empty()&&b.len()<=32&&b[0].is_ascii_lowercase()&&
  b.iter().all(|c|c.is_ascii_lowercase()||c.is_ascii_digit()||matches!(c,b'.'|b'_'|b'-'))
 }

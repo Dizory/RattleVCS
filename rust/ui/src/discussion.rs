@@ -53,7 +53,7 @@ pub fn list(c:Chrome<'_>,s:List<'_>)->Result<String,Denial>{
  }).collect::<String>();
  let audit=if s.actions.audit&&admin(c,s.permission){fill(TLIST_3,&[&(base.clone()+"/audit"),&l.tr("discussion.audit.title")])}else{String::new()};
  let toolbar=format!(r#"<div class="wb-discussion-toolbar">{filters}{audit}</div>"#);
- let listing=s.search.render(l,list_search::Results{
+ let listing=s.search.render(l,list_search::Results{projects:None,
   section:list_search::Section::Discussions,base:&base,category:s.selected,
   next:s.before.map(|v|u64::from(v.get())),extra:&toolbar,rows:&rows,
   empty:&empty(l,"comment","discussion.empty.topics",if s.categories.is_empty(){"discussion.empty.need_category"}else{"discussion.empty.category"}),
