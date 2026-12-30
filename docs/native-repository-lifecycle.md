@@ -1,0 +1,27 @@
+# Private repositories in the native Docker Application
+
+An owner can create a private repository from the repository catalogue. Names contain 1–63 lowercase ASCII letters, digits or hyphens and must start and end with a letter or digit. The paired installation admits up to eight repositories including the original anchor. Each new repository starts with an empty `main` and has its own access settings and Git tokens. The clone and push instructions are on the code page.
+
+Open **Git tokens** in the account menu and choose the repository. A viewer can issue a read token. A contributor can issue a write token while they hold the contributor grant. Owners manage a member's access in its settings. Each token belongs to one user and one repository. A grant change and a token revocation take effect under the same publication gate used by Git.
+
+The paired stores and the existing schema 6 authentication database keep their formats. New repositories live only on the active Forge volume. The browser, holding the owner's publication gate, writes a recoverable filesystem intent, creates the empty tree and records the database and physical registration. It publishes the member's complete, empty Git journal through a no-replace rename on the control volume. The pinned owner retires its previous epoch, verifies the exact new membership and admits it in the next epoch. Requests arriving during that brief handoff wait for the next owner. The next verified Docker stop includes every registered member, their receipt histories and their LFS data in the stopped-state proof.
+
+This slice reuses the native Git implementation and its existing object and branch validation. The new host coordination runs in Rust because it uses the existing descriptor passing, Linux capacity checks, leases and SQLite transactions in the Rust owner and browser. Machine and PR publication permissions remain tied to their separately enrolled anchor grants. The older detached full-anchor inspection command still accepts the original single-repository scope.
+
+## Backup and recovery
+
+Take a coordinated backup after a verified Docker handoff. Preserve the active Forge, control registry, journal, LFS stores and enrollment, sealed trust inputs and shutdown receipt together. A stopped receipt binds file identities. A copy with new inodes must pass the installation's operator enrollment and inspection process before serving requests. Restoring an older authorization database by itself can resurrect revoked access.
+
+An interrupted create leaves the application stopped for inspection if the outcome cannot be proved. After excluding all writers and backing up the exact stopped stores, run the following as the application service user in the same fixed mount layout. Use the existing sealed browser trust as the working directory. Credentials are unnecessary.
+
+```sh
+cd /srv/rattlevcs/browser-trust
+rv-browser --recover-application-repositories sandbox forge.example.org
+rv-enroll inspect-stop-state-application sandbox
+```
+
+Use the installation's enrolled slug and authority. The recovery command rolls back an unpublished, independently witnessed empty tree, or completes a committed member's physical registration and empty journal. It refuses incompatible evidence. The second command produces a stopped-state digest for operator review. It acquires both Forge and LFS leases and only reads the stores. A matching reviewed handoff must be restored through the operator's procedure before returning the application to service. The `ready` receipt is neither generated nor overwritten by these two commands.
+
+## Verification
+
+The synthetic Docker check creates a member over HTTP, rejects invalid and cross-origin forms, exercises viewer grants and revocation, transfers a commit through stock Git, runs `git fsck --strict`, and clones again after a verified stop and replacement. Run the existing Docker fixture with `scripts/test-docker-native.sh` and a locally built native image. The test only uses disposable stores and an isolated network. `scripts/verify-native-repository-lifecycle.py` is its browser and Git client.

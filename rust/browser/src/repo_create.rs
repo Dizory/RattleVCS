@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! One explicitly selected, empty .29 bare repo on a STOPPED registered copy.
+//! Journaled creation of an empty private repository on an admitted copy.
 use super::*;
 use copy_lease as fs;
 use std::fs::File;
@@ -30,21 +30,22 @@ fn checkpoint(n:u8){
   unsafe{kill(getpid(),19);}
  }
 }
-struct Intent{slug:String,nonce:String}
+struct Intent{slug:String,nonce:String,live:bool}
 impl Intent{
- fn new(slug:&str)->Option<Self>{
+ fn new(slug:&str,live:bool)->Option<Self>{
   let mut raw=[0u8;32];if unsafe{RAND_bytes(raw.as_mut_ptr(),32)}!=1{return None}
   let mut nonce=String::new();const A:&[u8]=b"0123456789abcdef";
   for b in raw{nonce.push(A[(b>>4) as usize] as char);nonce.push(A[(b&15) as usize] as char);}
-  Some(Self{slug:slug.to_string(),nonce})
+  Some(Self{slug:slug.to_string(),nonce,live})
  }
  fn mark(&self)->String{format!("{}:{}",self.slug,self.nonce)}
- fn file(&self)->String{format!("RATTLE-EMPTY-REPOSITORY-V1\n{}\n",self.mark())}
+ fn file(&self)->String{format!("RATTLE-EMPTY-REPOSITORY-V{}\n{}\n",if self.live{2}else{1},self.mark())}
  fn parse(b:&[u8])->Option<Self>{
-  let s=str::from_utf8(b).ok()?.strip_prefix("RATTLE-EMPTY-REPOSITORY-V1\n")?.strip_suffix('\n')?;
+  let (version,s)=str::from_utf8(b).ok()?.strip_suffix('\n')?.split_once('\n')?;
+  let live=match version{"RATTLE-EMPTY-REPOSITORY-V1"=>false,"RATTLE-EMPTY-REPOSITORY-V2"=>true,_=>return None};
   let (slug,n)=s.split_once(':')?;
   if !fs::slug(slug)||!fs::code(n.as_bytes()){return None}
-  Some(Self{slug:slug.to_string(),nonce:n.to_string()})
+  Some(Self{slug:slug.to_string(),nonce:n.to_string(),live})
  }
 }
 pub(super) fn registered(db:&Db)->Option<Vec<String>>{
@@ -106,7 +107,48 @@ fn record_member(h:&fs::Handoff,intent:&Intent,expect:(u64,u64))->Option<()>{
  if let Some(_)=fs::entry(&h.registry,&intent.slug)?{
   if fs::read(&h.registry,&intent.slug,220)?!=proof.as_bytes(){return None}
  }else{fs::write(&h.registry,&intent.slug,proof.as_bytes())?;}
- fs::synced(&h.registry)?;check_member(h,&intent.slug)
+ fs::synced(&h.registry)?;check_member(h,&intent.slug)?;
+ if intent.live{record_journal(h,intent,expect)?;}
+ Some(())
+}
+
+fn journal_contents(dir:&File,binding:&[u8],complete:bool)->Option<()>{
+ let entries=fs::names(dir,3)?;
+ if entries.iter().any(|name|!matches!(name.as_str(),"binding"|".rv-private-writer.lock"|"receipts"))||complete&&entries.len()!=3{return None}
+ if fs::entry(dir,"binding")?.is_some(){
+  let current=fs::read(dir,"binding",binding.len())?;
+  if complete&&current!=binding||!binding.starts_with(&current){return None}
+ }
+ if fs::entry(dir,".rv-private-writer.lock")?.is_some(){fs::read(dir,".rv-private-writer.lock",0)?;}
+ if fs::entry(dir,"receipts")?.is_some(){fs::names(&fs::dir(dir,"receipts")?,0)?;}
+ Some(())
+}
+
+// The Forge intent already proves the committed empty repository. Stage on
+// the journal's own mount, then make the complete binding visible at once.
+// An interrupted staging directory belongs to this exact intent only.
+fn record_journal(h:&fs::Handoff,intent:&Intent,identity:(u64,u64))->Option<()>{
+ let root=h.journal_root()?;
+ let binding=h.member_binding(&intent.slug,&intent.mark(),identity)?;
+ let binding=binding.as_bytes();
+ let temporary=format!(".creating-{}",intent.slug);
+ if fs::entry(&root,&intent.slug)?.is_some(){
+  fs::absent(&root,&temporary)?;
+  journal_contents(&fs::dir(&root,&intent.slug)?,binding,true)?;
+  return fs::synced(&root)
+ }
+ let stage=if fs::entry(&root,&temporary)?.is_some(){fs::dir(&root,&temporary)?}else{fs::mkdir(&root,&temporary)?};
+ fs::synced(&root)?;
+ journal_contents(&stage,binding,false)?;
+ if fs::entry(&stage,"binding")?.is_some()&&fs::read(&stage,"binding",binding.len())?!=binding{
+  fs::remove(&stage,"binding",false)?;
+ }
+ if fs::entry(&stage,"binding")?.is_none(){fs::write(&stage,"binding",binding)?;}
+ if fs::entry(&stage,".rv-private-writer.lock")?.is_none(){fs::write(&stage,".rv-private-writer.lock",b"")?;}
+ let receipts=if fs::entry(&stage,"receipts")?.is_some(){fs::dir(&stage,"receipts")?}else{fs::mkdir(&stage,"receipts")?};
+ fs::synced(&receipts)?;fs::synced(&stage)?;
+ journal_contents(&stage,binding,true)?;
+ fs::move_new(&root,&temporary,&root,&intent.slug)?;fs::synced(&root)
 }
 
 fn marker(g:&File)->Option<Option<(u64,u64)>>{
@@ -181,6 +223,7 @@ fn terminal(h:&fs::Handoff,rows:&[String])->Option<()>{
    let file=fs::dir(&h.repos,&format!("{}.git",intent.slug))?;
    if marker(&g)?.is_some_and(|want|fs::fid(&file)!=Some(want)){return None}
    tree(&file,&intent.mark(),true)?;
+   if intent.live{record_journal(h,&intent,fs::fid(&file)?)?;}
   }
  }else if fs::entry(&g,"ready")?.is_some(){return None}
  if fs::entry(&g,"ready")?.is_some(){fs::remove(&g,"ready",false)?;fs::synced(&g)?}
@@ -250,7 +293,12 @@ fn publish(f:&volume::Fence,d:&[u8;32],csrf:&str,selected:&str)->Outcome{
   if !fs::slug(selected)||rows.len()>=MAX||rows.iter().any(|x|x==selected){return Some(Outcome::Conflict)}
   let target=format!("{selected}.git");
   fs::absent(&h.repos,&target)?;fs::absent(&h.registry,selected)?;
-  let i=Intent::new(selected)?;
+  let i=Intent::new(selected,h.live_repositories())?;
+  if i.live{
+   let journals=h.journal_root()?;
+   fs::absent(&journals,selected)?;
+   fs::absent(&journals,&format!(".creating-{selected}"))?;
+  }
   let g=fs::mkdir(&h.root,GUARD)?;fs::synced(&h.root)?;
   checkpoint(1);
   fs::write(&g,"intent",i.file().as_bytes())?;fs::synced(&g)?;
@@ -275,8 +323,27 @@ fn publish(f:&volume::Fence,d:&[u8;32],csrf:&str,selected:&str)->Outcome{
   finalize(h,&rows)?;Some(Outcome::Done)
  })().unwrap_or(Outcome::Fault)
 }
-pub struct Pending(Option<([u8;32],human_auth::Ticket,Instant)>);
-impl Pending{pub fn new()->Self{Self(None)}}
+pub struct Pending(Option<([u8;32],human_auth::Ticket,Instant)>,Option<Completion>);
+pub(super) enum Completion{Created(String),Uncertain}
+impl Pending{
+ pub fn new()->Self{Self(None,None)}
+ pub(super) fn take_completion(&mut self)->Option<Completion>{self.1.take()}
+ fn finish(&mut self,outcome:Outcome,live:bool,slug:&str,l:browser_discussion::Words)->Reply{
+  match outcome{
+   Outcome::Done if live=>{
+    self.1=Some(Completion::Created(slug.to_owned()));
+    (303,format!("/r/{slug}"))
+   },
+   Outcome::Done=>answer(303,PROJECTS),
+   Outcome::Denied=>browser_denied_lang(l),
+   Outcome::Conflict=>answer(409,l.t("Это имя занято или достигнут лимит репозиториев.","The name is taken or the repository limit has been reached.")),
+   Outcome::Fault=>{
+    if live{self.1=Some(Completion::Uncertain);}
+    answer(503,l.t("Проверьте журнал регистрации репозитория.","Inspect the repository registration journal."))
+   },
+  }
+ }
+}
 fn decode(raw:&[u8])->Option<(String,String,String)>{
  let mut csrf=None;let mut nonce=None;let mut slug=None;
  for pair in raw.split(|b|*b==b'&'){
@@ -334,6 +401,8 @@ pub fn route(stream:&mut TcpStream,tail:Vec<u8>,f:&volume::Fence,p:&mut Pending,
  if !matches!(path,PATH|PROJECTS|"/repos"){return not_found()}
  if !matches!(method,"GET"|"POST")||(path==PROJECTS&&method!="GET")||(path=="/repos"&&method!="POST"){return method_denied()}
  let l=browser_discussion::locale(cookies);
+ let Some(h)=f.maintenance()else{return unavailable()};
+ let live=h.live_repositories();
  if mode!=Some("navigate")||dest!=Some("document")||
   (if method=="POST"{origin.is_none()||site!=Some("same-origin")}else{!matches!(site,Some("same-origin")|Some("none"))}){return untrusted()}
  if ready(f).is_none(){return unavailable()}
@@ -361,7 +430,7 @@ pub fn route(stream:&mut TcpStream,tail:Vec<u8>,f:&volume::Fence,p:&mut Pending,
     let Some(slug)=rv_ui::Slug::from_catalog(&f.slug) else{return unavailable()};
     Some((slug,pulls.as_slice()))
    };
-   let Ok(body)=rv_ui::repositories_with_reviews(chrome,&matched,!f.maintenance().is_some_and(|h|h.is_hot()),inbox)else{return unavailable()};
+   let Ok(body)=rv_ui::repositories_with_reviews(chrome,&matched,!h.is_hot()||live,inbox)else{return unavailable()};
    return match (snapshot(f,&d,false),frontend::actor(f,&d)){
     (Some(Some(b)),Some(Some(s))) if b.visible==rows&&s==who=>(200,body),
     (Some(_),Some(_))=>browser_denied_lang(l),_=>unavailable()
@@ -370,7 +439,7 @@ pub fn route(stream:&mut TcpStream,tail:Vec<u8>,f:&volume::Fence,p:&mut Pending,
   let a=match current(f,&d){Some(Some(x))=>x,Some(None)=>return browser_denied_lang(l),None=>return unavailable()};
   let t=l.t("Новый закрытый репозиторий","New private repository");
   let Some(n)=human_auth::new_ticket() else{return unavailable()};
-  let page=maintenance_pages::create(l,t,&a.csrf,n.text());
+  let page=maintenance_pages::create(l,t,&a.csrf,n.text(),live);
   p.0=Some((d,n,Instant::now()+Duration::from_secs(180)));
   return match current(f,&d){Some(Some(b)) if b==a=>(200,page),Some(_)=>browser_denied_lang(l),None=>unavailable()}
  }
@@ -383,18 +452,12 @@ pub fn route(stream:&mut TcpStream,tail:Vec<u8>,f:&volume::Fence,p:&mut Pending,
   if fields.len()!=2{return bad_view()}
   let(Some(csrf),Some(slug))=(fields.get("csrf"),fields.get("slug")) else{return bad_view()};
   if !fs::slug(slug){return bad_view()}
-  return match publish(f,&d,csrf,slug){
-   Outcome::Done=>answer(303,PROJECTS),Outcome::Denied=>browser_denied_lang(l),
-   Outcome::Conflict=>answer(409,"Repository unavailable"),Outcome::Fault=>unavailable(),
-  }
+  return p.finish(publish(f,&d,csrf,slug),live,slug,l)
  }
  let Some((csrf,nonce,slug))=decode(&raw) else{return bad_view()};
  if !fs::slug(&slug){return bad_view()}
  let Some((who,w,expires))=p.0.as_ref() else{return answer(409,"Reload form")};
  if Instant::now()>=*expires||!exact(who,&d)||!exact(w.text().as_bytes(),nonce.as_bytes()){return answer(409,"Reload form")}
  p.0=None;
- match publish(f,&d,&csrf,&slug){
-  Outcome::Done=>answer(303,PROJECTS),Outcome::Denied=>browser_denied_lang(l),
-  Outcome::Conflict=>answer(409,"Repository unavailable"),Outcome::Fault=>answer(503,"Stop and inspect the maintenance journal"),
- }
+ p.finish(publish(f,&d,&csrf,&slug),live,&slug,l)
 }

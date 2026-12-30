@@ -26,7 +26,7 @@ fn hex(v:&str)->io::Result<[u8;32]>{let b=v.as_bytes();if b.len()!=64{return Err
 const PATHS:&[&str]=&["--source-forge","--forge-copy","--enrollment","--registry","--reader-trust","--reader-program","--writer-trust","--writer-program","--pr-trust","--lfs-original","--lfs-copy","--lfs-enrollment","--browser-trust","--browser-program","--local-hook-program","--local-hook-trust","--local-hook-roster","--member-trust"];
 const DIGESTS:&[&str]=&["--reader-sha","--writer-sha","--browser-sha","--local-hook-sha"];
 const AUTHORITY:&[&str]=&["--worker-authority","--mcp-authority","--browser-authority","--lfs-public-host"];
-const BOOLEANS:&[&str]=&["--pr-open","--pr-merge","--browser-merge-commit","--lfs-uploads","--local-hook-register","--multi-repo","--classic-large-read"];
+const BOOLEANS:&[&str]=&["--pr-open","--pr-merge","--browser-merge-commit","--lfs-uploads","--local-hook-register","--multi-repo","--live-repositories","--classic-large-read"];
 const NUMBERS:&[&str]=&["--requests","--writer-mask","--api-mask","--lfs-public-port"];
 fn validate(k:&str,v:&str)->io::Result<()>{
  if v.is_empty()||v.len()>1024||v.chars().any(|c|c.is_control()){return Err(invalid())}

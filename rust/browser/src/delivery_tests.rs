@@ -21,7 +21,10 @@ fn owned_browser_survives_the_old_deadline_and_acknowledges_its_last_request() {
     let started = Instant::now() - Duration::from_secs(241);
     let worker = thread::spawn(move || {
         let mut dispatched = 0;
-        let clean = serve_owned_requests(&child, started, || true, |_| dispatched += 1);
+        let clean = serve_owned_requests(&child, started, || true, |_| {
+            dispatched += 1;
+            None
+        });
         (clean, dispatched)
     });
 

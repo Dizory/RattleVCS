@@ -96,7 +96,8 @@ pub fn review_path(path:&str)->Option<(&str,u32,Option<u32>)>{
 pub fn conflict_number(op:&str)->Option<(u32,Option<u32>)>{
  pull_snapshot(op.strip_suffix("/conflicts")?)
 }
-fn slug(s:&str)->bool{!s.is_empty()&&s.len()<=63&&!s.starts_with('-')&&!s.ends_with('-')&&s.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||b==b'-')}
+pub fn slug(s:&str)->bool{!s.is_empty()&&s.len()<=63&&!s.starts_with('-')&&!s.ends_with('-')&&s.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||b==b'-')}
+pub fn repository_creation(path:&str,post:bool)->bool{post&&matches!(path,"/repos"|"/repos/new")}
 /// Both owner settings views use a bounded, one-based page number. Only
 /// the read routes may carry this query. The write endpoints remain exact.
 pub fn settings_page(path: &str) -> Option<usize> {
@@ -140,7 +141,9 @@ pub fn lane<'a>(path:&'a str,method:&str)->Option<(Lane,Option<&'a str>)>{
   return Some((Lane::Gate,path.strip_prefix("/r/").and_then(|r|r.split_once('/')).map(|(slug,_)|slug)))
  }
  if method=="POST"&&matches!(path,"/users"|"/roles"){return Some((Lane::Gate,None))}
- if matches!(path,"/repos"|"/repos/new"|"/tokens"|"/native/accounts"){return Some((Lane::Stopped,None))}
+ if matches!(path,"/repos"|"/repos/new"){return Some((Lane::Gate,None))}
+ if path=="/tokens"&&method=="GET"{return Some((Lane::Gate,None))}
+ if path=="/native/accounts"{return Some((Lane::Stopped,None))}
  if let Some(rest)=path.strip_prefix("/native/agents/"){
   let (name,op)=rest.split_once('/').unwrap_or((rest,""));if !slug(name)||rest.ends_with('/')||!matches!(op,""|"create"|"revoke"|"rotate"){return None}
   // Only actual mutation handlers take their own exclusive gate.
@@ -178,6 +181,21 @@ pub fn peer_read(path:&str,method:&str,name:&str)->bool{
  if after.strip_prefix('/').is_some_and(|op|pull_review(op)||conflict_number(op).is_some()||review_card(op).is_some()){return false}
  after.is_empty()||matches!(after.strip_prefix('/').and_then(|p|p.split('/').next()),Some("issues"|"discussions"|"pulls"))
 }
+/// A live Git member has its own Git/PAT/ACL. Anchor-only agent and PR
+/// publication grants never cross over to this membership.
+pub fn member_page(path:&str,method:&str,name:&str)->bool{
+ if peer_read(path,method,name){return true}
+ let Some((_,Some(member)))=lane(path,method)else{return false};
+ if member!=name{return false}
+ let bare=path.split('?').next().unwrap_or("");
+ let Some((_,op))=bare.strip_prefix("/r/").and_then(|route|route.split_once('/'))else{return false};
+ match op{
+  "settings"|"tokens"|"history"|"compare"=>method=="GET",
+  "settings/set"|"tokens/issue"|"tokens/revoke"=>method=="POST",
+  "search"=>matches!(method,"GET"|"POST"),
+  _=>method=="GET"&&op.starts_with("commit/"),
+ }
+}
 #[cfg(test)]mod tests{
  use super::*;use std::{net::TcpListener,io::{Read,Write}};
  #[test]fn transfers_connected_stream_without_http_parse(){let l=TcpListener::bind("127.0.0.1:0").unwrap();let mut client=TcpStream::connect(l.local_addr().unwrap()).unwrap();let (s,_)=l.accept().unwrap();let(a,b)=UnixDatagram::pair().unwrap();send_stream(&a,&s).unwrap();drop(s);let mut got=recv_stream(&b).unwrap();client.write_all(b"cookie bytes").unwrap();let mut data=[0;12];got.read_exact(&mut data).unwrap();assert_eq!(&data,b"cookie bytes");got.write_all(b"reply").unwrap();let mut data=[0;5];client.read_exact(&mut data).unwrap();assert_eq!(&data,b"reply");}
@@ -205,6 +223,19 @@ pub fn peer_read(path:&str,method:&str,name:&str)->bool{
   }
  }
  #[test]
+ fn live_member_can_use_its_settings_but_cannot_borrow_anchor_grants(){
+  for (path,method) in [("/r/beta/settings?page=2","GET"),("/r/beta/tokens/issue","POST"),
+      ("/r/beta/search","POST"),("/r/beta/history?branch=main","GET")]{
+   assert!(member_page(path,method,"beta"));
+   assert!(!member_page(path,method,"alpha"));
+  }
+  for path in ["/r/beta/pulls/create","/r/beta/pulls/merge","/native/agents/beta/create",
+      "/r/beta/tokens/issue?x=1","/r/beta/settings/","/r/beta/mcp"]{
+   assert!(!member_page(path,"POST","beta"));
+   assert!(!member_page(path,"GET","beta"));
+  }
+ }
+ #[test]
  fn member_settings_use_only_exact_owner_routes() {
     for path in ["/settings", "/settings?page=2", "/settings?page=26"] {
         assert_eq!(lane(path,"GET"),Some((Lane::Gate,None)));
@@ -224,7 +255,7 @@ pub fn peer_read(path:&str,method:&str,name:&str)->bool{
         assert!(lane(path,"POST").is_none(),"{path}");
     }
     assert_eq!(lane("/native/accounts","GET"),Some((Lane::Stopped,None)));
-    assert_eq!(lane("/repos","GET"),Some((Lane::Stopped,None)));
+    assert_eq!(lane("/repos","GET"),Some((Lane::Gate,None)));
  }
- #[test]fn exact_mux_and_gates(){assert_eq!(lane("/r/alpha?branch=feature%2Fwork","GET"),Some((Lane::Nested,Some("alpha"))));assert_eq!(lane("/native/agents/alpha/create","POST"),Some((Lane::Nested,Some("alpha"))));assert_eq!(lane("/r/alpha/tokens/revoke","POST"),Some((Lane::Gate,Some("alpha"))));assert_eq!(lane("/repos/new","GET"),Some((Lane::Stopped,None)));for p in ["/r/alpha/mcp","/repos/alpha/mcp","/git/alpha.git/info/refs","/r/alpha/settings/set?x=1","/native/agents/alpha/create?x=1","//evil.example","/native/raw/alpha"]{assert!(lane(p,"POST").is_none(),"{p}")}}
+ #[test]fn exact_mux_and_gates(){assert_eq!(lane("/r/alpha?branch=feature%2Fwork","GET"),Some((Lane::Nested,Some("alpha"))));assert_eq!(lane("/native/agents/alpha/create","POST"),Some((Lane::Nested,Some("alpha"))));assert_eq!(lane("/r/alpha/tokens/revoke","POST"),Some((Lane::Gate,Some("alpha"))));assert_eq!(lane("/repos/new","GET"),Some((Lane::Gate,None)));for p in ["/r/alpha/mcp","/repos/alpha/mcp","/git/alpha.git/info/refs","/r/alpha/settings/set?x=1","/native/agents/alpha/create?x=1","//evil.example","/native/raw/alpha"]{assert!(lane(p,"POST").is_none(),"{p}")}}
 }

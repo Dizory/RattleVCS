@@ -8,7 +8,7 @@ use std::{collections::{BTreeMap,BTreeSet},fs::File,io,path::{Path,PathBuf},sync
 fn bad()->io::Error{io::Error::other("registered multi-owner startup refused")}
 struct Member{git:http::Smart,cache:Arc<service::RefCache>,mcp:Option<service::Mcp>}
 pub(super) struct WriterConfig{pub program:PathBuf,pub sha:[u8;32],pub mask:i64,pub api_mask:i64}
-pub(super) struct Roster{pub enabled:bool,others:BTreeMap<String,Member>,classic:BTreeMap<String,crate::classic_shared::ClassicLane>}
+pub(super) struct Roster{pub enabled:bool,others:BTreeMap<String,Member>,classic:BTreeMap<String,crate::classic_shared::ClassicLane>,mcp_required:bool}
 fn private_child(root:&File,path:&Path,name:&str)->io::Result<(File,PathBuf)>{
  let f=linux::child_dir(root,name,linux::device(root)?)?;
  linux::private_directory(&f,linux::mount(root)?)?;
@@ -48,11 +48,12 @@ impl Roster{
    if others.insert(slug,Member{git,cache,mcp:None}).is_some(){return Err(bad())}
   }
   if classic_writer.is_some_and(|s|!classic.contains_key(s)){return Err(bad())}
-  anchor.verify()?;Ok(Self{enabled,others,classic})
+  anchor.verify()?;Ok(Self{enabled,others,classic,mcp_required:false})
  }
  #[allow(clippy::too_many_arguments)]
  pub fn attach_mcp(&mut self,root:Option<&Path>,edge:&service::Key,reader:&Path,reader_sha:[u8;32],worker_host:&str,public_host:&str,
                    writer:Option<&WriterConfig>,pr:Option<rv_owner_pr::Config>,until:Instant)->io::Result<()>{
+  self.mcp_required=true;
   if self.others.is_empty(){return if root.is_none(){Ok(())}else{Err(bad())};}
   let root=root.ok_or_else(bad)?;
   let trusted=linux::repo_root(root)?;linux::private_directory(&trusted,linux::mount(&trusted)?)?;
@@ -86,7 +87,7 @@ impl Roster{
  }
  pub fn has_mcp(&self,path:&str)->bool{self.others.values().any(|m|m.mcp.as_ref().is_some_and(|lane|lane.matches(path)))}
  pub fn mcp_for(&mut self,path:&str)->Option<&mut service::Mcp>{self.others.values_mut().filter_map(|m|m.mcp.as_mut()).find(|lane|lane.matches(path))}
- pub fn alive(&mut self)->bool{self.others.values_mut().all(|m|m.mcp.as_mut().is_some_and(service::Mcp::alive))}
+ pub fn alive(&mut self)->bool{!self.mcp_required||self.others.values_mut().all(|m|m.mcp.as_mut().is_some_and(service::Mcp::alive))}
  pub fn claims(&self)->Vec<Arc<fence::Admission>>{self.others.values().map(|m|m.git.claim.clone()).collect()}
  pub fn classic_for(&self,path:&str)->Option<&crate::classic_shared::ClassicLane>{
   let (slug,_)=path.strip_prefix("/git/")?.split_once(".git/")?;

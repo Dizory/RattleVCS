@@ -167,6 +167,7 @@ fn exact_root(root:&File,permissive:bool,forge_id:&[u8])->Option<()>{
 
 struct Hot{
  life:UnixStream,side:File,side_path:PathBuf,side_mid:u64,side_id:(u64,u64),gate_id:(u64,u64),allowed:Vec<(String,u16,u16)>, peers:Vec<(String,String,(u64,u64))>,
+ live_repositories:bool,
 }
 fn has_lease(f:&File,expect:(u64,u64))->Option<()>{
  let m=f.metadata().ok()?;meta(&m,KIND_FILE,0o600)?;
@@ -189,7 +190,7 @@ fn take_fd(s:&str)->Option<i32>{
 }
 impl Hot{
  fn open(args:&[String],source:(u64,u64),dest:(u64,u64),root:&Path,old:&Path,merge:bool)->Option<(Self,File,File)>{
-  if args.len()<10||args.len()>17{return None;}
+  if !(10..=18).contains(&args.len()){return None;}
   let a=take_fd(&args[0])?;let b=take_fd(&args[1])?;let c=take_fd(&args[2])?;
   if [a,b,c].iter().any(|k|[a,b,c].iter().filter(|x|*x==k).count()!=1){return None;}
   for fd in [a,b,c]{if unsafe{fcntl(fd,2,1)}<0{return None;}}
@@ -204,7 +205,9 @@ impl Hot{
   let gate_id=(decimal(&args[7])?,decimal(&args[8])?);
   let mut allowed=Vec::new();
   let mut peers=Vec::new();
-  for value in &args[9..]{
+  let live_repositories=args[9]=="catalogue:live";
+  if args.len()>17&&!live_repositories{return None}
+  for value in &args[9+usize::from(live_repositories)..]{
    if let Some(raw)=value.strip_prefix("read:"){
     let mut fields=raw.split(':');
     let (n,nonce)=(fields.next()?,fields.next()?);
@@ -221,8 +224,8 @@ impl Hot{
       allowed.iter().any(|(s,_,_)|s==n){return None;}
    allowed.push((n.to_string(),mcp,api));
   }
-  if allowed.is_empty()||peers.iter().any(|(n,_,_)|allowed.iter().any(|(s,_,_)|s==n)){return None}
-  let out=Self{life,side,side_path,side_mid,side_id,gate_id,allowed,peers};
+  if allowed.is_empty()||live_repositories&&allowed.len()!=1||peers.iter().any(|(n,_,_)|allowed.iter().any(|(s,_,_)|s==n)){return None}
+  let out=Self{life,side,side_path,side_mid,side_id,gate_id,allowed,peers,live_repositories};
   out.live()?;Some((out,first,second))
  }
  fn live(&self)->Option<()>{
@@ -253,7 +256,7 @@ impl Handoff{
   // Read a privately pre-approved, path-bound, explicitly selected operation.
   let trust_path=std::fs::canonicalize(".").ok()?;
   let control_path=if let Some(e)=external{
-   if args.is_none()||trust_path!=Path::new(super::external_trust::TRUST){return None}
+   if trust_path!=Path::new(super::external_trust::TRUST){return None}
    e.live()?;PathBuf::from(super::external_trust::CONTROL)
   }else{trust_path.clone()};
   let cwd=path_dir(&control_path)?;
@@ -293,7 +296,9 @@ impl Handoff{
    None=>(None,lease(&source,source_lock)?,lease(&root,dest_lock)?),
    Some(x)=>{let (h,a,b)=Hot::open(x,source_lock,dest_lock,&dst,&src,merge.is_some())?;(Some(h),a,b)},
   };
-  if external.is_some(){let h=hot.as_ref()?;if h.allowed.len()!=1||!h.peers.is_empty()||h.allowed[0].0!=anchor{return None}}
+  if let Some(h)=hot.as_ref().filter(|h|external.is_some()||h.live_repositories){
+   if h.allowed.len()!=1||(!h.live_repositories&&!h.peers.is_empty())||h.allowed[0].0!=anchor{return None}
+  }
   let forge_id=read(&source,".rv-forge-v1",128)?;
   let suffix=forge_id.strip_prefix(b"RattleVCS Forge v1\n")?.strip_suffix(b"\n")?;
   if !code(suffix){return None}
@@ -330,6 +335,13 @@ impl Handoff{
    let expected=format!("RATTLE-COLD-NATIVE-MEMBER-V2\n{marker}\n{} {}\n",identity.0,identity.1);
    (read(&self.registry,name,220)?==expected.as_bytes()).then_some(())
   })().is_some()
+ }
+ pub fn live_repositories(&self)->bool{self.hot.as_ref().is_some_and(|h|h.live_repositories)}
+ pub fn active_member(&self,name:&str)->bool{self.live_repositories()&&(name==self.anchor||self.browser_peer(name))}
+ pub(super) fn journal_root(&self)->Option<File>{dir(&self.cwd,"native-journals-v2")}
+ pub(super) fn member_binding(&self,slug:&str,marker:&str,identity:(u64,u64))->Option<String>{
+  let digest=sha(&self.receipt)?.iter().map(|b|format!("{b:02x}")).collect::<String>();
+  Some(format!("RATTLE-DYNAMIC-WRITER-V2\n{slug}\n{marker}\n{digest}\n{} {}\n",identity.0,identity.1))
  }
  pub fn agent_grants(&self,slug:&str)->Option<(u16,u16)>{
   match &self.hot{None=>Some((1,0)),Some(h)=>h.allowed.iter().find(|(n,_,_)|n==slug).map(|(_,m,a)|{
