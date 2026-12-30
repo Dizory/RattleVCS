@@ -14,6 +14,7 @@ use super::{
 use rv_automation::{delivery::Request, vault, webhooks};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+mod extensions;
 
 struct Subscription {
     id: i64,
@@ -36,7 +37,9 @@ struct Receipt {
 }
 
 fn subscriptions(db: &Db) -> Option<Vec<Subscription>> {
-    let q=db.pr_stmt(b"SELECT id,slug,version,events,auth_seq,activity_seq,author FROM webhooks WHERE enabled=1 ORDER BY id LIMIT 65",&[],true)?;
+    let q=db.pr_stmt(b"SELECT id,slug,version,events,auth_seq,activity_seq,author FROM webhooks h WHERE enabled=1
+        AND NOT EXISTS(SELECT 1 FROM repository_archives a WHERE a.slug=h.slug AND a.archived=1)
+        ORDER BY id LIMIT 65",&[],true)?;
     let mut v = vec![];
     loop {
         match q.step() {
@@ -139,6 +142,7 @@ fn reserve(db: &Db, claim: &Admission, ts: i64) -> Option<Option<Message>> {
     let q=db.pr_stmt(b"SELECT d.id,d.attempt,d.token,d.kind,d.body,h.url,h.sealed,h.slug
    FROM deliveries d JOIN webhooks h ON h.id=d.hook AND h.version=d.version AND h.enabled=1
    WHERE d.due<=?1 AND ((d.state='failed' AND d.attempt<3) OR d.state='waiting' OR (d.state='sending' AND d.attempt<6))
+   AND NOT EXISTS(SELECT 1 FROM repository_archives a WHERE a.slug=h.slug AND a.archived=1)
    ORDER BY d.due,d.id LIMIT 1",&[N(ts)],true)?;
     match q.step() {
         ROW => {}
@@ -196,10 +200,14 @@ fn transact(
         receipt(&db, result, ts)?
     }
     let active = subscriptions(&db)?;
+    let apps = extensions::active(&db)?;
     let mut more = false;
-    if scan && !active.is_empty() {
+    if scan && (!active.is_empty() || !apps.is_empty()) {
         let a = Anchor::open(claim.auth_path().ok()?.to_owned())?;
         let auth = open_guard(&a, false)?;
+        for app in apps {
+            more |= app.handle(&db, &auth, ts)?;
+        }
         for hook in active {
             if n(&auth,b"SELECT count(*) FROM repositories r JOIN users u ON u.username=?1 AND u.role='owner' WHERE r.slug=?2",
        &[T(&hook.owner),T(&hook.slug)])?!=1{
@@ -216,7 +224,8 @@ fn transact(
     }
     let message = if scan { reserve(&db, claim, ts)? } else { None };
     let due=n(&db,b"SELECT coalesce(min(d.due),0) FROM deliveries d JOIN webhooks h ON h.id=d.hook AND h.version=d.version AND h.enabled=1
-   WHERE d.state IN ('waiting','sending') OR (d.state='failed' AND d.attempt<3)",&[])?;
+   WHERE (d.state IN ('waiting','sending') OR (d.state='failed' AND d.attempt<3))
+   AND NOT EXISTS(SELECT 1 FROM repository_archives a WHERE a.slug=h.slug AND a.archived=1)",&[])?;
     let delay = if more {
         Some(1)
     } else if due > 0 {

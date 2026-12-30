@@ -12,6 +12,7 @@ mod actions;
 mod review_gate;
 mod archive;
 mod environments;
+mod extensions;
 mod integrations;
 mod pages;
 mod organizations;
@@ -216,6 +217,7 @@ impl Context<'_> {
             "actions" | "rules" => actions::view(self, q),
             "pages" => pages::view(self,q),
             "environments" if self.can_write() => environments::view(self, q),
+            "extensions" => extensions::view(self, q),
             "security" | "webhooks" if self.owner() => integrations::view(self,q),
             "notifications" => activity::inbox(self, q),
             "insights" => activity::insights(self, q),
@@ -231,6 +233,7 @@ impl Context<'_> {
             "actions" | "rules" if self.can_write() => actions::apply(self, &act, &mut f)?,
             "pages" if self.can_write() => pages::apply(self,&act,&mut f)?,
             "environments" if self.can_write() => environments::apply(self, &act, &mut f)?,
+            "extensions" if self.owner() => extensions::apply(self, &act, &mut f)?,
             "security" | "webhooks" if self.owner() => integrations::apply(self,&act,&mut f)?,
             "projects" if self.can_write() => projects::apply(self, &act, &mut f)?,
             "releases" | "packages" if self.can_write() => release::apply(self, &act, &mut f)?,

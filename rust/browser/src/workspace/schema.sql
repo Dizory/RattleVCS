@@ -143,6 +143,17 @@ CREATE TABLE ws.changes (
  path TEXT NOT NULL, removed INTEGER NOT NULL CHECK(removed IN (0,1)), body TEXT NOT NULL,
  PRIMARY KEY(environment,path)
 ) STRICT;
+CREATE TABLE ws.repository_archives (
+ slug TEXT PRIMARY KEY NOT NULL, archived INTEGER NOT NULL CHECK(archived IN (0,1)),
+ version INTEGER NOT NULL CHECK(version>0), actor TEXT NOT NULL, changed INTEGER NOT NULL CHECK(changed>=0)
+) STRICT;
+CREATE TABLE ws.extensions (
+ slug TEXT NOT NULL, app TEXT NOT NULL CHECK(app IN ('labels','board','milestones')),
+ author TEXT NOT NULL, version INTEGER NOT NULL CHECK(version>0),
+ enabled INTEGER NOT NULL CHECK(enabled IN (0,1)), permissions INTEGER NOT NULL,
+ target INTEGER NOT NULL, keyword TEXT NOT NULL, cursor INTEGER NOT NULL,
+ changed INTEGER NOT NULL, applied INTEGER NOT NULL, PRIMARY KEY(slug,app)
+) STRICT;
 PRAGMA ws.application_id=1381381971;
 PRAGMA ws.user_version=1;
 

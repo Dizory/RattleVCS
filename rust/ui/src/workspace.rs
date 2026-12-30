@@ -48,6 +48,7 @@ pub fn page(
         ("projects", "Доска", "Board"),
         ("actions", "Проверки", "Actions"),
         ("environments", "Среды", "Workspaces"),
+        ("extensions", "Расширения", "Extensions"),
         ("releases", "Релизы", "Releases"),
         ("packages", "Пакеты", "Packages"),
         ("pages", "Сайт", "Pages"),

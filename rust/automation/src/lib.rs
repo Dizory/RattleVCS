@@ -5,6 +5,7 @@
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 pub mod delivery;
+pub mod extensions;
 pub mod vault;
 pub mod webhooks;
 pub fn report(slug: &str, branch: &str, oid: &str, status: &str, log: &str) -> Vec<u8> {
