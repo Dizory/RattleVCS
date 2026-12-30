@@ -19,7 +19,7 @@ pub enum Plan {
     Reply{topic:i64,parent:Option<i64>,body:String},
 }
 
-pub enum Result {Saved(String),Invalid,Denied,NoAuth,Context,Queue,Unavailable}
+pub enum Result {Saved(String),Invalid,Denied,NoAuth,Context,Conflict,Queue,Unavailable}
 
 fn id(x:i64)->bool{(1..=MAX_ID).contains(&x)}
 

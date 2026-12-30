@@ -19,7 +19,7 @@ fn tool(id:&str,value:Result)->(u16,String){
         Result::Saved(value)=>return (200,result(id,&format!(r#"{{"isError":false,"content":[{{"type":"text","text":{}}}],"structuredContent":{}}}"#,
                                               json::quote(&value),value))),
         Result::NoAuth=>return no_auth(),
-        Result::Invalid|Result::Denied=>"Not permitted, invalid arguments or object unavailable.",
+        Result::Invalid|Result::Denied|Result::Conflict=>"Not permitted, invalid arguments or object unavailable.",
         Result::Context=>"Wake lease and mention context are not supported; no change applied.",
         Result::Queue=>"Notification unavailable; comment not saved.",
         Result::Unavailable=>"Repository service unavailable.",

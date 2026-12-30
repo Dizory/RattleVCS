@@ -4,6 +4,7 @@
 mod json;
 pub mod reader_socket;
 pub mod rest_read;
+pub mod rest_write;
 use std::time::Instant;
 use json::{Field,Params};
 const READ:[&str;11]=["repo_info","repo_branches","repo_browse","repo_search","mention_targets","discussion_list","discussion_get","issue_list","issue_get","pr_list","pr_get"];

@@ -3,7 +3,7 @@
 mod https;
 
 use super::{as_str, invalid};
-use rv_mcp_gateway::{api_bearer, bearer, rest_read::decode_tool, Reply};
+use rv_mcp_gateway::{api_bearer, bearer, rest_read::decode_tool, rest_write::Receipt, Reply};
 use std::{ffi::OsString, io::{self, Read, Write}, path::Path, process::ExitCode};
 
 const HELP: &str = "Usage: rv forge [--ca FILE] https://HOST[:PORT] REPO COMMAND
@@ -51,47 +51,64 @@ struct Operation {
     path: String,
     body: Option<String>,
     mcp: bool,
+    receipt: Option<Receipt>,
 }
 
 impl Operation {
     fn parse(repo: &str, args: &[&str]) -> Option<Self> {
         let base = format!("/repos/{repo}/api/v1");
-        let (endpoint, body) = match args {
-            ["repo"] => return Some(Self { path: base, body: None, mcp: false }),
-            ["events"] => return Some(Self { path: format!("{base}/events"), body: None, mcp: false }),
+        let (endpoint, body, receipt) = match args {
+            ["repo"] => return Some(Self { path: base, body: None, mcp: false, receipt: None }),
+            ["events"] => return Some(Self { path: format!("{base}/events"), body: None, mcp: false, receipt: None }),
             ["events", after] => {
                 let n = after.parse::<i64>().ok().filter(|n| *n >= 0 && n.to_string() == *after)?;
-                return Some(Self { path: format!("{base}/events?after={n}"), body: None, mcp: false });
+                return Some(Self { path: format!("{base}/events?after={n}"), body: None, mcp: false, receipt: None });
             }
-            ["branches"] => ("repo_branches", "{}".into()),
+            ["branches"] => ("repo_branches", "{}".into(), None),
             ["browse", rest @ ..] if rest.len() <= 3 => {
                 let keys = ["branch", "path", "section"];
-                ("repo_browse", object(&keys.into_iter().zip(rest.iter().copied()).collect::<Vec<_>>()))
+                ("repo_browse", object(&keys.into_iter().zip(rest.iter().copied()).collect::<Vec<_>>()), None)
             }
-            ["search", branch, tip, query] => ("repo_search", object(&[("branch", branch), ("expected_tip", tip), ("query", query)])),
-            ["issues"] => ("issue_list", "{}".into()),
-            ["pulls"] => ("pr_list", "{}".into()),
-            ["issue", n] => ("issue_get", format!(r#"{{"number":{}}}"#, number(n)?)),
-            ["pull", n] => ("pr_get", format!(r#"{{"number":{}}}"#, number(n)?)),
+            ["search", branch, tip, query] => ("repo_search", object(&[("branch", branch), ("expected_tip", tip), ("query", query)]), None),
+            ["issues"] => ("issue_list", "{}".into(), None),
+            ["pulls"] => ("pr_list", "{}".into(), None),
+            ["issue", n] => ("issue_get", format!(r#"{{"number":{}}}"#, number(n)?), None),
+            ["pull", n] => ("pr_get", format!(r#"{{"number":{}}}"#, number(n)?), None),
             ["open-issue", title, rest @ ..] if rest.len() <= 1 => {
-                ("issue_create", object(&[("title", title), ("body", rest.first().copied().unwrap_or(""))]))
+                ("issue_create", object(&[("title", title), ("body", rest.first().copied().unwrap_or(""))]),
+                 Some(Receipt::Issue { number: None, open: true }))
             }
-            ["comment-issue", n, body] => ("issue_comment", format!(r#"{{"number":{},"body":{}}}"#, number(n)?, quoted(body))),
-            ["close-issue", n] => ("issue_close", format!(r#"{{"number":{}}}"#, number(n)?)),
-            ["reopen-issue", n] => ("issue_reopen", format!(r#"{{"number":{}}}"#, number(n)?)),
-            ["review-comment", n, body] => ("pr_comment", format!(r#"{{"number":{},"body":{}}}"#, number(n)?, quoted(body))),
-            ["close-pull", n] => ("pr_close", format!(r#"{{"number":{}}}"#, number(n)?)),
+            ["comment-issue", n, body] => {
+                let issue = number(n)?;
+                ("issue_comment", format!(r#"{{"number":{issue},"body":{}}}"#, quoted(body)),
+                 Some(Receipt::IssueComment { issue }))
+            }
+            [verb @ ("close-issue" | "reopen-issue"), n] => {
+                let issue = number(n)?;
+                let open = *verb == "reopen-issue";
+                let endpoint = if open { "issue_reopen" } else { "issue_close" };
+                (endpoint, format!(r#"{{"number":{issue}}}"#), Some(Receipt::Issue { number: Some(issue), open }))
+            }
+            ["review-comment", n, body] => {
+                let pull = number(n)?;
+                ("pr_comment", format!(r#"{{"number":{pull},"body":{}}}"#, quoted(body)),
+                 Some(Receipt::PullComment { pull }))
+            }
+            ["close-pull", n] => {
+                let pull = number(n)?;
+                ("pr_close", format!(r#"{{"number":{pull}}}"#), Some(Receipt::PullClose { pull }))
+            }
             ["open-pull", source, source_oid, target, target_oid, title, rest @ ..] if rest.len() <= 1 => {
                 let fields = object(&[
                     ("source", source), ("expected_source", source_oid), ("target", target),
                     ("expected_target", target_oid), ("title", title), ("body", rest.first().copied().unwrap_or("")),
                 ]);
                 let body = format!(r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"pr_open","arguments":{fields}}}}}"#);
-                return Some(Self { path: format!("/repos/{repo}/mcp"), body: Some(body), mcp: true });
+                return Some(Self { path: format!("/repos/{repo}/mcp"), body: Some(body), mcp: true, receipt: None });
             }
             _ => return None,
         };
-        Some(Self { path: format!("{base}/{endpoint}"), body: Some(body), mcp: false })
+        Some(Self { path: format!("{base}/{endpoint}"), body: Some(body), mcp: false, receipt })
     }
 
     fn wire(&self, authority: &str, bearer: &str) -> Vec<u8> {
@@ -152,6 +169,9 @@ pub(super) fn run(args: &[OsString]) -> io::Result<ExitCode> {
     } else {
         body
     };
+    if op.receipt.is_some_and(|receipt| !receipt.validates(repo, &body)) {
+        return Err(invalid("Unexpected Forge write result. Read the current object before retrying"));
+    }
     let mut stdout = io::stdout().lock();
     stdout.write_all(&body)?;
     stdout.write_all(b"\n")?;

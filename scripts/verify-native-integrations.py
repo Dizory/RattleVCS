@@ -155,10 +155,31 @@ def initial(owner, ip, binary, target, scratch):
     check(start["events"] == [], "feed exposes only events after owner consent")
     item = cli(binary, target, writer, "open-issue", "Integration issue", "Scoped REST write.")
     number = str(item["number"])
-    cli(binary, target, writer, "comment-issue", number, "Verified from native CLI")
+    key = {"number": item["number"]}
+    check(item["slug"] == SLUG and item["status"] == "open", "create receipt identifies the open issue")
+    reply = cli(binary, target, writer, "comment-issue", number, "Verified from native CLI")
+    check(reply["slug"] == SLUG and reply["issue_number"] == item["number"] and
+          reply["body"] == "Verified from native CLI", "comment receipt identifies both issue and reply")
+    call(ip, API + "/issue_close", pr_writer, key, (403,))
+    call(ip, API + "/issue_close", writer, dict(key, actor="owner"), (400,))
+    closed = cli(binary, target, writer, "close-issue", number)
+    check(closed["number"] == item["number"] and closed["status"] == "closed", "close receipt")
+    call(ip, API + "/issue_close", writer, key, (409,))
+    call(ip, API + "/issue_comment", writer, dict(key, body="Refused on a closed issue"), (409,))
+    opened = cli(binary, target, writer, "reopen-issue", number)
+    check(opened["number"] == item["number"] and opened["status"] == "open", "reopen receipt")
+    call(ip, API + "/issue_reopen", writer, key, (409,))
+    path, archive = LIFE["archive_form"](owner, REPO, "archive")
+    owner.request(path, archive, 303)
+    call(ip, API + "/issue_comment", writer, dict(key, body="Refused on an archived repository"), (403,))
+    cli(binary, target, writer, "close-issue", number, success=False)
+    path, restore = LIFE["archive_form"](owner, REPO, "restore")
+    owner.request(path, restore, 303)
     check("Verified from native CLI" in json.dumps(cli(binary, target, reader, "issue", number)), "REST reader sees written issue")
     seen = cli(binary, target, feed, "events", str(start["next_after"]))
-    check([event["kind"] for event in seen["events"]] == ["issue.opened", "issue.reply.created"], "stable scoped cursor")
+    check([event["kind"] for event in seen["events"]] ==
+          ["issue.opened", "issue.reply.created", "issue.closed", "issue.reopened"],
+          "only acknowledged writes appear in the scoped cursor")
     check(all(set(event) == {"id", "kind", "entity", "created_at"} for event in seen["events"]), "minimal event metadata")
     check(cli(binary, target, feed, "events", str(seen["next_after"]))["events"] == [], "returned cursor resumes without replay")
 
@@ -186,7 +207,8 @@ def initial(owner, ip, binary, target, scratch):
     check("pr_open" in [tool["name"] for tool in tools["result"]["tools"]], "MCP discovers scoped PR operation")
     pr = cli(binary, target, mcp, "open-pull", "api-review", source_oid, "main", target_oid, "Integration review")
     pr_number = str(pr["number"])
-    cli(binary, target, pr_writer, "review-comment", pr_number, "Review comment from native client")
+    response = cli(binary, target, pr_writer, "review-comment", pr_number, "Review comment from native client")
+    check(response["slug"] == SLUG and response["pr_number"] == pr["number"], "PR comment receipt")
     check("Review comment from native client" in json.dumps(cli(binary, target, pr_reader, "pull", pr_number)),
           "external client round-trips PR review comment")
     return dict(feed=feed, reader=reader, writer=writer, pr_reader=pr_reader, number=number, pr_number=pr_number,
@@ -203,7 +225,8 @@ def reopened(owner, ip, binary, target, state):
     revoke(owner, "Integration event feed")
     call(ip, API + "/events", state["feed"], status=(401,))
     revoke(owner, "Integration issue write")
-    call(ip, API + "/issue_close", state["writer"], {"number": int(state["number"])}, (401, 403))
+    call(ip, API + "/issue_close", state["writer"], {"number": int(state["number"])}, (401,))
+    cli(binary, target, state["writer"], "close-issue", state["number"], success=False)
 
 
 if __name__ == "__main__":

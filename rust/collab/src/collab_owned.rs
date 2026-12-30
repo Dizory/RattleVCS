@@ -40,30 +40,31 @@ fn definition(i:usize)->String{
     format!(r#"{{"name":"{}","description":"{}","inputSchema":{{"type":"object","properties":{{{}}},"required":[{}],"additionalProperties":false}}}}"#,
             NAMES[i],DESCRIPTIONS[i],props,need)
 }
-fn apply(fence:&Fixture,hold:&OwnedCall,token:&str,audience:Audience,op:u8,title:&str,body:&str,mut n:i64)->Option<String>{
+fn apply(fence:&Fixture,hold:&OwnedCall,token:&str,audience:Audience,op:u8, draft:Mutation<'_>)->Option<Result>{
+ let Mutation { title, body, number: mut n } = draft;
  hold.still(fence)?;
  use Val::{Text as T,Num as N};
  let slug=fence.slug.as_str();
  let db=Db::open(fence,true)?;db.check_schema(true)?;
- let Some(p)=db.auth(slug.as_bytes(),token.as_bytes(),audience)? else{return Some("401".into())};
- if p.mask&bit(op)==0||!fence.roster_permits_for(&p,audience){return Some("403".into())}
+ let Some(p)=db.auth(slug.as_bytes(),token.as_bytes(),audience)? else{return Some(Result::NoAuth)};
+ if p.mask&bit(op)==0||!fence.roster_permits_for(&p,audience){return Some(Result::Denied)}
  let actor=format!("agent:{}",p.id);
- let who=&actor[6..];if db.number(b"SELECT count(*) FROM main.forge_wake_subscriptions WHERE slug=?1 AND agent_id=?2 AND disabled_at IS NULL\0",&[T(slug),T(who)])?>0{return Some("403".into())}
+ let who=&actor[6..];if db.number(b"SELECT count(*) FROM main.forge_wake_subscriptions WHERE slug=?1 AND agent_id=?2 AND disabled_at IS NULL\0",&[T(slug),T(who)])?>0{return Some(Result::Denied)}
  let now=db::now()?;let mut reply=0i64;let mut clean=String::new();
  if op==0{
-  let t=match field(title,false){Some(v)=>v,None=>return Some("400".into())};let b=match field(body,true){Some(v)=>v,None=>return Some("400".into())};
-  if db.number(b"SELECT count(*) FROM main.issues WHERE slug=?1\0",&[T(slug)])?>=512||db.number(b"SELECT count(*) FROM main.issues\0",&[])?>=4096{return Some("400".into())}
-  n=db.number(b"SELECT coalesce(max(number),0) FROM main.issues WHERE slug=?1\0",&[T(slug)])?.checked_add(1)?;if n<=0||n>2147483647{return Some("400".into())}
+  let t=match field(title,false){Some(v)=>v,None=>return Some(Result::Invalid)};let b=match field(body,true){Some(v)=>v,None=>return Some(Result::Invalid)};
+  if db.number(b"SELECT count(*) FROM main.issues WHERE slug=?1\0",&[T(slug)])?>=512||db.number(b"SELECT count(*) FROM main.issues\0",&[])?>=4096{return Some(Result::Invalid)}
+  n=db.number(b"SELECT coalesce(max(number),0) FROM main.issues WHERE slug=?1\0",&[T(slug)])?.checked_add(1)?;if n<=0||n>2147483647{return Some(Result::Invalid)}
   db.exec(b"INSERT INTO main.issues(slug,number,title,body,author,status,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,'open',?6,?6)\0",&[T(slug),N(n),T(&t),T(&b),T(&actor),N(now)])?;
  }else if op==4||op==5{
-  if n<=0||n>2147483647{return Some("400".into())}
-  if db.number(b"SELECT count(*) FROM main.pull_requests WHERE slug=?1 AND number=?2\0",&[T(slug),N(n)])?!=1{return Some("403".into())}
+  if n<=0||n>2147483647{return Some(Result::Invalid)}
+  if db.number(b"SELECT count(*) FROM main.pull_requests WHERE slug=?1 AND number=?2\0",&[T(slug),N(n)])?!=1{return Some(Result::Denied)}
   let free=db.number(b"SELECT count(*) FROM main.pull_requests p WHERE p.slug=?1 AND p.number=?2 AND p.status='open' AND NOT EXISTS(SELECT 1 FROM main.pull_request_merges m WHERE m.slug=p.slug AND m.pr_number=p.number AND (?3=4 OR m.state='pending'))\0",&[T(slug),N(n),N(op as i64)])?==1;
-  if !free{return Some("400".into())}
+  if !free{return Some(Result::Conflict)}
   if op==4 {
-   if body.len()>2048||body.starts_with("<!-- rv-thread:")||body.chars().all(|c|separator(c)||matches!(c,'\t'|'\r'|'\n')){return Some("400".into())}
-   clean=match field(body,true){Some(v)=>v,None=>return Some("400".into())};
-   if db.number(b"SELECT count(*) FROM main.pull_request_comments WHERE slug=?1 AND pr_number=?2\0",&[T(slug),N(n)])?>=128||db.number(b"SELECT count(*) FROM main.pull_request_comments\0",&[])?>=16384{return Some("400".into())}
+   if body.len()>2048||body.starts_with("<!-- rv-thread:")||body.chars().all(|c|separator(c)||matches!(c,'\t'|'\r'|'\n')){return Some(Result::Invalid)}
+   clean=match field(body,true){Some(v)=>v,None=>return Some(Result::Invalid)};
+   if db.number(b"SELECT count(*) FROM main.pull_request_comments WHERE slug=?1 AND pr_number=?2\0",&[T(slug),N(n)])?>=128||db.number(b"SELECT count(*) FROM main.pull_request_comments\0",&[])?>=16384{return Some(Result::Invalid)}
    reply=db.number(b"SELECT coalesce(max(number),0) FROM main.pull_request_comments WHERE slug=?1 AND pr_number=?2\0",&[T(slug),N(n)])?.checked_add(1)?;if reply<=0||reply>2147483647{return None}
    db.exec(b"INSERT INTO main.pull_request_comments(slug,pr_number,number,author,body,created_at) VALUES(?1,?2,?3,?4,?5,?6)\0",&[T(slug),N(n),N(reply),T(&actor),T(&clean),N(now)])?;
    db.exec(b"UPDATE main.pull_requests SET updated_at=max(updated_at,?3) WHERE slug=?1 AND number=?2\0",&[T(slug),N(n),N(now)])?;
@@ -71,14 +72,14 @@ fn apply(fence:&Fixture,hold:&OwnedCall,token:&str,audience:Audience,op:u8,title
    db.exec(b"UPDATE main.pull_requests SET status='closed',closed_by=?3,updated_at=max(updated_at,?4) WHERE slug=?1 AND number=?2\0",&[T(slug),N(n),T(&actor),N(now)])?;
   }
  }else{
-  if n<=0||n>2147483647{return Some("400".into())}
-  if db.number(b"SELECT count(*) FROM main.issues WHERE slug=?1 AND number=?2\0",&[T(slug),N(n)])?!=1{return Some("403".into())}
+  if n<=0||n>2147483647{return Some(Result::Invalid)}
+  if db.number(b"SELECT count(*) FROM main.issues WHERE slug=?1 AND number=?2\0",&[T(slug),N(n)])?!=1{return Some(Result::Denied)}
   let open=db.number(b"SELECT count(*) FROM main.issues WHERE slug=?1 AND number=?2 AND status='open'\0",&[T(slug),N(n)])?==1;
-  if (op==1||op==2)&&!open||op==3&&open{return Some("400".into())}
+  if (op==1||op==2)&&!open||op==3&&open{return Some(Result::Conflict)}
   if op==1 {
-   if body.len()>2048 || body.chars().all(|c|separator(c)||matches!(c,'\t'|'\r'|'\n')){return Some("400".into())}
-   clean=match field(body,true){Some(v)=>v,None=>return Some("400".into())};
-   if db.number(b"SELECT count(*) FROM main.issue_comments WHERE slug=?1 AND issue_number=?2\0",&[T(slug),N(n)])?>=128 || db.number(b"SELECT count(*) FROM main.issue_comments\0",&[])?>=16384{return Some("400".into())}
+   if body.len()>2048 || body.chars().all(|c|separator(c)||matches!(c,'\t'|'\r'|'\n')){return Some(Result::Invalid)}
+   clean=match field(body,true){Some(v)=>v,None=>return Some(Result::Invalid)};
+   if db.number(b"SELECT count(*) FROM main.issue_comments WHERE slug=?1 AND issue_number=?2\0",&[T(slug),N(n)])?>=128 || db.number(b"SELECT count(*) FROM main.issue_comments\0",&[])?>=16384{return Some(Result::Invalid)}
    reply=db.number(b"SELECT coalesce(max(number),0) FROM main.issue_comments WHERE slug=?1 AND issue_number=?2\0",&[T(slug),N(n)])?.checked_add(1)?;if reply<=0||reply>2147483647{return None}
    db.exec(b"INSERT INTO main.issue_comments(slug,issue_number,number,author,body,created_at) VALUES(?1,?2,?3,?4,?5,?6)\0",&[T(slug),N(n),N(reply),T(&actor),T(&clean),N(now)])?;
    db.exec(b"UPDATE main.issues SET updated_at=max(updated_at,?3) WHERE slug=?1 AND number=?2\0",&[T(slug),N(n),N(now)])?;
@@ -90,14 +91,21 @@ fn apply(fence:&Fixture,hold:&OwnedCall,token:&str,audience:Audience,op:u8,title
  }
  let event=match op{0=>RootEvent::IssueOpened(n),1=>RootEvent::IssueReply{issue:n,reply},2=>RootEvent::IssueClosed(n),
     3=>RootEvent::IssueReopened(n),4=>RootEvent::PrReply{pr:n,reply},5=>RootEvent::PrClosed(n),_=>return None};
- if !events::publish(&db,slug,who,now,event)?{return Some("409".into())}
- let out=if op==1||op==4{format!("{{\"number\":{},\"author\":{},\"body\":{},\"created_at\":{}}}",reply,json::quote(&actor),json::quote(&clean),now)}else if op==5{db.text(b"SELECT json_object('slug',i.slug,'number',i.number,'title',i.title,'body',i.body,'author',i.author,'source',i.source,'target',i.target,'source_oid',i.source_oid,'target_oid',i.target_oid,'status',i.status,'created_at',i.created_at,'updated_at',i.updated_at,'merged_oid',i.merged_oid,'merged_by',i.merged_by,'closed_by',i.closed_by,'comment_count',(SELECT count(*) FROM main.pull_request_comments c WHERE c.slug=i.slug AND c.pr_number=i.number),'merge_state',coalesce(m.state,'none')) FROM main.pull_requests i LEFT JOIN main.pull_request_merges m ON m.slug=i.slug AND m.pr_number=i.number WHERE i.slug=?1 AND i.number=?2\0",&[T(slug),N(n)])?}else{
+ if !events::publish(&db,slug,who,now,event)?{return Some(Result::Queue)}
+ let out=if op==1||op==4{
+  let context=match (audience,op){
+   (Audience::Api,1)=>format!(r#","slug":{},"issue_number":{n}"#,json::quote(slug)),
+   (Audience::Api,4)=>format!(r#","slug":{},"pr_number":{n}"#,json::quote(slug)),
+   _=>String::new(),
+  };
+  format!(r#"{{"number":{reply},"author":{},"body":{},"created_at":{now}{context}}}"#,json::quote(&actor),json::quote(&clean))
+ }else if op==5{db.text(b"SELECT json_object('slug',i.slug,'number',i.number,'title',i.title,'body',i.body,'author',i.author,'source',i.source,'target',i.target,'source_oid',i.source_oid,'target_oid',i.target_oid,'status',i.status,'created_at',i.created_at,'updated_at',i.updated_at,'merged_oid',i.merged_oid,'merged_by',i.merged_by,'closed_by',i.closed_by,'comment_count',(SELECT count(*) FROM main.pull_request_comments c WHERE c.slug=i.slug AND c.pr_number=i.number),'merge_state',coalesce(m.state,'none')) FROM main.pull_requests i LEFT JOIN main.pull_request_merges m ON m.slug=i.slug AND m.pr_number=i.number WHERE i.slug=?1 AND i.number=?2\0",&[T(slug),N(n)])?}else{
   db.text(b"SELECT json_object('slug',i.slug,'number',i.number,'title',i.title,'body',i.body,'author',i.author,'status',i.status,'created_at',i.created_at,'updated_at',i.updated_at,'closed_by',i.closed_by,'closed_at',i.closed_at,'comment_count',(select count(*) from main.issue_comments c where c.slug=i.slug and c.issue_number=i.number)) FROM main.issues i WHERE i.slug=?1 and i.number=?2\0",&[T(slug),N(n)])?
  };
  hold.still(fence)?;db.identify_and_size(fence)?;
- if db.auth(slug.as_bytes(),token.as_bytes(),audience)?.as_ref()!=Some(&p){return Some("401".into())}
+ if db.auth(slug.as_bytes(),token.as_bytes(),audience)?.as_ref()!=Some(&p){return Some(Result::NoAuth)}
  db.control(b"COMMIT\0")?;db.close()?;hold.still(fence)?;
- Some(format!("200 {}",out))
+ Some(Result::Saved(out))
 }
 
 pub fn definitions(mask:i64)->Vec<String>{
@@ -123,9 +131,5 @@ pub fn call_for(f:&Fixture,hold:&OwnedCall,bearer:&str,audience:Audience,mask:i6
      return crate::causal_issue::call_owned_comment(f,hold,bearer,mask,args)
  }
  let Some(p)=mutation(op,args)else{return Result::Invalid};
- match apply(f,hold,bearer,audience,op,p.title,p.body,p.number).as_deref(){
-  Some(s) if s.starts_with("200 ")=>Result::Saved(s[4..].to_string()),
-  Some("401")=>Result::NoAuth,Some("403")=>Result::Denied,Some("400")=>Result::Invalid,Some("409")=>Result::Queue,
-  _=>Result::Unavailable,
- }
+ apply(f,hold,bearer,audience,op,p).unwrap_or(Result::Unavailable)
 }

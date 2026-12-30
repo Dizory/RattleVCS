@@ -34,6 +34,7 @@ fn rest_reply(result:Result)->Reply{
         Result::Context=>answer(400,r#"{"error":"wake lease and mention context are not supported; no change applied"}"#),
         Result::Denied=>answer(403,r#"{"error":"not permitted"}"#),
         Result::NoAuth=>no_auth(),
+        Result::Conflict=>answer(409,r#"{"error":"operation conflicts with current state"}"#),
         Result::Queue=>answer(409,r#"{"error":"notification unavailable; comment not saved"}"#),
         Result::Unavailable=>unavailable(),
     }

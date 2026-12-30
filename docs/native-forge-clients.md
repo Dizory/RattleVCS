@@ -19,6 +19,9 @@ rv forge https://forge.example.org shop repo < repo-read.key
 rv forge https://forge.example.org shop branches < repo-read.key
 rv forge https://forge.example.org shop open-issue "Inspect bore finish" < issue-write.key
 rv forge https://forge.example.org shop issue 7 < issue-read.key
+rv forge https://forge.example.org shop comment-issue 7 "Bore finished." < issue-write.key
+rv forge https://forge.example.org shop close-issue 7 < issue-write.key
+rv forge https://forge.example.org shop reopen-issue 7 < issue-write.key
 rv forge https://forge.example.org shop review-comment 12 "Verified dimensions." < pr-write-api.key
 rv forge https://forge.example.org shop events 18 < event-feed.key
 ~~~
@@ -26,6 +29,12 @@ rv forge https://forge.example.org shop events 18 < event-feed.key
 `rv forge --help` lists the remaining arguments, including pinned branch search and PR creation. The client uses OpenSSL with hostname verification and the system CA store. For an explicitly trusted private CA, use `--ca FILE`. It returns JSON on standard output and exits with an error on an unsuccessful request. Requests are sent to one origin without following redirects.
 
 The REST base is `/repos/SLUG/api/v1`. Its GET returns repository identity. Send a JSON object with POST to `repo_branches`, `repo_browse`, `repo_search`, `discussion_list`, `discussion_get`, `issue_list`, `issue_get`, `pr_list` or `pr_get`. The reader uses the same arguments and limits as the corresponding MCP tools. The existing MCP URL is `/repos/SLUG/mcp`.
+
+## Issue and pull request writes
+
+POST `issue_create` with `title` and `body`, `issue_comment` with `number` and `body`, or `issue_close` and `issue_reopen` with `number`. Close and reopen return the issue with its committed state. Comment receipts include the repository slug, the reply number, and the parent `issue_number` or `pr_number`. `pr_comment` and `pr_close` use the separate pr.write scope.
+
+A malformed request returns HTTP 400, an invalid or revoked credential returns 401, and a valid writer outside the operation's permitted scope or an archived repository returns 403. A state conflict returns 409. The CLI checks successful write receipts before printing them. After an interrupted response, read the object with an appropriately scoped credential to check whether the write reached the server.
 
 ## Event polling
 
