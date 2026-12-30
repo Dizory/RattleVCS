@@ -7,6 +7,7 @@ mod files;
 mod acl;
 mod batch;
 mod lfs_json;
+mod locks;
 mod store;
 use std::{collections::BTreeMap,fs::File,io::{self,BufRead,BufReader,Read,Write},
  net::TcpStream,path::Path,
@@ -56,12 +57,14 @@ fn send(out:&mut TcpStream,mut bytes:&[u8],end:Instant)->Result<()>{
 fn reason(code:u16)->(&'static str,&'static str){
  match code{
   200=>("OK",""),
+  201=>("Created",""),
   400=>("Bad Request","Invalid object request"),
   401=>("Unauthorized","Credentials required"),
   403=>("Forbidden","Credentials do not permit this operation"),
   404=>("Not Found","Object unavailable"),
   405=>("Method Not Allowed","Method not supported"),
   408=>("Request Timeout","Object transfer timed out"),
+  409=>("Conflict","File already locked"),
   411=>("Length Required","Content-Length required"),
   413=>("Content Too Large","Request body exceeds limit"),
   415=>("Unsupported Media Type","Expected Git LFS JSON content type"),
@@ -166,8 +169,14 @@ fn parse(reader:&mut BufReader<TcpStream>,end:Instant)->Result<Request>{
  let method=top.next().ok_or(Fail(400))?;
  let path=top.next().ok_or(Fail(400))?;
  if top.next()!=Some("HTTP/1.1")||top.next().is_some()||method.is_empty()||!method.bytes().all(|c|c.is_ascii_uppercase()){return Err(Fail(400));}
- let (slug,target)=path.strip_prefix("/git/").and_then(|rest|rest.split_once(".git/info/lfs/objects/")).ok_or(Fail(404))?;
- if !auth::safe_slug(slug.as_bytes())||!(target=="batch"||store::good_oid(target)){return Err(Fail(404));}
+ let (slug,target)=path.strip_prefix("/git/").and_then(|rest|rest.split_once(".git/info/lfs/")).ok_or(Fail(404))?;
+ if !auth::safe_slug(slug.as_bytes()){return Err(Fail(404));}
+ let target=if let Some(object)=target.strip_prefix("objects/"){
+  if !(object=="batch"||store::good_oid(object)){return Err(Fail(404));}
+  object
+ }else if matches!(target.split('?').next(),Some("locks"))||target.starts_with("locks/"){
+  target
+ }else{return Err(Fail(404))};
  let mut headers=BTreeMap::new();
  for line in lines{
   let (k,v)=line.split_once(':').ok_or(Fail(400))?;
@@ -197,8 +206,7 @@ impl Body<'_>{
  }
 }
 struct Host{store:Store,origin:batch::Origin,uploads:bool}
-impl Host{
- fn batch(&self,request:&Request,who:&Credential,reader:&mut BufReader<TcpStream>,out:&mut TcpStream)->Result<()>{
+fn json_media(request:&Request)->Result<()>{
   let media=request.h("content-type").and_then(|x|std::str::from_utf8(x).ok()).ok_or(Fail(415))?;
   let normalized=media.to_ascii_lowercase();
   let shape=match normalized.split_once(';'){
@@ -206,7 +214,11 @@ impl Host{
    Some((main,extra))=>main.trim_end()==MIME&&matches!(extra.split_once('='),Some((k,v)) if k.trim()=="charset"&&
       (v.trim()=="utf-8"||v.trim()=="\"utf-8\"")),
   };
-  if !shape{return Err(Fail(415));}
+  if shape{Ok(())}else{Err(Fail(415))}
+}
+impl Host{
+ fn batch(&self,request:&Request,who:&Credential,reader:&mut BufReader<TcpStream>,out:&mut TcpStream)->Result<()>{
+  json_media(request)?;
   let (length,_)=request.body_policy(MAX_BATCH as u64,false)?;
   let until=Instant::now()+Duration::from_secs(8);
   let mut data=vec![0;length as usize];
@@ -232,6 +244,51 @@ impl Host{
   let _=reply(out,200,&response,until);
   Ok(())
  }
+ fn locks(&self,request:&Request,who:&Credential,input:&mut BufReader<TcpStream>,out:&mut TcpStream)->Result<()>{
+  use locks::Operation;
+  use rv_owner_custody::lfs_locks as catalogue;
+  let op=Operation::from_request(&request.method,&request.target)?;
+  let mutating=op.writes();
+  let until=Instant::now()+Duration::from_secs(8);
+  let user=std::str::from_utf8(&who.user).map_err(|_|Fail(401))?;
+  let (status,response)=match op {
+   Operation::List(query)=>{
+    if request.h("content-length").is_some_and(|v|v!=b"0")||request.h("transfer-encoding").is_some()||
+       request.h("content-encoding").is_some()||request.h("expect").is_some(){return Err(Fail(400))}
+    let filters=locks::Filters::parse(query)?;
+    self.store.locks(&request.slug,who,false,false,until,|claim,gate,_| {
+     catalogue::list(claim,gate,filters.query()).map(|page|(200,locks::response(page,None))).or_else(locks::error)
+    })?
+   },
+   action=>{
+    json_media(request)?;
+    let (length,_)=request.body_policy(locks::CAP as u64,false)?;
+    let mut raw=vec![0;length as usize];
+    let mut stream=Body{reader:input,out,left:length,until,expect:false};
+    let mut at=0;
+    while at<raw.len(){at+=stream.take(&mut raw[at..])?;}
+    let params=locks::body(&raw)?;
+    if matches!(action,Operation::Verify) {
+     let query=locks::verify(&params)?;
+     self.store.locks(&request.slug,who,true,false,until,|claim,gate,_| {
+      catalogue::list(claim,gate,query).map(|page|(200,locks::response(page,Some(user)))).or_else(locks::error)
+     })?
+    }else{
+     if !self.uploads{return Err(Fail(405))}
+     let (status,mutation)=match action{
+      Operation::Create=>(201,locks::create(&params)?),
+      Operation::Unlock(id)=>(200,locks::unlock(id,&params)?),
+      _=>return Err(Fail(405)),
+     };
+     self.store.locks(&request.slug,who,true,mutating,until,|claim,gate,owner| {
+      catalogue::apply(claim,gate,user,owner,mutation).map(|row|(status,locks::receipt(&row))).or_else(locks::error)
+     })?
+    }
+   }
+  };
+  let _=reply(out,status,response.as_bytes(),until);
+  Ok(())
+ }
  fn get(&self,r:&Request,who:&Credential,out:&mut TcpStream)->Result<()>{
   if r.h("content-length").is_some_and(|v|v!=b"0")||r.h("transfer-encoding").is_some()||
      r.h("content-encoding").is_some(){return Err(Fail(400));}
@@ -251,6 +308,10 @@ impl Host{
   let result=(||{
    if !self.store.online(){return Err(Fail(503));}
    self.store.repo(&request.slug)?;
+   if request.target.starts_with("locks"){
+    let who=request.auth()?;
+    return self.locks(&request,&who,&mut input,&mut out)
+   }
    let batch=request.target=="batch";
    let write=request.method=="PUT";
    if (batch&&request.method!="POST")||(!batch&&!matches!(request.method.as_str(),"GET"|"PUT")){return Err(Fail(405));}
@@ -310,7 +371,7 @@ impl Lane{
   let open=(||->Result<Self>{
    if halted.load(Ordering::Acquire){return Err(Fail(503));}
    let origin=batch::Origin::new(args.public_host,args.public_port)?;
-   let routes=std::iter::once(&claim).chain(&members).map(|c|format!("/git/{}.git/info/lfs/objects/",c.slug())).collect();
+   let routes=std::iter::once(&claim).chain(&members).map(|c|format!("/git/{}.git/info/lfs/",c.slug())).collect();
    let stopping=Arc::new(AtomicBool::new(false));
    let store=Store::open_roster(claim,members,args.original_lfs,args.copy_lfs,args.enrollment,halted,stopping.clone())?;
    Ok(Self{host:Arc::new(Host{store,origin,uploads:args.uploads}),routes,

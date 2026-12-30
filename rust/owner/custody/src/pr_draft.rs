@@ -20,6 +20,19 @@ const ID: i64 = 1381381971;
 const LIMIT: i64 = 16 * 1024 * 1024;
 
 pub(super) fn attach(claim: &Admission, db: &Db) -> Option<()> {
+    attach_workspace(claim, db, "delete")?;
+    db.exec(schema::TABLE)
+}
+
+pub(super) fn initialize_workspace(claim: &Admission) -> Option<()> {
+    let db = Db::open(&std::ffi::CString::new(":memory:").ok()?, super::READWRITE_CREATE)?;
+    db.exec("BEGIN IMMEDIATE")?;
+    attach_workspace(claim, &db, "memory")?;
+    db.exec("COMMIT")?;
+    db.finalize()
+}
+
+fn attach_workspace(claim: &Admission, db: &Db, main_mode: &str) -> Option<()> {
     let auth = claim.auth_path().ok()?;
     let dir = auth.parent()?;
     let parent = fs::symlink_metadata(dir).ok()?;
@@ -59,19 +72,21 @@ pub(super) fn attach(claim: &Admission, db: &Db) -> Option<()> {
         return None;
     }
     act(db, b"ATTACH DATABASE ?1 AS ws", &[T(path.to_str()?)])?;
-    for (mode, synchronous) in [
+    for (mode, synchronous, expected) in [
         (
             b"PRAGMA main.journal_mode".as_slice(),
             b"PRAGMA main.synchronous".as_slice(),
+            main_mode,
         ),
         (
             b"PRAGMA ws.journal_mode".as_slice(),
             b"PRAGMA ws.synchronous".as_slice(),
+            "delete",
         ),
     ] {
         let journal = db.pr_stmt(mode, &[], false)?;
         if journal.step() != super::ROW
-            || journal.text_pr(0, 6)? != "delete"
+            || journal.text_pr(0, 6)? != expected
             || journal.step() != super::DONE
             || db.integer(synchronous)? != 2
         {
@@ -102,7 +117,7 @@ pub(super) fn attach(claim: &Admission, db: &Db) -> Option<()> {
     {
         return None;
     }
-    db.exec(schema::TABLE)
+    Some(())
 }
 
 pub(super) fn is_draft(claim: &Admission, number: u32) -> Option<bool> {

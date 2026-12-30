@@ -148,7 +148,7 @@ pub fn settings_page(path: &str) -> Option<usize> {
 }
 
 pub fn workspace_section(op:&str)->bool{
- matches!(op,"projects"|"notifications"|"insights"|"releases"|"packages"|"archive.zip"|"actions"|"rules"|"organizations"|"pages"|"security"|"webhooks"|"environments"|"extensions"|"dependencies"|"reactions"|"pull-ready")
+ matches!(op,"projects"|"notifications"|"insights"|"releases"|"packages"|"archive.zip"|"actions"|"rules"|"organizations"|"pages"|"security"|"webhooks"|"environments"|"extensions"|"dependencies"|"reactions"|"pull-ready"|"lfs-locks")
 }
 pub fn account_route(path:&str,method:&str)->bool{
  match method{

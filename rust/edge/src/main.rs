@@ -46,7 +46,7 @@ fn lane(p:&str)->Option<Lane>{
  if public_events::request(p).is_some(){return Some(Lane::Events)}
  let path=p.split('?').next()?;
  if let Some((repo,tail))=path.strip_prefix("/git/").and_then(|s|s.split_once(".git/")){
-  if !slug(repo){return None}return if tail.starts_with("info/lfs/objects/"){Some(Lane::Lfs)}else if matches!(tail,"info/refs"|"git-upload-pack"|"git-receive-pack"){Some(Lane::Git)}else{None}
+  if !slug(repo){return None}return if tail.starts_with("info/lfs/"){Some(Lane::Lfs)}else if matches!(tail,"info/refs"|"git-upload-pack"|"git-receive-pack"){Some(Lane::Git)}else{None}
  }
  if let Some((repo,tail))=path.strip_prefix("/repos/").and_then(|s|s.split_once('/')).or_else(||path.strip_prefix("/r/").and_then(|s|s.split_once('/'))){
   if !slug(repo){return None}if tail=="mcp"||(path.starts_with("/repos/")&&(tail=="api/v1"||tail.starts_with("api/v1/"))){return Some(Lane::Mcp)}
@@ -90,9 +90,10 @@ fn read_request<R:BufRead>(r:&mut R,host:&str)->io::Result<Request>{
  // A browser normalizes LF to CRLF and percent-encodes each byte. In the
  // worst case 8 KiB of manual edits need 48 KiB plus form metadata.
  let resolving=method=="POST"&&path.strip_prefix("/r/").and_then(|s|s.strip_suffix("/pulls/resolve")).is_some_and(slug);
- let limit=match lane{Lane::Git=>GIT_LIMIT,Lane::Lfs=>LFS_LIMIT,Lane::Browser if resolving=>65536,Lane::Mcp|Lane::Browser=>32768,Lane::Events=>0};
+ let locks=lane==Lane::Lfs && path.split_once(".git/info/lfs/").is_some_and(|(_,tail)|tail.starts_with("locks"));
+ let limit=match lane{Lane::Git=>GIT_LIMIT,Lane::Lfs if locks=>8192,Lane::Lfs=>LFS_LIMIT,Lane::Browser if resolving=>65536,Lane::Mcp|Lane::Browser=>32768,Lane::Events=>0};
  if length.is_some_and(|n|n>limit)||chunked&&length.is_some()||((chunked||length.unwrap_or(0)>0)&&matches!(method,"GET"|"HEAD"|"DELETE"))||expect&&length.unwrap_or(0)==0&&!chunked{return Err(fail())}
- if matches!(lane,Lane::Mcp|Lane::Browser|Lane::Events)&&chunked||lane==Lane::Events&&method!="GET"{return Err(fail())}
+ if (matches!(lane,Lane::Mcp|Lane::Browser|Lane::Events)||locks)&&chunked||lane==Lane::Events&&method!="GET"{return Err(fail())}
  Ok(Request{method:method.into(),path:path.into(),lane,fields,length,chunked,expect})
 }
 fn spool(dir:&Path)->io::Result<File>{

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Strict bounded request reader, plus response JSON string escaping.
-pub enum Value { Null, Other, Str(String), Number(String), Arr(Vec<Value>), Obj(Params) }
+pub enum Value { Null, Bool(bool), Str(String), Number(String), Arr(Vec<Value>), Obj(Params) }
 pub type Params=Vec<(String,Value)>;
 
 struct Parser<'a>{raw:&'a[u8],pos:usize,nodes:usize}
@@ -107,8 +107,8 @@ impl Parser<'_>{
     }
    }
    b'"'=>{self.tick(depth)?;Some(Value::Str(self.string()?))}
-   b't'=>{self.tick(depth)?;self.literal(b"true")?;Some(Value::Other)}
-   b'f'=>{self.tick(depth)?;self.literal(b"false")?;Some(Value::Other)}
+   b't'=>{self.tick(depth)?;self.literal(b"true")?;Some(Value::Bool(true))}
+   b'f'=>{self.tick(depth)?;self.literal(b"false")?;Some(Value::Bool(false))}
    b'n'=>{self.tick(depth)?;self.literal(b"null")?;Some(Value::Null)}
    _=>{self.tick(depth)?;Some(Value::Number(self.number()?))}
   }

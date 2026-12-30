@@ -3248,6 +3248,10 @@ textarea:hover { border-color: var(--muted); }
 .gh-app .compare-new .compare-draft-option input { inline-size: 1rem; block-size: 1rem; margin: 0; }
 .gh-app .pr-draft { margin-block: .75rem; }
 .gh-app .pr-draft p { color: var(--wb-muted); margin-block: 0 .45rem; }
+.gh-app .lfs-lock-list { list-style: none; padding: 0; }
+.gh-app .lfs-lock-list li { display: flex; justify-content: space-between; flex-wrap: wrap; gap: .5rem; padding: .8rem 0; border-top: 1px solid var(--wb-border); }
+.gh-app .lfs-lock-list :is(div, strong) { overflow-wrap: anywhere; min-width: 0; }
+.gh-app .lfs-lock-list p { color: var(--wb-muted); margin: .25rem 0 0; }
 @media (pointer: coarse) {
   .gh-app .record-reactions .btn { min-block-size: 2.75rem; }
 }

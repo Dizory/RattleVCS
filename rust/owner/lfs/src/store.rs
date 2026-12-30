@@ -306,6 +306,12 @@ impl Store{
   if !self.online()||owner::pending_pr_guard(owner)!=Some(true){return Err(Fail(503));}
   Ok(gate)
  }
+ pub fn locks<T>(&self,slug:&str,who:&Credential,write:bool,mutating:bool,until:Instant,
+                 action:impl FnOnce(&Admission,&PublishGate<'_>,bool)->Result<T>)->Result<T>{
+  let gate=self.publish_gate(slug)?;
+  let claim=self.select(slug)?;
+  self.gate.locks(who,slug,write,mutating,until,|owner|action(claim,&gate,owner))
+ }
  pub fn query(&self,layout:&Layout,slug:&str,oid:&str)->Result<Option<u64>>{
   Ok(checked_open(&layout.repos,slug,oid,layout.mid)?.map(|(_,s)|s.1))
  }

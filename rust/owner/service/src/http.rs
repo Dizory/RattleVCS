@@ -453,6 +453,21 @@ impl Smart {
         }
         let capsule=match self.storage(stop){Ok(c)=>c,Err(e)=>return e};
         let Some(prepared)=prepared else{return self.halt()};
+        let user=match who {
+            TransportCredentials::Pat(c)=>c.username.as_slice(),
+            TransportCredentials::Ssh(k)=>k.owner.as_bytes(),
+        };
+        use fence::lfs_locks::{self,Query};
+        let locked=match lfs_locks::list(&self.claim,&publishing,Query{limit:lfs_locks::LOCKS_PER_REPO,..Default::default()}){
+            Ok(page) if page.next_after.is_none()=>page.locks,
+            _=>return Reply::deletion_refused(&plan.branch,"file locks unavailable"),
+        };
+        let paths=locked.iter().filter(|lock|lock.owner.as_bytes()!=user).map(|lock|lock.path.as_str());
+        match prepared.respects_lfs_locks(paths,stop){
+            Ok(true)=>{},
+            Ok(false)=>return Reply::deletion_refused(&plan.branch,"file locked by another account"),
+            Err(_)=>return Reply::deletion_refused(&plan.branch,"file locks could not be verified"),
+        }
         if self.repo.anchored().is_err()||prepared.install(&self.repo,&self.rv,cat.count(),capsule.stored_bytes,stop).is_err(){
             return Reply::receive(&plan.branch,false);
         }

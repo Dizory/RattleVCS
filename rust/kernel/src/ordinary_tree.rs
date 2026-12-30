@@ -23,7 +23,7 @@ pub fn decode(raw: &[u8]) -> Option<Vec<Link>> {
     })
 }
 
-pub(crate) fn decode_named<T>(
+pub fn decode_named<T>(
     raw: &[u8],
     mut entry: impl FnMut(&[u8], u8, [u8; 20]) -> T,
 ) -> Option<Vec<T>> {

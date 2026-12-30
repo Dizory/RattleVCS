@@ -1,7 +1,7 @@
 //! Ordinary receive verifies the candidate against the pre-push reachable
 //! graph and the incoming pack before creating any loose objects.
 use crate::{
-    gitread::{self,commit_links,parse_tree,Kind,Source,COMPRESSED,OBJECT},
+    gitread::{self,commit_links,Kind,Source,COMPRESSED,OBJECT},
     guest::Guest,linux,refs::Snapshot,wire::Receive,packed::Catalogue,
 };
 use std::{
@@ -29,9 +29,10 @@ fn canonical(kind:Kind,body:&[u8])->io::Result<Vec<u8>>{
     raw.extend_from_slice(body);
     Ok(raw)
 }
-struct Node { kind:Kind, body:Rc<[u8]>, parents:Vec<Id> }
+type Trees = BTreeMap<Id,BTreeMap<Vec<u8>,(u8,Id)>>;
+struct Node { kind:Kind, body:Rc<[u8]>, parents:Vec<Id>, tree:Option<Id> }
 fn walk(roots:impl Iterator<Item=Id>,core:&Guest,stop:Instant,
-        mut load:impl FnMut(Id,Kind)->io::Result<Rc<[u8]>>)->io::Result<Graph> {
+        trees:&mut Trees,mut load:impl FnMut(Id,Kind)->io::Result<Rc<[u8]>>)->io::Result<Graph> {
     let mut todo=roots.map(|tip|(tip,Kind::Commit)).collect::<Vec<_>>();
     if todo.is_empty()||todo.len()>COUNT{return Err(refused());}
     let mut nodes=Graph::new();
@@ -47,23 +48,26 @@ fn walk(roots:impl Iterator<Item=Id>,core:&Guest,stop:Instant,
         bytes+=4+gitread::canonical_size(kind,&body);
         if bytes>GRAPH{return Err(refused());}
         let mut parents=vec![];
+        let mut root=None;
         match kind {
             Kind::Commit=>{
                 let (tree,links)=commit_links(&body,core,stop)?;
+                root=Some(tree);
                 todo.push((tree,Kind::Tree));
                 todo.extend(links.iter().copied().map(|id|(id,Kind::Commit)));
                 parents=links;
             }
             Kind::Tree=>{
-                for row in parse_tree(core.call(b"LT",&body,OBJECT,stop)?)? {
-                    let mode=if row.is_tree{Kind::Tree}else{Kind::Blob};
-                    todo.push((row.oid,mode));
-                }
+                let raw=core.call(b"LT",&body,OBJECT,stop)?;
+                let rows=rv_kernel::ordinary_tree::decode_named(&raw,|name,mode,id|(name.to_vec(),(mode,id)))
+                    .ok_or_else(refused)?;
+                todo.extend(rows.iter().map(|(_, (mode,id))|(*id,if *mode==0{Kind::Tree}else{Kind::Blob})));
+                trees.insert(id,rows.into_iter().collect());
             }
             Kind::Blob=>{},
         }
         if todo.len()>GRAPH_PENDING{return Err(refused());}
-        nodes.insert(id,Node{kind,body,parents});
+        nodes.insert(id,Node{kind,body,parents,tree:root});
     }
     Ok(nodes)
 }
@@ -121,8 +125,9 @@ impl Incoming {
     pub fn prepare(&self,repo:&Source,snapshot:&Snapshot,core:&Guest,cat:&Catalogue,plan:&Receive<'_>,stop:Instant,inaugural:bool)->io::Result<Quarantine>{
         repo.anchored()?;
         if snapshot.effective.get(&plan.branch).copied()!=plan.old || (inaugural&&(!snapshot.effective.is_empty()||plan.branch!="main"||plan.old.is_some()||plan.count==0)) {return Err(refused());}
+        let mut trees=Trees::new();
         let old=if inaugural {Graph::new()}else{
-            walk(snapshot.tips.iter().copied(),core,stop,|id,kind|
+            walk(snapshot.tips.iter().copied(),core,stop,&mut trees,|id,kind|
                 repo.object(&id,kind.wire(),core,cat,stop).map(Rc::from))?
         };
         let incoming = if plan.count>0 {
@@ -147,7 +152,7 @@ impl Incoming {
         let mut projected=snapshot.effective.clone();
         projected.insert(plan.branch.clone(),plan.new);
         let heads=projected.values().copied().collect::<BTreeSet<_>>();
-        let new=walk(heads.into_iter(),core,stop,|id,kind|{
+        let new=walk(heads.into_iter(),core,stop,&mut trees,|id,kind|{
             if let Some(known)=old.get(&id){
                 if known.kind!=kind || incoming.get(&id).is_some_and(|(tag,body)|
                     *tag!=kind.tag() || **body!=*known.body){return Err(refused());}
@@ -179,11 +184,21 @@ impl Incoming {
             if total>EXPORT_PACK{return Err(refused());}
             stage.push(Loose{id:*id,raw,bytes});
         }
-        Ok(Quarantine{objects:stage,total})
+        let tree=|id:&Id|new.get(id).and_then(|node|node.tree).ok_or_else(refused);
+        let mut changed=BTreeSet::new();
+        if let Some(old)=plan.old {
+            changed.insert((Some(tree(&old)?),tree(&plan.new)?));
+        }
+        for (id,node) in new.iter().filter(|(id,node)|node.kind==Kind::Commit&&!old.contains_key(*id)){
+            let parent=node.parents.first().map(tree).transpose()?;
+            changed.insert((parent,tree(id)?));
+        }
+        changed.retain(|(before,after)|*before!=Some(*after));
+        Ok(Quarantine{objects:stage,total,trees,changed})
     }
 }
 struct Loose{id:Id,raw:Vec<u8>,bytes:Vec<u8>}
-pub struct Quarantine{objects:Vec<Loose>,total:usize}
+pub struct Quarantine{objects:Vec<Loose>,total:usize,trees:Trees,changed:BTreeSet<(Option<Id>,Id)>}
 fn hex_name(s:&str,n:usize)->bool {
     s.len()==n&&s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))
 }
@@ -215,6 +230,25 @@ fn inventory(dir:&File,dev:u64,stop:Instant)->io::Result<(usize,u64)> {
     Ok((count,bytes))
 }
 impl Quarantine{
+    pub fn respects_lfs_locks<'a>(&self,paths:impl Iterator<Item=&'a str>,stop:Instant)->io::Result<bool>{
+        for path in paths{
+            for &(before,after) in &self.changed{
+                bound(stop)?;
+                if self.lock_path(before,path)?!=self.lock_path(Some(after),path)?{return Ok(false)}
+            }
+        }
+        Ok(true)
+    }
+    fn lock_path(&self,mut root:Option<Id>,path:&str)->io::Result<Option<(u8,Id)>>{
+        let mut parts=path.as_bytes().split(|&b|b==b'/').peekable();
+        while let (Some(tree),Some(part))=(root,parts.next()){
+            let entries=self.trees.get(&tree).ok_or_else(refused)?;
+            let Some(&(mode,id))=entries.get(part)else{return Ok(None)};
+            if parts.peek().is_none(){return Ok(Some((mode,id)))}
+            root=(mode==0).then_some(id);
+        }
+        Ok(None)
+    }
     pub fn install(self,repo:&Source,core:&Guest,packed_names:usize,packed_bytes:u64,stop:Instant)->io::Result<()> {
         repo.anchored()?;
         let (objects,dev)=repo.objects()?;
@@ -262,7 +296,7 @@ fn blob_limit_counts_file_bytes_separately_from_git_and_zlib_framing() {
 
 #[cfg(test)]mod new_branch_tests{
  use super::*;
- fn commit(parents:Vec<Id>)->Node{Node{kind:Kind::Commit,body:Rc::from([]),parents}}
+ fn commit(parents:Vec<Id>)->Node{Node{kind:Kind::Commit,body:Rc::from([]),parents,tree:Some([9;20])}}
  fn verify(prior:&Graph,new:Id,all:&Graph)->io::Result<Vec<u8>>{
   ancestry_frame(None,Some(prior),new,all,Instant::now()+std::time::Duration::from_secs(2))
  }
@@ -277,7 +311,7 @@ fn blob_limit_counts_file_bytes_separately_from_git_and_zlib_framing() {
   assert!(verify(&prior,next,&all).is_err());
   let all=Graph::from([(next,commit(vec![historic,orphan])),(historic,commit(vec![])),(orphan,commit(vec![next]))]);
   assert!(verify(&prior,next,&all).is_err());
-  let all=Graph::from([(next,commit(vec![historic])),(historic,Node{kind:Kind::Blob,body:Rc::from([]),parents:vec![]})]);
+  let all=Graph::from([(next,commit(vec![historic])),(historic,Node{kind:Kind::Blob,body:Rc::from([]),parents:vec![],tree:None})]);
   assert!(verify(&prior,next,&all).is_err());
   let all=Graph::from([(next,commit(vec![historic]))]);
   assert!(verify(&prior,next,&all).is_err());

@@ -250,12 +250,6 @@ pub fn safe_pat(raw:&[u8])->bool{
 
 fn now()->Option<i64>{SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs().try_into().ok()}
 
-fn authorize(db:&Db,user:&[u8],slug:&[u8],digest:&[u8;32],write:bool)->Option<Decision>{
-    let mut fields=snapshot(db,digest,user,slug)?;
-    fields.write=write;
-    acl::decide(&fields)
-}
-
 fn open_guard(anchor:&Anchor,write:bool)->Option<Db>{
     anchor.verify()?;
     let db=Db::open(&CString::new(anchor.path.as_os_str().as_bytes()).ok()?,if write{READWRITE}else{READONLY})?;
@@ -291,15 +285,20 @@ impl Gate {
  pub fn id(&self)->Result<files::Id>{self.0.verify().ok_or(Fail(503))?;
      Ok(files::Id::of(&self.0.witness.metadata().map_err(|_|Fail(503))?))}
  pub fn check(&self,who:&Credential,slug:&str,write:bool,until:Instant)->Result<()> {
-     self.guard(who,slug,write,false,until,||Ok(()))
+     self.guard(who,slug,write,false,until,|_|Ok(()))
  }
  pub fn commit<T>(&self,who:&Credential,slug:&str,until:Instant,f:impl FnOnce()->Result<T>)->Result<T>{
-     self.guard(who,slug,true,true,until,f)
+     self.guard(who,slug,true,true,until,|_|f())
  }
- fn guard<T>(&self,who:&Credential,slug:&str,write:bool,tx_write:bool,until:Instant,f:impl FnOnce()->Result<T>)->Result<T>{
+ pub fn locks<T>(&self,who:&Credential,slug:&str,write:bool,mutating:bool,until:Instant,f:impl FnOnce(bool)->Result<T>)->Result<T>{
+     self.guard(who,slug,write,mutating,until,f)
+ }
+ fn guard<T>(&self,who:&Credential,slug:&str,write:bool,tx_write:bool,until:Instant,f:impl FnOnce(bool)->Result<T>)->Result<T>{
      if Instant::now()>=until{return Err(Fail(408));}
      let db=open_guard(&self.0,tx_write).ok_or(Fail(503))?;
-     let status=authorize(&db,&who.user,slug.as_bytes(),&who.digest.0,write).ok_or(Fail(503))?;
+     let mut fields=snapshot(&db,&who.digest.0,&who.user,slug.as_bytes()).ok_or(Fail(503))?;
+     fields.write=write;
+     let status=acl::decide(&fields).ok_or(Fail(503))?;
      self.0.verify().ok_or(Fail(503))?;
      if Instant::now()>=until{return Err(Fail(408));}
      match status{
@@ -311,7 +310,7 @@ impl Gate {
      }
      // This closure runs in the process and stack holding SQLite's write
      // transaction, including link/rename and their required fsyncs.
-     let result=f()?;
+     let result=f(fields.role==b"owner")?;
      finish(&self.0,db).ok_or(Fail(503))?;
      Ok(result)
  }

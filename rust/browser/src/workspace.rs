@@ -17,6 +17,7 @@ mod deployments;
 mod environments;
 mod extensions;
 mod integrations;
+mod lfs_locks;
 mod pages;
 mod organizations;
 mod projects;
@@ -232,6 +233,7 @@ impl Context<'_> {
             "environments" if self.actor.access >= 2 => environments::view(self, q),
             "extensions" => extensions::view(self, q),
             "dependencies" => dependencies::view(self, q),
+            "lfs-locks" => lfs_locks::view(self,q),
             "security" | "webhooks" if self.owner() => integrations::view(self,q),
             "notifications" => activity::inbox(self, q),
             "insights" => activity::insights(self, q, git),
@@ -255,6 +257,7 @@ impl Context<'_> {
             "dependencies" if self.can_write() => dependencies::apply(self,&act,&mut f)?,
             "security" | "webhooks" if self.owner() => integrations::apply(self,&act,&mut f)?,
             "projects" if self.can_write() => projects::apply(self, &act, &mut f)?,
+            "lfs-locks" if self.can_write() => lfs_locks::apply(self, &act, &mut f)?,
             "pull-ready" if self.can_write() => pull_drafts::ready(self, &act, &mut f)?,
             "reactions" => reactions::apply(self, &act, &mut f)?,
             "releases" | "packages" if self.can_write() => release::apply(self, &act, &mut f)?,
