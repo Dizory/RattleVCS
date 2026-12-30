@@ -28,6 +28,11 @@ pub(crate) fn prepare_resolution(
     merge::resolution(roots, target, source, merge_reader(j), j.until).map_err(|_| bad())
 }
 
+pub(crate) fn prepare_edit(j:&Journal<'_>,roots:impl Iterator<Item=Id>,parent:Option<Id>,edit:&merge::FileEdit<'_>)
+    ->Result<Publication,merge::EditError>{
+    merge::edit_file(roots,parent,edit,merge_reader(j),j.until)
+}
+
 fn merge_reader<'a>(j: &'a Journal<'_>) -> impl FnMut(Id, &[u8]) -> Option<Vec<u8>> + 'a {
     let objects = j.f.objects();
     move |id, tag| {

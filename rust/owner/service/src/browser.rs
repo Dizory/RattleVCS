@@ -112,7 +112,8 @@ impl BrowserLife{
   // already have committed a POST or sent a partial one-time credential.
   self.channel.set_read_timeout(Some(Duration::from_secs(20)))?;
   fd::send_stream(&self.channel,&stream)?;drop(stream);
-  let mut ack=[0;browser_pr::RESOLVE_LIMIT+1];
+  let mut ack=[0;{let edit=rv_owner_custody::browser_edit::LIMIT;
+   if edit>browser_pr::RESOLVE_LIMIT{edit+1}else{browser_pr::RESOLVE_LIMIT+1}}];
   let n=self.channel.recv(&mut ack)?;
   if self.live_repositories&&repository_creation(path,post){
    if let Some(slug)=ack[..n].strip_prefix(b"C").and_then(|b|std::str::from_utf8(b).ok()).filter(|s|fd::slug(s)&&*s!=self.claim.slug()){
@@ -132,6 +133,15 @@ impl BrowserLife{
    return self.finish_graph_request(out,&mut ack)
   }
   if post && self.live_repositories && &ack[..n]!=b"D"{
+   if let Some(name)=fd::editor_source(path){
+    use rv_owner_custody::{browser_branch::Outcome,browser_edit::Edit};
+    if !self.alive()||n>rv_owner_custody::browser_edit::LIMIT{return Err(bad())}
+    let out=Edit::decode(&ack[..n]).filter(|request|request.slug==name).and_then(|request|{
+     let member=roster.select_named(git,name)?;
+     Some(member.edit_browser_file(&request))
+    }).unwrap_or(Outcome::Denied);
+    return self.finish_graph_request(out,&mut ack)
+   }
    if let Some(name)=fd::fork_source(path){
     use rv_owner_custody::{browser_branch::Outcome,browser_fork::Copy};
     if !self.alive()||n>rv_owner_custody::browser_fork::LIMIT{return Err(bad())}

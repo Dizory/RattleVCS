@@ -463,6 +463,15 @@ pub(super) fn valid_path(path:&str)->bool{
 pub(super) fn decode_branches(json:&str)->Option<Vec<(String,String)>>{
  git_wire::branches(json)
 }
+pub(super) fn editor_text(repo:&git_session::Repository<'_>,branch:&str,tip:&str,path:&str)->Option<String>{
+ use rv_git::json::Field::Text;
+ let request=vec![("branch".into(),Text(branch.into())),("section".into(),Text("file".into())),
+  ("path".into(),Text(path.into())),("expected_tip".into(),Text(tip.into()))];
+ match git_wire::file(&repo.browse(&request)?,path,tip)?{
+  CodeNode::Text(text) if rv_git::editable_text(&text)=>Some(text.replace("\r\n","\n")),
+  _=>None,
+ }
+}
 pub(super) fn open_pull(f:&volume::Fence,slug:&str,source:&str,target:&str)->Option<Option<Number>>{
  let db=Db::open(f,false)?;db.check_schema(f,false)?;
  let n=db.number(b"SELECT coalesce(max(number),0) FROM main.pull_requests WHERE slug=?1 AND source=?2 AND target=?3 AND status='open'\0",

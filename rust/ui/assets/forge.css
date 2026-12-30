@@ -353,6 +353,10 @@ input:hover, select:hover { border-color: var(--muted); }
 .pr-create-form small, .pr-comment-form small { color: var(--muted); font-size: .75rem; }
 textarea { min-width: 0; width: 100%; min-height: 4.5rem; resize: vertical; color: var(--ink); background: var(--paper); border: 1px solid var(--control); border-radius: .65rem; padding: .55rem .65rem; font: 400 .875rem/1.5 var(--font); }
 textarea:hover { border-color: var(--muted); }
+#file-editor { display: grid; gap: .85rem; padding: 1rem; }
+#file-editor label { display: grid; gap: .3rem; }
+#file-editor textarea { font-family: var(--mono); }
+.editor-actions { display: flex; flex-wrap: wrap; gap: .45rem; }
 
 .pr-heading-line { display: flex; align-items: baseline; gap: .6rem .9rem; flex-wrap: wrap; }
 .pr-heading-line h1 { font-size: clamp(1.95rem, 3.4vw, 3rem); }

@@ -14,7 +14,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 
 HOST = "forge.example.org"
@@ -23,6 +23,9 @@ REPO = f"/r/{SLUG}"
 FORK = "fresh-fork"
 REVIEW_FORK = "review-fork"
 REVIEW_TITLE = "Native fork contribution"
+EDITOR = "editor-fixture"
+EDIT_FILE = "notes/One file.txt"
+EDIT_DRAFT = "My unpublished draft <script>alert(1)</script>\n"
 ADDRESS = "127.0.0.1"
 
 
@@ -71,7 +74,7 @@ def form_fields(page, action, *names):
     require(form, f"form for {action}")
     fields = {}
     for name in names:
-        value = re.search(r'name="' + re.escape(name) + r'" value="([^"]*)"', form[0])
+        value = re.search(r'name="' + re.escape(name) + r'"\s[^>]*?\bvalue="([^"]*)"', form[0])
         require(value, f"field {name} in {action}")
         fields[name] = html.unescape(value[1])
     return fields
@@ -108,7 +111,7 @@ def remote(slug=SLUG):
     return f"http://{ADDRESS}:18081/git/{slug}.git"
 
 
-def initial(owner, scratch):
+def initial(owner, scratch, password):
     form = form_fields(owner.request("/"), "/repos", "csrf")
     owner.request("/repos", dict(form, slug="../forbidden"), 400)
     owner.request("/repos", dict(form, slug=SLUG), 400, origin="https://other.example.org")
@@ -177,6 +180,7 @@ def initial(owner, scratch):
     create_fork(owner, viewer, user, scratch)
     synchronize_fork(owner, viewer, scratch)
     upstream_review(owner, viewer, user, scratch)
+    browser_editor(owner, viewer, user, scratch, password)
 
 
 def verify_checkout(scratch, token, *, user="owner"):
@@ -310,6 +314,99 @@ def upstream_review(owner, viewer, username, scratch):
     print("Opened a pinned upstream PR from a private fork and enforced its provenance audience.")
 
 
+def browser_editor(owner, viewer, username, scratch, password):
+    root = f"/r/{EDITOR}"
+    action = root + "/edit"
+    ref = "?branch=main"
+    path = "&path=" + quote(EDIT_FILE, safe="")
+    field_names = ("csrf", "mode", "branch", "expected", "shown", "path", "subject")
+    access = form_fields(owner.request("/"), "/repos", "csrf")
+    owner.request("/repos", dict(access, slug=EDITOR), 303)
+    add = action + "?mode=add&branch=main"
+    require("Create file</a>" in owner.request(root), "editor action on empty repository")
+    first = form_fields(owner.request(add), action, *field_names)
+    first = dict(first, path=EDIT_FILE, text="First version\n", subject="Add a file from the browser", act="commit")
+    require(first["expected"] == "0" * 40, "initial web commit pins the unborn branch")
+    owner.request(action, dict(first, csrf="Z" * 43), 403)
+    require(owner.request(action, first, 303) == root + ref + path, "web-editor initial commit")
+    require("First version" in owner.request(root + ref + path), "file content visible in repository")
+
+    token = pat(owner, slug=EDITOR)
+    folder = scratch / "editor"
+    folder.mkdir()
+    git(folder, token, "clone", "-q", remote(EDITOR), ".")
+    require(git(folder, token, "show", "HEAD:" + EDIT_FILE) == "First version", "stock Git read initial browser commit")
+    require(git(folder, token, "log", "-1", "--format=%s") == first["subject"], "stock Git commit message")
+    git(folder, token, "fsck", "--strict")
+
+    edit = action + "?mode=edit&branch=main" + path
+    delete = action + "?mode=delete&branch=main" + path
+    code = owner.request(root + ref + path)
+    code_links = {html.unescape(link).replace("+", "%20") for link in re.findall(r'href="([^"]*)"', code)}
+    require(edit in code_links and delete in code_links, "file view links to edit and delete")
+    owner.locale = "ru"
+    require("Редактировать файл" in owner.request(edit), "Russian text editor")
+    owner.locale = "en"
+    draft = dict(form_fields(owner.request(edit), action, *field_names),
+                 text=EDIT_DRAFT, subject="Edit a file from the browser", act="save")
+    require(owner.request(action, draft, 303) == edit, "saved private editor draft")
+    owner = Browser()
+    owner.login(password)
+    saved = owner.request(edit)
+    require("Saved draft restored." in saved and html.escape(EDIT_DRAFT.strip()) in saved
+            and EDIT_DRAFT.strip() not in saved, "saved draft restored and escaped in a new session")
+    grant = root + "/settings/set"
+    form = form_fields(owner.request(root + "/settings"), grant, "csrf", "nonce")
+    owner.request(grant, dict(form, username=username, level="viewer"), 303)
+    require("Edit file</a>" not in viewer.request(root + ref + path), "reader sees files without editor controls")
+    viewer.request(edit, status=403)
+    viewer.request(action, draft, 403)
+
+    # Move the branch in ordinary Git while a separate browser session owns a draft.
+    (folder / EDIT_FILE).write_text("Concurrent version\n", encoding="utf-8")
+    git(folder, token, "add", EDIT_FILE)
+    git(folder, token, "commit", "-qm", "Move branch while editor draft is open")
+    git(folder, token, "push", "-q", "origin", "HEAD:refs/heads/main")
+    before = form_fields(saved, action, *field_names)
+    rejected = owner.request(action, dict(before, text=EDIT_DRAFT, act="commit"), 409)
+    require("The branch moved." in rejected and "Concurrent version" in rejected
+            and html.escape(EDIT_DRAFT.strip()) in rejected, "stale draft stays intact with current source visible")
+    review = form_fields(rejected, action, *field_names)
+    require(review["expected"] == before["expected"] and review["shown"] != review["expected"], "review pins both versions")
+    owner.request(action, dict(review, text=EDIT_DRAFT, act="review"), 303)
+    updated = form_fields(owner.request(edit), action, *field_names)
+    require(updated["expected"] == review["shown"], "explicit draft rebase pins the new commit")
+
+    rules = root + "/rules"
+    rule = form_fields(owner.request(rules), rules, "csrf")
+    owner.request(rules, dict(rule, action="protect", branch="main", version="0", approvals="1", workflow="0"), 303)
+    owner.request(action, dict(updated, text=EDIT_DRAFT, act="commit"), 403)
+    owner.request(rules, dict(rule, action="unprotect", branch="main", version="1"), 303)
+    owner.request(action, dict(updated, text=EDIT_DRAFT, act="commit"), 303)
+    git(folder, token, "fetch", "-q", "origin", "main")
+    require(git(folder, token, "show", "FETCH_HEAD:" + EDIT_FILE) == EDIT_DRAFT.strip(), "stock Git read modified file")
+    remove = form_fields(owner.request(delete), action, *field_names)
+    owner.request(action, dict(remove, text="", subject="Delete a file from the browser", act="commit"), 303)
+    git(folder, token, "fetch", "-q", "origin", "main")
+    require(git(folder, token, "ls-tree", "-r", "--name-only", "FETCH_HEAD") == "", "delete removed the file")
+    require(git(folder, token, "show", "FETCH_HEAD^:" + EDIT_FILE) == EDIT_DRAFT.strip(), "delete preserved Git history")
+    git(folder, token, "fsck", "--strict")
+    print("Committed file creation, editing and deletion. Verified private drafts, stale reviews, branch protection and stock Git.")
+
+
+def reopen_editor(owner, scratch):
+    token = pat(owner, "read", slug=EDITOR)
+    folder = scratch / "editor"
+    folder.mkdir()
+    git(folder, token, "clone", "-q", remote(EDITOR), ".")
+    git(folder, token, "fsck", "--strict")
+    require(git(folder, token, "show", "HEAD^:" + EDIT_FILE) == EDIT_DRAFT.strip(), "editor commits survived replacement")
+    edit = f"/r/{EDITOR}/edit?mode=edit&branch=main&path=" + quote(EDIT_FILE, safe="")
+    restored = owner.request(edit)
+    require("Saved draft restored." in restored and html.escape(EDIT_DRAFT.strip()) in restored,
+            "private draft available after restart and file deletion")
+
+
 def main():
     global ADDRESS
     parser = argparse.ArgumentParser(description=__doc__)
@@ -319,7 +416,8 @@ def main():
     require(args.address.is_loopback or args.address.is_private, "isolated synthetic network")
     ADDRESS = str(args.address)
     owner = Browser()
-    owner.login(sys.stdin.readline().rstrip("\n"))
+    password = sys.stdin.readline().rstrip("\n")
+    owner.login(password)
     with tempfile.TemporaryDirectory(prefix="rv-repository-lifecycle-") as temp:
         scratch = Path(temp)
         if args.reopen:
@@ -332,9 +430,10 @@ def main():
             fork.mkdir()
             verify_fork(owner, fork, commits=3)
             require(REVIEW_TITLE in owner.request("/r/sandbox/pulls"), "fork PR survived application replacement")
+            reopen_editor(owner, scratch)
             print("The repository, access settings, journal and Git commit survived verified replacement.")
         else:
-            initial(owner, scratch)
+            initial(owner, scratch, password)
 
 
 if __name__ == "__main__":

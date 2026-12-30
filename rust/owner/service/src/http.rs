@@ -199,6 +199,29 @@ impl Smart {
         Ok(snapshot)
     }
     fn halt(&self)->Reply {self.write_halted.store(true,Ordering::Release);Reply::uncertain()}
+    pub(super) fn edit_browser_file(&self,request:&fence::browser_edit::Edit<'_>)->fence::browser_branch::Outcome{
+        use fence::browser_branch::Outcome;
+        let stop=Instant::now()+Duration::from_secs(8);
+        let Ok(gate)=self.claim.enter()else{return Outcome::Unavailable};
+        let Ok(before)=self.view(stop)else{return Outcome::Unavailable};
+        let expected=if request.expected=="0000000000000000000000000000000000000000"{None}
+            else{match crate::gitread::oid(request.expected.as_bytes()){
+                Ok(oid)=>Some(oid),Err(_)=>return Outcome::Conflict,
+            }};
+        if before.effective.get(request.branch).copied()!=expected{return Outcome::Conflict}
+        if self.claim.receipts_complete_publish(&gate,self.writer_pack_pin,stop).is_err(){
+            self.write_halted.store(true,Ordering::Release);
+            return Outcome::Uncertain
+        }
+        match fence::publish_file_edit(&self.claim,&gate,request,self.writer_pack_pin,stop){
+            Ok(tip)=>self.confirm_browser_publication(&gate,&before,request.branch,tip,Outcome::Created,
+                Instant::now()+Duration::from_secs(2)),
+            Err(outcome)=>{
+                if outcome==Outcome::Uncertain{self.write_halted.store(true,Ordering::Release);}
+                outcome
+            }
+        }
+    }
     pub(super) fn create_browser_branch(&self,request:&fence::browser_branch::Create<'_>)->fence::browser_branch::Outcome{
         use fence::browser_branch::Outcome;
         let stop=Instant::now()+Duration::from_secs(8);

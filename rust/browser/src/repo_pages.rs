@@ -127,7 +127,7 @@ pub fn page(f:&volume::Fence,path:&str,cookies:&[&str],features:Features)->Reply
 
 /// Feature flags belong to the owning router only.
 #[derive(Clone,Copy,Default)]
-pub struct CodeFeatures<'a>{pub lfs:bool,pub branch_create:bool,pub archive:bool,pub discussions:bool,pub search:bool,pub peer_read:bool,pub fork_create:bool,pub fork_parent:Option<&'a str>,pub fork_review:bool}
+pub struct CodeFeatures<'a>{pub lfs:bool,pub branch_create:bool,pub archive:bool,pub discussions:bool,pub search:bool,pub peer_read:bool,pub fork_create:bool,pub fork_parent:Option<&'a str>,pub fork_review:bool,pub file_edit:bool}
 pub(super) fn render_code(a:&facts::Actor,slug:&str,loc:ui::Locale,f:&facts::CodeFacts,origin:&str,flags:CodeFeatures<'_>)->Option<String>{
  let permission=permission(a.access)?;
  let visible:Vec<_>=a.visible.iter().map(|s|ui::Slug::from_catalog(s)).collect::<Option<_>>()?;
@@ -144,10 +144,15 @@ pub(super) fn render_code(a:&facts::Actor,slug:&str,loc:ui::Locale,f:&facts::Cod
  Some((path,node))=>code::ReadmeStatus::Existing(code::Readme{path,preview:match node{facts::CodeNode::Text(s)=>code::Node::Text(s),facts::CodeNode::Binary=>code::Node::Binary,facts::CodeNode::Limited=>code::Node::Limited,_=>return None}}),
  None=>code::ReadmeStatus::Missing,
  }}else{code::ReadmeStatus::Hidden};
- code::render_with_fork(c,code::Code{repo:r,permission,branch:&f.branch,branches:&branches,path:&f.path,node,commits:&committed,tip,readme,tags:None,
+ let editor=if flags.file_edit&&a.access>=2{match &f.node{
+  facts::CodeNode::Tree(..)=>code::EditorLinks::Create,
+  facts::CodeNode::Text(text) if rv_git::editable_text(text)&&rv_git::valid_edit_path(&f.path)=>code::EditorLinks::File,
+  _=>code::EditorLinks::None,
+ }}else{code::EditorLinks::None};
+ code::render_with_controls(c,code::Code{repo:r,permission,branch:&f.branch,branches:&branches,path:&f.path,node,commits:&committed,tip,readme,tags:None,
  actions:code::Actions{named_branches:flags.branch_create,lfs:flags.lfs,archive:flags.archive,commit_details:!flags.peer_read},canonical_origin:Some(origin)},
  code::ForkLinks{create:flags.fork_create&&a.access==3&&tip.is_some(),parent:flags.fork_parent.and_then(ui::Slug::from_catalog),
-  sync:a.access>=2,review:flags.fork_review}).ok()
+  sync:a.access>=2,review:flags.fork_review},editor).ok()
 }
 pub(super) const MAX_CODE_PAGE:usize=1024*1024;
 pub fn code_page(f:&volume::Fence,path:&str,cookies:&[&str],flags:CodeFeatures<'_>)->Reply{

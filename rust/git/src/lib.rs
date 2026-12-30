@@ -32,6 +32,7 @@ pub use rv_kernel::merge::{
 pub use storage::commit::branches::{BranchCommit, BranchComparison, CompareMode, MergeBase};
 pub use storage::merge::MergePreview;
 pub use rv_kernel::merge::{Conflict as MergeConflict, Reason as MergeReason};
+pub use rv_kernel::merge::{editable_text, valid_edit_path, valid_message as valid_edit_message};
 pub use direct::{
     prepare_commit, prepare_commit_for_path, prepare_file_blame, prepare_file_comparison,
     prepare_file_history, PreparedCommit, PreparedFileHistory,

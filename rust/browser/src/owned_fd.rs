@@ -98,6 +98,10 @@ pub fn conflict_number(op:&str)->Option<(u32,Option<u32>)>{
 }
 pub fn slug(s:&str)->bool{!s.is_empty()&&s.len()<=63&&!s.starts_with('-')&&!s.ends_with('-')&&s.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||b==b'-')}
 pub fn repository_creation(path:&str,post:bool)->bool{post&&matches!(path,"/repos"|"/repos/new")}
+pub fn editor_source(path:&str)->Option<&str>{
+ let name=path.strip_prefix("/r/")?.strip_suffix("/edit")?;
+ slug(name).then_some(name)
+}
 pub fn fork_source(path:&str)->Option<&str>{
  let name=path.strip_prefix("/r/")?.strip_suffix("/fork")?;
  slug(name).then_some(name)
@@ -169,6 +173,7 @@ pub fn lane<'a>(path:&'a str,method:&str)->Option<(Lane,Option<&'a str>)>{
  }
  let (p,q)=path.split_once('?').map_or((path,false),|(p,_)|(p,true));let rest=p.strip_prefix("/r/")?;
  let (name,op)=rest.split_once('/').unwrap_or((rest,""));if !slug(name)||p.ends_with('/'){return None}
+ if editor_source(p).is_some(){return (method=="GET"&&q||method=="POST"&&!q).then_some((Lane::Nested,Some(name)))}
  if workspace_section(op){return (method=="GET"||method=="POST"&&!q).then_some((Lane::Nested,Some(name)))}
  if Collaboration::from_path(op).is_some(){return (method=="POST"&&!q).then_some((Lane::Nested,Some(name)))}
  if op=="search" && (method=="GET" || (method=="POST" && !q)){return Some((Lane::Nested,Some(name)))}
@@ -213,7 +218,7 @@ pub fn member_page(path:&str,method:&str,name:&str)->bool{
   "settings"|"tokens"|"history"|"compare"=>method=="GET",
   "settings/set"|"tokens/issue"|"tokens/revoke"=>method=="POST",
   section if workspace_section(section)=>matches!(method,"GET"|"POST"),
-  "search"|"fork"|"fork/sync"|"fork/review"=>matches!(method,"GET"|"POST"),
+  "search"|"fork"|"fork/sync"|"fork/review"|"edit"=>matches!(method,"GET"|"POST"),
   _ if Collaboration::from_path(op).is_some()=>method=="POST",
   _=>method=="GET"&&op.starts_with("commit/"),
  }
@@ -259,6 +264,21 @@ pub fn member_page(path:&str,method:&str,name:&str)->bool{
    assert!(!member_page(path,"POST","beta"));
    assert!(!member_page(path,"GET","beta"));
   }
+ }
+ #[test]
+ fn editor_uses_only_exact_nested_member_routes(){
+  let page="/r/beta/edit?mode=add&branch=main";
+  let action="/r/beta/edit";
+  assert_eq!(editor_source(action),Some("beta"));
+  assert_eq!(lane(page,"GET"),Some((Lane::Nested,Some("beta"))));
+  assert_eq!(lane(action,"POST"),Some((Lane::Nested,Some("beta"))));
+  assert!(member_page(page,"GET","beta"));
+  assert!(member_page(action,"POST","beta"));
+  assert!(!peer_read(page,"GET","beta"));
+  assert!(!member_page(action,"POST","alpha"));
+  assert!(lane(action,"GET").is_none());
+  assert!(lane(page,"POST").is_none());
+  assert!(editor_source("/r/beta/edit/path").is_none());
  }
  #[test]
  fn member_settings_use_only_exact_owner_routes() {

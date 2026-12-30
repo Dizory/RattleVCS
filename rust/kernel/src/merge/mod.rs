@@ -4,6 +4,8 @@
 //! the canonical objects touches refs, a work tree, Git config or the network.
 mod alignment;
 mod graph;
+mod editor;
+pub use editor::{edit_file, editable_text, valid_edit_path, EditError, EditOperation, FileEdit, EDIT_TEXT_BYTES};
 mod packed_cache;
 pub use packed_cache::PackedCache;
 mod resolution;

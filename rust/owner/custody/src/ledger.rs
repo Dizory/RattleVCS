@@ -72,7 +72,7 @@ fn decode_revision(raw:&[u8],original:usize,versioned:bool)->io::Result<Option<u
  Ok(versioned.then(||u32::from_be_bytes(raw[original..].try_into().unwrap())))
 }
 #[derive(Clone)]
-enum Actor{Git(Vec<u8>),BrowserBranch(Vec<u8>),Fork{user:Vec<u8>,source:[u8;32]},ForkSync(Vec<u8>),
+enum Actor{Git(Vec<u8>),BrowserBranch(Vec<u8>),WebEdit(Vec<u8>),Fork{user:Vec<u8>,source:[u8;32]},ForkSync(Vec<u8>),
  ForkReview{user:Vec<u8>,source:[u8;32],base:Oid},Pr(PrTxn),Resolution(ResolutionTxn)}
 #[derive(Clone)]
 struct Intent{n:u32,root:Id,db:Id,parent:Id,branch:String,old:Option<Ref>,new:Ref,actor:Actor,packs:[u8;32]}
@@ -81,6 +81,7 @@ impl Intent{
   let (tag,actor)=match &self.actor{
    Actor::Git(name)=>(b"RPB1",name.clone()),
    Actor::BrowserBranch(name)=>(b"RPB2",name.clone()),
+   Actor::WebEdit(name)=>(b"RPE1",name.clone()),
    Actor::Fork{user,..}=>(b"RPF1",user.clone()),
    Actor::ForkSync(name)=>(b"RPF2",name.clone()),
    Actor::ForkReview{user,..}=>(b"RPF3",user.clone()),
@@ -106,7 +107,7 @@ impl Intent{
   body
  }
  fn read(bytes:&[u8])->io::Result<Self>{
-  if bytes.len()!=RECORD||!matches!(&bytes[..4],b"RPB1"|b"RPB2"|b"RPF1"|b"RPF2"|b"RPF3"|b"RPP1"|b"RPP2"|b"RPP3"|b"RPP4"|b"RPR1"|b"RPR2"|b"RPU1"|b"RPU2"){return Err(bad());}
+  if bytes.len()!=RECORD||!matches!(&bytes[..4],b"RPB1"|b"RPB2"|b"RPE1"|b"RPF1"|b"RPF2"|b"RPF3"|b"RPP1"|b"RPP2"|b"RPP3"|b"RPP4"|b"RPR1"|b"RPR2"|b"RPU1"|b"RPU2"){return Err(bad());}
   let pr=bytes.starts_with(b"RPP");
   let n=u32::from_be_bytes(bytes[4..8].try_into().unwrap());
   let root=id(&bytes[8..24]);let db=id(&bytes[24..40]);let parent=id(&bytes[40..56]);
@@ -149,6 +150,9 @@ impl Intent{
      return Err(bad());
     }
     Actor::ForkReview{user:actor.to_vec(),source,base}
+   }else if bytes.starts_with(b"RPE1"){
+    if old.is_none()&&branch!="main"{return Err(bad());}
+    Actor::WebEdit(actor.to_vec())
    }else if bytes.starts_with(b"RPB2"){
     if old.is_some()||branch=="main"{return Err(bad());}
     Actor::BrowserBranch(actor.to_vec())
@@ -211,7 +215,9 @@ pub(crate) fn complete_receipts(dir:&File,mid:u64,root:Id,db:Id,pin:[u8;32],dyna
 }
 fn dynamic_row(r:&Intent,named:bool)->bool{
  if !named{return r.branch=="main"&&matches!(&r.actor,Actor::Git(_))&&(r.n==1)==r.old.is_none();}
- if matches!(&r.actor,Actor::Fork{..}){return r.branch=="main"&&r.old.is_none();}
+ if matches!(&r.actor,Actor::Fork{..})||matches!(&r.actor,Actor::WebEdit(_))&&r.old.is_none(){
+  return r.branch=="main"&&r.old.is_none();
+ }
  if r.n==1{return r.branch=="main"&&r.old.is_none()&&matches!(&r.actor,Actor::Git(_));}
  if r.branch=="main"&&r.old.is_none(){return false;}
  matches!(&r.actor,Actor::Git(_)|Actor::BrowserBranch(_)|Actor::ForkReview{..})||r.old.is_some()
@@ -274,7 +280,7 @@ fn versioned_actor(actor:&Actor)->Option<(u32,u32)>{
  match actor{
   Actor::Pr(txn)=>Some((txn.number,txn.revision?)),
   Actor::Resolution(txn)=>Some((txn.number,txn.revision?)),
-  Actor::Git(_)|Actor::BrowserBranch(_)|Actor::Fork{..}|Actor::ForkSync(_)|Actor::ForkReview{..}=>None,
+  Actor::Git(_)|Actor::BrowserBranch(_)|Actor::WebEdit(_)|Actor::Fork{..}|Actor::ForkSync(_)|Actor::ForkReview{..}=>None,
  }
 }
 impl Journal<'_>{
@@ -301,7 +307,7 @@ impl Journal<'_>{
     if r.branch!=row.source||receipt.from!=rev.source||txn.base!=rev.target||
        !matches!(row.status.as_str(),"open"|"closed"|"merged"){return Err(bad());}
    },
-   Actor::Git(_)|Actor::BrowserBranch(_)|Actor::Fork{..}|Actor::ForkSync(_)|Actor::ForkReview{..}=>return Err(bad()),
+   Actor::Git(_)|Actor::BrowserBranch(_)|Actor::WebEdit(_)|Actor::Fork{..}|Actor::ForkSync(_)|Actor::ForkReview{..}=>return Err(bad()),
   }
   Ok(())
  }
@@ -604,6 +610,11 @@ impl Journal<'_>{
  pub(crate) fn prepare_browser_branch(&self,cur:&Current,branch:&str,new:Oid,actor:&[u8])->io::Result<Stage<'_>>{
   if !safe_user(actor)||branch=="main"||cur.snap.tip(branch).is_some(){return Err(bad());}
   self.prepare_actor(cur,branch,new,Actor::BrowserBranch(actor.to_vec()))
+ }
+ pub(crate) fn prepare_web_edit(&self,cur:&Current,branch:&str,new:Oid,actor:&[u8])->io::Result<Stage<'_>>{
+  let initial=self.f.named_dynamic()&&cur.snap.refs.is_empty()&&branch=="main";
+  if !safe_user(actor)||!initial&&cur.snap.tip(branch).is_none(){return Err(bad());}
+  self.prepare_actor(cur,branch,new,Actor::WebEdit(actor.to_vec()))
  }
  pub(crate) fn prepare_fork(&self,cur:&Current,new:Oid,actor:&[u8],source:[u8;32])->io::Result<Stage<'_>>{
   if !safe_user(actor)||!self.f.named_dynamic()||!cur.snap.refs.is_empty(){return Err(bad());}

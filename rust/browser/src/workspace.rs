@@ -18,6 +18,7 @@ mod projects;
 mod release;
 pub(super) use archive::Download;
 mod store;
+pub(super) mod editor_drafts;
 #[cfg(test)]
 mod tests;
 

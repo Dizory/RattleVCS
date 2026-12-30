@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Real canonical objects in memory. Integration tests also compare accepted
 //! trees, fetched commits and refusals against the stock Git executable.
-use super::*;
+use super::{graph::Graph, *};
 use std::time::Duration;
 
 #[derive(Default)]
@@ -82,6 +82,60 @@ impl Store {
         let id = self.blob(data);
         self.files(&[(name, id)])
     }
+}
+
+#[test]
+fn browser_commit_preserves_siblings_modes_and_crlf() {
+    let mut store = Store::default();
+    let original = store.blob(b"prior\r\nline\r\n");
+    let keep = store.blob(b"\0binary sibling");
+    let notes = store.tree(&[("One file.txt", "100755", original)]);
+    let root = store.tree(&[("notes.keep", "100644", keep), ("notes", "40000", notes)]);
+    let start = store.commit(root, &[], "original");
+    let mut edit = FileEdit {
+        operation: EditOperation::Modify,
+        path: "notes/One file.txt",
+        text: "new\nline\n",
+        actor: "alice",
+        timestamp: 2,
+        subject: "Edit the executable text file",
+    };
+    let publish = |store: &Store, parent: Option<Id>, edit: &FileEdit<'_>| {
+        edit_file(parent.into_iter(), parent, edit, |id, _| store.0.get(&id).cloned(), stop())
+    };
+    let add_objects = |store: &mut Store, publication: Publication| {
+        for (id, raw) in publication.additions {
+            let (_, body) = crate::canonical_parts(&raw).unwrap();
+            store.0.insert(id, body.to_owned());
+        }
+        publication.commit
+    };
+    let first = publish(&store, Some(start), &edit).unwrap();
+    let first = add_objects(&mut store, first);
+    let first_graph = Graph::load([first].into_iter(), |id, _| store.0.get(&id).cloned(), stop()).unwrap();
+    let (tree, parents) = &first_graph.commits[&first];
+    assert_eq!(parents, &[start]);
+    let entries = &first_graph.trees[tree];
+    assert_eq!(entries[0].1.id, keep);
+    let file = first_graph.trees[&entries[1].1.id][0].1;
+    assert_eq!(file.mode, 2);
+    assert_eq!(first_graph.objects[&file.id].body, b"new\r\nline\r\n");
+    assert!(matches!(publish(&store, Some(first), &edit), Err(EditError::Conflict)));
+
+    edit.operation = EditOperation::Delete;
+    edit.text = "";
+    let removal = publish(&store, Some(first), &edit).unwrap();
+    let last = add_objects(&mut store, removal);
+    let last_graph = Graph::load([last].into_iter(), |id, _| store.0.get(&id).cloned(), stop()).unwrap();
+    let (tree, parents) = &last_graph.commits[&last];
+    assert_eq!(parents, &[first]);
+    assert_eq!(last_graph.trees[tree].len(), 1);
+    assert_eq!(last_graph.trees[tree][0].1.id, keep);
+
+    edit.operation = EditOperation::Add;
+    assert!(publish(&store, None, &edit).is_ok());
+    edit.path = "notes/.git/config";
+    assert!(matches!(publish(&store, Some(last), &edit), Err(EditError::Invalid)));
 }
 
 #[test]

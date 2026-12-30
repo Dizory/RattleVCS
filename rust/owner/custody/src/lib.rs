@@ -44,6 +44,10 @@ mod fork;
 pub use fork::{permit_browser_fork,create_browser_fork};
 mod fork_transfer;
 pub use fork_transfer::{permit_fork_transfer,publish_fork_transfer};
+#[path="../../../browser_edit.rs"]
+pub mod browser_edit;
+mod file_edit;
+pub use file_edit::publish_file_edit;
 mod branch_create;
 mod automation;
 mod dispatch;

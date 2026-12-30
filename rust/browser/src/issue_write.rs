@@ -24,7 +24,10 @@ mod browser_pr;
 mod browser_branch;
 #[path="../../browser_fork.rs"]
 mod browser_fork;
+#[path="../../browser_edit.rs"]
+mod browser_edit;
 mod repo_branch;
+mod repo_editor;
 mod repo_fork;
 mod repo_fork_transfer;
 mod frontend;
@@ -348,7 +351,7 @@ struct Browser<'a> {
 }
 // The route, never an incoming path prefix or request header, selects the
 // delivery budget after its own authorization and rendering checks.
-enum Delivery { Standard, Json, Asset(frontend::Asset), Download(workspace::Download), Code, Search, Resolution, PullReview, SignIn }
+enum Delivery { Standard, Json, Asset(frontend::Asset), Download(workspace::Download), Code, Editor, Search, Resolution, PullReview, SignIn }
 fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie:i64,state:&mut Browser,cookie_head:&mut Option<human_auth::Header>,receipt:&mut Option<pat::Receipt>,delivery:&mut Delivery)->Reply{
  if !head.is_ascii(){return bad_head()}
  let s=match str::from_utf8(head){Ok(v)=>v,Err(_)=>return bad_head()};
@@ -461,6 +464,25 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
   let route=repo.split_once('?').map_or(repo,|(p,_)|p);
   let (slug,op)=route.split_once('/').unwrap_or((route,""));
   if !copy_lease::slug(slug){return not_found();}
+  if op=="edit"{
+   let Some(socket)=state.owner else{return not_found()};
+   if !f.maintenance().is_some_and(|h|h.live_repositories()&&h.active_member(slug)){return not_found()}
+   if mode!=Some("navigate")||dest!=Some("document"){return untrusted()}
+   *delivery=Delivery::Editor;
+   if method=="GET"{
+    let Some((_,query))=repo.split_once('?')else{return bad_view()};
+    if !matches!(site,Some("none")|Some("same-origin")){return untrusted()}
+    if !initial.is_empty()||ct.is_some()||len.is_some_and(|n|n!="0"){return bad_head()}
+    return repo_editor::page(f,slug,query,&cookies)
+   }
+   if method!="POST"||route!=repo{return method_denied()}
+   if origin.is_none()||site!=Some("same-origin"){return untrusted()}
+   if ct!=Some("application/x-www-form-urlencoded"){return bad_head()}
+   let Some(size)=len.and_then(copy_lease::decimal).and_then(|n|usize::try_from(n).ok())else{return bad_head()};
+   if size>65536{return answer(413,"Form too large")}
+   let Some(raw)=input_body_bounded(stream,initial,size,65536)else{return bad_head()};
+   return repo_editor::post(socket,f,slug,&raw,&cookies)
+  }
   if owned_fd::workspace_section(op) {
    if state.owner.is_none(){return not_found()}
    if mode!=Some("navigate")||dest!=Some("document")||!matches!(site,Some("none")|Some("same-origin")){return untrusted()}
@@ -606,7 +628,7 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
   if mode!=Some("navigate")||dest!=Some("document")||!matches!(site,Some("none")|Some("same-origin")){return untrusted();}
   if !initial.is_empty()||ct.is_some()||len.is_some_and(|v|v!="0"){return bad_head();}
   let live_member=state.owner.is_some()&&f.maintenance().is_some_and(|h|h.active_member(slug));
-  let result=repo_pages::code_page(f,path,&cookies,repo_pages::CodeFeatures{branch_create:live_member,fork_create:live_member,archive:state.owner.is_some(),discussions:true,search:!peer_read,peer_read,..Default::default()});
+  let result=repo_pages::code_page(f,path,&cookies,repo_pages::CodeFeatures{branch_create:live_member,fork_create:live_member,file_edit:live_member,archive:state.owner.is_some(),discussions:true,search:!peer_read,peer_read,..Default::default()});
   // No fallback for unreadable Git or any stale requested branch/path.
   // The earlier maintenance UX is only allowed when the exact registered
   // empty tree is proven under exclusive cold lease, not merely a 503.
@@ -639,6 +661,7 @@ fn send(stream:&mut TcpStream,mut code:u16,mut body:&str,auth_head:Option<human_
  let limit=match delivery{
   Delivery::Asset(a)=>return frontend::send_asset(stream,a),
   Delivery::Download(file) if code==200&&auth_head.is_none()&&pat_page.is_none()=>return file.send(stream),
+  Delivery::Editor if matches!(code,200|400|403|409)&&body.starts_with("<!doctype html>")&&auth_head.is_none()&&pat_page.is_none()=>128*1024,
   Delivery::Resolution if matches!(code,200|400|409)&&body.starts_with("<!doctype html>")&&auth_head.is_none()&&pat_page.is_none()=>repo_pull_resolve::MAX_PAGE,
   Delivery::PullReview if matches!(code,200|409)&&body.starts_with("<!doctype html>")&&auth_head.is_none()&&pat_page.is_none()=>repo_pull_review::MAX_PAGE,
   Delivery::Code|Delivery::Search if code==200&&body.starts_with("<!doctype html>")&&auth_head.is_none()&&pat_page.is_none()=>repo_pages::MAX_CODE_PAGE,
