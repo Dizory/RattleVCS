@@ -238,6 +238,21 @@ fn render(site: &Site, doc: usize, link: impl Fn(usize) -> String) -> Result<Str
 }
 pub(super) fn download(c: &Context, id: i64) -> Result<archive::Export> {
     let Build { title, site, oid } = load(c, id)?;
+    package(id, &title, site, oid)
+}
+
+pub(super) fn preview(tree: SourceSnapshot, path: &str) -> Result<String> {
+    build(tree, path).map(|site|site.manifest)
+}
+
+pub(super) fn artifact(id:i64, title: &str, tree: SourceSnapshot, path:&str, manifest:&str) -> Result<archive::Export> {
+    let oid = tree.oid.clone();
+    let site = build(tree, path)?;
+    if site.manifest != manifest { return Err(Error::Conflict); }
+    package(id, title, site, oid)
+}
+
+fn package(id: i64, title: &str, site: Site, oid: String) -> Result<archive::Export> {
     let mut files = vec![SourceFile {
         name: "site.css".into(),
         executable: false,

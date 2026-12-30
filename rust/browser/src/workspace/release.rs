@@ -169,6 +169,7 @@ pub(super) fn export(c: &Context, mut q: Fields) -> Result<Export> {
     let s = c.slug;
     let out = match c.op {
         "pages" => pages::download(c,q.id("download")?)?,
+        "environments" if c.can_write() => environments::download(c, &mut q)?,
         "archive.zip" => {
             let branch = q.take("branch")?;
             let oid = q.take("oid")?;

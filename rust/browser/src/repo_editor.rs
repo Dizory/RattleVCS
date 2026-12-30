@@ -12,7 +12,7 @@ fn oid(raw: &str) -> bool {
     raw == UNBORN || rv_git::hex_id(raw.as_bytes())
 }
 
-fn pct(raw: &str) -> String {
+pub(super) fn pct(raw: &str) -> String {
     let mut out = String::new();
     for byte in raw.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {

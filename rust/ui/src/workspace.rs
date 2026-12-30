@@ -36,6 +36,7 @@ pub fn page(
     section: &str,
     title: &str,
     content: &str,
+    can_write: bool,
 ) -> String {
     r.active = match section {
         "insights" | "notifications" => RepoTab::Insights,
@@ -46,6 +47,7 @@ pub fn page(
     for (op, ru, en) in [
         ("projects", "Доска", "Board"),
         ("actions", "Проверки", "Actions"),
+        ("environments", "Среды", "Workspaces"),
         ("releases", "Релизы", "Releases"),
         ("packages", "Пакеты", "Packages"),
         ("pages", "Сайт", "Pages"),
@@ -57,6 +59,7 @@ pub fn page(
         ("webhooks","Вебхуки","Webhooks"),
     ] {
         if matches!(op,"security"|"webhooks")&&!r.features.admin {continue}
+        if op == "environments" && !can_write {continue}
         let marker = current(section == op);
         let label = bilingual(c.locale, ru, en);
         let _ = write!(links, r#"<a href="{base}/{op}"{marker}>{label}</a>"#);

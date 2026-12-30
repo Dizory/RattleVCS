@@ -492,8 +492,9 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
      if origin!=Some(f.origin.as_str())||site!=Some("same-origin"){return untrusted()}
      if ct!=Some("application/x-www-form-urlencoded"){return bad_head()}
      let Some(size)=len.and_then(copy_lease::decimal).and_then(|n|usize::try_from(n).ok())else{return bad_head()};
-     if size>32768{return answer(413,"Form too large")}
-     let Some(raw)=input_body_bounded(stream,initial,size,32768)else{return bad_head()};
+     let limit=if op=="environments"{65536}else{32768};
+     if size>limit{return answer(413,"Form too large")}
+     let Some(raw)=input_body_bounded(stream,initial,size,limit)else{return bad_head()};
      Some(raw)
     }
     _=>return method_denied()

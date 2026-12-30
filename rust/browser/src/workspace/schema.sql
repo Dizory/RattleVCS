@@ -130,6 +130,19 @@ CREATE TABLE ws.deliveries (
 ) STRICT;
 CREATE INDEX ws.hook_history ON deliveries(hook,id);
 CREATE INDEX ws.send_at ON deliveries(state,due);
+CREATE TABLE ws.environments (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT NOT NULL, owner TEXT NOT NULL, name TEXT NOT NULL,
+ branch TEXT NOT NULL, oid TEXT NOT NULL, version INTEGER NOT NULL CHECK(version>0),
+ running INTEGER NOT NULL CHECK(running IN (0,1)), updated INTEGER NOT NULL,
+ source TEXT NOT NULL DEFAULT '', manifest TEXT NOT NULL DEFAULT '',
+ script TEXT NOT NULL DEFAULT '', result TEXT NOT NULL DEFAULT '', log TEXT NOT NULL DEFAULT '',
+ UNIQUE(slug,owner,name)
+) STRICT;
+CREATE TABLE ws.changes (
+ environment INTEGER NOT NULL REFERENCES environments(id) ON DELETE CASCADE,
+ path TEXT NOT NULL, removed INTEGER NOT NULL CHECK(removed IN (0,1)), body TEXT NOT NULL,
+ PRIMARY KEY(environment,path)
+) STRICT;
 PRAGMA ws.application_id=1381381971;
 PRAGMA ws.user_version=1;
 

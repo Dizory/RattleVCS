@@ -11,6 +11,7 @@ mod actions;
 #[path="../../review_gate.rs"]
 mod review_gate;
 mod archive;
+mod environments;
 mod integrations;
 mod pages;
 mod organizations;
@@ -47,7 +48,8 @@ impl Fields {
             {
                 return Err(Error::Invalid);
             }
-            let val = browser_issue::unquote(&pair[p + 1..], 8192).ok_or(Error::Invalid)?;
+            let limit = if name == "contents" { 16384 } else { 8192 };
+            let val = browser_issue::unquote(&pair[p + 1..], limit).ok_or(Error::Invalid)?;
             if val.contains('\0') || f.0.insert(name.into(), val).is_some() {
                 return Err(Error::Invalid);
             }
@@ -213,6 +215,7 @@ impl Context<'_> {
             "projects" => projects::view(self, q),
             "actions" | "rules" => actions::view(self, q),
             "pages" => pages::view(self,q),
+            "environments" if self.can_write() => environments::view(self, q),
             "security" | "webhooks" if self.owner() => integrations::view(self,q),
             "notifications" => activity::inbox(self, q),
             "insights" => activity::insights(self, q),
@@ -227,6 +230,7 @@ impl Context<'_> {
             "notifications" => activity::apply(self, &act, &mut f)?,
             "actions" | "rules" if self.can_write() => actions::apply(self, &act, &mut f)?,
             "pages" if self.can_write() => pages::apply(self,&act,&mut f)?,
+            "environments" if self.can_write() => environments::apply(self, &act, &mut f)?,
             "security" | "webhooks" if self.owner() => integrations::apply(self,&act,&mut f)?,
             "projects" if self.can_write() => projects::apply(self, &act, &mut f)?,
             "releases" | "packages" if self.can_write() => release::apply(self, &act, &mut f)?,
@@ -366,7 +370,7 @@ fn handle(
         .collect::<Option<Vec<_>>>()?;
     let (chrome, r) =
         git_session::chrome(actor, &visible, slug, "main", loc, ui::RepoTab::Projects)?;
-    let branches = if matches!(op, "releases" | "packages" | "actions" | "rules" | "pages") {
+    let branches = if matches!(op, "releases" | "packages" | "actions" | "rules" | "pages" | "environments") {
         repo.branches().ok()?
     } else {
         Vec::new()
@@ -402,7 +406,7 @@ fn handle(
         }
         ctx.apply(fields).map(|p| (303, p))
     } else if op == "archive.zip"
-        || matches!(op, "releases" | "packages" | "actions" | "pages") && fields.0.contains_key("download")
+        || matches!(op, "releases" | "packages" | "actions" | "pages" | "environments") && fields.0.contains_key("download")
     {
         release::export(&ctx, fields).map(|file| {
             download = Some(file);
@@ -410,7 +414,7 @@ fn handle(
         })
     } else {
         ctx.view(fields)
-            .map(|(title, content)| (200, ui::workspace::page(chrome, r, op, &title, &content)))
+            .map(|(title, content)| (200, ui::workspace::page(chrome, r, op, &title, &content, ctx.can_write())))
     };
     let reply = match result {
         Ok(v) => v,
@@ -422,7 +426,7 @@ fn handle(
                 e(msg),
                 ctx.base()
             );
-            return Some((code, ui::workspace::page(chrome, r, op, msg, &body)));
+            return Some((code, ui::workspace::page(chrome, r, op, msg, &body,ctx.can_write())));
         }
     };
     if reply.0 == 303
