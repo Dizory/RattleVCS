@@ -226,6 +226,20 @@ for epoch in 1 2; do
     phase="repository-lifecycle-$epoch"
     nsenter -t "$pid" -n python3 -IB "$(dirname "$(realpath "$0")")/verify-native-repository-lifecycle.py" \
         "$ip" "${check_pr[@]}" < "$root/fixture-login"
+    phase="collaboration-$epoch"
+    scripts=$(dirname "$(realpath "$0")")
+    member=--member
+    if [[ $epoch == 2 ]]; then member=--member-reopen; fi
+    nsenter -t "$pid" -n python3 -IB "$scripts/verify-native-collaboration.py" \
+        "$ip" "${check_pr[@]}" < "$root/fixture-login"
+    nsenter -t "$pid" -n python3 -IB "$scripts/verify-native-collaboration.py" \
+        "$ip" "$member" fresh-repo < "$root/fixture-login"
+    phase="workspace-$epoch"
+    nsenter -t "$pid" -n python3 -IB "$scripts/verify-native-workspace.py" \
+        "$ip" "${check_pr[@]}" < "$root/fixture-login"
+    phase="release-$epoch"
+    nsenter -t "$pid" -n python3 -IB "$scripts/verify-native-release.py" \
+        "$ip" "${check_pr[@]}" < "$root/fixture-login"
     if [[ $epoch == 2 ]]; then
         phase=one-time-password
         nsenter -t "$pid" -n python3 -IB "$(dirname "$(realpath "$0")")/verify-native-login.py" \

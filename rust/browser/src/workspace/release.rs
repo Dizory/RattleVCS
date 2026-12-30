@@ -485,7 +485,7 @@ pub(super) fn view(c: &Context, mut q: Fields) -> Result<(String, String)> {
             html,
             r#"<article class="ws-panel"><h2><a href="{base}?id={rid}">{}</a> {}</h2><div class="ws-meta">{} · {} · <code>{} @ {}</code> · {}</div><p class="ws-notes">{}</p><div class="ws-tools"><a class="btn" href="{base}?download={rid}">{}</a>"#,
             e(&title),
-            chip(color, label),
+            projects::chip(color, label),
             e(&tag),
             e(&author),
             e(&branch),

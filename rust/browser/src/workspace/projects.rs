@@ -343,7 +343,7 @@ impl Data {
             .collect()
     }
 }
-fn chip(color: &str, name: &str) -> String {
+pub(super) fn chip(color: &str, name: &str) -> String {
     let choice = if COLORS.contains(&color) {
         color
     } else {
