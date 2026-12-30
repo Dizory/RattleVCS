@@ -309,6 +309,17 @@ impl Smart {
             }
             match self.wire.plan(&view,&req.initial_body,start) {
                 Ok(Plan::Continue)=>Reply::success(UPLOAD,NAK.to_vec()),
+                Ok(Plan::FindCommon{wants,haves})=>{
+                    let common=match self.repo.common_commits(&wants,&haves,&self.rv,&cat,start){
+                        Ok(ids)=>ids,Err(_)=>return Reply::tip(Failure::Unavailable),
+                    };
+                    let mut body=Vec::new();
+                    for id in common {
+                        body.extend_from_slice(format!("0038ACK {} common\n",crate::gitread::hex(&id)).as_bytes());
+                    }
+                    body.extend_from_slice(NAK);
+                    Reply::success(UPLOAD,body)
+                },
                 Ok(Plan::Final{wants,haves})=>{
                     let (pack,ack)=match self.repo.pack_with_haves(&wants,&haves,&self.rv,&cat,start) {Ok(p)=>p,Err(e)=>return Reply::tip(e)};
                     let mut body=Vec::with_capacity(pack.len()+49);

@@ -136,23 +136,27 @@ fn graph_new_branch(rows:&BTreeMap<Id,Node>,prior:&BTreeSet<Id>,new:Id,guest:&Co
 }
 
 pub fn check(objects:&File,mid:u64,roots:impl Iterator<Item=Id>,old:Id,new:Id,guest:&Core,packed:&PackedObjects,until:Instant)->io::Result<Proof>{
- check_mode(objects,mid,roots,old,new,guest,packed,until,None,false)
+ check_mode(objects,mid,roots,old,new,guest,packed,until,CheckMode::Existing)
 }
 pub fn check_initial(objects:&File,mid:u64,new:Id,guest:&Core,packed:&PackedObjects,until:Instant,require_root:bool)->io::Result<Proof>{
- check_mode(objects,mid,std::iter::empty(),[0;20],new,guest,packed,until,Some(require_root),false)
+ check_mode(objects,mid,std::iter::empty(),[0;20],new,guest,packed,until,CheckMode::Initial{require_root})
 }
 /// Git publication only. Re-prove the old reachable graph before adding
 /// an absent branch's new closure; keep general check() (PR and cold graph
 /// inspection) limited to existing commits for zero-old requests.
 pub fn check_new_branch(objects:&File,mid:u64,roots:impl Iterator<Item=Id>,new:Id,guest:&Core,packed:&PackedObjects,until:Instant)->io::Result<Proof>{
- check_mode(objects,mid,roots,[0;20],new,guest,packed,until,None,true)
+ check_mode(objects,mid,roots,[0;20],new,guest,packed,until,CheckMode::NewBranch)
 }
-fn check_mode(objects:&File,mid:u64,roots:impl Iterator<Item=Id>,old:Id,new:Id,guest:&Core,packed:&PackedObjects,until:Instant,initial:Option<bool>,allow_creation:bool)->io::Result<Proof>{
+enum CheckMode { Existing, NewBranch, Initial{require_root:bool} }
+
+fn check_mode(objects:&File,mid:u64,roots:impl Iterator<Item=Id>,old:Id,new:Id,guest:&Core,packed:&PackedObjects,until:Instant,mode:CheckMode)->io::Result<Proof>{
  if old==new||new==[0;20]{return Err(bad());}
  inventory(objects,mid,packed,until)?;
  let mut stack=roots.map(|tip|(tip,Kind::Commit)).collect::<Vec<_>>();
- if stack.len()>COUNT||(initial.is_none()&&stack.is_empty())||(initial.is_some()&&(!stack.is_empty()||old!=[0;20]||packed.count()!=0)){return Err(bad());}
- if old!=[0;20]||initial.is_some(){stack.push((new,Kind::Commit));}
+ let initial=matches!(mode,CheckMode::Initial{..});
+ if stack.len()>COUNT||(!initial&&stack.is_empty())||(initial&&(!stack.is_empty()||old!=[0;20]||packed.count()!=0)){return Err(bad());}
+ if old!=[0;20]||initial{stack.push((new,Kind::Commit));}
+ let allow_creation=matches!(mode,CheckMode::NewBranch);
  let mut nodes=BTreeMap::<Id,Node>::new();
  let mut size=4;
  let mut previous:Option<BTreeSet<Id>>=None;
@@ -179,7 +183,7 @@ fn check_mode(objects:&File,mid:u64,roots:impl Iterator<Item=Id>,old:Id,new:Id,g
    Kind::Commit=>{
     let links=guest.call(b"LC",&raw[offset..],345,until)?;
     if links.len()<25||links[4]>16||links.len()!=25+links[4] as usize*20{return Err(bad());}
-    if initial==Some(true)&&links[4]!=0{return Err(bad());}
+    if matches!(mode,CheckMode::Initial{require_root:true})&&links[4]!=0{return Err(bad());}
     let cursor=u32::from_be_bytes(links[..4].try_into().map_err(|_|bad())?) as usize;
     let tree:Id=links[5..25].try_into().map_err(|_|bad())?;
     if cursor<2||cursor>raw.len()-offset||tree==[0;20]{return Err(bad());}

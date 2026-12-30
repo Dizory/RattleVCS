@@ -4,9 +4,11 @@
 
 import argparse
 import base64
+import html
 import http.client
 from pathlib import Path
 import random
+import re
 import runpy
 import subprocess
 import sys
@@ -14,6 +16,7 @@ import sys
 
 fixture = runpy.run_path(str(Path(__file__).with_name("verify-native-pull-open.py")))
 check, Client, pat = (fixture[k] for k in ("check", "Client", "pat"))
+REPO = fixture["REPO"]
 
 
 def stock_git(directory, token):
@@ -77,7 +80,7 @@ def verify_negotiation(ip, token, want, have):
         return f"{len(line) + 4:04x}".encode() + line
 
     def request(want_id, have_id):
-        body = (packet(f"want {want_id}\n".encode()) + b"0000" +
+        body = (packet(f"want {want_id} multi_ack_detailed\n".encode()) + b"0000" +
                 packet(f"have {have_id}\n".encode()) + packet(b"done\n"))
         return wire_post(ip, token, "upload", body)
 
@@ -94,7 +97,30 @@ def verify_negotiation(ip, token, want, have):
     check(status != 200 and b"PACK" not in error, "unadvertised want cannot obtain objects")
 
 
-def generate(ip, root, token, bundle):
+def open_large_pull(client, git, publishing, tip):
+    git("switch", "-qc", "feature/scale", tip)
+    (publishing / "followup.txt").write_text("Review on the larger repository\n")
+    git("add", "followup.txt")
+    git("commit", "-qm", "Follow up after the import")
+    git("push", "-q", "origin", "HEAD:feature/scale")
+    comparison = client.page(REPO + "/compare?base=main&head=feature%2Fscale")
+    link = re.search(r'<a class="[^"]*compare-create" href="([^"]+)">', comparison)
+    check(link, "browser compares branches in the larger repository")
+    page = client.page(html.unescape(link[1]))
+    form = re.search(r'<form class="panel compare-new".*?</form>', page, re.S)
+    check(form, "prepare a review of the larger repository")
+    fields = {name: fixture["value"](form[0], name)
+              for name in ("csrf", "source", "target", "expected_source", "expected_target")}
+    check(fields["expected_target"] == tip and fields["expected_source"] == git("rev-parse", "HEAD"),
+          "pull request pins the exact Git refs")
+    fields.update(title="Transport scale review", body="Verify the complete graph.")
+    location = client.page(REPO + "/pulls/create", fields, 303)
+    check(location == REPO + "/pulls/1", "PR preparation accepts the larger closure")
+    check("followup.txt" in client.page(location + "/files"), "browser renders the changed file")
+    (publishing.parent / "pull").write_text(location + "\n")
+
+
+def generate(ip, root, token, bundle, client):
     publishing = root / "publishing"
     git = clone(ip, publishing, token)
     initial = git("rev-parse", "HEAD")
@@ -156,9 +182,11 @@ def generate(ip, root, token, bundle):
           "ref is unchanged after forced rewind and oversized blob")
     (root / "tip").write_text(tip + "\n")
     print("Stock fetch, strict fsck and refused updates passed", flush=True)
+    open_large_pull(client, git, publishing, tip)
+    print("Browser opened a pinned pull request over the larger repository", flush=True)
 
 
-def after_restart(ip, root, token):
+def after_restart(ip, root, token, client):
     git = clone(ip, root / "restart", token)
     tip = (root / "tip").read_text().strip()
     check(git("rev-parse", "HEAD") == tip, "fresh clone keeps the tip across restart")
@@ -166,6 +194,8 @@ def after_restart(ip, root, token):
         imported = (root / "imported").read_text().strip()
         check(git("rev-parse", "HEAD^^2") == imported, "full local RattleVCS source history survived")
     git("fsck", "--strict", "--full")
+    pull = (root / "pull").read_text().strip()
+    check("Transport scale review" in client.page(pull), "the larger repository's PR survived restart")
     print("Verified restart, exact ref and strict fsck", flush=True)
 
 
@@ -180,10 +210,10 @@ def main():
     client.page("/login", {"username": "owner", "password": sys.stdin.readline().rstrip("\n")}, 303)
     token = pat(client)
     if args.restart:
-        after_restart(args.ip, args.work, token)
+        after_restart(args.ip, args.work, token, client)
     else:
         args.work.mkdir(mode=0o700)
-        generate(args.ip, args.work, token, args.bundle)
+        generate(args.ip, args.work, token, args.bundle, client)
 
 
 if __name__ == "__main__":

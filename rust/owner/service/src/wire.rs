@@ -2,7 +2,11 @@
 use crate::{push,gitread::oid, guest::Guest, refs::{ADVERT_LIMIT,Snapshot}};
 use std::{collections::BTreeSet,io,time::Instant};
 
-pub enum Plan { Continue, Final { wants:Vec<[u8;20]>, haves:Vec<[u8;20]> } }
+pub enum Plan {
+    Continue,
+    FindCommon { wants:Vec<[u8;20]>, haves:Vec<[u8;20]> },
+    Final { wants:Vec<[u8;20]>, haves:Vec<[u8;20]> },
+}
 pub enum PlanError { Unpublished,Malformed,Unavailable }
 pub struct Receive<'a>{
     pub branch:String,pub old:Option<[u8;20]>,pub new:[u8;20],pub pack:&'a [u8],pub count:usize,
@@ -61,10 +65,12 @@ impl NamedWire {
         }
         match result[4] {
             b'R'=>Ok(Plan::Continue),
-            b'F'=>{
+            b'F'=>Ok(Plan::Final{wants:verified,haves:Vec::new()}),
+            b'C'|b'D'=>{
                 let haves=haves.chunks_exact(40).map(oid).collect::<io::Result<Vec<_>>>()
                     .map_err(|_|PlanError::Unavailable)?;
-                Ok(Plan::Final{wants:verified,haves})
+                if result[4]==b'C'{Ok(Plan::FindCommon{wants:verified,haves})}
+                else{Ok(Plan::Final{wants:verified,haves})}
             },
             _=>Err(PlanError::Unavailable),
         }

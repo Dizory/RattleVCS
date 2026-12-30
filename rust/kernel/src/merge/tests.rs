@@ -724,7 +724,7 @@ fn graph_bytes_and_expansion_are_bounded_independently() {
     let entries: Vec<_> = (0..beyond_limit)
         .map(|n| {
             (
-                n.to_string(),
+                format!("{n:02}"),
                 store.blob(&vec![n as u8; crate::ordinary_limits::BLOB_BYTES]),
             )
         })

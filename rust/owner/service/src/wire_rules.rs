@@ -8,6 +8,7 @@ use branch_policy::{collision, good_short, good_wire};
 const ROOT: &[u8] = b"refs/heads/";
 const MAIN: &[u8] = b"main";
 const SYM: &[u8] = b"symref=HEAD:refs/heads/main";
+const UPLOAD_CAPS: &[u8] = b"symref=HEAD:refs/heads/main multi_ack_detailed";
 const ZERO: &[u8] = b"0000000000000000000000000000000000000000";
 const RECEIVE_CAPS: &[u8] = b"report-status ofs-delta object-format=sha1";
 const MAX_REFS: usize = 128;
@@ -209,7 +210,7 @@ fn advertise(s: &Snapshot, upload: bool, v1: bool) -> Vec<u8> {
     } else {
         if upload {
             if let Some(main) = s.tip(MAIN) {
-                one_ref(&mut out, main, b"HEAD", Some(SYM));
+                one_ref(&mut out, main, b"HEAD", Some(UPLOAD_CAPS));
             }
         }
         for (i, row) in s.refs.iter().enumerate() {
@@ -233,6 +234,7 @@ fn upload(input: &[u8], s: &Snapshot) -> Result<Vec<u8>,u8> {
     let mut seen = 0;
     let mut haves = Vec::new();
     let mut finished = false;
+    let mut detailed = false;
     let mut allowed = true;
     let mut unique: Vec<&[u8]> = Vec::new();
     while pos < input.len() {
@@ -253,8 +255,17 @@ fn upload(input: &[u8], s: &Snapshot) -> Result<Vec<u8>,u8> {
             let value = &line[5..45];
             if !oid(value, false) { return Err(BAD); }
             let rest = &line[45..];
-            if !rest.is_empty() && (seen != 0 || s.tip(MAIN).is_none() ||
-                !starts(rest, b" ") || &rest[1..] != SYM) { return Err(BAD); }
+            if !rest.is_empty() {
+                let mut symref = false;
+                if seen != 0 || s.tip(MAIN).is_none() || !starts(rest, b" ") { return Err(BAD); }
+                for cap in rest[1..].split(|b| *b == b' ') {
+                    match cap {
+                        b"multi_ack_detailed" if !detailed => detailed = true,
+                        SYM if !symref => symref = true,
+                        _ => return Err(BAD),
+                    }
+                }
+            }
             if !s.contains_tip(value) { allowed = false; }
             if !listed(&unique, value) { unique.push(value); }
             seen += 1;
@@ -269,7 +280,12 @@ fn upload(input: &[u8], s: &Snapshot) -> Result<Vec<u8>,u8> {
     if stage == 0 || (stage == 1 && !haves.is_empty()) { return Err(BAD); }
     if !allowed { return Err(UNPUBLISHED); }
     let mut out = b"RNU2".to_vec();
-    out.push(if finished { b'F' } else { b'R' });
+    out.push(match (finished, detailed) {
+        (true, true) => b'D',
+        (true, false) => b'F',
+        (false, true) => b'C',
+        (false, false) => b'R',
+    });
     out.extend_from_slice(&(unique.len() as u16).to_be_bytes());
     out.extend_from_slice(&(haves.len() as u16).to_be_bytes());
     for value in unique { out.extend_from_slice(value); }
@@ -391,6 +407,23 @@ pub fn run(op: &str, bytes:&[u8]) -> Result<Vec<u8>,u8> {
 
 #[cfg(test)]mod one_step_branch_wire_tests{
  use super::*;
+
+ #[test]fn detailed_negotiation_preserves_have_candidates_in_both_rounds(){
+  let tip=[b'1';40];let other=[b'2';40];
+  let snapshot=Snapshot{refs:vec![RefRow{name:b"main",value:&tip}],dirs:vec![],locks:vec![]};
+  let mut request=Vec::new();
+  pkt(&mut request,&[&b"want "[..],&tip,b" multi_ack_detailed\n"].concat());
+  request.extend_from_slice(b"0000");
+  pkt(&mut request,&[&b"have "[..],&other,b"\n"].concat());
+  let mut round=request.clone();round.extend_from_slice(b"0000");
+  let mut done=request;pkt(&mut done,b"done\n");
+  for (input,marker) in [(round,b'C'),(done,b'D')]{
+   let plan=upload(&input,&snapshot).unwrap();
+   assert_eq!(&plan[..9],&[b'R',b'N',b'U',b'2',marker,0,1,0,1]);
+   assert_eq!(&plan[9..],&[tip,other].concat());
+  }
+ }
+
  #[test]fn existing_snapshot_still_requires_absent_ref_and_no_collision(){
   let old=[b'1';40];let new=[b'2';40];
   let s=Snapshot{refs:vec![RefRow{name:b"main",value:&old},RefRow{name:b"feature",value:&old}],dirs:vec![],locks:vec![]};

@@ -104,6 +104,24 @@ impl Source {
     pub fn pack(&self,wants:&[[u8;20]],guest:&Guest,cat:&Catalogue,stop:Instant)->Result<Vec<u8>,Failure> {
         self.pack_with_haves(wants,&[],guest,cat,stop).map(|(pack,_)|pack)
     }
+    pub fn common_commits(&self,wants:&[Id],haves:&[Id],guest:&Guest,cat:&Catalogue,stop:Instant)
+        ->io::Result<Vec<Id>> {
+        let mut pending=wants.to_vec();
+        let mut seen=BTreeSet::new();
+        let mut candidates=haves.iter().copied().collect::<BTreeSet<_>>();
+        let mut matches=Vec::new();
+        while let Some(id)=pending.pop() {
+            if candidates.is_empty(){break;}
+            if Instant::now()>=stop || pending.len()>GRAPH_PENDING {return Err(bad());}
+            if !seen.insert(id){continue;}
+            if seen.len()>GRAPH_OBJECTS{return Err(bad());}
+            let body=self.object(&id,b"commit",guest,cat,stop)?;
+            let (_,parents)=commit_links(&body,guest,stop)?;
+            if candidates.remove(&id){matches.push(id);}
+            pending.extend(parents);
+        }
+        Ok(matches)
+    }
     pub fn pack_with_haves(&self,wants:&[Id],haves:&[Id],guest:&Guest,cat:&Catalogue,stop:Instant)
         ->Result<(Vec<u8>,Option<Id>),Failure> {
         if wants.is_empty() || wants.len()>128 { return Err(Failure::Unavailable); }

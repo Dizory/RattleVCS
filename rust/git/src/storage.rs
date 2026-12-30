@@ -161,11 +161,14 @@ impl Repo{
   named_refs::exposed_branch_rows(&frame)
  }
  fn object(&self,id:&str,kind:&[u8],total:&mut usize,until:Instant,packed:Option<&Catalogue>)->Option<Vec<u8>>{
+  self.object_with_budget(id,kind,total,until,packed,READ_TOTAL)
+ }
+ fn object_with_budget(&self,id:&str,kind:&[u8],total:&mut usize,until:Instant,packed:Option<&Catalogue>,limit:usize)->Option<Vec<u8>>{
   if !super::hex_id(id.as_bytes())||Instant::now()>=until{return None}
   let from_pack=|n:&mut usize|->Option<Vec<u8>>{
    let raw=packed?.object(id,kind,until)?;
    *n=n.checked_add(raw.len())?;
-   (*n<=READ_TOTAL).then_some(raw)
+   (*n<=limit).then_some(raw)
   };
   // Fall back only on ENOENT. A malformed, redirected, unreadable or
   // unexpected loose entry is never silently bypassed.
@@ -179,10 +182,10 @@ impl Repo{
   };
   let raw=read(&loose,LOOSE_BYTES,self.mid)?;
   *total=total.checked_add(raw.len())?;
-  if *total>READ_TOTAL{return None}
+  if *total>limit{return None}
   let data=zlib::decode_bounded(&raw,canonical_limit(kind))?;
   *total=total.checked_add(data.len())?;
-  if *total>READ_TOTAL||hex(&oid::digest_bytes(&data)?)!=id{return None}
+  if *total>limit||hex(&oid::digest_bytes(&data)?)!=id{return None}
   let i=data.iter().position(|&b|b==0)?;
   let hdr=&data[..i];let body=&data[i+1..];
   if hdr.len()<=kind.len()+1||!hdr.starts_with(kind)||hdr[kind.len()]!=b' '||body.len()>body_limit(kind){return None}
