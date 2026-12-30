@@ -115,11 +115,34 @@ fn body<R:BufRead,W:Write>(r:&mut R,w:&mut W,q:&Request,t:Instant)->io::Result<u
   let mut crlf=[0u8;2];r.read_exact(&mut crlf)?;if crlf!=*b"\r\n"{return Err(fail())}
  }Err(fail())
 }
+fn wait_for_lfs(q: &Request, size: u64) -> bool {
+    q.lane == Lane::Lfs && q.method == "PUT" && size != 0
+}
+
+// Stock Git LFS can probe an upload without credentials first. A large
+// write to an already closed upstream socket would hide its 401 challenge
+// behind an I/O error. Let the owner verify the request before streaming.
+// The internal 100 is consumed here, never forwarded to the public client.
+const LFS_CONTINUE: &[u8] = b"HTTP/1.1 100 Continue\r\n\r\n";
+fn upload_decision(upstream: &mut impl Read, client: &mut impl Write) -> io::Result<bool> {
+    let mut prefix = [0; LFS_CONTINUE.len()];
+    upstream.read_exact(&mut prefix)?;
+    if prefix == LFS_CONTINUE {
+        return Ok(true);
+    }
+    if !prefix.starts_with(b"HTTP/1.1 ") || !matches!(prefix[9], b'4' | b'5')
+        || !prefix[10..12].iter().all(u8::is_ascii_digit) || prefix[12] != b' ' {
+        return Err(fail());
+    }
+    client.write_all(&prefix)?;
+    Ok(false)
+}
 fn forwarded(q:&Request,c:&Config,n:u64)->io::Result<Vec<u8>>{
  let h=match q.lane{Lane::Git=>c.upstream.to_string(),Lane::Lfs=>"127.0.0.1".into(),_=>c.host.clone()};
  let mut out=format!("{} {} HTTP/1.1\r\nHost: {h}\r\nConnection: close\r\n",q.method,q.path).into_bytes();
  let mut field=|k:&str,v:&str|{out.extend_from_slice(k.as_bytes());out.extend_from_slice(b": ");out.extend_from_slice(v.as_bytes());out.extend_from_slice(b"\r\n");};
  if q.length.is_some()||q.chunked{field("Content-Length",&n.to_string())}
+ if wait_for_lfs(q,n){field("Expect","100-continue")}
  for (k,v) in &q.fields{
   let allowed=match q.lane{Lane::Git=>matches!(k.as_str(),"authorization"|"content-type"|"git-protocol"|"accept"|"user-agent"),
    Lane::Lfs=>matches!(k.as_str(),"authorization"|"content-type"|"accept"|"user-agent"|"content-range"|"range"),
@@ -151,11 +174,15 @@ fn request(mut s:TcpStream,c:&Config){
  let _=u.set_read_timeout(Some(Duration::from_secs(60)));let _=u.set_write_timeout(Some(Duration::from_secs(10)));
  let t=Instant::now()+Duration::from_secs(180);
  let sent=u.write_all(&h);h.fill(0);
- if sent.is_err()||copy_n(&mut f,&mut u,n,t).is_err(){rejection(&mut s,503);return}
+ if sent.is_err(){rejection(&mut s,503);return}
+ let forward=if wait_for_lfs(&q,n){
+  match upload_decision(&mut u,&mut s){Ok(send)=>send,Err(_)=>{rejection(&mut s,503);return}}
+ }else{true};
+ if forward&&copy_n(&mut f,&mut u,n,t).is_err(){rejection(&mut s,503);return}
  drop(f);let _=u.shutdown(Shutdown::Write);
  // The pinned owner uses explicit lengths + Connection: close. Do not retry
  // after any upstream bytes have been sent: mutation outcome may be unknown.
- let mut b=[0u8;32768];let mut received=0u64;
+ let mut b=[0u8;32768];let mut received=if forward{0u64}else{LFS_CONTINUE.len() as u64};
  loop{if left(t).is_err(){return}match u.read(&mut b){Ok(0)=>{if received==0{rejection(&mut s,503)}return},Ok(k)=>{received+=k as u64;if received>RETURN_LIMIT||s.write_all(&b[..k]).is_err(){return}},Err(_)=>{if received==0{rejection(&mut s,503)}return}}}
 }
 fn main(){
@@ -197,6 +224,25 @@ fn main(){
  #[test]fn framing(){for h in ["Content-Length: 4\r\nTransfer-Encoding: chunked\r\n","Content-Length: 4\r\nContent-Length: 4\r\n","Host: duplicate\r\n","X-Rattle-Edge-Key: fake\r\n","Connection: X-Forwarded-Proto\r\n","Upgrade: x\r\n","Origin: https://bad.invalid\r\n","Content-Length: +4\r\n"]{assert!(parse(&format!("POST /git/test.git/git-receive-pack HTTP/1.1\r\nHost: git.example.invalid\r\nX-Forwarded-Proto: https\r\n{h}\r\n")).is_err(),"{h}")}
  assert!(parse("GET / HTTP/1.1\r\nHost: git.example.invalid\r\n\r\n").is_err());
  assert!(parse("GET /__rv_repository_maintenance_ready HTTP/1.1\r\nHost: git.example.invalid\r\nX-Forwarded-Proto: https\r\n\r\n").is_err());}
+ #[test]
+ fn lfs_probe_keeps_the_owners_original_challenge() {
+    let mut client = Vec::new();
+    let mut input = Cursor::new(b"HTTP/1.1 100 Continue\r\n\r\nremaining");
+    assert!(upload_decision(&mut input, &mut client).unwrap());
+    assert!(client.is_empty());
+    assert_eq!(input.position(), 25);
+    for status in ["401 Unauthorized", "403 Forbidden", "507 Insufficient Storage"] {
+        let response = format!("HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+        client.clear();
+        let mut input = Cursor::new(response.as_bytes());
+        assert!(!upload_decision(&mut input, &mut client).unwrap());
+        input.read_to_end(&mut client).unwrap();
+        assert_eq!(client, response.as_bytes());
+    }
+    for response in ["HTTP/1.1 100 Cont", "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"] {
+        assert!(upload_decision(&mut Cursor::new(response), &mut Vec::new()).is_err());
+    }
+ }
  #[test]fn only_public_assets_support_bodyless_head(){
  let req=|path:&str,h:&str|parse(&format!("HEAD {path} HTTP/1.1\r\nHost: git.example.invalid\r\nX-Forwarded-Proto: https\r\n{h}\r\n"));
  for p in ["/favicon.ico","/assets/forge-mark.svg","/assets/forge.css","/assets/forge-instrument-sans-regular.woff2","/assets/forge-instrument-sans-bold.woff2","/assets/forge-instrument-mono.woff2"] {let q=req(p,"").unwrap();assert_eq!(q.lane,Lane::Browser);assert_eq!(q.method,"HEAD");}
