@@ -22,7 +22,7 @@ IP = "127.0.0.1"
 check = COLLAB["check"]
 
 
-def create(client, source, target, title):
+def create(client, source, target, title, *, body="Synthetic draft.", draft=True):
     page = client.page(REPO + "/compare?" + urlencode(dict(base=target, head=source)))
     link = re.search(r'<a class="[^"]*compare-create" href="([^"]+)">', page)
     check(link, "pull composer action")
@@ -30,7 +30,7 @@ def create(client, source, target, title):
     check('name="draft" type="checkbox"' in form, "draft choice in composer")
     proof = LIFE["form_fields"](form, PULLS + "/create", "csrf", "source", "target",
                                 "expected_source", "expected_target")
-    return client.page(PULLS + "/create", dict(proof, draft="1", title=title, body="Synthetic draft."), 303)
+    return client.page(PULLS + "/create", dict(proof, draft="1" if draft else "0", title=title, body=body), 303)
 
 
 def activate(client, path):

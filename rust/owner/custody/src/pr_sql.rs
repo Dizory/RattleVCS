@@ -154,9 +154,10 @@ pub fn attempt()->Option<String>{
  (out.len()==22).then_some(out)
 }
 #[derive(Copy,Clone)]
-pub enum Kind{Opened,Merged,Reply(u32)}
-impl Kind{fn name(self)->&'static str{match self{Self::Opened=>"pr.opened",Self::Merged=>"pr.merged",Self::Reply(_)=>"pr.reply.created"}}}
+pub enum Kind{Opened,Merged,Reply(u32),IssueClosed}
+impl Kind{fn name(self)->&'static str{match self{Self::Opened=>"pr.opened",Self::Merged=>"pr.merged",Self::Reply(_)=>"pr.reply.created",Self::IssueClosed=>"issue.closed"}}}
 // return Some(None) only for quota/refusal, not for SQL failures.
+#[derive(Clone,Copy)]
 pub enum Author<'a>{Agent(&'a str),Human(&'a str)}
 impl Author<'_>{
  pub fn name(&self)->String{match self{Self::Agent(id)=>format!("agent:{id}"),Self::Human(name)=>name.to_string()}}
@@ -168,16 +169,17 @@ pub struct Event<'a>{
  slug:&'a str,actor:String,id:&'a str,entity:String,payload:String,kind:&'static str,ts:i64,
  event:String,eligible:i64,recv:String,
 }
-pub fn plan_event<'a>(db:&Db,slug:&'a str,author:Author<'a>,kind:Kind,pr:u32,ts:i64)->Option<Option<Event<'a>>>{
- if pr==0||pr>2147483647{return None;}
+pub fn plan_event<'a>(db:&Db,slug:&'a str,author:Author<'a>,kind:Kind,number:u32,ts:i64)->Option<Option<Event<'a>>>{
+ if number==0||number>2147483647{return None;}
  // Agent ids have 22 characters. Human events exclude no subscriber and
  // store SQL NULL for origin_agent, exactly like browser issue events.
  let actor=author.name();let id=match author{Author::Agent(id)=>id,Author::Human(_)=>""};
- let entity=format!("pr:{pr}");
+ let entity=match kind{Kind::IssueClosed=>format!("issue:{number}"),_=>format!("pr:{number}")};
  let payload=match kind{
-  Kind::Reply(reply) if (1..=2147483647).contains(&reply)=>format!(r#"{{"pr":{pr},"reply":{reply}}}"#),
+  Kind::Reply(reply) if (1..=2147483647).contains(&reply)=>format!(r#"{{"pr":{number},"reply":{reply}}}"#),
   Kind::Reply(_)=>return None,
-  _=>format!(r#"{{"pr":{pr}}}"#),
+  Kind::IssueClosed=>format!(r#"{{"issue":{number}}}"#),
+  _=>format!(r#"{{"pr":{number}}}"#),
  };
  let kind=kind.name();
  if n(db,b"SELECT count(*) FROM main.forge_events WHERE slug=?1\0",&[T(slug)])?>=8192||
@@ -262,9 +264,14 @@ pub fn complete(db:&Db,slug:&str,p:&Pending,row:&Row,published:bool)->Option<()>
   return (changes(db)?==1).then_some(())
  }
  let oid=core::hex(&p.result?);
+ let ts=now()?;
  act(db,b"UPDATE main.pull_requests SET status='merged',merged_oid=?1,merged_by=?2,updated_at=max(updated_at,?3) WHERE slug=?4 AND number=?5 AND status='open' AND source=?6 AND target=?7 AND source_oid=?8 AND target_oid=?9\0",
-    &[T(&oid),T(&p.author),N(now()?),T(slug),N(p.number.into()),T(&row.source),T(&row.target),T(&core::hex(&row.from)),T(&core::hex(&row.base))])?;
+    &[T(&oid),T(&p.author),N(ts),T(slug),N(p.number.into()),T(&row.source),T(&row.target),T(&core::hex(&row.from)),T(&core::hex(&row.base))])?;
  if changes(db)?!=1{return None;}
+ if row.target=="main"{
+  let author=match origin(&p.author)?{""=>Author::Human(&p.author),id=>Author::Agent(id)};
+  super::pr_closes::finalize(db,slug,p.number,&p.author,author,ts)?;
+ }
  act(db,b"DELETE FROM main.pull_request_merges WHERE slug=?1 AND pr_number=?2 AND attempt=?3 AND state='pending'\0",
      &[T(slug),N(p.number.into()),T(&p.attempt)])?;
  (changes(db)?==1).then_some(())

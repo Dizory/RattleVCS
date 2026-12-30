@@ -403,6 +403,7 @@ impl Renderer {
             .and_then(|_| line[..at].split_whitespace().next_back())
             .and_then(|word| match word.to_lowercase().as_str() {
                 "issue" | "задача" => Some("issues"),
+                "closes" if prefix.ends_with("/pulls/") => Some("issues"),
                 "pr" => Some("pulls"),
                 _ => None,
             });
