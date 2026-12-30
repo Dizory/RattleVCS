@@ -20,6 +20,7 @@ from urllib.parse import urlencode
 HOST = "forge.example.org"
 SLUG = "fresh-repo"
 REPO = f"/r/{SLUG}"
+FORK = "fresh-fork"
 ADDRESS = "127.0.0.1"
 
 
@@ -74,8 +75,8 @@ def form_fields(page, action, *names):
     return fields
 
 
-def pat(browser, scope="write"):
-    path = REPO + "/tokens"
+def pat(browser, scope="write", slug=SLUG):
+    path = f"/r/{slug}/tokens"
     form = form_fields(browser.request(path), path + "/issue", "csrf", "nonce")
     receipt = browser.request(path + "/issue", dict(form, label="Lifecycle QA", scope=scope, days="1"))
     match = re.search(r'<code id="pat-secret">(rvp_[A-Za-z0-9_-]{43})</code>', receipt)
@@ -128,6 +129,10 @@ def initial(owner, scratch):
     git(scratch, token, "add", "README.md")
     git(scratch, token, "commit", "-m", "Bootstrapped with stock Git")
     git(scratch, token, "push", "-q", "origin", "HEAD:refs/heads/main")
+    (scratch / "NEXT.md").write_text("Second commit\n", encoding="utf-8")
+    git(scratch, token, "add", "NEXT.md")
+    git(scratch, token, "commit", "-m", "A second commit in the fork source")
+    git(scratch, token, "push", "-q", "origin", "HEAD:refs/heads/main")
     verify_checkout(scratch, token)
     require("Lifecycle fixture" in owner.request(REPO), "new Git data in native code view")
     branch = form_fields(owner.request(REPO), "/branches", "csrf", "slug")
@@ -167,6 +172,7 @@ def initial(owner, scratch):
     owner.request(REPO + "/tokens/revoke", revoke, 303)
     git(scratch, token, "ls-remote", remote(), allowed=False)
     print("Created a private repository, verified stock Git and fsck, and enforced scoped PAT revocation.")
+    create_fork(owner, viewer, user, scratch)
 
 
 def verify_checkout(scratch, token, *, user="owner"):
@@ -181,6 +187,44 @@ def verify_branch(scratch, token):
     expected = git(scratch, token, "rev-parse", "FETCH_HEAD")
     branch = git(scratch, token, "ls-remote", "--heads", remote(), "feature/browser")
     require(branch == expected + "\trefs/heads/feature/browser", "created branch starts at main tip")
+
+
+def create_fork(owner, viewer, username, scratch):
+    target = f"/r/{FORK}"
+    creation = form_fields(owner.request("/"), "/repos", "csrf")
+    owner.request("/repos", dict(creation, slug=FORK), 303)
+    require(f'href="{REPO}/fork"' in owner.request(REPO), "find Fork from source code")
+    path = REPO + "/fork"
+    form = form_fields(owner.request(path), path, "csrf")
+    fields = dict(form, target=FORK, branch="main")
+    viewer.request(path, fields, 403)
+    owner.request(path, dict(fields, csrf="Z" * 43), 403)
+    owner.request(path, dict(fields, branch="missing"), 409)
+    require(owner.request(path, fields, 303) == target, "fork publication redirect")
+    owner.request(path, fields, 409)
+
+    verified = scratch / "fork"
+    verified.mkdir()
+    verify_fork(owner, verified)
+    grant = target + "/settings/set"
+    fields = form_fields(owner.request(target + "/settings"), grant, "csrf", "nonce")
+    owner.request(grant, dict(fields, username=username, level="viewer"), 303)
+    require("Forked from" not in viewer.request(target), "fork destination does not expose a private source")
+    print("Forked both source commits and verified provenance and destination authorization.")
+
+
+def verify_fork(owner, scratch):
+    fork = owner.request(f"/r/{FORK}")
+    require("Forked from" in fork and f'href="{REPO}"' in fork, "visible protected fork relationship")
+    token = pat(owner, "read", FORK)
+    source_token = pat(owner, "read")
+    expected = git(scratch, source_token, "ls-remote", "--heads", remote(), "main")
+    require(git(scratch, token, "ls-remote", "--heads", remote(FORK)) == expected, "fork copied exactly main")
+    git(scratch, token, "clone", "-q", remote(FORK), ".")
+    require(git(scratch, token, "rev-list", "--count", "HEAD") == "2", "fork preserved complete ancestry")
+    require(git(scratch, token, "show", "HEAD^:README.md") == "# Lifecycle fixture", "fork preserved the initial tree")
+    git(scratch, token, "fsck", "--strict")
+    git(scratch, token, "ls-remote", remote(), allowed=False)
 
 
 def main():
@@ -201,6 +245,9 @@ def main():
             git(scratch, token, "clone", "-q", remote(), ".")
             verify_checkout(scratch, token)
             verify_branch(scratch, token)
+            fork = scratch / "fork"
+            fork.mkdir()
+            verify_fork(owner, fork)
             print("The repository, access settings, journal and Git commit survived verified replacement.")
         else:
             initial(owner, scratch)

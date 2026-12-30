@@ -338,6 +338,34 @@ impl Handoff{
  }
  pub fn live_repositories(&self)->bool{self.hot.as_ref().is_some_and(|h|h.live_repositories)}
  pub fn active_member(&self,name:&str)->bool{self.live_repositories()&&(name==self.anchor||self.browser_peer(name))}
+ pub(super) fn fork_destination(&self,name:&str)->bool{
+  if !self.live_repositories()||!self.browser_peer(name){return false}
+  (||{
+   let repo=dir(&self.repos,&format!("{name}.git"))?;
+   absent(&repo,"packed-refs")?;
+   names(&dir(&dir(&repo,"refs")?,"heads")?,0)?;
+   Some(())
+  })().is_some()
+ }
+ /// Resolve the protected publication witness only against repositories
+ /// visible to this actor. A digest or an unapproved slug is never displayed.
+ pub(super) fn fork_parent<'a>(&self,target:&str,visible:&'a [String])->Option<&'a str>{
+  if !self.live_repositories()||!self.browser_peer(target){return None}
+  let ledger=dir(&dir(&self.journal_root()?,target)?,"receipts")?;
+  for file in names(&ledger,256)?{
+   let Some(ordinal)=file.strip_suffix(".p") else{continue};
+   let published=read_mode(&ledger,&file,super::browser_fork::RECEIPT_BYTES+1,0o400)?;
+   if !published.starts_with(b"pRPF1"){continue}
+   let intent=read_mode(&ledger,&format!("{ordinal}.i"),super::browser_fork::RECEIPT_BYTES,0o400)?;
+   let source=super::browser_fork::source_witness(&intent,&published)?;
+   for candidate in visible.iter().filter(|name|name.as_str()!=target&&self.active_member(name)){
+    let repo=dir(&self.repos,&format!("{candidate}.git"))?;
+    let marker=read(&repo,".rv-forge-registration",128)?;
+    if sha(&marker)?==source{return Some(candidate)}
+   }
+  }
+  None
+ }
  pub(super) fn journal_root(&self)->Option<File>{dir(&self.cwd,"native-journals-v2")}
  pub(super) fn member_binding(&self,slug:&str,marker:&str,identity:(u64,u64))->Option<String>{
   let digest=sha(&self.receipt)?.iter().map(|b|format!("{b:02x}")).collect::<String>();

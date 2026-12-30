@@ -21,7 +21,10 @@ mod repo_pull_activity;
 mod browser_pr;
 #[path="../../browser_branch.rs"]
 mod browser_branch;
+#[path="../../browser_fork.rs"]
+mod browser_fork;
 mod repo_branch;
+mod repo_fork;
 mod frontend;
 mod viewed;
 mod printable;
@@ -474,6 +477,23 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
   let route=repo.split_once('?').map_or(repo,|(p,_)|p);
   let (slug,op)=route.split_once('/').unwrap_or((route,""));
   if !copy_lease::slug(slug){return not_found();}
+  if op=="fork"{
+   let Some(socket)=state.owner else{return not_found()};
+   if repo!=route||!f.maintenance().is_some_and(|h|h.active_member(slug)){return not_found()}
+   if mode!=Some("navigate")||dest!=Some("document"){return untrusted()}
+   if method=="GET"{
+    if !matches!(site,Some("none")|Some("same-origin")){return untrusted()}
+    if !initial.is_empty()||ct.is_some()||len.is_some_and(|n|n!="0"){return bad_head()}
+    return repo_fork::page(f,slug,&cookies)
+   }
+   if method!="POST"{return method_denied()}
+   if origin.is_none()||site!=Some("same-origin"){return untrusted()}
+   if ct!=Some("application/x-www-form-urlencoded"){return bad_head()}
+   let Some(size)=len.and_then(copy_lease::decimal).and_then(|n|usize::try_from(n).ok())else{return bad_head()};
+   if size>2048{return answer(413,"Form too large")}
+   let Some(raw)=input_body(stream,initial,size)else{return bad_head()};
+   return repo_fork::post(socket,f,slug,&raw,&cookies)
+  }
   if op=="search" && !peer_read {
    let result=repo_search::route(stream,initial,f,slug,&mut state.search,method,path,origin,site,mode,dest,ct,len,&cookies);
    if matches!(result.0,200|429){*delivery=Delivery::Search}
@@ -564,8 +584,8 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
   if method!="GET"{return method_denied();}
   if mode!=Some("navigate")||dest!=Some("document")||!matches!(site,Some("none")|Some("same-origin")){return untrusted();}
   if !initial.is_empty()||ct.is_some()||len.is_some_and(|v|v!="0"){return bad_head();}
-  let branch_create=state.owner.is_some()&&f.maintenance().is_some_and(|h|h.active_member(slug));
-  let result=repo_pages::code_page(f,path,&cookies,repo_pages::CodeFeatures{branch_create,discussions:true,search:!peer_read,peer_read,..Default::default()});
+  let live_member=state.owner.is_some()&&f.maintenance().is_some_and(|h|h.active_member(slug));
+  let result=repo_pages::code_page(f,path,&cookies,repo_pages::CodeFeatures{branch_create:live_member,fork_create:live_member,discussions:true,search:!peer_read,peer_read,..Default::default()});
   // No fallback for unreadable Git or any stale requested branch/path.
   // The earlier maintenance UX is only allowed when the exact registered
   // empty tree is proven under exclusive cold lease, not merely a 503.

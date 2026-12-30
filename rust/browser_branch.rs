@@ -5,6 +5,11 @@ use crate::browser_pr::{valid_username, Session};
 
 pub const LIMIT: usize = 608;
 
+pub(crate) fn valid_slug(slug: &str) -> bool {
+    !slug.is_empty() && slug.len() <= 63 && !slug.starts_with('-') && !slug.ends_with('-')
+        && slug.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+}
+
 pub struct Create<'a> {
     pub session: Session<'a>,
     pub slug: &'a str,
@@ -15,16 +20,13 @@ pub struct Create<'a> {
 
 impl<'a> Create<'a> {
     pub fn encode(&self) -> Option<Vec<u8>> {
-        let valid_slug = !self.slug.is_empty() && self.slug.len() <= 63
-            && !self.slug.starts_with('-') && !self.slug.ends_with('-')
-            && self.slug.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-');
         let valid_csrf = self.session.csrf.len() == 43
             && self.session.csrf.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'));
         let branch = |s: &str| !s.is_empty() && s.len() <= 192 && !s.as_bytes().contains(&0);
         let valid_oid = self.expected.len() == 40
             && self.expected.bytes().all(|c| c.is_ascii_digit() || matches!(c, b'a'..=b'f'))
             && self.expected.bytes().any(|c| c != b'0');
-        if !valid_slug || !valid_username(self.session.username) || !valid_csrf || !valid_oid
+        if !valid_slug(self.slug) || !valid_username(self.session.username) || !valid_csrf || !valid_oid
             || !branch(self.source) || !branch(self.target) || self.source == self.target {
             return None;
         }
