@@ -13,6 +13,7 @@ mod review_gate;
 mod archive;
 mod code_insights;
 mod dependencies;
+mod deployments;
 mod environments;
 mod extensions;
 mod integrations;

@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 mod review_gate;
 #[path = "../../../release_name.rs"]
 mod release_name;
+mod deploy;
 
 pub struct PublishedRelease {
     pub tag: String,
@@ -271,6 +272,11 @@ fn record(claim: &Admission, branch: &str, oid: &str, user: &str) -> Option<()> 
             &format!("run:{run}"),
             &format!("{name} · {}", report.status),
         )?;
+        if report.status == "success" {
+            if let Some(tree) = tree.as_ref() {
+                deploy::publish(&db,slug,branch,user,ts,id,version,run,tree)?;
+            }
+        }
     }
     act(&db,b"DELETE FROM runs WHERE slug=?1 AND id<=(SELECT id FROM runs WHERE slug=?1 ORDER BY id DESC LIMIT 1 OFFSET 64)",&[T(slug)])?;
     act(&db,b"DELETE FROM activity WHERE slug=?1 AND id<=(SELECT id FROM activity WHERE slug=?1 ORDER BY id DESC LIMIT 1 OFFSET 4096)",&[T(slug)])?;

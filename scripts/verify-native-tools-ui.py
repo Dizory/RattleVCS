@@ -129,7 +129,7 @@ def run(owner, out):
                   "extensions", "actions", "actions?edit=1", "actions?run=1", "rules", "security",
                   "webhooks", "webhooks?edit=0", "notifications?tab=all", "insights", "organizations",
                   "releases", "releases?edit=1", "packages", "pages", "pages?manage=1",
-                  "dependencies", "dependencies?manage=1"]
+                  "dependencies", "dependencies?manage=1", "actions?delivery=1"]
         for locale, theme in (("ru", "dark"), ("en", "light")):
             ctx = browser.new_context(color_scheme=theme, service_workers="block", ignore_https_errors=True)
             session = next(x for x in owner.cookie.split("; ") if x.startswith("__Host-rvsession="))

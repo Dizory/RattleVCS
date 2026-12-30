@@ -9,6 +9,7 @@ const SCHEMA: &str = include_str!("schema.sql");
 const ORGANIZATIONS: &str = "-- Organization catalogue";
 const EVENT_FEED: &str = "-- Agent event feed";
 const DEPENDENCIES: &str = "-- Dependency catalogue";
+const DEPLOYMENTS: &str = "-- Delivery rules";
 pub(super) const LIMIT: i64 = 16 * 1024 * 1024;
 const ID: i64 = 1381381971;
 unsafe extern "C" {
@@ -126,16 +127,25 @@ pub(super) fn open(f: &volume::Fence, write: bool) -> Option<Db> {
     } else if tables != 7 {
         return None;
     }
-    for (name, start, end) in [
-        ("agent_event_feeds", EVENT_FEED, ORGANIZATIONS),
-        ("dependency_versions", DEPENDENCIES, EVENT_FEED),
+    for (names, start, end) in [
+        (&["agent_event_feeds"][..], EVENT_FEED, ORGANIZATIONS),
+        (&["dependency_versions"][..], DEPENDENCIES, EVENT_FEED),
+        (&["deployment_targets", "deployments"][..], DEPLOYMENTS, DEPENDENCIES),
     ] {
-        if db.number(b"SELECT count(*) FROM ws.sqlite_schema WHERE type='table' AND name=?1", &[T(name)])? == 0 {
+        let mut present = 0;
+        for &name in names {
+            present += db.number(b"SELECT count(*) FROM ws.sqlite_schema WHERE type='table' AND name=?1", &[T(name)])?;
+        }
+        if present == 0 {
             let (_, sql) = SCHEMA.split_once(start)?;
-            let (statement, _) = sql.split_once(end)?;
-            db.control(statement.trim().trim_end_matches(';').as_bytes())?;
+            let (section, _) = sql.split_once(end)?;
+            for statement in section.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+                db.control(statement.as_bytes())?;
+            }
             db.control(b"COMMIT")?;
             db.check_schema(f, true)?;
+        } else if present != names.len() as i64 {
+            return None;
         }
     }
     if !write {

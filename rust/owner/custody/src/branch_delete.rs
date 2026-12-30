@@ -102,6 +102,7 @@ fn dependencies(db: &super::Db, slug: &str, branch: &str) -> Option<bool> {
         ("releases", b"SELECT count(*) FROM releases WHERE slug=?1 AND branch=?2".as_slice()),
         ("packages", b"SELECT count(*) FROM packages WHERE slug=?1 AND branch=?2"),
         ("page_builds", b"SELECT count(*) FROM page_builds WHERE slug=?1 AND branch=?2"),
+        ("deployment_targets", b"SELECT count(*) FROM deployment_targets WHERE slug=?1 AND branch=?2"),
         ("environments", b"SELECT count(*) FROM environments WHERE slug=?1 AND branch=?2"),
         ("editor_drafts", b"SELECT count(*) FROM editor_drafts WHERE slug=?1 AND branch=?2"),
     ] {

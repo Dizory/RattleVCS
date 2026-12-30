@@ -112,6 +112,9 @@ pub(super) fn apply(c: &Context, act: &str, f: &mut Fields) -> Result<String> {
     if act == "define" {
         return define(c, f);
     }
+    if matches!(act,"delivery"|"stop-delivery") {
+        return deployments::configure(c,act,f);
+    }
     if !matches!(act, "run" | "retry") {
         return Err(Error::Invalid);
     }
@@ -348,7 +351,8 @@ fn run_page(c: &Context, id: i64) -> Result<(String, String)> {
         r#"<a class="btn" href="{base}?download={id}">{}</a>"#,
         t("Скачать отчёт", "Download report")
     );
-    if c.can_write() && live == "1" {
+    let tip=c.branches.iter().find(|(b,_)|b==&branch).map(|(_,oid)|oid);
+    if c.can_write() && live == "1" && tip.is_some() {
         let _ = write!(
             tools,
             "{}{}{}{}{}</form>",
@@ -360,15 +364,18 @@ fn run_page(c: &Context, id: i64) -> Result<(String, String)> {
         );
     }
     let mut html = heading(&title, &tools);
-    let (_,tip)=c.branches.iter().find(|(b,_)|b==&branch).ok_or(Error::Conflict)?;
-    let link=ui::workspace::commit_link(c.slug,&branch,tip,&oid).ok_or(Error::Io)?;
+    let short=e(oid.get(..10).ok_or(Error::Io)?);
+    let commit=if let Some(tip)=tip{
+        let link=ui::workspace::commit_link(c.slug,&branch,tip,&oid).ok_or(Error::Io)?;
+        format!(r#"<a href="{}"><code>{short}</code></a>"#,e(&link))
+    }else{
+        format!("<code>{short}</code> · {}",t("Ветка удалена","Branch deleted"))
+    };
     let _ = write!(
         html,
-        r#"<section class="ws-panel"><div class="ws-tools">{} <code>{}</code> <a href="{}"><code>{}</code></a></div><p>{} · {} · {} · {ms} {} · v{v}</p><pre class="ws-log">{}</pre><details><summary>{}</summary><pre class="ws-log">{}</pre></details></section><a href="{base}">{}</a>"#,
+        r#"<section class="ws-panel"><div class="ws-tools">{} <code>{}</code> {commit}</div><p>{} · {} · {} · {ms} {} · v{v}</p><pre class="ws-log">{}</pre><details><summary>{}</summary><pre class="ws-log">{}</pre></details></section><a href="{base}">{}</a>"#,
         status(c, &state),
         e(&branch),
-        e(&link),
-        e(oid.get(..10).ok_or(Error::Io)?),
         e(&actor),
         source(c, &trigger),
         stamp(&ts),
@@ -381,6 +388,7 @@ fn run_page(c: &Context, id: i64) -> Result<(String, String)> {
     if let Some([version,mac])=c.get("SELECT version,mac FROM ws.signatures WHERE slug=?1 AND run=?2",&[T(c.slug),N(id)],1)?.pop(){
         let _=write!(html,r#"<p class="ws-meta">{} · HMAC-SHA256 · v{} <code class="ws-digest">{}</code></p>"#,t("Подпись отчёта","Report signature"),e(&version),e(&mac));
     }
+    html.push_str(&deployments::output(c,id)?);
     Ok((title, html))
 }
 fn source<'a>(c: &Context, event: &'a str) -> &'a str {
@@ -394,6 +402,11 @@ pub(super) fn view(c: &Context, mut q: Fields) -> Result<(String, String)> {
     if c.op == "rules" {
         q.done()?;
         return branch_rules(c);
+    }
+    if q.0.contains_key("delivery") {
+        if q.number("delivery")?!=1{return Err(Error::Invalid)}
+        q.done()?;
+        return deployments::view(c)
     }
     if q.0.contains_key("edit") {
         let id = q.number("edit")?;
@@ -411,7 +424,8 @@ pub(super) fn view(c: &Context, mut q: Fields) -> Result<(String, String)> {
     let t = |a: &'static str, b: &'static str| c.t(a, b);
     let title = t("Проверки", "Actions");
     let mut tools = format!(
-        r#"<a class="btn" href="/r/{s}/rules">{}</a>"#,
+        r#"<a class="btn" href="{base}?delivery=1">{}</a><a class="btn" href="/r/{s}/rules">{}</a>"#,
+        t("Автопубликация","Continuous delivery"),
         t("Правила веток", "Branch rules")
     );
     if c.owner() {

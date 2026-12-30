@@ -7,6 +7,7 @@ use archive::Export;
 #[path = "../../../release_name.rs"]
 mod release_name;
 use release_name::valid as version;
+pub(super) use release_name::valid as package_name;
 pub(super) fn selection(c: &Context, f: &mut Fields) -> Result<(String, String)> {
     let pin = f.take("pin")?;
     let (oid, branch) = pin.split_once(':').ok_or(Error::Invalid)?;

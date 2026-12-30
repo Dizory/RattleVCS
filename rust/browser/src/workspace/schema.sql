@@ -157,6 +157,19 @@ CREATE TABLE ws.extensions (
 PRAGMA ws.application_id=1381381971;
 PRAGMA ws.user_version=1;
 
+-- Delivery rules
+CREATE TABLE ws.deployment_targets (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('pages','package')),
+ workflow INTEGER NOT NULL REFERENCES workflows(id), version INTEGER NOT NULL CHECK(version>0),
+ branch TEXT NOT NULL, path TEXT NOT NULL, title TEXT NOT NULL, preview INTEGER NOT NULL CHECK(preview IN (0,1)),
+ author TEXT NOT NULL, updated INTEGER NOT NULL, UNIQUE(slug,kind)
+) STRICT;
+CREATE TABLE ws.deployments (
+ run INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE, slug TEXT NOT NULL, kind TEXT NOT NULL,
+ target INTEGER NOT NULL, result TEXT NOT NULL CHECK(result IN ('preview','published','failed')),
+ artifact INTEGER NOT NULL, title TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY(run,kind)
+) STRICT;
+
 -- Dependency catalogue
 CREATE TABLE ws.dependency_versions (
  id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT NOT NULL, tool TEXT NOT NULL CHECK(tool IN ('cargo','npm','pip')),

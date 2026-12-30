@@ -67,11 +67,7 @@ fn zip(tree: SourceSnapshot, prefix: &str) -> Result<Vec<u8>> {
     Ok(body)
 }
 pub(super) fn digest(bytes: &[u8]) -> Result<String> {
-    Ok(sha(bytes)
-        .ok_or(Error::Io)?
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect())
+    rv_automation::digest(bytes).ok_or(Error::Io)
 }
 pub(super) fn error(err: ReadError) -> Error {
     match err {
