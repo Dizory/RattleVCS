@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """Render native UI fixtures in Chromium without opening a port or contacting a server."""
+import base64
 import hashlib
 import json
 from pathlib import Path
@@ -48,11 +49,15 @@ def render_pages(target):
     )
     binary, = [m["executable"] for m in map(json.loads, messages.splitlines())
                if m.get("executable") and m["target"]["name"] == "parity"]
+    policy = subprocess.check_output([binary, "--signin-policy"], text=True)
+    script = (ROOT / "ui/assets/signin.js").read_bytes()
+    digest = base64.b64encode(hashlib.sha256(script).digest()).decode("ascii")
+    assert policy == f"script-src 'sha256-{digest}'"
     pages = {(lang, view): subprocess.check_output([binary, lang, view])
              for lang in ("ru", "en") for view in VIEWS}
     pages.update({(lang, "split-" + view): subprocess.check_output([binary, lang, view, "--split"])
                   for lang in ("ru", "en") for view in SPLIT_VIEWS})
-    return pages, subprocess.check_output([binary, "--css"]), subprocess.check_output([binary, "--favicon"])
+    return pages, subprocess.check_output([binary, "--css"]), subprocess.check_output([binary, "--favicon"]), policy
 
 
 # In the bundled two-face sans, even 510 selects Bold. Check the cascade
@@ -67,7 +72,7 @@ UI_WEIGHTS = {
         "500": [".compare-options a[aria-current]"],
     },
     "login": {
-        "400": [".signin-field label", ".signin-field > span", ".forge-signin h1"],
+        "400": ["label[for=signin-username]", "label[for=signin-password]", ".forge-signin h1"],
         "500": [".signin-submit"],
     },
     "code-tree": {
@@ -1002,6 +1007,40 @@ def check_resolution(page, view):
     assert not form.locator(".resolve-pending:visible").count()
 
 
+def check_reveal(page, lang):
+    form = page.locator("#signin-form")
+    field = form.locator("#signin-password")
+    toggle = form.locator("#signin-reveal")
+    show, hide = ("Показать пароль", "Скрыть пароль") if lang == "ru" else ("Show password", "Hide password")
+    assert field.get_attribute("type") == "password"
+    assert toggle.is_visible() and toggle.get_attribute("aria-label") == show
+    assert toggle.get_attribute("type") == "button" and toggle.get_attribute("aria-controls") == "signin-password"
+    assert not field.get_attribute("value")
+    field.fill("Demo-123 / Ж!")
+    field.evaluate("e => e.setSelectionRange(3, 5)")
+    before = field.bounding_box()
+    button = toggle.bounding_box()
+    assert button["width"] >= 40 and button["height"] >= 40
+    assert before["x"] < button["x"] and button["x"] + button["width"] <= before["x"] + before["width"] + 1
+    toggle.click()
+    assert field.get_attribute("type") == "text" and field.input_value() == "Demo-123 / Ж!"
+    assert field.evaluate("e => e.selectionStart === 3 && e.selectionEnd === 5")
+    assert field.bounding_box() == before and toggle.get_attribute("aria-label") == hide
+    assert toggle.locator(".eye-off").is_visible() and not toggle.locator(".eye").is_visible()
+    toggle.click()
+    assert field.get_attribute("type") == "password" and toggle.get_attribute("aria-label") == show
+    toggle.press("Enter")
+    assert field.get_attribute("type") == "text"
+    toggle.press("Escape")
+    assert field.get_attribute("type") == "password" and field.input_value() == "Demo-123 / Ж!"
+    toggle.press("Space")
+    assert field.get_attribute("type") == "text"
+    form.evaluate("f => f.reset()")
+    assert field.get_attribute("type") == "password" and field.input_value() == ""
+    assert toggle.locator(".eye").is_visible()
+    assert form.evaluate("f => Array.from(new FormData(f).keys()).join(',') === 'username,password'")
+
+
 def check_view(page, lang, view):
     assert page.locator("html").get_attribute("lang") == lang
     icon = page.locator('head link[rel="icon"][type="image/svg+xml"]')
@@ -1014,7 +1053,8 @@ def check_view(page, lang, view):
             return image.naturalWidth === 36 && image.naturalHeight === 36;
         }""")
     assert page.locator("main#content h1").count() == 1
-    assert page.locator("script, iframe, object, embed").count() == 0
+    assert page.locator("iframe, object, embed, script[src]").count() == 0
+    assert page.locator("script").count() == int(view in ("login", "login-error"))
     assert page.locator("[id]").evaluate_all("es => new Set(es.map(e => e.id)).size === es.length")
     assert page.locator("form").evaluate_all("fs => fs.every(f => new URL(f.action).origin === location.origin)")
     assert page.locator("select[name=locale]").input_value() == lang
@@ -1467,7 +1507,7 @@ def main():
     if not __debug__:
         raise SystemExit("Run without -O to enable assertions")
     with TemporaryDirectory(prefix="rv-ui-") as target:
-        pages, css, mark = render_pages(target)
+        pages, css, mark, signin_policy = render_pages(target)
     assets = {ORIGIN + "/assets/forge.css": ("text/css", css),
               ORIGIN + "/assets/forge-mark.svg": ("image/svg+xml", mark)}
     for font in (ROOT / "browser/assets").glob("*.woff2"):
@@ -1482,8 +1522,9 @@ def main():
             content_type, body = assets[request.url]
             return route.fulfill(content_type=content_type, body=body)
         if request.method == "GET" and request.url == url and request.resource_type == "document":
+            policy = CSP + "; " + signin_policy if view in ("login", "login-error") else CSP
             return route.fulfill(content_type="text/html; charset=utf-8", body=html,
-                                 headers={"Content-Security-Policy": CSP})
+                                 headers={"Content-Security-Policy": policy})
         errors.append(f"Unexpected request to {request.url}")
         route.abort()
 
@@ -1517,6 +1558,8 @@ def main():
                     page.emulate_media(color_scheme="dark" if width in (390, 1024) else "light")
                     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), width
                     check_typography(page, view)
+                    if view in ("login", "login-error"):
+                        check_reveal(page, lang)
                     if split:
                         check_split_layout(page, width)
                     if page.locator(".review-viewed").count():

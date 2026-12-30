@@ -14,6 +14,10 @@ const FILE: &str = concat!(
 
 fn main() {
     let args:Vec<_>=std::env::args().skip(1).collect();
+    if args.as_slice() == ["--signin-policy"] {
+        print!("{SIGNIN_SCRIPT_POLICY}");
+        return;
+    }
     if args.as_slice() == ["--css"] || args.as_slice() == ["--favicon"] {
         use std::io::Write;
         let body = if args[0] == "--css" { CSS } else { favicon() };

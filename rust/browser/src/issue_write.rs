@@ -367,7 +367,7 @@ struct Browser<'a> {
 }
 // The route, never an incoming path prefix or request header, selects the
 // delivery budget after its own authorization and rendering checks.
-enum Delivery { Standard, Asset(frontend::Asset), Code, Search, Resolution, PullReview }
+enum Delivery { Standard, Asset(frontend::Asset), Code, Search, Resolution, PullReview, SignIn }
 fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie:i64,state:&mut Browser,cookie_head:&mut Option<human_auth::Header>,receipt:&mut Option<pat::Receipt>,delivery:&mut Delivery)->Reply{
  if !head.is_ascii(){return bad_head()}
  let s=match str::from_utf8(head){Ok(v)=>v,Err(_)=>return bad_head()};
@@ -430,7 +430,15 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
   *delivery=Delivery::Asset(frontend::Asset{kind,bytes,head:method=="HEAD"});return answer(200,"")
  }
  if matches!(path,"/locale"|"/diff-view"|"/reviewed-file"){return frontend::change_preference(stream,initial,f,cookie_head,path,method,origin,site,mode,dest,ct,len,&cookies);}
+ if human_auth::public_entry(method,path,site,mode,dest){
+  if origin.is_some(){return untrusted()}
+  if !initial.is_empty()||ct.is_some()||len.is_some_and(|s|s!="0"){return bad_head()}
+  if f.live().is_none(){return unavailable()}
+  *delivery=Delivery::SignIn;
+  return (200,human_auth::sign_in_page(browser_discussion::locale(&cookies),false))
+ }
  if auth_path{
+  if path=="/login"{*delivery=Delivery::SignIn}
   return human_auth::route(stream,initial,f,&mut state.brake,cookie_head,method,path,origin,site,mode,dest,ct,len,&cookies);
  }
  if path=="/settings"||path.starts_with("/settings?")||matches!(path,"/users"|"/roles"){
@@ -563,6 +571,7 @@ fn readiness(f:&volume::Fence,cookie:i64)->bool{
 }
 fn send(stream:&mut TcpStream,mut code:u16,mut body:&str,auth_head:Option<human_auth::Header>,pat_page:Option<pat::Receipt>,delivery:Delivery){
  let search=matches!(delivery,Delivery::Search);
+ let signin=matches!(delivery,Delivery::SignIn)&&auth_head.is_none()&&pat_page.is_none();
  let limit=match delivery{
   Delivery::Asset(a)=>return frontend::send_asset(stream,a),
   Delivery::Resolution if matches!(code,200|400|409)&&body.starts_with("<!doctype html>")&&auth_head.is_none()&&pat_page.is_none()=>repo_pull_resolve::MAX_PAGE,
@@ -586,7 +595,11 @@ fn send(stream:&mut TcpStream,mut code:u16,mut body:&str,auth_head:Option<human_
  let location=if code==303{let h=format!("Location: {}\r\n",body);body="";h}else{String::new()};
  let mut h=format!("HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\n",code,reason,kind,size);
  for &(name,value) in rv_ui::HTML_HEADERS{
-  h.push_str(name);h.push_str(": ");h.push_str(value);h.push_str("\r\n");
+  h.push_str(name);h.push_str(": ");h.push_str(value);
+  if signin&&matches!(code,200|401)&&body.starts_with("<!doctype html>")&&name=="Content-Security-Policy"{
+   h.push_str("; ");h.push_str(rv_ui::SIGNIN_SCRIPT_POLICY);
+  }
+  h.push_str("\r\n");
  }
  h.push_str("Cross-Origin-Resource-Policy: same-origin\r\nX-Robots-Tag: noindex\r\nConnection: close\r\n");
  h.push_str(&location);

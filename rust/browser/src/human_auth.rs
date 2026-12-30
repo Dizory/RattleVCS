@@ -212,12 +212,27 @@ fn decode(raw:&[u8],login:bool)->Option<(String,Secret)>{
  }
  Some((first?,if login{second?}else{Secret(Vec::new())}))
 }
-fn page(l:browser_discussion::Words,current:Option<(&str,&str)>,bad:bool)->String{
- if current.is_none(){
-   let loc=if l.ru{rv_ui::Locale::Ru}else{rv_ui::Locale::En};
-   return rv_ui::login(loc,if bad{Some(rv_ui::Notice{text:l.t("Не удалось войти. Проверьте имя и пароль.","Could not sign in. Check your username and password."),russian_fallback:false})}else{None})
- }
- unreachable!("authenticated sessions redirect to repository list")
+// A link from a sibling domain, a message or an older browser can open
+// the public form. Never use session credentials for that landing page.
+pub(super) fn public_entry(
+    method: &str,
+    path: &str,
+    site: Option<&str>,
+    mode: Option<&str>,
+    dest: Option<&str>,
+) -> bool {
+    method == "GET"
+        && matches!(path, "/" | "/login")
+        && matches!(
+            (site, mode, dest),
+            (Some("same-site" | "cross-site"), Some("navigate"), Some("document"))
+                | (None, None, None)
+        )
+}
+
+pub(super) fn sign_in_page(l:browser_discussion::Words,bad:bool)->String{
+ let loc=if l.ru{rv_ui::Locale::Ru}else{rv_ui::Locale::En};
+ rv_ui::login(loc,if bad{Some(rv_ui::Notice{text:l.t("Не удалось войти. Проверьте имя и пароль.","Could not sign in. Check your username and password."),russian_fallback:false})}else{None})
 }
 #[allow(clippy::too_many_arguments)]
 pub fn route(stream:&mut TcpStream,initial:Vec<u8>,f:&volume::Fence,brake:&mut Brake,head:&mut Option<Header>,method:&str,path:&str,
@@ -233,9 +248,9 @@ pub fn route(stream:&mut TcpStream,initial:Vec<u8>,f:&volume::Fence,brake:&mut B
   if !initial.is_empty()||ct.is_some()||len.is_some_and(|s|s!="0"){return bad_head()}
   let account=match prior{None=>None,Some(d)=>match live_session(f,&d){Some(a)=>a,None=>return unavailable()}};
   if let (Some(d),Some(a))=(prior,account){
-   return match live_session(f,&d){Some(Some(b)) if a==b=>answer(303,"/"),Some(_)=>(200,page(l,None,false)),None=>unavailable()}
+   return match live_session(f,&d){Some(Some(b)) if a==b=>answer(303,"/"),Some(_)=>(200,sign_in_page(l,false)),None=>unavailable()}
   }
-  return (200,page(l,None,false))
+  return (200,sign_in_page(l,false))
  }
  if ct!=Some("application/x-www-form-urlencoded"){return bad_head()}
  let Some(n)=len.and_then(|s| if !s.is_empty()&&s.len()<=5&&s.bytes().all(|c|c.is_ascii_digit()){s.parse::<usize>().ok()}else{None}) else{return bad_head()};
@@ -247,7 +262,7 @@ pub fn route(stream:&mut TcpStream,initial:Vec<u8>,f:&volume::Fence,brake:&mut B
  if signing_in{
   return match login(f,brake,&name,&pass.0,prior){
    Ok(t)=>{*head=Some(Header::Install(t));answer(303,"/")},
-   Err(LoginError::Bad)=>(401,page(l,None,true)),
+   Err(LoginError::Bad)=>(401,sign_in_page(l,true)),
    Err(LoginError::Busy)=>answer(429,l.t("Слишком много попыток. Повторите позже.","Too many attempts. Retry later.")),
    Err(LoginError::Storage)=>unavailable(),
   }

@@ -34,6 +34,10 @@ pub const HTML_HEADERS: &[(&str, &str)] = &[
     ("X-Frame-Options", "DENY"),
     ("Content-Security-Policy", "default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"),
 ];
+// Append this directive only to the anonymous login page's response.
+// The exact script is static. Localized labels stay in the button markup.
+pub const SIGNIN_SCRIPT_POLICY: &str = "script-src 'sha256-Qjp8sqrIb/N4d2xLT550fFu3BMlGwN8gESVUcqthHvw='";
+const SIGNIN_SCRIPT: &str = include_str!("../assets/signin.js");
 pub const CSS_PATH: &str = "/assets/forge.css";
 pub const FAVICON_PATH: &str = "/assets/forge-mark.svg";
 
@@ -229,7 +233,8 @@ pub fn login(l:Locale, message:Option<Notice<'_>>)->String {
     let aria=if msg.is_empty(){""}else{r#" aria-describedby="signin-feedback""#};
     let feedback=if msg.is_empty(){String::new()}else{fill(LOGIN_0,&[&msg])};
     let body=fill(LOGIN_1,&[MARK,&l.tr("login.heading"),aria,&feedback,&l.tr("login.username"),&l.tr("login.password"),
-        &l.tr("login.submit"),&icon("lock"),&l.tr("login.private"),&language(l,None,"/login")]);
+        &l.tr("login.show_password"),&l.tr("login.hide_password"),&l.tr("login.submit"),
+        &icon("lock"),&l.tr("login.private"),&language(l,None,"/login"),SIGNIN_SCRIPT]);
     document(l,l.text("login.title"),&body)
 }
 fn global_search(l:Locale,query:&str,id:&'static str)->String {

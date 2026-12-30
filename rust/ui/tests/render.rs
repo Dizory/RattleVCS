@@ -13,6 +13,15 @@ fn c<'a>(role:Role,repos:&'a[Slug<'a>])->Chrome<'a>{Chrome{locale:Locale::En,dif
         assert!(page.contains(r#"aria-describedby="signin-feedback""#));
         assert!(page.contains(r#"action="/login" method="post""#));
         assert!(page.contains(r#"autocomplete="current-password""#));
+        assert_eq!(page.matches(r#"name="password""#).count(),1);
+        assert!(page.contains(r#"id="signin-password" name="password" type="password""#));
+        assert!(page.contains(r#"type="button" aria-controls="signin-password""#));
+        let labels=if l==Locale::Ru{("Показать пароль","Скрыть пароль")}else{("Show password","Hide password")};
+        assert!(page.contains(&format!(r#"aria-label="{}" data-hide="{}" hidden"#,labels.0,labels.1)));
+        assert_eq!(page.matches("<script").count(),1);
+        let script=include_str!("../assets/signin.js");
+        assert!(page.contains(&format!("<script>{script}</script>")));
+        assert!(!script.contains(".value")&&!script.contains("fetch("));
         assert!(page.contains(r#"name="return_to" value="/login""#));
         assert!(!page.contains("<img src"));
         assert!(!page.contains("name=\"csrf\""));

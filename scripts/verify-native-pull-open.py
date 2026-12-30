@@ -5,6 +5,7 @@ Run only in the isolated Docker test proxy namespace. The single-use login
 is read from stdin. Never print HTTP content, tokens or Git diagnostics.
 """
 import base64
+import hashlib
 import html
 from html.parser import HTMLParser
 import http.client
@@ -41,13 +42,16 @@ class Client:
         self.ip = ip
         self.cookie = "__Host-rvlocale=en"
 
-    def page(self, path, form=None, status=200, *, origin="https://" + HOST):
+    def page(self, path, form=None, status=200, *, origin="https://" + HOST, site="same-origin"):
         check(path.startswith("/") and not path.startswith("//"), "relative path")
         headers = {
             "Host": HOST, "X-Forwarded-Proto": "https", "Sec-Fetch-Mode": "navigate",
-            "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Dest": "document",
+            "Sec-Fetch-Site": site, "Sec-Fetch-Dest": "document",
             "Accept": "text/html,application/xhtml+xml", "Cookie": self.cookie,
         }
+        if site is None:
+            for name in ("Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest"):
+                del headers[name]
         body = None
         if form is not None:
             headers.update({"Origin": origin, "Content-Type": "application/x-www-form-urlencoded"})
@@ -62,7 +66,24 @@ class Client:
                 check("password" not in form or form["password"] not in text, "no password in a replacement form")
                 raise ExpiredOwnerForm(owner_form(text, path))
             check(r.status == status, f"{path.split('?')[0]} returned {r.status} (expected {status})")
-            if path == "/login" and body is not None:
+            policy = r.getheader("Content-Security-Policy", "")
+            if 'id="signin-form"' in text:
+                scripts = re.findall(r"<script>(.*?)</script>", text, re.S)
+                check(len(scripts) == 1 and 'id="signin-reveal"' in text, "one static password control")
+                digest = base64.b64encode(hashlib.sha256(scripts[0].encode("utf-8")).digest()).decode("ascii")
+                check(policy.endswith(f"; script-src 'sha256-{digest}'") and "unsafe-inline" not in policy,
+                      "sign-in CSP matches the static password control")
+                check(not r.getheader("Set-Cookie") and 'name="csrf"' not in text, "public form only")
+            elif path == REPO + "/tokens/issue" and 'id="pat-secret"' in text:
+                # The one-time token receipt has its own replay guard.
+                scripts = re.findall(r"<script>(.*?)</script>", text, re.S)
+                check(len(scripts) == 1 and "signin-reveal" not in text, "isolated receipt script")
+                digest = base64.b64encode(hashlib.sha256(scripts[0].encode("utf-8")).digest()).decode("ascii")
+                check(re.findall(r"script-src [^;]*", policy) == [f"script-src 'sha256-{digest}'"],
+                      "only the receipt script is allowed")
+            else:
+                check("script-src" not in policy, "no scripts on regular pages")
+            if path == "/login" and body is not None and status == 303:
                 m = re.search(r"__Host-rvsession=[A-Za-z0-9_-]{43}(?=;)", r.getheader("Set-Cookie", ""))
                 check(m and r.getheader("Location") == "/", "session missing")
                 self.cookie += "; " + m[0]
@@ -1375,6 +1396,14 @@ def run(ip, password, folder):
     client = Client(ip)
     client.page("/login", {"username": "owner", "password": password}, 303)
     print("Synthetic owner signed in", flush=True)
+    # Even with an existing browser session, external links may only open
+    # the public form. Subsequent local navigation retains the session.
+    for site in ("same-site", "cross-site", None):
+        for path in ("/", "/login"):
+            page = client.page(path, site=site)
+            check('id="signin-form"' in page and REPO not in page, "public entry from another site")
+    check(REPO in client.page("/"), "ordinary navigation keeps the owner session")
+    print("Verified external entry, login CSP and local session.", flush=True)
     git = git_client(ip, pat(client), folder)
     base = git("rev-parse", "HEAD")
     git("switch", "-c", "feature/review")

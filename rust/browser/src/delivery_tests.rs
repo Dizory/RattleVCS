@@ -113,6 +113,64 @@ fn login_and_repository_pages_send_the_renderers_local_image_policy() {
 }
 
 #[test]
+fn only_public_form_navigation_may_arrive_from_other_sites() {
+    use super::human_auth::public_entry;
+    let mode = Some("navigate");
+    let dest = Some("document");
+    for path in ["/", "/login"] {
+        assert!(public_entry("GET", path, None, None, None));
+        for site in [Some("same-site"), Some("cross-site")] {
+            assert!(public_entry("GET", path, site, mode, dest));
+            for method in ["POST", "HEAD", "OPTIONS"] {
+                assert!(!public_entry(method, path, site, mode, dest));
+            }
+            assert!(!public_entry("GET", path, site, Some("cors"), dest));
+            assert!(!public_entry("GET", path, site, mode, Some("iframe")));
+            assert!(!public_entry("GET", path, site, None, None));
+        }
+        // Direct visits and local links retain the normal session-aware path.
+        for site in [Some("none"), Some("same-origin"), Some("other"), None] {
+            assert!(!public_entry("GET", path, site, mode, dest));
+        }
+    }
+    for path in ["/?q=test", "/login?next=/", "/logout", "/settings", "/r/private"] {
+        assert!(!public_entry("GET", path, Some("cross-site"), mode, dest));
+        assert!(!public_entry("GET", path, None, None, None));
+    }
+}
+
+#[test]
+fn only_sign_in_html_enables_the_pinned_reveal_script() {
+    let form = rv_ui::login(rv_ui::Locale::En, None);
+    let policy = rv_ui::SIGNIN_SCRIPT_POLICY;
+    assert!(policy.starts_with("script-src 'sha256-"));
+    for status in [200, 401] {
+        let wire = response(Delivery::SignIn, status, &form);
+        let (headers, page) = wire.split_once("\r\n\r\n").unwrap();
+        assert_eq!(page, form);
+        assert!(headers.starts_with(&format!("HTTP/1.1 {status} ")));
+        assert_eq!(headers.matches("Content-Security-Policy: ").count(), 1);
+        assert!(headers.contains(&format!("base-uri 'none'; {policy}\r\n")));
+        assert!(headers.contains("form-action 'self'"));
+        assert!(!headers.contains("unsafe-inline"));
+        assert!(!headers.contains("Set-Cookie:"));
+    }
+    for (delivery, code, body) in [
+        (Delivery::SignIn, 200, "ok"),
+        (Delivery::SignIn, 401, "unauthorized"),
+        (Delivery::SignIn, 403, form.as_str()),
+        (Delivery::SignIn, 303, "/"),
+        (Delivery::Standard, 200, form.as_str()),
+        (Delivery::Code, 200, form.as_str()),
+    ] {
+        let wire = response(delivery, code, body);
+        let (headers, _) = wire.split_once("\r\n\r\n").unwrap();
+        assert!(!headers.contains("script-src"));
+        assert!(headers.contains("default-src 'none'"));
+    }
+}
+
+#[test]
 fn large_code_html_uses_its_own_budget_on_the_wire() {
     for len in [browser_issue::MAX_PAGE + 1, repo_pages::MAX_CODE_PAGE] {
         let body = format!("<!doctype html>{}", "a".repeat(len - 15));
