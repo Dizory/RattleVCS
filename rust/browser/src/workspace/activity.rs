@@ -499,7 +499,7 @@ pub(super) fn inbox(c: &Context, mut q: Fields) -> Result<(String, String)> {
     Ok((title.into(), out))
 }
 
-pub(super) fn insights(c: &Context, mut q: Fields) -> Result<(String, String)> {
+pub(super) fn insights(c: &Context, mut q: Fields, git: Option<&code_insights::BranchReport<'_>>) -> Result<(String, String)> {
     let days = match q.filter("days")? {
         0 | 28 => 28,
         n @ (7 | 90) => n,
@@ -508,23 +508,7 @@ pub(super) fn insights(c: &Context, mut q: Fields) -> Result<(String, String)> {
     q.done()?;
     let t = |a: &'static str, b: &'static str| c.t(a, b);
     let title = t("Активность репозитория", "Repository activity");
-    let base = c.base();
-    let mut opts = String::new();
-    for (n, text) in [
-        (7, t("Неделя", "Week")),
-        (28, t("4 недели", "4 weeks")),
-        (90, t("90 дней", "90 days")),
-    ] {
-        let _ = write!(
-            opts,
-            r#"<a class="btn" href="{base}?days={n}"{}>{text}</a>"#,
-            if n == days {
-                r#" aria-current="page""#
-            } else {
-                ""
-            }
-        );
-    }
+    let opts = code_insights::filters(c, git, days);
     let first = (c.now / 86400 - days + 1) * 86400;
     let args = [T(c.slug), N(first), N(c.now)];
     let series=c.get::<2>(&format!("{FEED} SELECT (stamp-?2)/86400,count(*) FROM feed WHERE stamp BETWEEN ?2 AND ?3 GROUP BY 1 ORDER BY 1"),&args,days as usize)?;
@@ -533,6 +517,7 @@ pub(super) fn insights(c: &Context, mut q: Fields) -> Result<(String, String)> {
         *hist.get_mut(number(&day)? as usize).ok_or(Error::Io)? = number(&n)?
     }
     let mut out = heading(title, &opts);
+    out.push_str(&code_insights::render(c, git, days, first));
     let total: i64 = hist.iter().sum();
     let max = hist.iter().max().copied().unwrap_or(0).max(1);
     let when = |v: i64| ui::stamp(v).map_or_else(String::new, |(_, s)| s[..10].to_string());
@@ -553,7 +538,7 @@ pub(super) fn insights(c: &Context, mut q: Fields) -> Result<(String, String)> {
         r#"</div><div class="ws-range"><span>{}</span><span>{} UTC</span></div></figure><div class="ws-insights"><section><h2>{}</h2>"#,
         when(first),
         when(c.now),
-        t("Участники", "Contributors")
+        t("Участники обсуждений и задач", "Collaboration contributors")
     );
     let people=c.get::<2>(&format!("{FEED} SELECT actor,count(*) FROM feed WHERE stamp BETWEEN ?2 AND ?3 GROUP BY actor ORDER BY 2 DESC,actor LIMIT 20"),&args,20)?;
     if people.is_empty() {

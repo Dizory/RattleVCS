@@ -2,6 +2,7 @@
 //! Follow only pinned, visible branches. A commit detail uses its first-parent
 //! window, while a branch comparison uses all parents of both visible tips.
 pub(crate) mod branches;
+pub(crate) mod insights;
 use super::{Catalogue, MAX_COMMITS, MAX_PARTS, MAX_PATH, Repo, graph_links, hex, search};
 use crate::ReadError::{self, Invalid, TooLarge, Unavailable};
 use std::collections::{BTreeMap, BTreeSet};

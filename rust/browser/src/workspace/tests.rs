@@ -85,7 +85,7 @@ fn page(c: &Context, params: &str) -> String {
         Fields::default()
     } else {
         Fields::parse(params.as_bytes()).unwrap()
-    })
+    }, None)
     .unwrap()
     .1
 }

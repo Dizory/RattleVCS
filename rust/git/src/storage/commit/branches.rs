@@ -63,11 +63,18 @@ pub struct BranchComparison {
     pub patch: Option<FilePatch>,
 }
 
-type Graph = BTreeMap<String, Commit>;
+pub(super) type Graph = BTreeMap<String, Commit>;
 
 // A bounded, iterative DFS, shared commit cache and read budget for both
 // branches. Finish order reversed puts children before their parents.
 fn visit(reader: &mut Reader<'_>, graph: &mut Graph, root: &str) -> Result<Vec<String>> {
+    visit_commits(reader, graph, root, |_, _| {})
+}
+
+pub(super) fn visit_commits(
+    reader: &mut Reader<'_>, graph: &mut Graph, root: &str,
+    mut observe: impl FnMut(&str, &[u8]),
+) -> Result<Vec<String>> {
     let mut order = Vec::new();
     let mut visited = BTreeSet::new();
     let mut pending = BTreeSet::new();
@@ -92,7 +99,9 @@ fn visit(reader: &mut Reader<'_>, graph: &mut Graph, root: &str) -> Result<Vec<S
             if graph.len() >= MAX_GRAPH {
                 return Err(TooLarge);
             }
-            let commit = parse(&reader.object(&id, b"commit")?).ok_or(Unavailable)?;
+            let raw = reader.object(&id, b"commit")?;
+            let commit = parse(&raw).ok_or(Unavailable)?;
+            observe(&id, &raw);
             graph.insert(id.clone(), commit);
         }
         stack.push((id.clone(), true));

@@ -3218,6 +3218,9 @@ textarea:hover { border-color: var(--muted); }
 .gh-app .forge-search-link { flex: 0 0 2rem; min-height: 2rem; padding: 0; display: inline-grid; place-items: center; }
 .gh-app .forge-search-page { max-width: 57rem; }
 .gh-app #forge-search-results .pr-text { overflow-wrap: anywhere; }
+.gh-app #code-insights { display: grid; gap: .75rem; margin-bottom: 1.5rem; }
+.gh-app #code-insights :is(.git-commit strong, .ws-rank span) { overflow-wrap: anywhere; }
+.gh-app #code-insights .git-commit > :last-child { flex: 0 0 auto; margin-inline-start: .5rem; }
 .gh-app .ws { color: var(--wb-text); min-width: 0; width: 100%; font: .875rem/1.5 var(--font-ui); }
 .gh-app .ws :where(article, section, div, li, form, aside, label) { min-width: 0; }
 .gh-app .ws :where(h1,h2,p,ul,figure,form) { margin: 0; }

@@ -159,6 +159,17 @@ impl<'a> Repository<'a> {
         facts::decode_branches(&json).ok_or(ReadError::Unavailable)
     }
 
+    pub fn history(&self, branch: rv_git::BranchPin<'_>) -> Result<Vec<rv_git::HistoryCommit>, ReadError> {
+        rv_git::prepare_branch_history(self.root()?, &self.registration, branch, self.until)?
+            .finish(self.root()?, &self.registration, self.until, || self.authorized() == Some(true))
+    }
+
+    pub fn commit_routes(&self) -> bool {
+        self.fence.maintenance().is_some_and(|h| {
+            !h.is_hot() || self.slug == self.fence.slug || h.active_member(self.slug)
+        })
+    }
+
     /// The caller holds the session and gate and has an open schema-6
     /// transaction. Recheck that actor there, never open a second SQLite
     /// descriptor while the first one still owns POSIX locks.

@@ -26,6 +26,8 @@ mod direct;
 pub use direct::{prepare_read,PreparedRead,ReadError,ReadOp};
 pub use storage::search::valid_query as valid_search_query;
 pub use direct::{prepare_comparison, prepare_pull_review, BranchPin, PreparedComparison};
+pub use direct::{prepare_branch_history, PreparedBranchHistory};
+pub use storage::commit::insights::{Author as HistoryAuthor, HistoryCommit};
 pub use direct::{prepare_resolution, PreparedResolution};
 pub use rv_kernel::merge::{
     check_replacements, hex as merge_hex, Chunk as ResolutionChunk, ConflictFile, ReplacementError,

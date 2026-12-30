@@ -294,6 +294,38 @@ pub struct BranchPin<'a> {
     pub tip: &'a str,
 }
 
+pub struct PreparedBranchHistory {
+    snapshot: PreparedRead,
+    rows: Vec<crate::HistoryCommit>,
+}
+
+pub fn prepare_branch_history(
+    root: File,
+    registration: &[u8],
+    branch: BranchPin<'_>,
+    until: Instant,
+) -> Result<PreparedBranchHistory, ReadError> {
+    let (snapshot, pack) = pinned_branch(root, registration, branch.name, branch.tip, until)?;
+    let rows = storage::commit::insights::read(&snapshot.repo, &pack, branch.tip, snapshot.until)?;
+    if Instant::now() >= snapshot.until {
+        return Err(ReadError::Unavailable);
+    }
+    Ok(PreparedBranchHistory { snapshot: snapshot.with_pack(pack), rows })
+}
+
+impl PreparedBranchHistory {
+    pub fn finish(
+        self,
+        fresh_root: File,
+        registration: &[u8],
+        until: Instant,
+        authorize: impl FnOnce() -> bool,
+    ) -> Result<Vec<crate::HistoryCommit>, ReadError> {
+        self.snapshot.validate(fresh_root, registration, until, authorize)?;
+        Ok(self.rows)
+    }
+}
+
 /// The reader holds the repository gate through final authorization. No
 /// report is exposed unless both tips, the packs and the registration agree.
 pub struct PreparedComparison {

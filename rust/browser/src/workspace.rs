@@ -11,6 +11,7 @@ mod actions;
 #[path="../../review_gate.rs"]
 mod review_gate;
 mod archive;
+mod code_insights;
 mod environments;
 mod extensions;
 mod integrations;
@@ -211,7 +212,7 @@ impl Context<'_> {
         // A bounded per-repository activity feed, never a permission source.
         self.exec("DELETE FROM ws.activity WHERE slug=?1 AND id <= (SELECT id FROM ws.activity WHERE slug=?1 ORDER BY id DESC LIMIT 1 OFFSET 4096)",&[T(self.slug)])
     }
-    fn view(&self, q: Fields) -> Result<(String, String)> {
+    fn view(&self, q: Fields, git: Option<&code_insights::BranchReport<'_>>) -> Result<(String, String)> {
         match self.op {
             "projects" => projects::view(self, q),
             "actions" | "rules" => actions::view(self, q),
@@ -220,7 +221,7 @@ impl Context<'_> {
             "extensions" => extensions::view(self, q),
             "security" | "webhooks" if self.owner() => integrations::view(self,q),
             "notifications" => activity::inbox(self, q),
-            "insights" => activity::insights(self, q),
+            "insights" => activity::insights(self, q, git),
             "releases" | "packages" => release::view(self, q),
             "organizations" => organizations::view(self, q),
             _ => Err(Error::Missing),
@@ -373,11 +374,21 @@ fn handle(
         .collect::<Option<Vec<_>>>()?;
     let (chrome, r) =
         git_session::chrome(actor, &visible, slug, "main", loc, ui::RepoTab::Projects)?;
-    let branches = if matches!(op, "releases" | "packages" | "actions" | "rules" | "pages" | "environments") {
+    let branches = if matches!(op, "releases" | "packages" | "actions" | "rules" | "pages" | "environments" | "insights") {
         repo.branches().ok()?
     } else {
         Vec::new()
     };
+    // The verified Git read rechecks the session with its own DB handle.
+    // Finish it before opening the workspace SQLite transaction.
+    let git = if op == "insights" && raw.is_none() {
+        code_insights::read(&repo, &branches, &fields.opt("branch"))
+    } else {
+        Ok(None)
+    };
+    if matches!(git, Err(Error::Denied)) {
+        return Some(not_found());
+    }
     let db = store::open(f, raw.is_some())?;
     if repo_facts::actor(&db, f, slug, &d)?.as_ref() != Some(actor) {
         return Some(not_found());
@@ -416,7 +427,7 @@ fn handle(
             (200, String::new())
         })
     } else {
-        ctx.view(fields)
+        git.and_then(|report| ctx.view(fields, report.as_ref()))
             .map(|(title, content)| (200, ui::workspace::page(chrome, r, op, &title, &content, ctx.can_write())))
     };
     let reply = match result {
