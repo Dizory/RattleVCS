@@ -9,14 +9,17 @@ const MAX_VIEW:usize=120*1024;
 const MAX_FORM:usize=8192;
 const MAX_RECEIPTS:usize=64;
 const AGE:Duration=Duration::from_secs(180);
-const ACCOUNTS:&[u8]=b"SELECT u.username,u.role,g.level FROM main.users AS u LEFT JOIN main.repo_grants AS g ON g.username=u.username AND g.slug=?1 ORDER BY u.username LIMIT 513\0";
-const SAVE:&[u8]=b"INSERT INTO main.repo_grants(slug,username,level) VALUES(?1,?2,?3) ON CONFLICT(slug,username) DO UPDATE SET level=excluded.level\0";
-const REMOVE:&[u8]=b"DELETE FROM main.repo_grants WHERE slug=?1 AND username=?2\0";
-const TOKENS:&[u8]=b"DELETE FROM main.personal_tokens WHERE slug=?1 AND username=?2\0";
-const WRITE_TOKENS:&[u8]=b"DELETE FROM main.personal_tokens WHERE slug=?1 AND username=?2 AND scope='write'\0";
+const ACCOUNTS:&[u8]=b"SELECT u.username,u.role,coalesce(g.level,'none'),'none',coalesce(g.level,'none')
+ FROM main.users AS u LEFT JOIN main.repo_grants AS g ON g.username=u.username AND g.slug=?1
+ ORDER BY u.username LIMIT 513\0";
+const WITH_TEAMS:&[u8]=b"SELECT u.username,u.role,
+ CASE a.direct WHEN 0 THEN 'none' WHEN 1 THEN 'viewer' WHEN 2 THEN 'contributor' ELSE coalesce(g.level,'none') END,
+ CASE a.inherited WHEN 1 THEN 'viewer' WHEN 2 THEN 'contributor' ELSE 'none' END,coalesce(g.level,'none')
+ FROM main.users AS u LEFT JOIN main.repo_grants AS g ON g.username=u.username AND g.slug=?1
+ LEFT JOIN ws.org_access AS a ON a.username=u.username AND a.slug=?1 ORDER BY u.username LIMIT 513\0";
 
 #[derive(PartialEq,Eq)]
-struct Account{name:String,role:String,grant:String}
+struct Account{name:String,role:String,grant:String,inherited:String}
 #[derive(PartialEq,Eq)]
 struct View{who:browser_issue::Account,accounts:Vec<Account>,snapshot:[u8;32]}
 struct Permit{slug:String,session:[u8;32],snapshot:[u8;32],nonce:Ticket,expiry:Instant}
@@ -46,8 +49,8 @@ fn token(s:&str)->bool{s.len()==43&&s.bytes().all(alnum)}
 fn owner(db:&Db,slug:&str,d:&[u8;32])->Option<Option<browser_issue::Account>>{
  Some(browser_issue::principal(db,slug,d)?.filter(|a|a.access==3))
 }
-fn account_rows(db:&Db,slug:&str)->Option<(Vec<Account>,[u8;32])>{
- let s=db.bound(ACCOUNTS,&[T(slug)],true)?;
+fn account_rows(db:&Db,slug:&str,attached:bool)->Option<(Vec<Account>,[u8;32])>{
+ let s=db.bound(if attached{WITH_TEAMS}else{ACCOUNTS},&[T(slug)],true)?;
  let mut rows:Vec<Account>=Vec::new();
  let mut canonical=Vec::new();
  loop{
@@ -56,19 +59,22 @@ fn account_rows(db:&Db,slug:&str)->Option<(Vec<Account>,[u8;32])>{
   if rc!=SQLITE_ROW||rows.len()>=MAX_ACCOUNTS{return None}
   let id=browser_issue::text(s.0,0,32)?;
   let role=browser_issue::text(s.0,1,6)?;
-  let grant=if unsafe{sqlite3_column_type(s.0,2)}==5{"none".to_string()}else{browser_issue::text(s.0,2,11)?};
-  if !name(&id)||!matches!(role.as_str(),"owner"|"writer"|"reader")||!matches!(grant.as_str(),"none"|"viewer"|"contributor")||
+  let grant=browser_issue::text(s.0,2,11)?;
+  let inherited=browser_issue::text(s.0,3,11)?;
+  let effective=browser_issue::text(s.0,4,11)?;
+  if !name(&id)||!matches!(role.as_str(),"owner"|"writer"|"reader")||
+     [&grant,&inherited,&effective].iter().any(|g|!matches!(g.as_str(),"none"|"viewer"|"contributor"))||
      rows.last().is_some_and(|a|a.name>=id){return None}
-  for v in [&id,&role,&grant]{canonical.extend_from_slice(v.as_bytes());canonical.push(0);}
-  rows.push(Account{name:id,role,grant});
+  for v in [&id,&role,&grant,&inherited,&effective]{canonical.extend_from_slice(v.as_bytes());canonical.push(0);}
+  rows.push(Account{name:id,role,grant,inherited});
  }
  s.finish()?;Some((rows,sha(&canonical)?))
 }
 fn snapshot(f:&volume::Fence,slug:&str,d:&[u8;32])->Option<Option<View>>{
- let db=Db::open(f,false)?;db.check_schema(f,false)?;
- let Some(who)=owner(&db,slug,d)? else{human_auth::finish(f,db)?;return Some(None)};
- let (accounts,snapshot)=account_rows(&db,slug)?;
- human_auth::finish(f,db)?;
+ let (db,attached)=workspace::open_acl(f,false)?;
+ let Some(who)=owner(&db,slug,d)? else{workspace::finish_acl(f,db,attached,false)?;return Some(None)};
+ let (accounts,snapshot)=account_rows(&db,slug,attached)?;
+ workspace::finish_acl(f,db,attached,false)?;
  Some(Some(View{who,accounts,snapshot}))
 }
 struct Form{csrf:String,nonce:String,user:String,level:String}
@@ -91,26 +97,20 @@ fn form(raw:&[u8])->Option<Form>{
 enum Result{Success,Denied,Conflict,Unavailable}
 fn apply(f:&volume::Fence,slug:&str,d:&[u8;32],form:Form,pending:&mut Pending)->Result{
  (||{
-  let db=Db::open(f,true)?;
   // Same SQLite writer reservation used before consulting current owner,
   // its CSRF/revision, target identity and exact scoped grant snapshot.
-  db.check_schema(f,true)?;
+  let (db,attached)=workspace::open_acl(f,true)?;
   let Some(actor)=owner(&db,slug,d)?.filter(|x|ct(x.csrf.as_bytes(),form.csrf.as_bytes()))
      else{return Some(Result::Denied)};
   let Some(pinned)=pending.take(slug,d,&form.nonce) else{return Some(Result::Conflict)};
-  let (accounts,current)=account_rows(&db,slug)?;
+  let (accounts,current)=account_rows(&db,slug,attached)?;
   if !ct(&pinned,&current){return Some(Result::Conflict)}
   let Some(who)=accounts.iter().find(|a|a.name==form.user) else{return Some(Result::Conflict)};
   if who.role=="owner"||actor.name==who.name{return Some(Result::Denied)}
-  if form.level=="none"{
-   db.exec(REMOVE,&[T(slug),T(&who.name)])?;
-   db.exec(TOKENS,&[T(slug),T(&who.name)])?;
-  }else{
-   db.exec(SAVE,&[T(slug),T(&who.name),T(&form.level)])?;
-   if form.level=="viewer"{db.exec(WRITE_TOKENS,&[T(slug),T(&who.name)])?;}
+  if !workspace::change_direct(&db,attached,slug,&who.name,&form.level)?{
+   return Some(Result::Conflict)
   }
-  human_auth::check_pages(&db)?;
-  human_auth::finish(f,db)?;
+  workspace::finish_acl(f,db,attached,true)?;
   Some(Result::Success)
  })().unwrap_or(Result::Unavailable)
 }
@@ -125,6 +125,12 @@ fn render(
 ) -> Option<String> {
     let tokens = format!("<p><a class=\"button button-neutral\" href=\"/r/{slug}/tokens\">{}</a></p>",
         l.t("Токены Git этого репозитория", "Git tokens for this repository"));
+    let rows = v.accounts.iter().filter(|row| row.inherited != "none").map(|row|{
+        let role=if row.inherited=="viewer"{l.t("Чтение","Viewer")}else{l.t("Вклад","Contributor")};
+        format!("<li><strong>{}</strong> · {role}</li>",rv_ui::escape(&row.name))
+    }).collect::<String>();
+    let teams=format!(r#"<section class="panel"><h2><a href="/r/{slug}/organizations">{}</a></h2><ul>{rows}</ul></section>"#,
+        l.t("Доступ через команды","Access through teams"));
     let slug = rv_ui::Slug::from_catalog(slug)?;
     let visible = [slug];
     let mut c = accounts::chrome(l, &v.who, &visible)?;
@@ -171,6 +177,7 @@ fn render(
     let end = html.rfind("</main>")?;
     html.insert_str(end, &release_status::card(l.ru));
     html.insert_str(end, &tokens);
+    if !rows.is_empty(){html.insert_str(end, &teams);}
     Some(html)
 }
 fn show(

@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use Val::{Num as N, Text as T};
 mod activity;
+mod organizations;
 mod projects;
 mod store;
 #[cfg(test)]
@@ -142,6 +143,7 @@ struct Context<'a> {
     db: &'a Db,
     slug: &'a str,
     actor: &'a repo_facts::Actor,
+    writable_repos: &'a [&'a str],
     op: &'a str,
     words: browser_discussion::Words,
     now: i64,
@@ -200,6 +202,7 @@ impl Context<'_> {
             "projects" => projects::view(self, q),
             "notifications" => activity::inbox(self, q),
             "insights" => activity::insights(self, q),
+            "organizations" => organizations::view(self, q),
             _ => Err(Error::Missing),
         }
     }
@@ -208,6 +211,7 @@ impl Context<'_> {
         let location = match self.op {
             "notifications" => activity::apply(self, &act, &mut f)?,
             "projects" if self.can_write() => projects::apply(self, &act, &mut f)?,
+            "organizations" => organizations::apply(self, &act, &mut f)?,
             _ => return Err(Error::Denied),
         };
         f.done()?;
@@ -246,6 +250,43 @@ impl Context<'_> {
                 503,
             ),
         }
+    }
+}
+
+// Direct account administration and team administration share one write
+// transaction when organization access has been materialized.
+pub(super) fn open_acl(f: &volume::Fence, write: bool) -> Option<(Db, bool)> {
+    if store::exists(f)? {
+        Some((store::open(f, write)?, true))
+    } else {
+        let db = Db::open(f, write)?;
+        db.check_schema(f, write)?;
+        Some((db, false))
+    }
+}
+
+pub(super) fn change_direct(
+    db: &Db,
+    attached: bool,
+    slug: &str,
+    username: &str,
+    level: &str,
+) -> Option<bool> {
+    match organizations::direct(db, attached, slug, username, level) {
+        Ok(()) => Some(true),
+        Err(Error::Conflict) => Some(false),
+        Err(_) => None,
+    }
+}
+
+pub(super) fn finish_acl(f: &volume::Fence, db: Db, attached: bool, write: bool) -> Option<()> {
+    if attached {
+        store::finish(db, f)
+    } else {
+        if write {
+            human_auth::check_pages(&db)?;
+        }
+        human_auth::finish(f, db)
     }
 }
 
@@ -305,10 +346,13 @@ fn handle(
     if repo_facts::actor(&db, f, slug, &d)?.as_ref() != Some(actor) {
         return Some(not_found());
     }
+    let writable_repos = actor.visible.iter().map(String::as_str)
+        .filter(|slug| repo_collaboration::available(f, slug)).collect::<Vec<_>>();
     let ctx = Context {
         db: &db,
         slug,
         actor,
+        writable_repos: &writable_repos,
         words,
         op,
         now: SystemTime::now()

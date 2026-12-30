@@ -3228,6 +3228,15 @@ textarea:hover { border-color: var(--muted); }
   display:flex; flex-wrap:wrap; align-items:center; gap:.5rem;
 }
 .gh-app .ws .ws-links { gap:.15rem; margin-bottom:1.2rem; }
+.gh-app .ws-organization .ws-panel { margin-block: .85rem; padding: 1rem; border: 1px solid var(--wb-rule); border-radius: .55rem; }
+.gh-app .ws-organization .ws-panel > form { margin-top: .8rem; }
+.gh-app .ws-organization .ws-panel summary { cursor: pointer; }
+.gh-app .ws-organization .ws-panel h3 { margin-block: .95rem .45rem; font-size: .86rem; font-weight: 500; }
+.gh-app .ws-organization .ws-list { padding: 0; list-style: none; }
+.gh-app .ws-organization .ws-row { display: flex; flex-wrap: wrap; align-items: center; gap: .38rem .8rem; padding-block: .6rem; border-bottom: 1px solid var(--wb-rule); }
+.gh-app .ws-organization .ws-row:last-child { border-bottom: 0; }
+.gh-app .ws-organization .ws-row > form { margin-inline-start: auto; }
+.gh-app .ws-organization form { align-items: end; }
 .gh-app .ws :is(.ws-links,.ws-aside) a { color:var(--wb-text); font-size:.86rem; padding:.35rem .65rem; border-radius:.42rem; text-decoration:none; }
 .gh-app .ws :is(.ws-links,.ws-aside) a:is(:hover,[aria-current]) { background:var(--wb-hover); }
 .gh-app .ws :is(.ws-links,.ws-aside) a[aria-current] { font-weight:500; box-shadow:inset 0 0 0 1px var(--wb-rule); }

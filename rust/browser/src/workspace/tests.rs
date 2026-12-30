@@ -19,6 +19,7 @@ fn ctx<'a>(db: &'a Db, a: &'a repo_facts::Actor, slug: &'a str, op: &'a str) -> 
         db,
         slug,
         actor: a,
+        writable_repos: &["one", "two"],
         op,
         words: browser_discussion::Words { ru: false },
         now: 1890000000,
@@ -194,4 +195,91 @@ fn strict_wire_fields() {
     for n in ["-3", "+4", "0001", "4294967296", " 1", ""] {
         assert_eq!(number(n), Err(Error::Invalid))
     }
+}
+
+#[test]
+fn organization_team_access_is_scoped_and_direct_grants_survive_revocation() {
+    let db = fixture();
+    let owner = account("owner", 3);
+    let c = ctx(&db, &owner, "one", "organizations");
+    let sam = account("sam", 1);
+    let manager = ctx(&db, &sam, "one", "organizations");
+    let jane = account("jane", 2);
+    let outsider = ctx(&db, &jane, "one", "organizations");
+
+    assert_eq!(do_it(&c, "action=create_organization&name=Engineering%3Csvg%3E").unwrap(), "/r/one/organizations?org=1");
+    assert!(page(&c, "").contains("Engineering&lt;svg&gt;"));
+    assert!(!page(&outsider, "").contains("Engineering"));
+    assert_eq!(do_it(&outsider, "action=rename_organization&org=1&name=Refused"), Err(Error::Missing));
+    assert_eq!(do_it(&c, "action=organization_member&org=1&user=owner&role=none"), Err(Error::Conflict));
+    do_it(&c, "action=organization_member&org=1&user=sam&role=admin").unwrap();
+    assert!(page(&manager, "").contains("Engineering"));
+    do_it(&manager, "action=create_team&org=1&name=Machine+shop").unwrap();
+    assert_eq!(do_it(&manager, "action=add_team_member&org=1&team=1&user=sam"), Err(Error::Denied));
+    assert_eq!(do_it(&manager, "action=team_grant&org=1&team=1&repository=one&level=contributor"), Err(Error::Denied));
+    assert_eq!(do_it(&c, "action=team_grant&org=1&team=1&repository=two&level=contributor"), Err(Error::Missing));
+    let read_only_peer = Context { writable_repos: &["two"], ..c };
+    assert_eq!(do_it(&read_only_peer, "action=attach_repository&org=1&repository=one"), Err(Error::Denied));
+    do_it(&c, "action=attach_repository&org=1&repository=one").unwrap();
+    do_it(&c, "action=add_team_member&org=1&team=1&user=sam").unwrap();
+    do_it(&c, "action=team_grant&org=1&team=1&repository=one&level=contributor").unwrap();
+    let effective = |name| c.n("SELECT coalesce((SELECT CASE level WHEN 'contributor' THEN 2 ELSE 1 END
+        FROM main.repo_grants WHERE slug='one' AND username=?1),0)", &[T(name)]).unwrap();
+    assert_eq!(effective("sam"), 2);
+    assert_eq!(effective("jane"), 0);
+    assert!(page(&c, "org=1&team=1").contains("Machine shop"));
+    assert_eq!(c.n("SELECT count(*) FROM main.users WHERE username='sam' AND role='reader'", &[]).unwrap(),1);
+    assert_eq!(do_it(&c, "action=remove_team_member&org=1&team=1&user=sam&extra=value"), Err(Error::Invalid));
+    assert_eq!(effective("sam"), 2);
+    do_it(&c, "action=remove_team_member&org=1&team=1&user=sam").unwrap();
+    assert_eq!(effective("sam"), 1);
+    assert_eq!(c.n("SELECT count(*) FROM ws.org_access", &[]).unwrap(), 0);
+
+    do_it(&c, "action=add_team_member&org=1&team=1&user=sam").unwrap();
+    assert_eq!(change_direct(&db, true, "one", "sam", "none"), Some(true));
+    assert_eq!(effective("sam"), 2);
+    c.exec("INSERT INTO main.personal_tokens VALUES
+        ('AAAAAAAAAAAAAAAAAAAAAA','sam','one',zeroblob(32),'read','fixture',1,2),
+        ('BBBBBBBBBBBBBBBBBBBBBB','sam','one',randomblob(32),'write','fixture',1,2)", &[]).unwrap();
+    do_it(&c, "action=team_grant&org=1&team=1&repository=one&level=viewer").unwrap();
+    assert_eq!(effective("sam"), 1);
+    assert_eq!(c.n("SELECT count(*) FROM main.personal_tokens WHERE username='sam' AND slug='one' AND scope='read'", &[]).unwrap(), 1);
+    assert_eq!(c.n("SELECT count(*) FROM main.personal_tokens WHERE username='sam' AND slug='one' AND scope='write'", &[]).unwrap(), 0);
+    do_it(&c, "action=organization_member&org=1&user=sam&role=none").unwrap();
+    assert_eq!(effective("sam"), 0);
+    assert_eq!(c.n("SELECT count(*) FROM main.personal_tokens WHERE username='sam' AND slug='one'", &[]).unwrap(), 0);
+    assert_eq!(c.n("SELECT count(*) FROM main.repo_grants WHERE slug='two' AND username='jane' AND level='contributor'", &[]).unwrap(), 1);
+}
+
+#[test]
+fn overlapping_teams_and_failed_reconciliation_cannot_leak_grants() {
+    let db = fixture();
+    let owner = account("owner", 3);
+    let c = ctx(&db, &owner, "one", "organizations");
+    for form in [
+        "action=create_organization&name=QA",
+        "action=attach_repository&org=1&repository=one",
+        "action=organization_member&org=1&user=jane&role=member",
+        "action=create_team&org=1&name=Readers",
+        "action=create_team&org=1&name=Writers",
+        "action=add_team_member&org=1&team=1&user=jane",
+        "action=add_team_member&org=1&team=2&user=jane",
+        "action=team_grant&org=1&team=1&repository=one&level=viewer",
+        "action=team_grant&org=1&team=2&repository=one&level=contributor",
+    ] {
+        do_it(&c, form).unwrap();
+    }
+    let level = |word| c.n("SELECT count(*) FROM main.repo_grants WHERE slug='one' AND username='jane' AND level=?1", &[T(word)]).unwrap();
+    assert_eq!(level("contributor"), 1);
+    do_it(&c, "action=remove_team&org=1&team=2").unwrap();
+    assert_eq!(level("viewer"), 1);
+    c.exec("DELETE FROM main.repo_grants WHERE slug='one' AND username='jane'", &[]).unwrap();
+    assert_eq!(do_it(&c, "action=remove_team&org=1&team=1"), Err(Error::Conflict));
+    assert_eq!(level("viewer"), 0);
+    assert_eq!(c.n("SELECT count(*) FROM ws.org_teams WHERE org=1", &[]).unwrap(), 1);
+    c.exec("INSERT INTO main.repo_grants VALUES('one','jane','viewer')", &[]).unwrap();
+    do_it(&c, "action=remove_organization&org=1").unwrap();
+    assert_eq!(level("viewer"), 0);
+    assert_eq!(c.n("SELECT count(*) FROM ws.org_access", &[]).unwrap(), 0);
+    assert_eq!(c.n("SELECT count(*) FROM main.repo_grants WHERE slug='two' AND username='jane'", &[]).unwrap(), 1);
 }

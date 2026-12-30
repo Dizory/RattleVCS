@@ -37,14 +37,16 @@ pub fn page(
         ("projects", "Доска", "Board"),
         ("notifications", "Уведомления", "Notifications"),
         ("insights", "Активность", "Activity"),
+        ("organizations", "Организации", "Organizations"),
     ] {
         let marker = current(section == op);
         let label = bilingual(c.locale, ru, en);
         let _ = write!(links, r#"<a href="{base}/{op}"{marker}>{label}</a>"#);
     }
     let nav = bilingual(c.locale, "Инструменты репозитория", "Repository tools");
+    let style = if section == "organizations" { " ws-organization" } else { "" };
     let body = format!(
-        r#"<section class="ws"><nav class="ws-links" aria-label="{nav}">{links}</nav>{content}</section>"#
+        r#"<section class="ws{style}"><nav class="ws-links" aria-label="{nav}">{links}</nav>{content}</section>"#
     );
     let at = format!("{base}/{section}");
     document(
