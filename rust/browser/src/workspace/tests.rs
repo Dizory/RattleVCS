@@ -211,6 +211,30 @@ fn notification_read_cursors_do_not_cross_users_or_repos() {
     assert_eq!(stats.matches("<meter ").count(), 7);
 }
 #[test]
+fn mentions_respect_visibility_membership_and_filter_before_pagination() {
+    let db=fixture();
+    let a=account("sam",1);
+    let c=ctx(&db,&a,"one","notifications");
+    for sql in [
+        "INSERT INTO main.discussion_categories VALUES('one',1,'Questions','questions','qa','owner',1890000000)",
+        "INSERT INTO main.discussion_topics VALUES('one',1,1,'Build question','Build topic','owner',1890000000,1890000000,0,0,NULL)",
+        "INSERT INTO main.discussion_replies VALUES('one',1,1,NULL,0,'Hello @sam','owner',1890000001,0)",
+        r#"INSERT INTO main.forge_events VALUES(3,lower(hex(randomblob(16))),'one','discussion.reply.created','owner','reply:1:1','{"reply":1,"topic":1}',NULL,NULL,0,1890000001)"#,
+        "WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<80)
+         INSERT INTO ws.activity(slug,kind,actor,subject,detail,stamp) SELECT 'one','git.push','owner','work','',1890000002+i FROM seq",
+    ]{c.exec(sql,&[]).unwrap_or_else(|_|panic!("fixture SQL failed: {sql}"));}
+    let mentions=page(&c,"tab=mentions");
+    assert!(mentions.contains("Build question")&&mentions.contains("Fix &lt;links&gt;"));
+    assert!(mentions.contains("/r/one/discussions/1"));
+    assert!(!mentions.contains("offset=64"));
+    c.exec("UPDATE main.discussion_replies SET hidden=1",&[]).unwrap();
+    assert!(!page(&c,"tab=mentions").contains("Build question"));
+    assert!(page(&c,"tab=all&scope=all&offset=64").contains("Unrelated"));
+    let mut scoped=account("sam",1);
+    scoped.visible.truncate(1);
+    assert!(!page(&ctx(&db,&scoped,"one","notifications"),"tab=all&scope=all&offset=64").contains("Unrelated"));
+}
+#[test]
 fn strict_wire_fields() {
     for raw in [
         "a=x&a=y",
