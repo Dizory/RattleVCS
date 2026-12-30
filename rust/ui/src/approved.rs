@@ -854,6 +854,7 @@ pub(crate) static CATALOG: &[(&str, &str, &str)] = &[
     ("login.title", "Sign in", "Вход"),
     ("login.username", "Username", "Имя пользователя"),
     ("nav.access", "Access", "Доступ"),
+    ("nav.account_security", "Password and sessions", "Пароль и сеансы"),
     ("nav.repos", "Repositories", "Репозитории"),
     ("nav.repository", "Repository", "Репозиторий"),
     ("nav.tokens", "Git tokens", "Токены Git"),

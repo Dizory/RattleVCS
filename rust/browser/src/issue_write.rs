@@ -50,6 +50,7 @@ mod repo_acl;
 mod release_status;
 mod agent_id;
 mod accounts;
+mod account;
 mod repo_create;
 mod maintenance_pages;
 use std::ffi::c_void;
@@ -352,7 +353,7 @@ struct Browser<'a> {
 }
 // The route, never an incoming path prefix or request header, selects the
 // delivery budget after its own authorization and rendering checks.
-enum Delivery { Standard, Json, Asset(frontend::Asset), Download(workspace::Download), Code, Editor, Search, Resolution, PullReview, SignIn }
+enum Delivery { Standard, Json, Asset(frontend::Asset), Download(workspace::Download), Code, Editor, Search, Resolution, PullReview, SignIn, Account }
 fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie:i64,state:&mut Browser,cookie_head:&mut Option<human_auth::Header>,receipt:&mut Option<pat::Receipt>,delivery:&mut Delivery)->Reply{
  if !head.is_ascii(){return bad_head()}
  let s=match str::from_utf8(head){Ok(v)=>v,Err(_)=>return bad_head()};
@@ -435,6 +436,22 @@ fn http(stream:&mut TcpStream,head:&[u8],initial:Vec<u8>,f:&volume::Fence,cookie
  if auth_path{
   if matches!(path,"/login"|"/login?reset"){*delivery=Delivery::SignIn}
   return human_auth::route(stream,initial,f,&mut state.brake,cookie_head,method,path,origin,site,mode,dest,ct,len,&cookies);
+ }
+ if owned_fd::account_route(path,method){
+  if state.owner.is_none(){return not_found()}
+  if mode!=Some("navigate")||dest!=Some("document"){return untrusted()}
+  *delivery=Delivery::Account;
+  if method=="GET"{
+   if !matches!(site,Some("none")|Some("same-origin")){return untrusted()}
+   if !initial.is_empty()||ct.is_some()||len.is_some_and(|n|n!="0"){return bad_head()}
+   return account::page(f,path,&cookies)
+  }
+  if origin.is_none()||site!=Some("same-origin"){return untrusted()}
+  if ct!=Some("application/x-www-form-urlencoded"){return bad_head()}
+  let Some(size)=len.and_then(copy_lease::decimal).and_then(|n|usize::try_from(n).ok())else{return bad_head()};
+  if size>8192{return answer(413,"Form too large")}
+  let Some(raw)=input_body_bounded(stream,initial,size,8192).map(human_auth::Secret)else{return bad_head()};
+  return account::post(f,path,raw,&cookies,&mut state.brake,cookie_head)
  }
  if path=="/search"{
   let result=forge_search::route(stream,initial,f,&mut state.search,method,origin,site,mode,dest,ct,len,&cookies);
@@ -681,13 +698,14 @@ fn send(stream:&mut TcpStream,mut code:u16,mut body:&str,auth_head:Option<human_
   Delivery::Asset(a)=>return frontend::send_asset(stream,a),
   Delivery::Download(file) if code==200&&auth_head.is_none()&&pat_page.is_none()=>return file.send(stream),
   Delivery::Editor if matches!(code,200|400|403|409)&&body.starts_with("<!doctype html>")&&auth_head.is_none()&&pat_page.is_none()=>128*1024,
+  Delivery::Account if matches!(code,200|400|403|409|429)&&body.starts_with("<!doctype html>")&&auth_head.is_none()&&pat_page.is_none()=>128*1024,
   Delivery::Resolution if matches!(code,200|400|409)&&body.starts_with("<!doctype html>")&&auth_head.is_none()&&pat_page.is_none()=>repo_pull_resolve::MAX_PAGE,
   Delivery::PullReview if matches!(code,200|409)&&body.starts_with("<!doctype html>")&&auth_head.is_none()&&pat_page.is_none()=>repo_pull_review::MAX_PAGE,
   Delivery::Code|Delivery::Search if code==200&&body.starts_with("<!doctype html>")&&auth_head.is_none()&&pat_page.is_none()=>repo_pages::MAX_CODE_PAGE,
   _=>browser_issue::MAX_PAGE,
  };
  let cookie=if code==303 {match auth_head {
- Some(human_auth::Header::Install(t)) if body=="/"=>Some(human_auth::Header::Install(t)),
+ Some(human_auth::Header::Install(t)) if body=="/"||matches!(delivery,Delivery::Account)&&body==account::PASSWORD_CHANGED=>Some(human_auth::Header::Install(t)),
  Some(human_auth::Header::BeginReset(key)) if body=="/login?reset"&&matches!(delivery,Delivery::SignIn)=>Some(human_auth::Header::BeginReset(key)),
  Some(human_auth::Header::EndReset) if body=="/login"&&matches!(delivery,Delivery::SignIn)=>Some(human_auth::Header::EndReset),
  Some(human_auth::Header::Clear) if body=="/login"=>Some(human_auth::Header::Clear),

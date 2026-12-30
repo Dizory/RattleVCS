@@ -6,6 +6,7 @@
 mod approved;
 mod approved_code;
 pub mod code;
+pub mod account;
 pub mod compare;
 pub mod commit;
 pub mod file_history;
@@ -166,7 +167,7 @@ pub struct Chrome<'a> {
     pub query: &'a str,
     pub notice: Option<Notice<'a>>,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)] enum Active { Repos, Settings, Tokens }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)] enum Active { Repos, Settings, Tokens, Account }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum Denial { NotOwner, UnknownRepository }
 
 pub fn escape(raw:&str)->String {
@@ -310,7 +311,7 @@ fn global_search(l:Locale,query:&str,id:&'static str)->String {
 fn current(active:bool)->&'static str {if active{r#" aria-current="page""#}else{""}}
 fn cookie_dest(repo:Option<RepoChrome<'_>>,active:Active)->String {
     if let Some(repo)=repo {return format!("{}{}",repo.slug.url(),repo.active.fields().2)}
-    match active {Active::Repos=>"/",Active::Settings=>"/settings",Active::Tokens=>"/tokens"}.into()
+    match active {Active::Repos=>"/",Active::Settings=>"/settings",Active::Tokens=>"/tokens",Active::Account=>"/account/security"}.into()
 }
 fn account_menu(c:Chrome<'_>,active:Active,return_to:&str)->String {
     let l=c.locale;
@@ -318,9 +319,10 @@ fn account_menu(c:Chrome<'_>,active:Active,return_to:&str)->String {
     let first=a.name.chars().next().unwrap_or('·').to_uppercase().collect::<String>();
     let av=fill(WORKSPACE_ACCOUNT_0,&[&escape(&first)]);
     let owner=if a.role==Role::Owner {fill(WORKSPACE_ACCOUNT_1,&[current(active==Active::Settings),&icon("users"),&l.tr("nav.access")])}else{String::new()};
+    let settings=format!("<a href=\"/account/security\"{}>{} {}</a>{owner}",current(active==Active::Account),icon("key"),l.tr("nav.account_security"));
     let signout=fill(SIGNOUT_0,&[&csrf(c.session.csrf),&l.tr("chrome.signout_label"),&icon("logout"),&l.tr("chrome.signout")]);
     fill(WORKSPACE_ACCOUNT_2,&[&l.named("wb.profile","{username}",a.name),&av,&escape(a.name),&a.role.label(l),&icon("down"),
-        &l.tr("chrome.account_menu"),current(active==Active::Tokens),&icon("key"),&l.tr("nav.tokens"),&owner,
+        &l.tr("chrome.account_menu"),current(active==Active::Tokens),&icon("key"),&l.tr("nav.tokens"),&settings,
         &language(l,Some(c.session.csrf),return_to),&signout])
 }
 fn repo_menu(c:Chrome<'_>,selected:Option<Slug<'_>>)->String {

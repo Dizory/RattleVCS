@@ -2,6 +2,7 @@
 //! Browser sessions using the exact .29 database and OS OpenSSL primitives.
 use super::*;
 mod recovery;
+pub(in super) mod account;
 use Val::{Blob as B,Num as N,Text as T};
 
 unsafe extern "C" {

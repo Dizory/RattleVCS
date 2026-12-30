@@ -3514,3 +3514,18 @@ textarea:hover { border-color: var(--muted); }
   .gh-app .ws .ws-tree-files a { min-height:2.5rem; align-items:center; }
   .gh-app .ws .ws-file .ws-script { font-size:1rem; }
 }
+
+.account-hub { max-width: 62rem; margin-inline: auto; }
+.account-hub .page-heading p { margin-top: .25rem; }
+.account-card { padding: clamp(.85rem, 3vw, 1.5rem); margin-block: 1rem; }
+.account-card h2 { font-size: 1.2rem; margin-block: 0 .6rem; }
+.account-fields { display: grid; gap: .85rem; max-width: 29rem; }
+.account-fields label { display: grid; gap: .3rem; }
+.account-fields input { min-width: 0; width: 100%; }
+.account-fields button { justify-self: start; }
+.account-sessions { list-style: none; margin: 0 0 1rem; padding: 0; }
+.account-sessions li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .65rem 1rem; border-bottom: 1px solid var(--border); padding-block: .8rem; }
+.account-sessions li p { margin: .25rem 0 0; }
+@media (max-width: 34rem) {
+  .account-fields button, .account-sessions form, .account-sessions button { width: 100%; }
+}

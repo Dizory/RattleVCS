@@ -146,6 +146,13 @@ pub fn settings_page(path: &str) -> Option<usize> {
 pub fn workspace_section(op:&str)->bool{
  matches!(op,"projects"|"notifications"|"insights"|"releases"|"packages"|"archive.zip"|"actions"|"rules"|"organizations"|"pages"|"security"|"webhooks"|"environments"|"extensions")
 }
+pub fn account_route(path:&str,method:&str)->bool{
+ match method{
+  "GET"=>matches!(path,"/account/security"|"/account/security?changed=password"|"/account/security?changed=session"),
+  "POST"=>matches!(path,"/account/security/password"|"/account/security/sessions"),
+  _=>false,
+ }
+}
 #[path="collaboration_routes.rs"]
 mod collaboration_routes;
 pub use collaboration_routes::Action as Collaboration;
@@ -155,6 +162,7 @@ pub mod public_events;
 pub fn lane<'a>(path:&'a str,method:&str)->Option<(Lane,Option<&'a str>)>{
  if path=="/search"{return matches!(method,"GET"|"POST").then_some((Lane::Nested,None))}
  if path.len()>4096||!path.is_ascii()||path.bytes().any(|b|!(33..127).contains(&b))||path.contains('#'){return None}
+ if account_route(path,method){return Some((Lane::Gate,None));}
  if let Some((slug,_))=public_events::request(path){return (method=="GET").then_some((Lane::Nested,Some(slug)))}
  if matches!(path,"/diff-view"|"/reviewed-file"){return (method=="POST").then_some((Lane::Gate,None))}
  if path.starts_with("/?q=")||matches!(path,"/"|"/login"|"/login?reset"|"/logout"|"/locale"|"/favicon.ico"|"/assets/forge-mark.svg"|"/assets/forge.css"|"/assets/forge-instrument-sans-regular.woff2"|"/assets/forge-instrument-sans-bold.woff2"|"/assets/forge-instrument-mono.woff2"){return Some((Lane::Gate,None))}
