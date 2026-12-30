@@ -6,7 +6,7 @@
 use crate::graph_links::name_ok;
 use std::collections::BTreeSet;
 
-const MAX_ROWS: usize = 64;
+use crate::ordinary_limits::TREE_ENTRIES;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Link {
@@ -29,7 +29,7 @@ pub(crate) fn decode_named<T>(
 ) -> Option<Vec<T>> {
     let (header, mut bytes) = raw.split_first_chunk::<4>()?;
     let count = u32::from_be_bytes(*header) as usize;
-    if count > MAX_ROWS {
+    if count > TREE_ENTRIES {
         return None;
     }
     let mut links = Vec::with_capacity(count);
@@ -85,19 +85,18 @@ mod tests {
     fn count_bound_and_exact_consumption_apply_before_publication() {
         let mut wire = vec![0; 4];
         assert_eq!(decode(&wire), Some(vec![]));
-        for n in 1..=65u8 {
-            wire[3] = n;
-            wire.extend([1, 3]);
-            wire.extend_from_slice(format!("f{n:02}").as_bytes());
-            wire.extend([n; 20]);
-            if n == 64 {
-                assert_eq!(decode(&wire).unwrap().len(), MAX_ROWS);
-            }
+        wire[..4].copy_from_slice(&(TREE_ENTRIES as u32).to_be_bytes());
+        for n in 0..TREE_ENTRIES {
+            wire.extend([1, 5]);
+            wire.extend_from_slice(format!("f{n:04}").as_bytes());
+            wire.extend([1; 20]);
         }
+        assert_eq!(decode(&wire).unwrap().len(), TREE_ENTRIES);
+        wire.push(0);
         assert!(decode(&wire).is_none());
-        wire[3] = 64;
+        wire.truncate(wire.len() - 2);
         assert!(decode(&wire).is_none());
-        wire.truncate(4 + 64 * 25 - 1);
+        wire[..4].copy_from_slice(&((TREE_ENTRIES + 1) as u32).to_be_bytes());
         assert!(decode(&wire).is_none());
     }
 }

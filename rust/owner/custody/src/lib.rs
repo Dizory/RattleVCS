@@ -397,7 +397,7 @@ fn publish(
     current.snap.check_candidate(branch,&branch_policy,until).ok()?;
     let old_oid=old.unwrap_or([0;20]);
     let graph=if (claim.initial_main()&&!claim.followup_main())||(claim.dynamic_new()&&current.snap.refs.is_empty()){
-        graph::check_initial(target.objects(),target.mid,new,&guest,&packs,until)
+        graph::check_initial(target.objects(),target.mid,new,&guest,&packs,until,!claim.named_dynamic())
     }else if old.is_none(){
         graph::check_new_branch(target.objects(),target.mid,current.snap.refs.values().map(|r|r.value),new,&guest,&packs,until)
     }else{

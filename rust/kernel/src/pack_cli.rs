@@ -1,6 +1,4 @@
-mod oid;
-mod zlib;
-mod pack;
+use rv_kernel::pack_reader as pack;
 use std::io::{self,Write,Read};
 use std::env;
 use std::fs::File;

@@ -1,19 +1,18 @@
 // SPDX-License-Identifier: MIT
 //! Host graph wiring only, fed by checked immutable objects from one repo.
-//! Existing Rattle D/H/LC/LT/G/W performs decoding, object/link parsing,
-//! byte identity, FF relation and export feasibility. No arbitrary input plan.
+//! The native kernel checks decoding, object identity, links and ancestry.
+//! The shared graph limits also bound the ordinary no-delta export.
 use crate::{core::{self,Core},files::{self,bad,Stamp},PackedObjects};
 use std::collections::{BTreeMap,BTreeSet};
 use std::fs::File;
 use std::io;
 use std::time::Instant;
 
-use rv_kernel::merge::{MAX_OBJECTS as COUNT,MAX_BYTES as GRAPH};
+use rv_kernel::ordinary_limits::{GRAPH_OBJECTS as COUNT,GRAPH_BYTES as GRAPH,GRAPH_PENDING,STORED_OBJECTS as STORED_COUNT};
 mod merge;
 pub(crate) use merge::{prepare_merge,prepare_resolution,install_merge,merge_record,resolution_record};
-use rv_kernel::ordinary_limits::{canonical_limit,LOOSE_BYTES as COMPRESSED,METADATA_BYTES as OBJECT};
-const STORED_COUNT:usize=512;
-const STORED_BYTES:u64=8*1024*1024;
+use rv_kernel::ordinary_limits::{canonical_limit,LOOSE_BYTES as COMPRESSED,METADATA_BYTES as OBJECT,STORED_BYTES};
+
 type Id=[u8;20];
 
 #[derive(Clone,Copy,PartialEq,Eq)]
@@ -21,7 +20,7 @@ enum Kind{Commit,Tree,Blob}
 impl Kind{
  fn wire(self)->&'static [u8]{match self{Self::Commit=>b"commit",Self::Tree=>b"tree",Self::Blob=>b"blob"}}
 }
-struct Node{raw:Vec<u8>,stamp:Option<Stamp>,parents:Vec<Id>,kind:Kind}
+struct Node{stamp:Option<Stamp>,parents:Vec<Id>,kind:Kind}
 pub struct Proof{seen:BTreeMap<Id,Option<Stamp>>,old:Id,new:Id,storage:[u8;32]}
 impl Proof{
  pub(crate) fn verified_count(&self)->usize{self.seen.len()}
@@ -114,7 +113,7 @@ fn graph_frame(rows:&BTreeMap<Id,Node>,expected:Option<Id>,prior:Option<&BTreeSe
    for v in parents{bytes.extend_from_slice(&v.to_be_bytes());}
    seen.insert(id,seen.len() as u16);
   }
-  if stack.len()>COUNT*16{return Err(bad());}
+  if stack.len()>GRAPH_PENDING{return Err(bad());}
  }
  let old=if let Some(id)=expected{id}else{
   let previous=prior.ok_or_else(bad)?;
@@ -137,23 +136,23 @@ fn graph_new_branch(rows:&BTreeMap<Id,Node>,prior:&BTreeSet<Id>,new:Id,guest:&Co
 }
 
 pub fn check(objects:&File,mid:u64,roots:impl Iterator<Item=Id>,old:Id,new:Id,guest:&Core,packed:&PackedObjects,until:Instant)->io::Result<Proof>{
- check_mode(objects,mid,roots,old,new,guest,packed,until,false,false)
+ check_mode(objects,mid,roots,old,new,guest,packed,until,None,false)
 }
-pub fn check_initial(objects:&File,mid:u64,new:Id,guest:&Core,packed:&PackedObjects,until:Instant)->io::Result<Proof>{
- check_mode(objects,mid,std::iter::empty(),[0;20],new,guest,packed,until,true,false)
+pub fn check_initial(objects:&File,mid:u64,new:Id,guest:&Core,packed:&PackedObjects,until:Instant,require_root:bool)->io::Result<Proof>{
+ check_mode(objects,mid,std::iter::empty(),[0;20],new,guest,packed,until,Some(require_root),false)
 }
 /// Git publication only. Re-prove the old reachable graph before adding
 /// an absent branch's new closure; keep general check() (PR and cold graph
 /// inspection) limited to existing commits for zero-old requests.
 pub fn check_new_branch(objects:&File,mid:u64,roots:impl Iterator<Item=Id>,new:Id,guest:&Core,packed:&PackedObjects,until:Instant)->io::Result<Proof>{
- check_mode(objects,mid,roots,[0;20],new,guest,packed,until,false,true)
+ check_mode(objects,mid,roots,[0;20],new,guest,packed,until,None,true)
 }
-fn check_mode(objects:&File,mid:u64,roots:impl Iterator<Item=Id>,old:Id,new:Id,guest:&Core,packed:&PackedObjects,until:Instant,initial:bool,allow_creation:bool)->io::Result<Proof>{
+fn check_mode(objects:&File,mid:u64,roots:impl Iterator<Item=Id>,old:Id,new:Id,guest:&Core,packed:&PackedObjects,until:Instant,initial:Option<bool>,allow_creation:bool)->io::Result<Proof>{
  if old==new||new==[0;20]{return Err(bad());}
  inventory(objects,mid,packed,until)?;
  let mut stack=roots.map(|tip|(tip,Kind::Commit)).collect::<Vec<_>>();
- if stack.len()>COUNT||(!initial&&stack.is_empty())||(initial&&(!stack.is_empty()||old!=[0;20]||packed.count()!=0)){return Err(bad());}
- if old!=[0;20]||initial{stack.push((new,Kind::Commit));}
+ if stack.len()>COUNT||(initial.is_none()&&stack.is_empty())||(initial.is_some()&&(!stack.is_empty()||old!=[0;20]||packed.count()!=0)){return Err(bad());}
+ if old!=[0;20]||initial.is_some(){stack.push((new,Kind::Commit));}
  let mut nodes=BTreeMap::<Id,Node>::new();
  let mut size=4;
  let mut previous:Option<BTreeSet<Id>>=None;
@@ -180,7 +179,7 @@ fn check_mode(objects:&File,mid:u64,roots:impl Iterator<Item=Id>,old:Id,new:Id,g
    Kind::Commit=>{
     let links=guest.call(b"LC",&raw[offset..],345,until)?;
     if links.len()<25||links[4]>16||links.len()!=25+links[4] as usize*20{return Err(bad());}
-    if initial&&links[4]!=0{return Err(bad());}
+    if initial==Some(true)&&links[4]!=0{return Err(bad());}
     let cursor=u32::from_be_bytes(links[..4].try_into().map_err(|_|bad())?) as usize;
     let tree:Id=links[5..25].try_into().map_err(|_|bad())?;
     if cursor<2||cursor>raw.len()-offset||tree==[0;20]{return Err(bad());}
@@ -199,8 +198,8 @@ fn check_mode(objects:&File,mid:u64,roots:impl Iterator<Item=Id>,old:Id,new:Id,g
    },
    Kind::Blob=>{},
   }
-  if stack.len()>COUNT*16{return Err(bad());}
-  nodes.insert(id,Node{raw,stamp,parents,kind});
+  if stack.len()>GRAPH_PENDING{return Err(bad());}
+  nodes.insert(id,Node{stamp,parents,kind});
  }
  if old==[0;20]{
   if nodes.get(&new).map(|n|n.kind)!=Some(Kind::Commit){return Err(bad());}
@@ -211,21 +210,14 @@ fn check_mode(objects:&File,mid:u64,roots:impl Iterator<Item=Id>,old:Id,new:Id,g
  }else{
   graph(&nodes,old,new,guest,until)?;
  }
- // Keep the admitted closure within the already supported clone wire.
- let mut in_pack=(nodes.len() as u32).to_be_bytes().to_vec();
- for node in nodes.values(){
-  in_pack.extend_from_slice(&(node.raw.len() as u32).to_be_bytes());
-  in_pack.extend_from_slice(&node.raw);
- }
- let wire=guest.call(b"W",&in_pack,2*1024*1024,until)?;
- if wire.len()<32||!wire.starts_with(b"PACK\0\0\0\x02")||
-    u32::from_be_bytes(wire[8..12].try_into().map_err(|_|bad())?) as usize!=nodes.len(){return Err(bad());}
+ // The validated canonical sizes and types fit the ordinary exported
+ // PACK by construction (see the assertion in ordinary_limits).
  Ok(Proof{seen:nodes.into_iter().map(|(id,n)|(id,n.stamp)).collect(),old,new,storage:packed.pin()})
 }
 
 #[cfg(test)]mod new_branch_tests{
  use super::*;
- fn commit(parents:Vec<Id>)->Node{Node{raw:vec![],stamp:None,parents,kind:Kind::Commit}}
+ fn commit(parents:Vec<Id>)->Node{Node{stamp:None,parents,kind:Kind::Commit}}
  fn verify(prior:&BTreeSet<Id>,new:Id,all:&BTreeMap<Id,Node>)->io::Result<Vec<u8>>{
   graph_frame(all,None,Some(prior),new,Instant::now()+std::time::Duration::from_secs(2))
  }
@@ -240,7 +232,7 @@ fn check_mode(objects:&File,mid:u64,roots:impl Iterator<Item=Id>,old:Id,new:Id,g
   assert!(verify(&prior,next,&all).is_err());
   let all=BTreeMap::from([(historic,commit(vec![])),(next,commit(vec![historic,orphan])),(orphan,commit(vec![next]))]);
   assert!(verify(&prior,next,&all).is_err());
-  let all=BTreeMap::from([(historic,Node{raw:vec![],stamp:None,parents:vec![],kind:Kind::Blob}),(next,commit(vec![historic]))]);
+  let all=BTreeMap::from([(historic,Node{stamp:None,parents:vec![],kind:Kind::Blob}),(next,commit(vec![historic]))]);
   assert!(verify(&prior,next,&all).is_err());
   let all=BTreeMap::from([(next,commit(vec![historic]))]);
   assert!(verify(&prior,next,&all).is_err());

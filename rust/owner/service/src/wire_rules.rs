@@ -2,24 +2,21 @@
 // Branch-only wire planning from one host-captured snapshot. No FS, ACL or commits.
 #[path="branch_rule.rs"] mod branch_policy;
 
-use std::env;
-use std::io::{self, Read, Write};
-use std::process::ExitCode;
+use std::io::Read;
 use branch_policy::{collision, good_short, good_wire};
 
 const ROOT: &[u8] = b"refs/heads/";
 const MAIN: &[u8] = b"main";
 const SYM: &[u8] = b"symref=HEAD:refs/heads/main";
 const ZERO: &[u8] = b"0000000000000000000000000000000000000000";
-const RECEIVE_CAPS: &[u8] = b"report-status no-thin ofs-delta object-format=sha1";
+const RECEIVE_CAPS: &[u8] = b"report-status ofs-delta object-format=sha1";
 const MAX_REFS: usize = 128;
 const MAX_ENTRIES: usize = 1280;
 const MAX_SNAPSHOT: usize = 272 * 1024;
 const MAX_UPLOAD: usize = 256 * 1024;
 const MAX_CONTROL: usize = 2048;
-const MAX_HAVES: usize = 4096;
-const MAX_PACK: usize = 16 * 1024 * 1024 + 20;
-const MAX_OBJECTS: u32 = 2048;
+pub(crate) const MAX_HAVES: usize = 4096;
+use rv_kernel::ordinary_limits::{GRAPH_OBJECTS, INCOMING_PACK as MAX_PACK};
 const BAD: u8 = 2;
 const UNPUBLISHED: u8 = 3;
 const POLICY: u8 = 4;
@@ -234,7 +231,7 @@ fn upload(input: &[u8], s: &Snapshot) -> Result<Vec<u8>,u8> {
     let mut pos = 0;
     let mut stage = 0;
     let mut seen = 0;
-    let mut haves = 0;
+    let mut haves = Vec::new();
     let mut finished = false;
     let mut allowed = true;
     let mut unique: Vec<&[u8]> = Vec::new();
@@ -262,19 +259,21 @@ fn upload(input: &[u8], s: &Snapshot) -> Result<Vec<u8>,u8> {
             if !listed(&unique, value) { unique.push(value); }
             seen += 1;
         } else if stage == 1 && starts(line, b"have ") {
-            if haves >= MAX_HAVES || !oid(&line[5..], false) { return Err(BAD); }
-            haves += 1;
+            if haves.len() >= MAX_HAVES || !oid(&line[5..], false) { return Err(BAD); }
+            haves.push(&line[5..]);
         } else if stage == 1 && line == b"done" {
             finished = true;
             stage = 2;
         } else { return Err(BAD); }
     }
-    if stage == 0 || (stage == 1 && haves != 0) { return Err(BAD); }
+    if stage == 0 || (stage == 1 && !haves.is_empty()) { return Err(BAD); }
     if !allowed { return Err(UNPUBLISHED); }
-    let mut out = b"RNU1".to_vec();
+    let mut out = b"RNU2".to_vec();
     out.push(if finished { b'F' } else { b'R' });
     out.extend_from_slice(&(unique.len() as u16).to_be_bytes());
+    out.extend_from_slice(&(haves.len() as u16).to_be_bytes());
     for value in unique { out.extend_from_slice(value); }
+    for value in haves { out.extend_from_slice(value); }
     Ok(out)
 }
 
@@ -326,7 +325,7 @@ fn pack_framing(input: &mut impl Read) -> Result<(usize,u32),u8> {
     input.read_exact(&mut header[1..]).map_err(|_| BAD)?;
     if &header[..8] != b"PACK\0\0\0\x02" { return Err(BAD); }
     let count = u32::from_be_bytes([header[8],header[9],header[10],header[11]]);
-    if count > MAX_OBJECTS { return Err(BAD); }
+    if count as usize > GRAPH_OBJECTS { return Err(BAD); }
     let mut total = header.len();
     let mut block = [0u8;32768];
     loop {

@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Exercise the ordinary Git lane of an isolated native supervisor fixture."""
+
+import argparse
+import base64
+import http.client
+from pathlib import Path
+import random
+import runpy
+import subprocess
+import sys
+
+
+fixture = runpy.run_path(str(Path(__file__).with_name("verify-native-pull-open.py")))
+check, Client, pat = (fixture[k] for k in ("check", "Client", "pat"))
+
+
+def stock_git(directory, token):
+    basic = base64.b64encode(("owner:" + token).encode()).decode("ascii")
+    options = [
+        ("protocol.version", "0"),
+        ("http.extraHeader", "Authorization: Basic " + basic),
+        ("http.extraHeader", "Host: " + fixture["HOST"]),
+        ("http.extraHeader", "X-Forwarded-Proto: https"),
+        ("user.name", "Transport QA"),
+        ("user.email", "qa@example.invalid"),
+    ]
+    env = {
+        "HOME": str(directory),
+        "PATH": "/usr/bin:/bin",
+        "LC_ALL": "C",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_CONFIG_COUNT": str(len(options)),
+    }
+    for i, (name, value) in enumerate(options):
+        env[f"GIT_CONFIG_KEY_{i}"] = name
+        env[f"GIT_CONFIG_VALUE_{i}"] = value
+
+    def git(*args, expected_failure=False):
+        result = subprocess.run(["git", *args], cwd=directory, env=env, capture_output=True, timeout=90)
+        # Never print Git's raw HTTP diagnostics or configuration.
+        check((result.returncode != 0) == expected_failure, f"stock Git {args[0]} returned {result.returncode}")
+        return result.stdout.decode("utf-8").strip()
+
+    return git
+
+
+def clone(ip, directory, token):
+    directory.mkdir()
+    git = stock_git(directory, token)
+    git("clone", "-q", f"http://{ip}:18081/git/sandbox.git", ".")
+    return git
+
+
+def wire_post(ip, token, operation, body):
+    auth = base64.b64encode(("owner:" + token).encode()).decode("ascii")
+    headers = {
+        "Authorization": "Basic " + auth,
+        "Host": fixture["HOST"],
+        "X-Forwarded-Proto": "https",
+        "Content-Type": f"application/x-git-{operation}-pack-request",
+    }
+    connection = http.client.HTTPConnection(ip, 18081, timeout=60)
+    try:
+        connection.request("POST", f"/git/sandbox.git/git-{operation}-pack", body, headers)
+        response = connection.getresponse()
+        return response.status, response.read(50 * 1024 * 1024)
+    finally:
+        connection.close()
+
+
+def verify_negotiation(ip, token, want, have):
+    def packet(line):
+        return f"{len(line) + 4:04x}".encode() + line
+
+    def request(want_id, have_id):
+        body = (packet(f"want {want_id}\n".encode()) + b"0000" +
+                packet(f"have {have_id}\n".encode()) + packet(b"done\n"))
+        return wire_post(ip, token, "upload", body)
+
+    status, reduced = request(want, have)
+    check(status == 200 and reduced.startswith(f"0031ACK {have}\nPACK".encode()),
+          "upload acknowledges an authorized reachable commit")
+    count = int.from_bytes(reduced[57:61], "big")
+    check(count == 3, "incremental pack contains the changed blob, tree and commit")
+    missing = "9" * 40
+    status, full = request(want, missing)
+    check(status == 200 and full.startswith(b"0008NAK\nPACK") and len(full) > len(reduced),
+          "unknown have cannot exclude any objects")
+    status, error = request(have, missing)
+    check(status != 200 and b"PACK" not in error, "unadvertised want cannot obtain objects")
+
+
+def generate(ip, root, token, bundle):
+    publishing = root / "publishing"
+    git = clone(ip, publishing, token)
+    initial = git("rev-parse", "HEAD")
+    check(wire_post(ip, token, "receive", b"0000") == (200, b""), "authorized large push probe")
+    check(wire_post(ip, token, "receive", b"0000extra")[0] == 400, "probe may not carry extra data")
+    check(wire_post(ip, "rvp_" + "Z" * 43, "receive", b"0000")[0] == 401, "probe requires a live write token")
+    for n in range(36):
+        git("commit", "-q", "--allow-empty", "-m", f"Journal update {n + 1}")
+        git("push", "-q", "origin", "HEAD:main")
+    print("Stock Git published 36 sequential updates", flush=True)
+
+    (publishing / "wide").mkdir()
+    for n in range(2100):
+        (publishing / "wide" / f"file{n:04}.txt").write_text(f"wide tree entry {n}\n")
+    deep = publishing.joinpath(*(f"level{n}" for n in range(40)))
+    deep.mkdir(parents=True)
+    (deep / "leaf.txt").write_text("At depth 40\n")
+    rng = random.Random(12)
+    data = rng.randbytes(1536 * 1024)
+    (publishing / "bulk.bin").write_bytes(data)
+    git("add", ".")
+    git("commit", "-qm", "Wide tree and large blob")
+    if bundle:
+        git("fetch", "-q", str(bundle), "HEAD")
+        tip = git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-p", "FETCH_HEAD", "-m", "Import local RattleVCS history")
+        git("reset", "--hard", tip)
+        (root / "imported").write_text(git("rev-parse", "HEAD^2") + "\n")
+    git("push", "-q", "origin", "HEAD:main")
+    before = git("rev-parse", "HEAD")
+    mirror = clone(ip, root / "mirror", token)
+    check(mirror("rev-parse", "HEAD") == before, "fresh clone reaches the pushed tip")
+    check((root / "mirror" / "bulk.bin").read_bytes() == data, "large blob clone preserves bytes")
+    check(len(list((root / "mirror" / "wide").iterdir())) == 2100, "wide tree clone preserves every entry")
+    check((root / "mirror" / deep.relative_to(publishing) / "leaf.txt").read_text() == "At depth 40\n", "deep path clone")
+    mirror("fsck", "--strict", "--full")
+    print("Stock clone and strict fsck passed for wide, deep and large objects", flush=True)
+
+    # This resembles an existing large file closely enough for stock Git
+    # to use a REF_DELTA against the client's existing base.
+    edited = bytearray(data)
+    edited[512:516] = b"edit"
+    (publishing / "bulk.bin").write_bytes(edited)
+    git("commit", "-qam", "Edit large file in place")
+    git("push", "-q", "origin", "HEAD:main")
+    tip = git("rev-parse", "HEAD")
+    mirror("fetch", "-q", "origin", "main")
+    mirror("reset", "--hard", "FETCH_HEAD")
+    check(mirror("rev-parse", "HEAD") == tip, "fetch advances to exact tip")
+    check((root / "mirror" / "bulk.bin").read_bytes() == edited, "fetch preserves the edit")
+    mirror("fsck", "--strict", "--full")
+    verify_negotiation(ip, token, tip, before)
+
+    git("push", "-q", "--force", "origin", initial + ":main", expected_failure=True)
+    (publishing / "too-large.bin").write_bytes(bytes(4 * 1024 * 1024 + 1))
+    git("add", "too-large.bin")
+    git("commit", "-qm", "Oversized fixture blob")
+    git("push", "-q", "origin", "HEAD:main", expected_failure=True)
+    check(git("ls-remote", "--heads", "origin", "main").split()[0] == tip,
+          "ref is unchanged after forced rewind and oversized blob")
+    (root / "tip").write_text(tip + "\n")
+    print("Stock fetch, strict fsck and refused updates passed", flush=True)
+
+
+def after_restart(ip, root, token):
+    git = clone(ip, root / "restart", token)
+    tip = (root / "tip").read_text().strip()
+    check(git("rev-parse", "HEAD") == tip, "fresh clone keeps the tip across restart")
+    if (root / "imported").exists():
+        imported = (root / "imported").read_text().strip()
+        check(git("rev-parse", "HEAD^^2") == imported, "full local RattleVCS source history survived")
+    git("fsck", "--strict", "--full")
+    print("Verified restart, exact ref and strict fsck", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("ip")
+    parser.add_argument("work", type=Path)
+    parser.add_argument("--bundle", type=Path)
+    parser.add_argument("--restart", action="store_true")
+    args = parser.parse_args()
+    client = Client(args.ip)
+    client.page("/login", {"username": "owner", "password": sys.stdin.readline().rstrip("\n")}, 303)
+    token = pat(client)
+    if args.restart:
+        after_restart(args.ip, args.work, token)
+    else:
+        args.work.mkdir(mode=0o700)
+        generate(args.ip, args.work, token, args.bundle)
+
+
+if __name__ == "__main__":
+    main()

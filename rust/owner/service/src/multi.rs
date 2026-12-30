@@ -30,8 +30,8 @@ impl Roster{
    }
    let gate=claim.enter()?;
    let repo=gitread::Source::new_profile(claim.repo_path().to_owned(),&slug,claim.registration(),true)?;
-   let rv=guest::Guest;let wire=wire::NamedWire::new(guest::Guest);let packed_guest=guest::Guest;
-   let incoming=push::Incoming{index:guest::Guest,reader:guest::Guest};
+   let rv=guest::Guest;let wire=wire::NamedWire::new(guest::Guest);
+   let incoming=push::Incoming;
    let anchored=repo.storage(until)?;let (object_root,_)=repo.objects()?;
    let packs=fence::PackedObjects::open_initial(&object_root,until)?;let pin=packs.pin();packs.verify_live(&object_root,until)?;
    let known=match fence::reconcile_registered(&claim,&gate,until){fence::NamedRecovery::Ready(map)=>map,_=>return Err(bad())};
@@ -39,12 +39,12 @@ impl Roster{
    let snap=repo.capture(&rv,until).map_err(|_|bad())?;
    if snap.effective!=known{return Err(bad())}
    wire.advertise(&snap,false,until)?;
-   let cat=packed::Catalogue::load(&packed_guest,&anchored,until)?;
+   let cat=packed::Catalogue::load(&anchored,until)?;
    if !snap.tips.is_empty(){let all=snap.tips.iter().copied().collect::<Vec<_>>();repo.pack(&all,&rv,&cat,until).map_err(|_|bad())?;}
    if !repo.capture(&rv,until).map_err(|_|bad())?.same_ref_namespace(&snap)||repo.storage(until)?.baseline!=anchored.baseline{return Err(bad())}
    drop((gate,cat,packs));
    let cache=Arc::new(service::RefCache{expected:Arc::new(std::sync::Mutex::new(known)),halted:halted.clone()});
-   let git=http::Smart{slug:slug.clone(),repo,expected:cache.expected.clone(),rv,wire,incoming,claim,packed_guest,packed_baseline:anchored.baseline,writer_pack_pin:pin,write_halted:halted.clone(),multi_mode:true};
+   let git=http::Smart{slug:slug.clone(),repo,expected:cache.expected.clone(),rv,wire,incoming,claim,packed_baseline:anchored.baseline,writer_pack_pin:pin,write_halted:halted.clone(),multi_mode:true};
    if others.insert(slug,Member{git,cache,mcp:None}).is_some(){return Err(bad())}
   }
   if classic_writer.is_some_and(|s|!classic.contains_key(s)){return Err(bad())}

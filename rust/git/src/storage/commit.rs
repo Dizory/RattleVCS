@@ -174,7 +174,7 @@ impl<'a> Reader<'a> {
         }
         let a = self.blob(old)?;
         let b = self.blob(new)?;
-        if a.len().max(b.len()) > crate::ordinary_limits::BLOB_BYTES {
+        if a.len().max(b.len()) > crate::ordinary_limits::PREVIEW_BYTES {
             return Ok(FilePatch::Limited);
         }
         if search::lfs(&a) || search::lfs(&b) {

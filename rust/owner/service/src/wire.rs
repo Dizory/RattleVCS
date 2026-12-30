@@ -2,7 +2,7 @@
 use crate::{push,gitread::oid, guest::Guest, refs::{ADVERT_LIMIT,Snapshot}};
 use std::{collections::BTreeSet,io,time::Instant};
 
-pub enum Plan { Continue, Final(Vec<[u8;20]>) }
+pub enum Plan { Continue, Final { wants:Vec<[u8;20]>, haves:Vec<[u8;20]> } }
 pub enum PlanError { Unpublished,Malformed,Unavailable }
 pub struct Receive<'a>{
     pub branch:String,pub old:Option<[u8;20]>,pub new:[u8;20],pub pack:&'a [u8],pub count:usize,
@@ -33,7 +33,7 @@ impl NamedWire {
     pub fn plan(&self,snap:&Snapshot,body:&[u8],stop:Instant)->Result<Plan,PlanError> {
         let mut input=snap.frame.clone();
         input.extend_from_slice(body);
-        let (status,result)=self.call("plan-upload",&input,7+40*128,stop)
+        let (status,result)=self.call("plan-upload",&input,9+40*(128+crate::wire_rules::MAX_HAVES),stop)
             .map_err(|_|PlanError::Unavailable)?;
         match status {
             3=>return Err(PlanError::Unpublished),
@@ -46,19 +46,26 @@ impl NamedWire {
             0=>{},
             _=>return Err(PlanError::Unavailable),
         }
-        if result.len()<7 || result.get(..4)!=Some(b"RNU1") { return Err(PlanError::Unavailable); }
+        if result.len()<9 || result.get(..4)!=Some(b"RNU2") { return Err(PlanError::Unavailable); }
         let count=u16::from_be_bytes([result[5],result[6]]) as usize;
-        if !(1..=128).contains(&count) || result.len()!=7+40*count { return Err(PlanError::Unavailable); }
+        let known=u16::from_be_bytes([result[7],result[8]]) as usize;
+        if !(1..=128).contains(&count) || known>crate::wire_rules::MAX_HAVES ||
+           result.len()!=9+40*(count+known) { return Err(PlanError::Unavailable); }
         let mut verified=Vec::with_capacity(count);
         let mut unique=BTreeSet::new();
-        for row in result[7..].chunks_exact(40) {
+        let (wants,haves)=result[9..].split_at(40*count);
+        for row in wants.chunks_exact(40) {
             let id=oid(row).map_err(|_|PlanError::Unavailable)?;
             if !snap.tips.contains(&id) || !unique.insert(id) { return Err(PlanError::Unavailable); }
             verified.push(id);
         }
         match result[4] {
             b'R'=>Ok(Plan::Continue),
-            b'F'=>Ok(Plan::Final(verified)),
+            b'F'=>{
+                let haves=haves.chunks_exact(40).map(oid).collect::<io::Result<Vec<_>>>()
+                    .map_err(|_|PlanError::Unavailable)?;
+                Ok(Plan::Final{wants:verified,haves})
+            },
             _=>Err(PlanError::Unavailable),
         }
     }
@@ -105,7 +112,7 @@ impl NamedWire {
         if Some(new)==old{return Err(PlanError::Malformed);}
         let val=|i:usize|->usize{u32::from_be_bytes(out[i..i+4].try_into().expect("fixed RNR1 envelope")) as usize};
         let (offset,len,count)=(val(at+80),val(at+84),val(at+88));
-        if !(8..=2052).contains(&offset)||len>push::MAX_PACK||body.len()!=offset+len||count>128||
+        if !(8..=2052).contains(&offset)||len>push::MAX_PACK||body.len()!=offset+len||count>rv_kernel::ordinary_limits::GRAPH_OBJECTS||
             (old.is_none()&&count>0&&!inaugural&&!snap.effective.contains_key("main"))||(inaugural&&(!snap.effective.is_empty()||branch!="main"||old.is_some()||count==0))||(count==0&&!matches!(len,0|32))||(count>0&&len<32) {
             return Err(PlanError::Malformed);
         }

@@ -74,19 +74,22 @@ fn registration(d:&File,slug:&str,mid:u64)->io::Result<Vec<u8>>{
 }
 // Only during cold start under both real Forge locks, *before* admitting
 // connections or opening SQLite. Bounded contents and no symbolic links.
+const COPY_NODES:usize=rv_kernel::ordinary_limits::STORED_OBJECTS+2048;
+const COPY_BYTES:u64=rv_kernel::ordinary_limits::STORED_BYTES+16*1024*1024;
+const COPY_FILE:usize=rv_kernel::ordinary_limits::INCOMING_PACK;
 fn census(root:&File,mid:u64,until:Instant)->io::Result<String>{
  struct Walk{wire:Vec<u8>,n:usize,bytes:u64,until:Instant}
  fn visit(f:&File,p:&str,m:u64,depth:u8,s:&mut Walk)->io::Result<()>{
   core::time(s.until)?;
   let cur=f.metadata()?;
   let dir=cur.is_dir();files::owned(f,dir,m)?;
-  if depth>16||p.len()>1024||s.n>=2048{return Err(bad());}
+  if depth>16||p.len()>1024||s.n>=COPY_NODES{return Err(bad());}
   s.n+=1;let stamp=Stamp::of(&cur);
   s.wire.push(if dir{b'D'}else{b'F'});
   s.wire.extend_from_slice(&(p.len() as u16).to_be_bytes());s.wire.extend_from_slice(p.as_bytes());
   s.wire.extend_from_slice(&(cur.mode()&0o7777).to_be_bytes());
   if dir{
-   for n in files::list(f,2048-s.n)?{
+   for n in files::list(f,COPY_NODES-s.n)?{
     if !n.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-".contains(&b)){return Err(bad());}
     let child=files::at(f,&n,files::RD)?;
     if child.metadata()?.gid()!=cur.gid(){return Err(bad());}
@@ -95,8 +98,8 @@ fn census(root:&File,mid:u64,until:Instant)->io::Result<String>{
    }
   }else{
    s.bytes=s.bytes.checked_add(cur.len()).ok_or_else(bad)?;
-   if s.bytes>16*1024*1024{return Err(bad());}
-   let (raw,before)=files::content(f,2*1024*1024,m)?;
+   if s.bytes>COPY_BYTES{return Err(bad());}
+   let (raw,before)=files::content(f,COPY_FILE,m)?;
    if before!=stamp{return Err(bad());}
    s.wire.extend_from_slice(&cur.len().to_be_bytes());
    s.wire.extend_from_slice(&sha256(&raw).ok_or_else(bad)?.0);
@@ -209,7 +212,7 @@ impl Admission{
   let gate=id(&lock_file(&side,GATE,side_mid)?)?;let inner=id(&lock_file(&side,INNER,side_mid)?)?;
   if gate==inner{return Err(bad());}
   let led=files::directory(&side,RECEIPTS,side_mid)?;let ledger=id(&led)?;
-  let pristine=files::list(&led,64)?.is_empty();
+  let pristine=files::list(&led,2*crate::ledger::LIMIT as usize)?.is_empty();
   let (mark,nonce)=copy.marks()?;
   if original.marks()?!=(mark.clone(),nonce.clone()){return Err(bad());}
   let (of,rf)=if multi{(original.selected_repo(slug)?,copy.selected_repo(slug)?)}

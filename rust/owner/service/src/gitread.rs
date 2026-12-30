@@ -1,15 +1,20 @@
 use crate::{guest::Guest, linux, refs::{self,Snapshot}, packed::{self,Catalogue,Storage}};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap,BTreeSet};
 use std::fs::File;
 use std::io;
+use std::ops::Range;
 use std::path::PathBuf;
 use std::time::Instant;
 
 pub(crate) use rv_kernel::ordinary_limits::{LOOSE_BYTES as COMPRESSED,METADATA_BYTES as OBJECT};
-use rv_kernel::ordinary_limits::canonical_limit;
+use rv_kernel::ordinary_limits::{canonical_limit, GRAPH_BYTES, GRAPH_OBJECTS, GRAPH_PENDING, EXPORT_PACK};
 
 #[derive(Debug)]
 pub enum Failure { Stale, Unavailable }
+
+type Id=[u8;20];
+type Link=(Id,Kind);
+struct ExportEntry { kind:Kind, links:Vec<Link>, encoded:Range<usize> }
 
 fn bad() -> io::Error { io::Error::new(io::ErrorKind::InvalidData, "fixture object refused") }
 pub fn oid(input: &[u8]) -> io::Result<[u8; 20]> {
@@ -58,7 +63,7 @@ impl Source {
         self.anchored()?;
         packed::observe(&self.root,stop,self.allow_loose_only)
     }
-    pub fn verify_tips(&self,snap:&Snapshot,g:&Guest,cat:&Catalogue<'_>,stop:Instant)->Result<(),Failure> {
+    pub fn verify_tips(&self,snap:&Snapshot,g:&Guest,cat:&Catalogue,stop:Instant)->Result<(),Failure> {
         // Advertisement omits no validated branch. Refuse the entire response
         // if one effective head isn't a verified loose commit of this repo.
         for tip in &snap.tips {
@@ -67,7 +72,7 @@ impl Source {
         }
         Ok(())
     }
-    pub(crate) fn object(&self, wanted: &[u8;20], typ: &[u8], g: &Guest, cat:&Catalogue<'_>, stop: Instant) -> io::Result<Vec<u8>> {
+    pub(crate) fn object(&self, wanted: &[u8;20], typ: &[u8], g: &Guest, cat:&Catalogue, stop: Instant) -> io::Result<Vec<u8>> {
         let name = hex(wanted);
         let (objects,_)=self.objects()?;
         let mid=linux::mount(&self.root)?;
@@ -96,54 +101,77 @@ impl Source {
         Ok(raw[nul+1..].to_vec())
     }
 
-    pub fn pack(&self,wants:&[[u8;20]],guest:&Guest,cat:&Catalogue<'_>,stop:Instant)->Result<Vec<u8>,Failure> {
-        if wants.is_empty() || wants.len()>128 { return Err(Failure::Unavailable); }
-        self.collect_pack(wants,guest,cat,stop).map_err(|_|Failure::Unavailable)
+    pub fn pack(&self,wants:&[[u8;20]],guest:&Guest,cat:&Catalogue,stop:Instant)->Result<Vec<u8>,Failure> {
+        self.pack_with_haves(wants,&[],guest,cat,stop).map(|(pack,_)|pack)
     }
-    fn collect_pack(&self,wants:&[[u8;20]],guest:&Guest,cat:&Catalogue<'_>,stop:Instant)->io::Result<Vec<u8>> {
-        const LIMIT: usize=128;
-        const TOTAL: usize=1024*1024;
-        const MAX_PACK: usize=2*1024*1024;
-        let mut seen=BTreeMap::<[u8;20],Kind>::new();
+    pub fn pack_with_haves(&self,wants:&[Id],haves:&[Id],guest:&Guest,cat:&Catalogue,stop:Instant)
+        ->Result<(Vec<u8>,Option<Id>),Failure> {
+        if wants.is_empty() || wants.len()>128 { return Err(Failure::Unavailable); }
+        self.collect_pack(wants,haves,guest,cat,stop).map_err(|_|Failure::Unavailable)
+    }
+    fn collect_pack(&self,wants:&[Id],haves:&[Id],guest:&Guest,cat:&Catalogue,stop:Instant)
+        ->io::Result<(Vec<u8>,Option<Id>)> {
+        let mut seen=BTreeMap::<Id,ExportEntry>::new();
+        let mut order=Vec::new();
         let mut plan:Vec<_>=wants.iter().map(|id|(*id,Kind::Commit)).collect();
         let mut payload=vec![0u8;4];
         while let Some((id,kind))=plan.pop() {
             if Instant::now()>=stop { return Err(bad()); }
             if let Some(recorded)=seen.get(&id) {
-                if *recorded!=kind { return Err(bad()); }
+                if recorded.kind!=kind { return Err(bad()); }
                 continue;
             }
-            if seen.len()>=LIMIT { return Err(bad()); }
-            seen.insert(id,kind);
+            if seen.len()>=GRAPH_OBJECTS { return Err(bad()); }
             let body=self.object(&id,kind.wire(),guest,cat,stop)?;
-            match kind {
+            let links=match kind {
                 Kind::Commit=>{
                     let (tree,parents)=commit_links(&body,guest,stop)?;
-                    plan.push((tree,Kind::Tree));
-                    for parent in parents { plan.push((parent,Kind::Commit)); }
+                    std::iter::once((tree,Kind::Tree))
+                        .chain(parents.into_iter().map(|parent|(parent,Kind::Commit))).collect()
                 }
-                Kind::Tree=>{
-                    for row in parse_tree(guest.call(b"LT",&body,OBJECT,stop)?)? {
-                        plan.push((row.oid,if row.is_tree {Kind::Tree}else{Kind::Blob}));
-                    }
-                }
-                Kind::Blob=>{}
-            }
-            if plan.len()>LIMIT*16 { return Err(bad()); }
+                Kind::Tree=>parse_tree(guest.call(b"LT",&body,OBJECT,stop)?)?.into_iter()
+                    .map(|row|(row.oid,if row.is_tree {Kind::Tree}else{Kind::Blob})).collect(),
+                Kind::Blob=>Vec::new(),
+            };
+            plan.extend(links.iter().copied());
+            if plan.len()>GRAPH_PENDING { return Err(bad()); }
             let head=format!("{} {}\0",std::str::from_utf8(kind.wire()).map_err(|_|bad())?,body.len());
-            if payload.len()+4+head.len()+body.len()>TOTAL { return Err(bad()); }
+            if payload.len()+4+head.len()+body.len()>GRAPH_BYTES { return Err(bad()); }
+            let start=payload.len();
             payload.extend_from_slice(&((head.len()+body.len()) as u32).to_be_bytes());
             payload.extend_from_slice(head.as_bytes());
             payload.extend_from_slice(&body);
+            order.push(id);
+            seen.insert(id,ExportEntry{kind,links,encoded:start..payload.len()});
         }
-        payload[..4].copy_from_slice(&(seen.len() as u32).to_be_bytes());
-        let pack=guest.call(b"W",&payload,MAX_PACK,stop)?;
-        if pack.len()<32 || &pack[..8]!=b"PACK\x00\x00\x00\x02"
-            || pack[8..12]!=(seen.len() as u32).to_be_bytes()
+        // A have may suppress objects only below a commit actually reached
+        // from the authorized wants. Unrelated or unknown IDs are ignored.
+        let mut common=haves.iter().copied()
+            .filter(|id|seen.get(id).is_some_and(|entry|entry.kind==Kind::Commit))
+            .collect::<Vec<_>>();
+        let ack=common.last().copied();
+        let mut omit=BTreeSet::new();
+        while let Some(id)=common.pop() {
+            if Instant::now()>=stop || common.len()>GRAPH_PENDING {return Err(bad());}
+            if omit.insert(id) {
+                common.extend(seen.get(&id).ok_or_else(bad)?.links.iter().map(|link|link.0));
+            }
+        }
+        let mut end=4;
+        for id in order.into_iter().filter(|id|!omit.contains(id)) {
+            let bytes=seen[&id].encoded.clone();
+            let length=bytes.len();
+            if end!=bytes.start { payload.copy_within(bytes,end); }
+            end+=length;
+        }
+        payload.truncate(end);
+        let count=(seen.len()-omit.len()) as u32;
+        payload[..4].copy_from_slice(&count.to_be_bytes());
+        let pack=rv_kernel::pack_writer::write(&payload).ok_or_else(bad)?;
+        if Instant::now()>=stop || pack.len()>EXPORT_PACK || pack.len()<32 || &pack[..8]!=b"PACK\x00\x00\x00\x02"
+            || pack[8..12]!=count.to_be_bytes()
         { return Err(bad()); }
-        // Rattle's audited writer emits a standard complete pack. The
-        // independent stock Git fixture verifies the trailer and every link.
-        Ok(pack)
+        Ok((pack,ack))
     }
 
 
@@ -155,8 +183,14 @@ impl Kind {
     pub(crate) fn wire(self)->&'static [u8] {
         match self { Self::Commit=>b"commit",Self::Tree=>b"tree",Self::Blob=>b"blob" }
     }
+    pub(crate) fn tag(self)->u8 {
+        match self { Self::Commit=>1,Self::Tree=>2,Self::Blob=>3 }
+    }
 }
-fn packed_body(cat:&Catalogue<'_>,id:&[u8;20],kind:&[u8],stop:Instant)->io::Result<Vec<u8>>{
+pub(crate) fn canonical_size(kind:Kind,body:&[u8])->usize {
+    kind.wire().len()+2+body.len().to_string().len()+body.len()
+}
+fn packed_body(cat:&Catalogue,id:&[u8;20],kind:&[u8],stop:Instant)->io::Result<Vec<u8>>{
     // RPO1 already verifies the exact Git object ID over canonical kind,
     // decimal body length and body. Don't launch a second guest per packed
     // object here. The independent writer separately rehashes its own

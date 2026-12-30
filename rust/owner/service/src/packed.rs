@@ -1,18 +1,14 @@
 // SPDX-License-Identifier: MIT
-//! Anchored storage capture, immutable bounded RPO1 inputs, and dispatch only.
-//! IDX/PACK layouts, decompression, delta resolution and Git object ID
-//! verification are the separately pinned Rattle reader's responsibility.
-use crate::{gitread::{hex,oid},guest::Guest,linux::{self,Witness}};
+//! Capture anchored immutable PACK/IDX pairs and delegate Git integrity to the native kernel.
+use crate::{gitread::{hex,oid},linux::{self,Witness}};
 use std::{cell::Cell,collections::BTreeMap,fs::File,io,os::{fd::AsRawFd,unix::fs::MetadataExt},time::Instant};
 
-const PACK_BYTES:usize=512*1024;
-const IDX_BYTES:usize=64*1024;
-const META_BYTES:usize=512*1024;
-const MAX_PAIRS:usize=4;
-const TOTAL_PAIR_BYTES:usize=2*1024*1024;
-const MAX_NAMES:usize=512;
-const REPLAY_BYTES:usize=32*1024*1024;
-use rv_kernel::ordinary_limits::body_limit;
+use rv_kernel::{ordinary_limits::{
+    body_limit, INCOMING_PACK as PACK_BYTES, PACK_INDEX as IDX_BYTES,
+    PACK_AUX_BYTES as META_BYTES, PACK_PAIRS as MAX_PAIRS,
+    PACK_PAIRS_BYTES as TOTAL_PAIR_BYTES, STORED_OBJECTS as MAX_NAMES,
+    PACK_READ_WORK,
+}, pack_reader::VerifiedPack};
 
 fn bad()->io::Error {io::Error::new(io::ErrorKind::InvalidData,"backing object store unavailable")}
 fn entries(d:&File)->io::Result<std::fs::ReadDir> {
@@ -103,12 +99,10 @@ pub fn observe(root:&File,stop:Instant,allow_loose_only:bool)->io::Result<Storag
     }
     Ok(Storage{baseline:Baseline{root:anchor,checked},stored_bytes:(sum+extra) as u64,paths})
 }
-struct Pair { frame:Vec<u8>, names:Vec<[u8;20]> }
-pub struct Catalogue<'a> { guest:&'a Guest, pairs:Vec<Pair>, work:Cell<usize>, count:usize }
-impl<'a> Catalogue<'a> {
-    pub fn load(guest:&'a Guest,s:&Storage,stop:Instant)->io::Result<Self> {
-        let mut cat=Self{guest,pairs:Vec::new(),work:Cell::new(REPLAY_BYTES),count:0};
-        let mut count=0;
+pub struct Catalogue { pairs:Vec<VerifiedPack>, work:Cell<usize>, count:usize }
+impl Catalogue {
+    pub fn load(s:&Storage,stop:Instant)->io::Result<Self> {
+        let mut cat=Self{pairs:Vec::new(),work:Cell::new(PACK_READ_WORK),count:0};
         for (key,parts) in &s.paths {
             let (idx,iw)=parts.idx.as_ref().ok_or_else(bad)?;
             let (pack,pw)=parts.pack.as_ref().ok_or_else(bad)?;
@@ -116,40 +110,23 @@ impl<'a> Catalogue<'a> {
             let (pack,pw2)=linux::read_observed(pack,PACK_BYTES)?;
             if &iw2!=iw || &pw2!=pw {return Err(io::ErrorKind::WouldBlock.into());}
             if pack.len()<32 || hex(&pack[pack.len()-20..])!=*key {return Err(bad());}
-            let mut frame=Vec::with_capacity(12+idx.len()+pack.len());
-            frame.extend_from_slice(b"RPO1");
-            frame.extend_from_slice(&(idx.len() as u32).to_be_bytes());
-            frame.extend_from_slice(&(pack.len() as u32).to_be_bytes());
-            frame.extend_from_slice(&idx);
-            frame.extend_from_slice(&pack);
-            let out=cat.call(&frame,"list",None,2+MAX_NAMES*20,stop)?;
-            if out.get(..2)!=Some(&[b'+',0]) || (out.len()-2)%20!=0 {return Err(bad());}
-            let mut names=Vec::<[u8;20]>::new();
-            for chunk in out[2..].chunks_exact(20) {
-                let next:[u8;20]=chunk.try_into().map_err(|_|bad())?;
-                if next==[0;20] || names.last().is_some_and(|prev|prev>=&next) {return Err(bad());}
-                names.push(next);
-            }
-            count+=names.len();
-            if count>MAX_NAMES {return Err(bad());}
-            cat.pairs.push(Pair{frame,names});
+            let pair=VerifiedPack::open(idx,pack).ok_or_else(bad)?;
+            cat.count+=pair.count();
+            if cat.count>MAX_NAMES || Instant::now()>=stop {return Err(bad());}
+            cat.pairs.push(pair);
         }
-        cat.count=count;
         Ok(cat)
     }
     pub fn count(&self)->usize{self.count}
-    fn call(&self,frame:&[u8],verb:&str,value:Option<&[u8;20]>,limit:usize,stop:Instant)->io::Result<Vec<u8>> {
-        self.work.set(self.work.get().checked_sub(frame.len()).ok_or_else(bad)?);
-        crate::kernel_core::pair(frame,verb,value,limit,stop)
-    }
     pub fn contains(&self,id:&[u8;20])->bool{
-        self.pairs.iter().any(|p|p.names.binary_search(id).is_ok())
+        self.pairs.iter().any(|pair|pair.contains(id))
     }
     pub fn object(&self,id:&[u8;20],kind:&[u8],stop:Instant)->io::Result<Vec<u8>> {
-        let backing=self.pairs.iter().find(|p|p.names.binary_search(id).is_ok()).ok_or_else(bad)?;
+        if Instant::now()>=stop{return Err(bad());}
+        let pair=self.pairs.iter().find(|pair|pair.contains(id)).ok_or_else(bad)?;
         let want=match kind {b"commit"=>1,b"tree"=>2,b"blob"=>3,_=>return Err(bad())};
-        let mut out=self.call(&backing.frame,"get",Some(id),body_limit(kind)+2,stop)?;
-        if out.get(..2)!=Some(&[b'+',want]) {return Err(bad());}
-        Ok(out.split_off(2))
+        let (actual,body)=pair.read(id,&self.work).ok_or_else(bad)?;
+        if actual!=want || body.len()>body_limit(kind) || Instant::now()>=stop {return Err(bad());}
+        Ok(body)
     }
 }

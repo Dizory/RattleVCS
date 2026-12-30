@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: MIT
-//! Same-repo read snapshot. Rattle PACK/IDX body/delta/identity is imported
-//! byte for byte from the existing RPO1 decoder; no system Git or process.
+//! Anchored immutable PACK/IDX snapshot for repository reads.
 use super::{Repo,dir_at,file_at,hex,mount,owner,read};
-use crate::{hex_id,pack};
+use crate::hex_id;
+use rv_kernel::{ordinary_limits::{
+    INCOMING_PACK, PACK_INDEX, PACK_PAIRS as MAX_PAIRS, PACK_PAIRS_BYTES as PAIRS,
+    PACK_AUX_BYTES as AUX, STORED_OBJECTS as MAX_NAMES, PACK_READ_WORK,
+}, pack_reader::VerifiedPack};
 use std::{cell::Cell,fs::{self,File},os::{fd::AsRawFd,unix::fs::MetadataExt},time::Instant};
-
-const MAX_PAIRS:usize=4;
-const MAX_NAMES:usize=512;
-const PAIRS:usize=2*1024*1024;
-const AUX:usize=512*1024;
-const REPLAY:usize=32*1024*1024;
 
 #[derive(Clone,Copy,PartialEq,Eq)]
 struct Stamp{dev:u64,ino:u64,size:u64,mode:u32,ct:i64,ctn:i64,mt:i64,mtn:i64}
@@ -20,7 +17,7 @@ fn id(f:&File,mid:u64,dir:bool)->Option<Stamp>{
 }
 type Checked=Vec<(String,Stamp)>;
 #[derive(Default)]
-struct Mat{stem:String,idx:Vec<u8>,pack:Vec<u8>,names:Vec<u8>}
+struct Mat{stem:String,idx:Vec<u8>,pack:Vec<u8>}
 type View=(Checked,Vec<Mat>);
 fn dir_names(d:&File,cap:usize,until:Instant)->Option<Vec<String>>{
  let mut out=Vec::new();
@@ -50,7 +47,7 @@ fn scan(repo:&Repo,until:Instant,load:bool)->Option<View>{
   let (stem,suffix)=name.split_once('.')?;
   if !hex_id(stem.strip_prefix("pack-")?.as_bytes()){return None}
   let (cap,slot)=match suffix{
-   "idx"=>(pack::MAX_IDX,1),"pack"=>(pack::MAX_PACK,2),
+   "idx"=>(PACK_INDEX,1),"pack"=>(INCOMING_PACK,2),
    "bitmap"|"rev"|"mtimes"|"keep"=>(AUX,0),_=>return None,
   };
   let f=file_at(&packed,&name).ok()?;let s=id(&f,mid,false)?;
@@ -80,28 +77,27 @@ fn scan(repo:&Repo,until:Instant,load:bool)->Option<View>{
  Some((marks,out))
 }
 
-pub struct Catalogue{marks:Checked,rows:Vec<Mat>,work:Cell<usize>,merge_cache:Option<rv_kernel::merge::PackedCache>}
+pub struct Catalogue{marks:Checked,rows:Vec<VerifiedPack>,work:Cell<usize>,merge_cache:Option<rv_kernel::merge::PackedCache>}
 impl Catalogue{
  pub fn load(repo:&Repo,until:Instant)->Option<Self>{
-  let (marks,mut rows)=scan(repo,until,true)?;
-  let mut work=REPLAY;let mut names=0usize;
-  for row in &mut rows{
+  let (marks,raw)=scan(repo,until,true)?;
+  let mut names=0usize;
+  let mut rows=Vec::new();
+  for row in raw{
    if Instant::now()>=until||row.pack.len()<32||
      hex(&row.pack[row.pack.len()-20..])!=row.stem.strip_prefix("pack-")?{return None}
-   work=work.checked_sub(row.idx.len()+row.pack.len())?;
-   let ids=pack::names(&row.idx,&row.pack)?;
-   if ids.len()%20!=0{return None}
-   names=names.checked_add(ids.len()/20)?;
+   let pair=VerifiedPack::open(row.idx,row.pack)?;
+   names+=pair.count();
    if names>MAX_NAMES{return None}
-   row.names=ids;
+   rows.push(pair);
   }
-  let image=Self{marks,rows,work:Cell::new(work),merge_cache:None};
+  let image=Self{marks,rows,work:Cell::new(PACK_READ_WORK),merge_cache:None};
   if !image.still(repo,until){return None}
   Some(image)
  }
  pub(crate) fn retain_merge_reads(&mut self){self.merge_cache=Some(Default::default());}
  pub(super) fn stored(&self)->(usize,usize){
-  self.rows.iter().fold((0,0),|(count,bytes),r|(count+r.names.len()/20,bytes+r.idx.len()+r.pack.len()))
+  self.rows.iter().fold((0,0),|(count,bytes),r|(count+r.count(),bytes+r.byte_len()))
  }
  pub fn still(&self,repo:&Repo,until:Instant)->bool{
   scan(repo,until,false).is_some_and(|(marks,_)|marks==self.marks)
@@ -116,15 +112,8 @@ impl Catalogue{
   let want=if kind==b"commit"{1}else if kind==b"tree"{2}else if kind==b"blob"{3}else{return None};
   if let Some(raw)=self.merge_cache.as_ref().and_then(|cache|cache.get(name,want)){return Some(raw);}
   for row in &self.rows{
-   // Catalogue is sorted by Git OID. No decode for an unrelated pair.
-   let mut lo=0;let mut hi=row.names.len()/20;
-   while lo<hi{
-    let mid=lo+(hi-lo)/2;
-    if row.names[mid*20..(mid+1)*20]<name[..]{lo=mid+1}else{hi=mid}
-   }
-   if row.names.get(lo*20..(lo+1)*20)!=Some(name.as_slice()){continue}
-   self.work.set(self.work.get().checked_sub(row.idx.len()+row.pack.len())?);
-   let (typ,raw)=pack::read(&row.idx,&row.pack,&name)?;
+   if !row.contains(&name){continue}
+   let (typ,raw)=row.read(&name,&self.work)?;
    if typ!=want||raw.len()>crate::ordinary_limits::body_limit(kind)||Instant::now()>=until{return None}
    if let Some(cache)=&self.merge_cache{cache.remember(name,want,&raw);}
    return Some(raw)

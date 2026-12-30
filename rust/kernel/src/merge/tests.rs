@@ -720,11 +720,12 @@ fn reserve_capacity_for_result_commit_and_check_other_advertised_roots() {
 fn graph_bytes_and_expansion_are_bounded_independently() {
     let mut store = Store::default();
     let empty = store.files(&[]);
-    let entries: Vec<_> = (0u8..8)
+    let beyond_limit = MAX_BYTES / crate::ordinary_limits::BLOB_BYTES + 1;
+    let entries: Vec<_> = (0..beyond_limit)
         .map(|n| {
             (
                 n.to_string(),
-                store.blob(&vec![n; crate::ordinary_limits::BLOB_BYTES]),
+                store.blob(&vec![n as u8; crate::ordinary_limits::BLOB_BYTES]),
             )
         })
         .collect();

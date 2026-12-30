@@ -27,12 +27,12 @@ const DIR:i32=0o40000;
 const HEAD:&[u8]=b"ref: refs/heads/main\n";
 const CONFIG:&[u8]=b"[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = true\n";
 const PACKED:usize=1024*1024;
-const META:usize=1024*1024;
-const READ_TOTAL:usize=8*1024*1024;
+use crate::ordinary_limits::{body_limit, canonical_limit, LOOSE_BYTES, PREVIEW_BYTES, TREE_ENTRIES};
+const READ_TOTAL:usize=16*1024*1024;
 const MAX_PATH:usize=4094;
 const MAX_PARTS:usize=64;
 const MAX_COMMITS:usize=20;
-const MAX_ENTRIES:usize=2048;
+const MAX_ENTRIES:usize=TREE_ENTRIES;
 const MAX_REF_FILES:usize=1280;
 const MAX_LISTING:usize=256*1024;
 
@@ -177,15 +177,15 @@ impl Repo{
   let loose=match file_at(&dir,&id[2..]){
    Ok(f)=>f,Err(e) if e.kind()==io::ErrorKind::NotFound=>return from_pack(total),_=>return None,
   };
-  let raw=read(&loose,META,self.mid)?;
+  let raw=read(&loose,LOOSE_BYTES,self.mid)?;
   *total=total.checked_add(raw.len())?;
   if *total>READ_TOTAL{return None}
-  let data=zlib::decode_bounded(&raw,META)?;
+  let data=zlib::decode_bounded(&raw,canonical_limit(kind))?;
   *total=total.checked_add(data.len())?;
   if *total>READ_TOTAL||hex(&oid::digest_bytes(&data)?)!=id{return None}
   let i=data.iter().position(|&b|b==0)?;
   let hdr=&data[..i];let body=&data[i+1..];
-  if hdr.len()<=kind.len()+1||!hdr.starts_with(kind)||hdr[kind.len()]!=b' '||body.len()>META{return None}
+  if hdr.len()<=kind.len()+1||!hdr.starts_with(kind)||hdr[kind.len()]!=b' '||body.len()>body_limit(kind){return None}
   let size=&hdr[kind.len()+1..];
   if size.len()>7||size.len()>1&&size[0]==b'0'||!size.iter().all(|b|b.is_ascii_digit()){return None}
   if std::str::from_utf8(size).ok()?.parse::<usize>().ok()?!=body.len(){return None}
@@ -245,7 +245,7 @@ impl Repo{
       if selected.dir{return None}
       let blob=self.object(&selected.id,b"blob",&mut total,until,packed)?;
       let mut out=String::from("{\"path\":");super::json::escape(&mut out,&spec.path);
-      let large=blob.len()>crate::ordinary_limits::BLOB_BYTES;
+      let large=blob.len()>PREVIEW_BYTES;
       let preview=if large{None}else{std::str::from_utf8(&blob).ok().filter(|v|
        !v.bytes().any(|b|b<32&&!matches!(b,9|10|13)||b==127))};
       out.push_str(",\"text\":");

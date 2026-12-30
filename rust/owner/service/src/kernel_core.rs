@@ -20,25 +20,12 @@ impl Core {
  pub fn open()->io::Result<Self>{Ok(Self)}
  pub fn call(&self,cmd:&[u8],body:&[u8],cap:usize,deadline:Instant)->io::Result<Vec<u8>>{
   time(deadline)?;
-  if body.len()>1_100_000||cap>2_097_152||cmd.is_empty()||cmd.len()>2{return Err(bad())}
+  let max=rv_kernel::ordinary_limits::LOOSE_BYTES;
+  if body.len()>max||cap>max||cmd.is_empty()||cmd.len()>2{return Err(bad())}
   let mut raw=cmd.to_vec();raw.extend_from_slice(body);
   let mut out=rv_kernel::dispatch(&raw).ok_or_else(bad)?;
   time(deadline)?;
   if out.first()!=Some(&b'+')||out.len()>cap+1{return Err(bad())}
   Ok(out.split_off(1))
  }
-}
-pub fn pair(frame:&[u8],verb:&str,id:Option<&[u8;20]>,limit:usize,until:Instant)->io::Result<Vec<u8>>{
- time(until)?;
- if frame.get(..4)!=Some(b"RPO1")||frame.len()<12{return Err(bad())}
- let n=u32::from_be_bytes(frame[4..8].try_into().unwrap())as usize;
- let p=u32::from_be_bytes(frame[8..12].try_into().unwrap())as usize;
- if 12usize.checked_add(n).and_then(|v|v.checked_add(p))!=Some(frame.len()){return Err(bad())}
- let (idx,pack)=frame[12..].split_at(n);
- let out=match (verb,id){
-  ("list",None)=>{let mut b=vec![b'+',0];b.extend(rv_kernel::pack_reader::names(idx,pack).ok_or_else(bad)?);b},
-  ("get",Some(oid))=>{let (tag,value)=rv_kernel::pack_reader::read(idx,pack,oid).ok_or_else(bad)?;let mut b=vec![b'+',tag];b.extend(value);b},
-  _=>return Err(bad())
- };
- time(until)?;if out.len()>limit{return Err(bad())}Ok(out)
 }
