@@ -148,7 +148,7 @@ pub fn settings_page(path: &str) -> Option<usize> {
 }
 
 pub fn workspace_section(op:&str)->bool{
- matches!(op,"projects"|"notifications"|"insights"|"releases"|"packages"|"archive.zip"|"actions"|"rules"|"organizations"|"pages"|"security"|"webhooks"|"environments"|"extensions"|"dependencies")
+ matches!(op,"projects"|"notifications"|"insights"|"releases"|"packages"|"archive.zip"|"actions"|"rules"|"organizations"|"pages"|"security"|"webhooks"|"environments"|"extensions"|"dependencies"|"reactions")
 }
 pub fn account_route(path:&str,method:&str)->bool{
  match method{
@@ -207,6 +207,7 @@ pub fn lane<'a>(path:&'a str,method:&str)->Option<(Lane,Option<&'a str>)>{
  let (name,op)=rest.split_once('/').unwrap_or((rest,""));if !slug(name)||p.ends_with('/'){return None}
  if editor_source(p).is_some(){return (method=="GET"&&q||method=="POST"&&!q).then_some((Lane::Nested,Some(name)))}
  if branch_delete(p).is_some(){return (method=="POST"&&!q).then_some((Lane::Nested,Some(name)))}
+ if op=="reactions"{return (method=="POST"&&!q).then_some((Lane::Nested,Some(name)))}
  if workspace_section(op){return (method=="GET"||method=="POST"&&!q).then_some((Lane::Nested,Some(name)))}
  if Collaboration::from_path(op).is_some(){return (method=="POST"&&!q).then_some((Lane::Nested,Some(name)))}
  if op=="search" && (method=="GET" || (method=="POST" && !q)){return Some((Lane::Nested,Some(name)))}
@@ -251,6 +252,7 @@ pub fn member_page(path:&str,method:&str,name:&str)->bool{
  match op{
   "settings"|"tokens"|"history"|"compare"=>method=="GET",
   "settings/set"|"settings/archive"|"settings/details"|"preferences"|"tokens/issue"|"tokens/revoke"=>method=="POST",
+  "reactions"=>method=="POST",
   section if workspace_section(section)=>matches!(method,"GET"|"POST"),
   "search"|"fork"|"fork/sync"|"fork/review"|"template"|"edit"=>matches!(method,"GET"|"POST"),
   _ if Collaboration::from_path(op).is_some()=>method=="POST",

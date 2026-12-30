@@ -3239,6 +3239,14 @@ textarea:hover { border-color: var(--muted); }
 .gh-app .issue-assignee { color: var(--wb-muted); font-size: .79rem; }
 .gh-app .issue-list-meta a { overflow-wrap: anywhere; }
 .gh-app .issue-list-meta a:hover { text-decoration: underline; }
+.gh-app .record-reactions { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin-block: .75rem; }
+.gh-app .record-reactions form { margin: 0; }
+.gh-app .record-reactions .btn { min-block-size: 2rem; }
+.gh-app .record-reactions .btn[aria-pressed="true"] { border-color: var(--gh-link); color: var(--gh-link); }
+.gh-app .record-reaction { padding-inline: .5rem; }
+@media (pointer: coarse) {
+  .gh-app .record-reactions .btn { min-block-size: 2.75rem; }
+}
 .gh-app #code-insights { display: grid; gap: .75rem; margin-bottom: 1.5rem; }
 .gh-app #code-insights :is(.git-commit strong, .ws-rank span) { overflow-wrap: anywhere; }
 .gh-app #code-insights .git-commit > :last-child { flex: 0 0 auto; margin-inline-start: .5rem; }

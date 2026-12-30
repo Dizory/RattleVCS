@@ -4,7 +4,7 @@
 //! actual canonical POST route is wired; no mock mutation path.
 use super::*;
 use repo_facts as facts;
-use rv_ui::{self as ui,code,issue,discussion,pr};
+use rv_ui::{self as ui,code,issue,discussion,pr,reactions};
 
 #[derive(Clone,Copy,Default)]
 pub struct Features{
@@ -41,12 +41,14 @@ fn list_search(v:&facts::ListSearch)->ui::list_search::Search<'_>{
  }
 }
 pub(super) fn render(a:&facts::Actor,slug:&str,loc:ui::Locale,data:&facts::Data,features:Features)->Option<String>{
- render_with_review(a,slug,loc,data,features,pr::Compare::default())
+ render_with_review(a,slug,loc,data,features,pr::Compare::default(),None)
 }
-pub(super) fn render_with_review(a:&facts::Actor,slug:&str,loc:ui::Locale,data:&facts::Data,features:Features,comparison:pr::Compare<'_>)->Option<String>{
- render_scoped(a,slug,loc,data,features,comparison,"")
+#[derive(Default)]
+struct Metadata<'a>{projects:&'a str,reactions:Option<&'a [reactions::Tally]>}
+pub(super) fn render_with_review(a:&facts::Actor,slug:&str,loc:ui::Locale,data:&facts::Data,features:Features,comparison:pr::Compare<'_>,reactions:Option<&[reactions::Tally]>)->Option<String>{
+ render_scoped(a,slug,loc,data,features,comparison,Metadata{reactions,..Default::default()})
 }
-fn render_scoped(a:&facts::Actor,slug:&str,loc:ui::Locale,data:&facts::Data,features:Features,comparison:pr::Compare<'_>,projects:&str)->Option<String>{
+fn render_scoped(a:&facts::Actor,slug:&str,loc:ui::Locale,data:&facts::Data,features:Features,comparison:pr::Compare<'_>,metadata:Metadata<'_>)->Option<String>{
  use facts::Data::*;
  let permitted=permission(a.access)?;
  let visible:Vec<_>=a.visible.iter().map(|s|ui::Slug::from_catalog(s)).collect::<Option<_>>()?;
@@ -73,7 +75,8 @@ fn render_scoped(a:&facts::Actor,slug:&str,loc:ui::Locale,data:&facts::Data,feat
  let root=if can_edit(&row.author){Some(edit_version(&row.title,&row.body)?)}else{None};
  let replies=comments.iter().filter(|x|can_edit(&x.author)).map(|x|Some((x.id,edit_version("",&x.body)?))).collect::<Option<Vec<_>>>()?;
  let edits=EditVersions{root:root.as_deref(),replies:&replies};
- issue::detail_with_projects(c,issue::Detail{repo:r,permission:permitted,issue:issue(row),body:&row.body,closed:row.closed.as_ref().map(|(n,t)|(n.as_str(),*t)),comments:&v,after:*after,mentions:&[],actions:issue_actions,edits},projects).ok()
+ let votes=metadata.reactions.map_or_else(String::new,|t|reactions::render(c,slug,reactions::Kind::Issue,row.id.get(),t,features.collaboration));
+ issue::detail_with_metadata(c,issue::Detail{repo:r,permission:permitted,issue:issue(row),body:&row.body,closed:row.closed.as_ref().map(|(n,t)|(n.as_str(),*t)),comments:&v,after:*after,mentions:&[],actions:issue_actions,edits},metadata.projects,&votes).ok()
  },
  DiscussionList(cats,topics,before,selected,search) if features.discussions=>{
  let cats:Vec<_>=cats.iter().map(|x|discussion::Category{number:x.id,name:&x.name,kind:x.kind}).collect();
@@ -104,8 +107,9 @@ fn render_scoped(a:&facts::Actor,slug:&str,loc:ui::Locale,data:&facts::Data,feat
  let merge=features.pr_actions.merge&&!features.large&&!features.peer_read&&!features.merge_conflict;
  let actions=pr::Actions{merge,..features.pr_actions};
  let comparison=pr::Compare{merge_conflict:features.merge_conflict,update_conflict:features.update_conflict,reviewers:&row.candidates,..comparison};
- pr::review(c,pr::PullDetail{repo:r,permission:permitted,pull:pull(row),source_oid:Some(src),target_oid:Some(dst),merged_oid:merged,merged_by:row.merged_by.as_deref(),description:&row.body,
- publication:row.publication,comparison,comments:&v,comments_truncated:false,after:after.map(|id|u64::from(id.get()).try_into().expect("nonzero")),actions}).ok()
+ let votes=metadata.reactions.map_or_else(String::new,|t|reactions::render(c,slug,reactions::Kind::Pull,row.id.get(),t,features.collaboration));
+ pr::review_with_reactions(c,pr::PullDetail{repo:r,permission:permitted,pull:pull(row),source_oid:Some(src),target_oid:Some(dst),merged_oid:merged,merged_by:row.merged_by.as_deref(),description:&row.body,
+ publication:row.publication,comparison,comments:&v,comments_truncated:false,after:after.map(|id|u64::from(id.get()).try_into().expect("nonzero")),actions},&votes).ok()
  },_=>None}
 }
 
@@ -136,7 +140,12 @@ pub fn page(f:&volume::Fence,path:&str,cookies:&[&str],mut features:Features)->R
  let page=match &data{
   facts::Data::IssueDetail(row,..) if h.is_hot()&&!features.large=>{
    let Some(panel)=workspace::issue_project_panel(f,slug,&d,&actor,l,row,features.issue_projects)else{return unavailable()};
-   render_scoped(&actor,slug,loc,&data,features,pr::Compare::default(),&panel)
+   let Some(votes)=workspace::reaction_tallies(f,slug,&d,&actor,reactions::Kind::Issue,row.id.get())else{return unavailable()};
+   render_scoped(&actor,slug,loc,&data,features,pr::Compare::default(),Metadata{projects:&panel,reactions:Some(&votes)})
+  },
+  facts::Data::PullDetail(row,..) if h.is_hot()&&!features.large=>{
+   let Some(votes)=workspace::reaction_tallies(f,slug,&d,&actor,reactions::Kind::Pull,row.id.get())else{return unavailable()};
+   render_with_review(&actor,slug,loc,&data,features,pr::Compare::default(),Some(&votes))
   },
   _=>render(&actor,slug,loc,&data,features),
  };

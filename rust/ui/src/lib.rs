@@ -18,6 +18,7 @@ mod readme;
 mod comment_markdown;
 pub mod list_search;
 pub mod issue_projects;
+pub mod reactions;
 pub mod members;
 pub mod workspace;
 mod approved_pr;

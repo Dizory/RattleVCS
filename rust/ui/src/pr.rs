@@ -523,9 +523,12 @@ pub fn detail(c:Chrome<'_>,s:PullDetail<'_>)->Result<String,Denial>{
 
 /// The native repository only accepts scoped actions. An ancestry
 /// preview never enables any of the legacy global mutations.
-pub fn review(c:Chrome<'_>,mut s:PullDetail<'_>)->Result<String,Denial>{
+pub fn review(c:Chrome<'_>,s:PullDetail<'_>)->Result<String,Denial>{
+    review_with_reactions(c,s,"")
+}
+pub fn review_with_reactions(c:Chrome<'_>,mut s:PullDetail<'_>,reactions:&str)->Result<String,Denial>{
     let activity=review_actions(c,s);
-    let reviews=reviews::overview(c,s);
+    let reviews=reviews::overview(c,s)+reactions;
     let merge=s.actions.merge;
     s.actions=Actions::default();
     detail_at(c,s,&activity,&reviews,Some(merge))

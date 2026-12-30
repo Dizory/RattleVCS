@@ -20,6 +20,8 @@ mod integrations;
 mod pages;
 mod organizations;
 mod projects;
+mod reactions;
+pub(super) use reactions::read as reaction_tallies;
 mod release;
 pub(super) use archive::Download;
 mod store;
@@ -250,6 +252,7 @@ impl Context<'_> {
             "dependencies" if self.can_write() => dependencies::apply(self,&act,&mut f)?,
             "security" | "webhooks" if self.owner() => integrations::apply(self,&act,&mut f)?,
             "projects" if self.can_write() => projects::apply(self, &act, &mut f)?,
+            "reactions" => reactions::apply(self, &act, &mut f)?,
             "releases" | "packages" if self.can_write() => release::apply(self, &act, &mut f)?,
             "organizations" => organizations::apply(self, &act, &mut f)?,
             _ => return Err(Error::Denied),
@@ -394,6 +397,9 @@ fn handle(
         Err(_) => return None,
     };
     let actor = &repo.actor;
+    if op == "reactions" && !repo_collaboration::available(f, slug) {
+        return Some(not_found());
+    }
     let csrf = if raw.is_some() {
         let token = fields.opt("csrf");
         if token.len() != 43

@@ -396,9 +396,26 @@ impl Renderer {
         if number.parse::<u32>().ok()? > MAX_NUMBER {
             return None;
         }
+        let explicit = line[..at]
+            .chars()
+            .next_back()
+            .filter(|&ch| whitespace(ch))
+            .and_then(|_| line[..at].split_whitespace().next_back())
+            .and_then(|word| match word.to_lowercase().as_str() {
+                "issue" | "задача" => Some("issues"),
+                "pr" => Some("pulls"),
+                _ => None,
+            });
+        let href = match explicit {
+            Some(kind) => {
+                let (repo, _) = prefix.trim_end_matches('/').rsplit_once('/')?;
+                format!("{repo}/{kind}/{number}")
+            }
+            None => format!("{prefix}{number}"),
+        };
         Some((
             at + 1 + length,
-            format!(r#"<a class="comment-reference" href="{prefix}{number}">#{number}</a>"#),
+            format!(r#"<a class="comment-reference" href="{href}">#{number}</a>"#),
         ))
     }
 
@@ -639,6 +656,22 @@ mod tests {
             assert_eq!(html.matches("<a ").count(), 2);
         }
         assert!(comment("#14", "unknown").contains("<p>#14</p>"));
+    }
+
+    #[test]
+    fn explicit_issue_and_pull_references_work_across_conversations() {
+        let raw = "- [x] Issue #1 and PR #2. Задача #3\n- [ ] `Issue #4`\n\n<script>#5</script> and #6.";
+        for kind in ["issues", "pulls", "discussions"] {
+            let html = comment(raw, kind);
+            assert!(html.contains(r#"class="task-checkbox checked""#));
+            assert!(html.contains(r#"href="/r/project-one/issues/1""#));
+            assert!(html.contains(r#"href="/r/project-one/pulls/2""#));
+            assert!(html.contains(r#"href="/r/project-one/issues/3""#));
+            assert!(html.contains("<code>Issue #4</code>"));
+            assert!(html.contains("&lt;script&gt;#5&lt;/script&gt;"));
+            assert!(html.contains(&format!(r#"href="/r/project-one/{kind}/6""#)));
+            assert_eq!(html.matches("<a ").count(), 4);
+        }
     }
 
     #[test]

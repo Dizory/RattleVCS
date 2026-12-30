@@ -313,8 +313,10 @@ pub(super) fn page(
         };
         preview.gate=gate.as_ref();
     }
+    let Some(votes) = workspace::reaction_tallies(f, slug, digest, &repo.actor, rv_ui::reactions::Kind::Pull, row.id.get())
+    else { return unavailable() };
     let Some(mut page) =
-        repo_pages::render_with_review(&repo.actor, slug, loc, &data, features, preview)
+        repo_pages::render_with_review(&repo.actor, slug, loc, &data, features, preview, Some(&votes))
     else {
         return not_found();
     };
